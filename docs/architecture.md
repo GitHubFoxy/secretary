@@ -41,6 +41,7 @@ Android-приложение — оболочка Capacitor, которая за
 
 - `index.ts` — точка входа и адаптер браузера: открывает базу, раздаёт `web/dist`, пускает только устройства, прошедшие сопряжение (`auth.ts`), и переводит WebSocket-команды в вызовы `Sessions`. На каждую команду клиент получает ровно один ответ с его `requestId`: `reply` или `error`.
 - `mcp.ts` — MCP-сервер на `127.0.0.1:3001` поверх тех же `Sessions`. Secretary Agent и Specialists получают отдельные случайные токены, которые обновляются при перезапуске и передаются в заголовке Authorization. Сервер отклоняет чужой Host и запросы с Origin. Токен находится в аргументах процесса harness и доступен процессам с достаточными правами; это не изоляция Worker от процессов того же пользователя. Порты HTTP и MCP можно задать через `SECRETARY_PORT` и `SECRETARY_MCP_PORT` (по умолчанию 3000 и 3001).
+- `external-mcp.ts` — реестр внешних MCP-серверов в `~/.secretary/mcp.json`. Для каждого хода он выбирает включённые серверы, в чьих `roles` указана роль Session: `secretary`, `specialist` или `worker`. Claude Code, Codex и OpenCode получают этот список в своём формате. Worker не получает адрес и токен внутреннего MCP `secretary` ([ADR 0011](adr/0011-worker-external-mcp.md)).
 - `sessions.ts` — все Session на Host и правила для них: загрузка после перезапуска, создание с проверкой модели и reasoning, настройки, удаление, отчёт Specialist родителю.
 - `session.ts` — Session: ход, прерывание, Immediate message, остановка, статусы `idle` / `running` / `interrupted` / `stopped`.
 - `queue.ts` — очередь сообщений одной Session. Сообщение покидает её ровно один раз: попадает в историю, отменяется (`cancelled`) или помечается `delivery_uncertain`, и всё это одной транзакцией.
@@ -61,6 +62,8 @@ SQLite в `server/secretary.sqlite`:
 Коды сопряжения и токены устройств лежат отдельно, в `~/.secretary/auth.sqlite`.
 
 Инструкции агентов складываются из встроенной части (`persona.ts`) и файла владельца, который он правит в профиле. Файл Secretary Agent — `~/.secretary/AGENTS.md`: его читает harness из папки Secretary Agent. Specialists работают в чужих папках, поэтому их файл `~/.secretary/specialists.md` добавляется к системному промпту. Workers получают только задачу от Specialist. Модель, с которой Secretary Agent создаёт Specialists, задаёт `~/.secretary/specialist-model.json`; без него берётся модель Secretary Agent.
+
+Чтобы разрешить существующим Workers внешний MCP `parallel`, Owner включает **Workers** у этого сервера в настройках MCP-серверов или добавляет `"worker"` в массив `roles` записи `parallel` в `~/.secretary/mcp.json`. Сервер должен быть включён, а секрет `PARALLEL_API_KEY` — задан. Для `web_search` и `web_fetch` URL содержит `?tools=web_search,web_fetch`. Изменение действует со следующего хода. Старые реестры не меняются автоматически; новая hosted-конфигурация содержит `worker` для `parallel`.
 
 ## Как проходит сообщение
 

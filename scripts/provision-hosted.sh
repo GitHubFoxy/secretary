@@ -63,7 +63,7 @@ if [ ! -f "$HOME/.secretary/mcp.json" ]; then
   {
     "name": "parallel",
     "enabled": true,
-    "roles": ["secretary", "specialist"],
+    "roles": ["secretary", "specialist", "worker"],
     "type": "http",
     "url": "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch",
     "headers": { "Authorization": "Bearer ${secret:PARALLEL_API_KEY}" }
