@@ -19,7 +19,7 @@ _Avoid_: руководитель, chief of agents, роутер, оркестр
 _Avoid_: Chief of project, bot, profile, persona, subagent
 
 **Worker**:
-Дочерняя Session, которую запускает Specialist для конкретной задачи (например, реализация фичи в отдельном git worktree или ревью). Не имеет доступа к MCP и отчитывается только своему Specialist.
+Дочерняя Session, которую запускает Specialist для конкретной задачи (например, реализация фичи в отдельном git worktree или ревью). Получает внешние MCP-серверы, разрешённые роли `worker` в реестре Secretary App, но не получает внутренний MCP `secretary`. Отчитывается только своему Specialist.
 _Avoid_: subagent, дочерний процесс, агент-исполнитель
 
 **Secretary Persona**:

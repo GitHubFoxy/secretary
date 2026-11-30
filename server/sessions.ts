@@ -141,7 +141,7 @@ export class Sessions {
     const session = new Session(this.db, row, this.options.turns, r => {
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
-      return {};
+      return { mcpRoot: this.folder, mcpRole: 'worker' };
     });
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {

@@ -81,7 +81,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   expect(env.calls[0].options.interrupt.aborted).toBe(true);
 });
 
-test('Specialist изолирован на своих детях, наследует folder, а уровень 2 не имеет доступа к MCP', async () => {
+test('Specialist изолирован на своих детях, наследует folder, а Worker не имеет доступа к внутреннему MCP', async () => {
   const env = setup();
   servers.push(env.server);
 

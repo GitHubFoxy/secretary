@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Secrets } from './secrets';
 
-type Role = 'secretary' | 'specialist';
+export type Role = 'secretary' | 'specialist' | 'worker';
 export type McpServer = { name: string; enabled: boolean; roles: Role[] } & (
   | { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }
   | { type: 'http'; url: string; headers: Record<string, string> }
@@ -55,7 +55,7 @@ export async function prepareMcp(root: string | undefined, role: Role | undefine
 }
 
 function validate(input: any): McpServer {
-  if (!input || typeof input !== 'object' || typeof input.name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.name) || input.name === 'secretary' || typeof input.enabled !== 'boolean' || !Array.isArray(input.roles) || input.roles.some((r: unknown) => r !== 'secretary' && r !== 'specialist') || new Set(input.roles).size !== input.roles.length) throw new Error('Некорректная запись MCP');
+  if (!input || typeof input !== 'object' || typeof input.name !== 'string' || !/^[A-Za-z0-9_-]+$/.test(input.name) || input.name === 'secretary' || typeof input.enabled !== 'boolean' || !Array.isArray(input.roles) || input.roles.some((r: unknown) => r !== 'secretary' && r !== 'specialist' && r !== 'worker') || new Set(input.roles).size !== input.roles.length) throw new Error('Некорректная запись MCP');
   const values = (v: any, env: boolean) => {
     if (!v || typeof v !== 'object' || Array.isArray(v) || Object.entries(v).some(([k, value]) => !(env ? /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) : /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(k)) || typeof value !== 'string' || /[\r\n]/.test(value))) throw new Error('Некорректные env или headers');
     return Object.fromEntries(Object.entries(v));

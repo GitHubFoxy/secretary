@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import type { Image } from './images';
+import type { Role } from './external-mcp';
 
 // One turn of a harness. Session owns the queue and history; the adapter only speaks the harness protocol.
 // Contract, in order: onSessionId and onEvent any time; onDispatching right before the message is written to the
@@ -8,7 +9,7 @@ import type { Image } from './images';
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
-  secretary?: boolean; mcpRoot?: string; mcpRole?: 'secretary' | 'specialist'; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
+  secretary?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
   // Aborted when the owner wants the turn to end. Before dispatch the adapter returns without sending;
   // after it, the adapter asks the harness to stop and kills it if it doesn't within the deadline.
   interrupt: AbortSignal;
