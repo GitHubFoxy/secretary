@@ -53,18 +53,20 @@
 {:else if !limits}
   <LimitsNotice message={status} {onrefresh} />
 {:else if !snapshots.length}
-  <LimitsNotice tone="empty" message="Codex не вернул окна лимитов" action="Обновить" {onrefresh} />
+  <LimitsNotice tone="empty" message="Codex не вернул окна лимитов" {onrefresh} />
 {:else}
   <div class="flex flex-col gap-4">
     {#each snapshots as snapshot}
       <section class="flex min-w-0 flex-col gap-3">
-        <div class="flex items-baseline justify-between gap-3">
-          <h4 class="truncate text-[13px] font-medium text-neutral-300">{snapshot.limitName || snapshot.limitId || 'Codex'}</h4>
-          <div class="flex shrink-0 items-center gap-2">
-            {#if snapshot.planType}<span class="rounded bg-neutral-800 px-1.5 py-0.5 font-mono text-[11px] text-neutral-400">{snapshot.planType}</span>{/if}
-            {#if snapshot.rateLimitReachedType}<span class="text-[11px] font-medium text-red-400">Лимит исчерпан</span>{/if}
+        {#if snapshot.limitName || snapshot.limitId || snapshot.planType || snapshot.rateLimitReachedType}
+          <div class="flex items-baseline justify-between gap-3">
+            {#if snapshot.limitName || snapshot.limitId}<h4 class="truncate text-[13px] font-medium text-neutral-300">{snapshot.limitName || snapshot.limitId}</h4>{/if}
+            <div class="ml-auto flex shrink-0 items-center gap-2">
+              {#if snapshot.planType}<span class="rounded bg-neutral-800 px-1.5 py-0.5 font-mono text-[11px] text-neutral-400">{snapshot.planType}</span>{/if}
+              {#if snapshot.rateLimitReachedType}<span class="text-[11px] font-medium text-red-400">Лимит исчерпан</span>{/if}
+            </div>
           </div>
-        </div>
+        {/if}
         {#each blockedBySpentWeek(snapshot, now) as window}
           <div class="flex min-w-0 flex-col gap-2">
             <div class="flex items-baseline justify-between gap-3">

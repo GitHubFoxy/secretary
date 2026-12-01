@@ -15,11 +15,12 @@ export function orcarouterView(limits, status = '') {
     return status ? { kind: 'error', message: status } : { kind: 'loading' };
   }
   const updatedAt = limits.updatedAt ? `Обновлено ${formatLimitTime(limits.updatedAt)}` : '';
+  const checkedAt = limits.updatedAt ? `Проверено ${formatLimitTime(limits.updatedAt)}` : '';
   if (limits.state === 'unavailable') {
-    return { kind: 'unavailable', title: 'Баланс OrcaRouter недоступен', message: limits.message || '', updatedAt };
+    return { kind: 'unavailable', title: 'Баланс OrcaRouter недоступен', message: limits.message || '', checkedAt };
   }
   if (limits.state !== 'ok') {
-    return { kind: 'error', message: limits.message || 'Не удалось получить баланс OrcaRouter', updatedAt };
+    return { kind: 'error', message: limits.message || 'Не удалось получить баланс OrcaRouter', checkedAt };
   }
   const rows = [];
   if (Number.isFinite(limits.available)) rows.push({ label: 'Доступно', value: formatUsd(limits.available), hint: 'Сколько можно потратить сейчас' });

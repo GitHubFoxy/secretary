@@ -20,15 +20,15 @@ type Dependencies = {
   getKey?: () => Promise<string | undefined>;
   fetch?: typeof fetch;
   now?: () => Date;
-  baseUrl?: string;
 };
 
-const isAmount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const isNonNegative = (value: unknown): value is number => isNumber(value) && value >= 0;
 
 export function parseOrcarouterBalance(body: any, subscription?: any, now = new Date()): OrcarouterLimits {
   const data = body?.data;
   if (body?.success !== true || !data || typeof data !== 'object') throw new Error('OrcaRouter не вернул баланс');
-  if (!isAmount(data.spendable_usd) || !isAmount(data.wallet_usd)) throw new Error('OrcaRouter вернул баланс без сумм');
+  if (!isNonNegative(data.spendable_usd) || !isNumber(data.wallet_usd)) throw new Error('OrcaRouter вернул баланс без сумм');
   const accessUntil = Number(subscription?.access_until);
   const expiresAt = Number.isFinite(accessUntil) && accessUntil > 0 ? new Date(accessUntil * 1000).toISOString() : undefined;
   return {
@@ -52,7 +52,10 @@ function reasonText(error: unknown) {
   if (/HTTP 401|HTTP 403/.test(text)) return 'OrcaRouter отклонил ключ. Проверьте его в консоли';
   if (/HTTP 429/.test(text)) return 'OrcaRouter временно ограничил частоту запросов';
   if (/HTTP 503/.test(text)) return 'OrcaRouter временно не отдаёт баланс';
-  return text || 'Не удалось получить баланс OrcaRouter';
+  const status = text.match(/HTTP (\d{3})/)?.[1];
+  if (status) return `OrcaRouter ответил ошибкой HTTP ${status}`;
+  if (/не вернул баланс|без сумм/.test(text)) return text;
+  return 'Не удалось получить баланс OrcaRouter';
 }
 
 async function readJson(request: typeof fetch, url: string, key: string) {
@@ -65,7 +68,6 @@ export async function orcarouterLimits(dependencies: Dependencies = {}): Promise
   const getKey = dependencies.getKey ?? (() => new Secrets().get('ORCAROUTER_API_KEY'));
   const request = dependencies.fetch ?? fetch;
   const now = dependencies.now ?? (() => new Date());
-  const baseUrl = dependencies.baseUrl ?? officialUrl;
 
   let key: string | undefined;
   try {
@@ -76,8 +78,8 @@ export async function orcarouterLimits(dependencies: Dependencies = {}): Promise
   if (!key) return failed('unavailable', 'Ключ OrcaRouter не настроен на Host', now());
 
   const [balance, subscription] = await Promise.allSettled([
-    readJson(request, `${baseUrl}/v1/tools/balance`, key),
-    readJson(request, `${baseUrl}/v1/dashboard/billing/subscription`, key),
+    readJson(request, `${officialUrl}/v1/tools/balance`, key),
+    readJson(request, `${officialUrl}/v1/dashboard/billing/subscription`, key),
   ]);
   if (balance.status === 'rejected') return failed('error', reasonText(balance.reason), now());
   try {

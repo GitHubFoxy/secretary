@@ -511,7 +511,7 @@
         <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-4">
           <div class="flex items-baseline justify-between gap-3">
             <h3 class="text-sm font-semibold text-neutral-100">OrcaRouter</h3>
-            <span class="text-xs text-neutral-500">Баланс и кредиты</span>
+            <span class="shrink-0 text-xs text-neutral-500">Баланс</span>
           </div>
           <OrcarouterLimits limits={orcarouterLimits} status={orcarouterLimitsStatus} onrefresh={loadOrcarouterLimits} />
         </section>

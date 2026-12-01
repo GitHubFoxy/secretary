@@ -40,7 +40,7 @@
 {:else if !limits}
   <LimitsNotice message={status} {onrefresh} />
 {:else if !windows.length}
-  <LimitsNotice tone="empty" message="OpenCode не вернул окна лимитов" action="Обновить" {onrefresh} />
+  <LimitsNotice tone="empty" message="OpenCode не вернул окна лимитов" {onrefresh} />
 {:else}
   <div class="flex flex-col gap-4">
     {#each windows as window}

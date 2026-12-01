@@ -21,6 +21,13 @@ test('ответ без сумм баланса отклоняется', () => {
   expect(() => parseOrcarouterBalance({ success: false, data: {} }, undefined, now)).toThrow();
 });
 
+test('отрицательный wallet допустим при credit line, отрицательный spendable — нет', () => {
+  expect(parseOrcarouterBalance({ success: true, data: { wallet_usd: -2.5, spendable_usd: 7.5 } }, undefined, now)).toMatchObject({
+    state: 'ok', wallet: -2.5, available: 7.5,
+  });
+  expect(() => parseOrcarouterBalance({ success: true, data: { wallet_usd: 0, spendable_usd: -0.01 } }, undefined, now)).toThrow();
+});
+
 test('без ключа возвращается понятное состояние, а не ошибка запроса', async () => {
   let called = false;
   const result = await orcarouterLimits({
@@ -78,4 +85,25 @@ test('сбой необязательного запроса срока не с�
   });
   expect(result).toMatchObject({ state: 'ok', available: 12.4, wallet: 18.75 });
   expect(result.expiresAt).toBeUndefined();
+});
+
+test('неизвестная ошибка запроса не попадает в ответ дословно', async () => {
+  const result = await orcarouterLimits({
+    getKey: async () => 'sk-orca-test',
+    now: () => now,
+    fetch: (async () => { throw new Error('socket hang up: internal detail'); }) as typeof fetch,
+  });
+  expect(result).toEqual({
+    provider: 'orcarouter', state: 'error', currency: 'USD', updatedAt: now.toISOString(),
+    message: 'Не удалось получить баланс OrcaRouter',
+  });
+});
+
+test('неизвестный HTTP-статус показывается без сырого текста ответа', async () => {
+  const result = await orcarouterLimits({
+    getKey: async () => 'sk-orca-test',
+    now: () => now,
+    fetch: (async () => new Response('internal detail', { status: 500 })) as typeof fetch,
+  });
+  expect(result.message).toBe('OrcaRouter ответил ошибкой HTTP 500');
 });

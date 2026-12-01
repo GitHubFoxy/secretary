@@ -10,9 +10,9 @@
 {#if view.kind === 'loading'}
   <LimitsSkeleton rows={2} />
 {:else if view.kind === 'unavailable'}
-  <LimitsNotice tone="empty" title={view.title} message={view.message} hint={view.updatedAt} action="Проверить снова" {onrefresh} />
+  <LimitsNotice tone="empty" title={view.title} message={view.message} hint={view.checkedAt} {onrefresh} />
 {:else if view.kind === 'error'}
-  <LimitsNotice message={view.message} hint={view.updatedAt} {onrefresh} />
+  <LimitsNotice message={view.message} hint={view.checkedAt} {onrefresh} />
 {:else}
   <div class="flex flex-col gap-2">
     {#each view.rows as row}
