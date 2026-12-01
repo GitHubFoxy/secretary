@@ -2,6 +2,7 @@ import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { servePreview } from './preview';
 import { openAuth } from './auth';
+import { ownerName, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage } from './chat';
@@ -163,8 +164,15 @@ setInterval(() => sessions.schedules.tick(), 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
+const onboardingAssets = new Set(['/login.js', '/onboarding.js']);
+const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' data:; frame-ancestors 'none'";
+
 function handleRequest(request: Request, server: any) {
     const url = new URL(request.url);
+    if (url.pathname === '/health' && request.method === 'GET')
+      return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
+    if (onboardingAssets.has(url.pathname) && request.method === 'GET')
+      return new Response(Bun.file(`${import.meta.dir}/../web/dist${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.
@@ -172,11 +180,14 @@ function handleRequest(request: Request, server: any) {
       return request.formData().then(form => {
         const token = auth.pair(String(form.get('code') || ''), server.requestIP(request)?.address ?? 'unknown');
         if (!token) return new Response('Неверный или просроченный код.', { status: 401 });
-        return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`, 'Cache-Control': 'no-store' } });
+        const cookie = `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
+        if (request.headers.get('accept')?.includes('application/json'))
+          return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
+        return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (!auth.authorized(request)) {
-      if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${import.meta.dir}/login.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+      if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${import.meta.dir}/login.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
@@ -206,6 +217,11 @@ function handleRequest(request: Request, server: any) {
       return codexRateLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
     if (url.pathname === '/opencode/limits')
       return opencodeLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
+    if (url.pathname === '/settings/owner') {
+      if (request.method === 'GET') return Response.json({ name: ownerName(secretaryFolder) }, { headers: { 'Cache-Control': 'no-store' } });
+      if (request.method === 'PUT') return request.json().then(data => Response.json({ name: saveOwnerName(secretaryFolder, data?.name) })).catch(error => new Response(error.message, { status: 400 }));
+      return new Response(null, { status: 405 });
+    }
     if (url.pathname === '/settings/agent-view') {
       if (request.method !== 'GET') return new Response(null, {status:405});
       return agentView(secretaryFolder, sessions, url.searchParams.get('session')).then(data => Response.json(data, {headers:{'Cache-Control':'no-store'}}), error => new Response(String(error), {status:400}));

@@ -3,32 +3,58 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Подключение к Host</title>
+  <title>Подключение к Secretary</title>
   <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
     body { background: #0a0a0a; color: #e5e5e5; font: 16px system-ui; margin: 0; padding: 24px; }
-    main { max-width: 480px; margin: 10vh auto; }
-    form, label { display: flex; flex-direction: column; gap: 12px; }
+    main { max-width: 460px; margin: 10vh auto; }
+    h1 { font-size: 1.6rem; line-height: 1.25; margin: 0 0 8px; }
+    p { color: #a3a3a3; line-height: 1.5; }
+    section, form, label { display: flex; flex-direction: column; gap: 12px; }
+    section[hidden] { display: none; }
     input, button { font: inherit; border: 1px solid #525252; border-radius: 8px; padding: 12px; }
-    input { background: #171717; color: white; }
+    input { background: #171717; color: #fff; }
     button { background: #e5e5e5; color: #171717; cursor: pointer; }
-    #error { color: #f87171; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.link { background: none; border: 0; color: #a3a3a3; padding: 4px 0; text-align: left; }
+    .hint { font-size: .85rem; color: #737373; margin: 0; }
+    .status { font-size: .85rem; min-height: 1.2em; margin: 0; }
+    .status[data-kind="testing"] { color: #a3a3a3; }
+    .status[data-kind="success"] { color: #34d399; }
+    .status[data-kind="error"] { color: #f87171; }
+    .error { color: #f87171; min-height: 1.2em; margin: 0; }
+    .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .owner { margin: 0; color: #e5e5e5; }
   </style>
 </head>
 <body>
   <main>
-    <h1>Подключение к Host</h1>
-    <form id="form">
-      <label>Адрес Host<input id="url" type="url" placeholder="https://host.tailnet.ts.net" required></label>
-      <p id="error" role="alert"></p>
-      <button>Продолжить</button>
-    </form>
+    <section id="name-step" hidden>
+      <h1>Привет, это Secretary. Как тебя зовут?</h1>
+      <form id="name-form">
+        <label>Имя<input id="name" name="name" autocomplete="name" maxlength="80" required autofocus placeholder="Например, Михаил"></label>
+        <p id="name-error" class="error" role="alert"></p>
+        <button>Дальше</button>
+      </form>
+    </section>
+
+    <section id="host-step" hidden>
+      <h1>Подключение к Host</h1>
+      <p class="owner">Ты — <strong id="owner-label"></strong>.</p>
+      <form id="host-form">
+        <label>Адрес Host<input id="host" name="host" type="url" inputmode="url" placeholder="https://host.tailnet.ts.net" required></label>
+        <div class="row">
+          <button id="test" type="button">Проверить</button>
+          <p id="test-status" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <p class="hint">После проверки откроется Host. Код сопряжения понадобится на следующем шаге.</p>
+        <p id="connect-error" class="error" role="alert"></p>
+        <button id="connect" disabled>Продолжить</button>
+      </form>
+      <button id="back" type="button" class="link">Назад к имени</button>
+    </section>
   </main>
-  <script>
-    document.getElementById('form').addEventListener('submit', async event => {
-      event.preventDefault();
-      try { await window.Capacitor.Plugins.Host.connect({url: document.getElementById('url').value}); }
-      catch (error) { document.getElementById('error').textContent = error.message; }
-    });
-  </script>
+  <script type="module" src="./setup.js"></script>
 </body>
 </html>

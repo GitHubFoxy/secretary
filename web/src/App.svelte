@@ -130,7 +130,13 @@
   let limitsOpen = false, limits = null, limitsStatus = '';
   let opencodeLimits = null, opencodeLimitsStatus = '';
   let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
+  let ownerName = '';
   let notesOpen = false, notesRevision = 0, notesCount = 0;
+  async function loadOwner() {
+    // Имя не критично: при ошибке остаётся нейтральный «Профиль».
+    try { const response = await fetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
+    catch {}
+  }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
   // nowMs тикает для порога долгого ожидания, queueFirstSeen помнит первое появление каждого id.
@@ -403,6 +409,7 @@
   $: if (chatViewport) keyboard = keyboardInset({ viewport: window.visualViewport, container: chatViewport, activeElement: document.activeElement });
   onMount(() => {
     loadVideoInterval();
+    loadOwner();
     connection.connect();
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
@@ -442,9 +449,11 @@
     {voiceStatus}
     {assistantStatus}
     {sessions}
+    {ownerName}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
     onback={() => (profileOpen = false)}
+    onownerchange={name => (ownerName = name)}
     onsaveTtsEngine={saveTtsEngine}
     onsaveVoiceModel={saveVoiceModel}
     onsaveVideoInterval={saveVideoInterval}
@@ -516,6 +525,6 @@
     </div>
 
 
-    <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}
