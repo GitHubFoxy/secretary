@@ -26,6 +26,7 @@
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
+  import OrcarouterLimits from './components/OrcarouterLimits.svelte';
   import SpeakingPill from './components/SpeakingPill.svelte';
   import { mergeSwitches } from './agents.js';
   import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -129,6 +130,7 @@
   $: if (shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let opencodeLimits = null, opencodeLimitsStatus = '';
+  let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
   let notesOpen = false, notesRevision = 0, notesCount = 0;
   let interruptStates = {};
@@ -348,15 +350,23 @@
   }
   function openLimits() {
     drawerOpen = false; limitsOpen = true; limits = null; limitsStatus = ''; opencodeLimits = null; opencodeLimitsStatus = '';
+    orcarouterLimits = null; orcarouterLimitsStatus = '';
     refreshLimits();
   }
-  function refreshLimits() { loadLimits(); loadOpencodeLimits(); }
+  function refreshLimits() { loadLimits(); loadOpencodeLimits(); loadOrcarouterLimits(); }
   async function loadOpencodeLimits() {
     try {
       const response = await fetch('/opencode/limits');
       if (!response.ok) throw new Error(await response.text());
       opencodeLimits = await response.json(); opencodeLimitsStatus = '';
     } catch (err) { opencodeLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
+  }
+  async function loadOrcarouterLimits() {
+    try {
+      const response = await fetch('/orcarouter/limits');
+      if (!response.ok) throw new Error(await response.text());
+      orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
+    } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
   function groupSteps(items, running) {
     const grouped = [];
@@ -483,14 +493,27 @@
     </Modal>
 
     <Modal open={limitsOpen} title="Лимиты" wide onrefresh={refreshLimits} onclose={() => (limitsOpen = false)}>
-      <div class="grid gap-3 sm:grid-cols-2 sm:gap-4">
-        <section class="flex min-w-0 flex-col gap-2 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-3 sm:gap-3 sm:p-4">
-          <h3 class="text-sm font-semibold text-neutral-100">Codex</h3>
+      <div class="flex flex-col gap-3">
+        <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-4">
+          <div class="flex items-baseline justify-between gap-3">
+            <h3 class="text-sm font-semibold text-neutral-100">Codex</h3>
+            <span class="text-xs text-neutral-500">Лимиты подписки</span>
+          </div>
           <CodexLimits {limits} status={limitsStatus} onrefresh={loadLimits} />
         </section>
-        <section class="flex min-w-0 flex-col gap-2 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-3 sm:gap-3 sm:p-4">
-          <h3 class="text-sm font-semibold text-neutral-100">OpenCode</h3>
+        <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-4">
+          <div class="flex items-baseline justify-between gap-3">
+            <h3 class="text-sm font-semibold text-neutral-100">OpenCode</h3>
+            <span class="text-xs text-neutral-500">Лимиты Go</span>
+          </div>
           <OpenCodeLimits limits={opencodeLimits} status={opencodeLimitsStatus} onrefresh={loadOpencodeLimits} />
+        </section>
+        <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-4">
+          <div class="flex items-baseline justify-between gap-3">
+            <h3 class="text-sm font-semibold text-neutral-100">OrcaRouter</h3>
+            <span class="text-xs text-neutral-500">Баланс и кредиты</span>
+          </div>
+          <OrcarouterLimits limits={orcarouterLimits} status={orcarouterLimitsStatus} onrefresh={loadOrcarouterLimits} />
         </section>
       </div>
     </Modal>
