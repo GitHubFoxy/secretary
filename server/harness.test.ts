@@ -162,6 +162,12 @@ test('opencode: упавший harness отдаёт владельцу код в
   await expect(run(opencodeTurn, 'CRASH').result).rejects.toThrow('OpenCode завершился с кодом 1: connection refused');
 });
 
+test('opencode: исчерпанная квота доходит до хода сырой JSON-RPC ошибкой provider.quota', async () => {
+  const t = run(opencodeTurn, 'привет', { folder: 'quota' });
+  await expect(t.result).rejects.toThrow('"errorName":"provider.quota"');
+  expect(t.log).toContain('dispatching');
+});
+
 test('opencode: compact принимается и с обновлением сжатия, и без него', async () => {
   for (const folder of ['f', 'quiet-compact']) {
     const t = run(opencodeTurn, '/compact', { folder, resumeId: 'opencode-old', compact: true });

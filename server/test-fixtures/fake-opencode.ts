@@ -57,6 +57,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     appendFileSync('calls.log', JSON.stringify({ text, session: params.sessionId }) + '\n');
     if (text.includes('CRASH')) { process.stderr.write('connection refused\n'); process.exit(1); }
     if (process.cwd().includes('no-auth')) return send({ id, error: { code: -32000, message: 'auth_required' } });
+    if (process.cwd().includes('quota')) return send({ id, error: { code: -32603, message: 'Internal error: OpenCode Go usage limit reached (5-hour, resets in 1h 7m). To keep going now, turn on Extra Usage or upgrade to Go Plus at https://opencode.ai/console/', data: { service: 'session', errorName: 'provider.quota' } } });
     if (text.includes('HANG')) return;
     if (text === '/compact') {
       if (!process.cwd().includes('quiet-compact')) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'compaction_update', status: 'completed' } } });

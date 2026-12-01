@@ -214,7 +214,10 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.restarting) {
         failure = error instanceof Error ? error.message : String(error);
-        this.emit({ type: 'error', message: String(error) });
+        // A thrown error (e.g. OpenCode quota) reaches the chat as an error event; usageLimit tells a limit from it.
+        const event = { type: 'error', message: String(error) };
+        turn.limit = usageLimit(event) ?? turn.limit;
+        this.emit(event);
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });

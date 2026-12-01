@@ -45,6 +45,8 @@ export function speechAnswer(event: any) {
 }
 
 // The harness reports reset timestamps in seconds or in its local time in the error text.
+// OpenCode rejects an exhausted quota with a JSON-RPC error (data.errorName 'provider.quota'), which the
+// adapter passes to the turn as its message; "resets in 1h 7m" is the only reset format it reports.
 export function usageLimit(event: any): { resetsAt?: number } | null {
   const retry = event?.params?.update?._meta?.['opencode/retry'];
   if (retry && /rate.?limit/i.test(`${retry.error?.type ?? ''} ${retry.error?.message ?? ''}`)) {
@@ -54,7 +56,8 @@ export function usageLimit(event: any): { resetsAt?: number } | null {
   const error = event?.method === 'turn/completed' ? event.params?.turn?.error
     : event?.method === 'error' && !event.params?.willRetry ? event.params?.error : null;
   const claude = event?.type === 'result' && event.is_error && typeof event.result === 'string' ? event.result : '';
-  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\b(?:usage|rate)[ _-]limit\b/i.test(claude)) return null;
+  const quota = opencodeQuota(event);
+  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\b(?:usage|rate)[ _-]limit\b/i.test(claude) && !quota) return null;
   const value = error?.resetsAt ?? event?.resetsAt;
   let reset = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value)
     : typeof value === 'string' ? Date.parse(value) : NaN;
@@ -80,7 +83,26 @@ export function usageLimit(event: any): { resetsAt?: number } | null {
       }
     }
   }
+  if (!Number.isFinite(reset) && quota) reset = relativeReset(quota, event.emittedAtMs ?? Date.now());
   return Number.isFinite(reset) ? { resetsAt: reset } : {};
+}
+
+// OpenCode доносит квоту сырым JSON-RPC error'ом: адаптер делает его сообщением события error ("Error: {…}").
+function opencodeQuota(event: any): string {
+  if (event?.type !== 'error' || typeof event.message !== 'string') return '';
+  const text = event.message.replace(/^Error\s*:\s*/i, '');
+  if (!text.startsWith('{')) return '';
+  try {
+    const raw = JSON.parse(text);
+    return raw?.data?.errorName === 'provider.quota' && typeof raw.message === 'string' ? raw.message : '';
+  } catch { return ''; }
+}
+
+function relativeReset(text: string, now: number) {
+  const span = /\bresets? in\s+([^).\n]+)/i.exec(text)?.[1] ?? '';
+  const hours = /(\d+)\s*h\b/i.exec(span), minutes = /(\d+)\s*m\b/i.exec(span);
+  if (!hours && !minutes) return NaN;
+  return now + (hours ? Number(hours[1]) * 3_600_000 : 0) + (minutes ? Number(minutes[1]) * 60_000 : 0);
 }
 
 export function usageLimitText(resetsAt?: number) {
