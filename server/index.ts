@@ -219,7 +219,13 @@ function handleRequest(request: Request, server: any) {
       return opencodeLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
     if (url.pathname === '/settings/owner') {
       if (request.method === 'GET') return Response.json({ name: ownerName(secretaryFolder) }, { headers: { 'Cache-Control': 'no-store' } });
-      if (request.method === 'PUT') return request.json().then(data => Response.json({ name: saveOwnerName(secretaryFolder, data?.name) })).catch(error => new Response(error.message, { status: 400 }));
+      if (request.method === 'PUT') {
+        // Имя — единственное поле, 1 КБ хватает с запасом; больше — мусорный или вредоносный запрос.
+        const size = Number(request.headers.get('content-length'));
+        if (!size || size > 1024) return new Response('Слишком большой запрос', { status: 413 });
+        return request.json().then(data => Response.json({ name: saveOwnerName(secretaryFolder, data?.name) }))
+          .catch(error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить имя', { status: 400 }));
+      }
       return new Response(null, { status: 405 });
     }
     if (url.pathname === '/settings/agent-view') {
@@ -252,7 +258,7 @@ function handleRequest(request: Request, server: any) {
         return request.text().then(text => {
           saveInstructions(secretaryFolder, text);
           return new Response(null, { status: 204 });
-        }, error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить инструкции', { status: 400 }));
+        }).catch(error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить инструкции', { status: 400 }));
       }
       return new Response(null, { status: 405 });
     }

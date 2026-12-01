@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAuth } from './auth';
@@ -55,6 +55,20 @@ test('onboarding: проверка Host, одноразовый pairing, имя 
     expect(await saved.json()).toEqual({ name: 'Миша' });
     expect(await (await fetch(new URL('/settings/owner', url), { headers })).json()).toEqual({ name: 'Миша' });
     expect(existsSync(join(home, '.secretary', 'owner.json'))).toBe(false);
+
+    // Тело больше 1 КБ не принимается.
+    const huge = await fetch(new URL('/settings/owner', url), { method: 'PUT', headers, body: JSON.stringify({ name: 'а'.repeat(2000) }) });
+    expect(huge.status).toBe(413);
+
+    // Ошибка файловой системы не отдаёт пути и коды ошибок.
+    const folder = join(home, '.secretary');
+    chmodSync(folder, 0o500);
+    const failed = await fetch(new URL('/settings/owner', url), { method: 'PUT', headers, body: JSON.stringify({ name: 'Михаил' }) });
+    chmodSync(folder, 0o700);
+    expect(failed.status).toBe(400);
+    const failure = await failed.text();
+    expect(failure).not.toContain(home);
+    expect(failure).not.toContain('EACCES');
     const agents = readFileSync(join(home, '.secretary', 'AGENTS.md'), 'utf8');
     expect(agents).toContain('Предпочтения владельца');
     expect(agents).toContain('Владельца зовут **Миша**');
