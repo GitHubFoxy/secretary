@@ -120,6 +120,19 @@ test('миграция старого файла по умолчанию сох�
   expect(readFileSync(join(dir, 'AGENTS.md.bak'), 'utf8')).toBe(old);
 });
 
+test('миграция persona сохраняет блок Owner с именем', () => {
+  const dir = join(root, 'owner-block');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'AGENTS.md'),
+    '# Старые правила\n\n## Предпочтения владельца\n\nЛюблю чай.\n\n<!-- secretary:owner -->\n## Owner\n\nВладельца зовут **Михаил**. Обращайся к нему по имени.\n<!-- /secretary:owner -->\n\n## Системный контракт (лучше не менять)\n\nСтарый контракт.\n');
+  ensurePersona(dir);
+  const text = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+  expect(text).toContain('Люблю чай.');
+  expect(text).toContain('Владельца зовут **Михаил**');
+  expect(text).not.toContain('Системный контракт');
+  expect(text.match(/secretary:owner/g)).toHaveLength(2);
+});
+
 test('opencode: ход отдаёт ответ, принимает сообщение один раз и продолжает сессию', async () => {
   const t = run(opencodeTurn, 'привет', { resumeId: 'opencode-old' });
   expect(await t.result).toBe(true);

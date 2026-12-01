@@ -54,7 +54,7 @@ test('onboarding: проверка Host, одноразовый pairing, имя 
     expect(saved.status).toBe(200);
     expect(await saved.json()).toEqual({ name: 'Миша' });
     expect(await (await fetch(new URL('/settings/owner', url), { headers })).json()).toEqual({ name: 'Миша' });
-    expect(JSON.parse(readFileSync(join(home, '.secretary', 'owner.json'), 'utf8'))).toEqual({ name: 'Миша' });
+    expect(existsSync(join(home, '.secretary', 'owner.json'))).toBe(false);
     const agents = readFileSync(join(home, '.secretary', 'AGENTS.md'), 'utf8');
     expect(agents).toContain('Предпочтения владельца');
     expect(agents).toContain('Владельца зовут **Миша**');

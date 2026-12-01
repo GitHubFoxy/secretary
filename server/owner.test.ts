@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cleanOwnerName, ownerName, saveOwnerName } from './owner';
+import { cleanOwnerName, ownerName, saveInstructions, saveOwnerName } from './owner';
 
 test('имя Owner дописывается в AGENTS.md и правится без потери текста и дублей', () => {
   const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
@@ -72,5 +72,52 @@ test('блок без закрывающего маркера не обреза�
     expect(text).toContain('Важный текст после блока.');
     expect(text).toContain('Владельца зовут **Михаил**');
     expect(text.match(/secretary:owner/g)).toHaveLength(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('owner.json переносится в AGENTS.md и удаляется', () => {
+  const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
+  try {
+    writeFileSync(join(root, 'owner.json'), JSON.stringify({ name: 'Старое имя' }));
+    expect(ownerName(root)).toBe('Старое имя');
+    expect(existsSync(join(root, 'owner.json'))).toBe(false);
+    const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+    expect(text).toContain('Владельца зовут **Старое имя**');
+    expect(ownerName(root)).toBe('Старое имя');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('AGENTS.md сильнее остатка owner.json', () => {
+  const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
+  try {
+    saveOwnerName(root, 'Михаил');
+    writeFileSync(join(root, 'owner.json'), JSON.stringify({ name: 'Миша' }));
+    expect(ownerName(root)).toBe('Михаил');
+    expect(existsSync(join(root, 'owner.json'))).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('редактор инструкций сохраняет текст и блок Owner', () => {
+  const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
+  try {
+    saveOwnerName(root, 'Михаил');
+    // Правка без блока: блок восстанавливается с текущим именем.
+    saveInstructions(root, '# Инструкции\n\nНовый текст.\n');
+    let text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+    expect(text).toContain('# Инструкции');
+    expect(text).toContain('Новый текст.');
+    expect(text).toContain('Владельца зовут **Михаил**');
+
+    // Правка с новым именем в блоке.
+    saveInstructions(root, `${text.replace('Михаил', 'Мария')}\nЕщё строка.\n`);
+    text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+    expect(text).toContain('Владельца зовут **Мария**');
+    expect(text).not.toContain('Михаил');
+    expect(text).toContain('Ещё строка.');
+    expect(text.match(/secretary:owner/g)).toHaveLength(2);
+    expect(ownerName(root)).toBe('Мария');
+
+    // Недопустимое имя в блоке отклоняется.
+    expect(() => saveInstructions(root, '# Текст\n\n<!-- secretary:owner -->\n## Owner\n\nВладельца зовут **Ми<!-- x -->ша**. Обращайся к нему по имени.\n<!-- /secretary:owner -->\n')).toThrow('недопустимые');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

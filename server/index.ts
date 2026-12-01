@@ -2,7 +2,7 @@ import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { servePreview } from './preview';
 import { openAuth } from './auth';
-import { ownerName, saveOwnerName } from './owner';
+import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage } from './chat';
@@ -247,7 +247,13 @@ function handleRequest(request: Request, server: any) {
     if (role) {
       const file = Bun.file(instructionsFile(secretaryFolder, role));
       if (request.method === 'GET') return file.exists().then(async exists => Response.json({ text: exists ? await file.text() : '', system: systemPrompts[role] }), error => new Response(String(error), { status: 500 }));
-      if (request.method === 'PUT') return request.text().then(text => Bun.write(file, text)).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 500 }));
+      if (request.method === 'PUT') {
+        if (role === 'specialist') return request.text().then(text => Bun.write(file, text)).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 500 }));
+        return request.text().then(text => {
+          saveInstructions(secretaryFolder, text);
+          return new Response(null, { status: 204 });
+        }, error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить инструкции', { status: 400 }));
+      }
       return new Response(null, { status: 405 });
     }
     if (url.pathname === '/settings/specialist-model') {
