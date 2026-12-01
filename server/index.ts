@@ -164,7 +164,7 @@ setInterval(() => sessions.schedules.tick(), 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
-const onboardingAssets = new Set(['/login.js', '/onboarding.js']);
+const onboardingAssets = new Set(['/login.js', '/login-page.js', '/onboarding.js']);
 const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' data:; frame-ancestors 'none'";
 
 function handleRequest(request: Request, server: any) {

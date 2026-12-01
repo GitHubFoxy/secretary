@@ -95,7 +95,7 @@ test('onboarding отдаёт скрипты из web/public даже без web
     const { value } = await proc.stdout.getReader().read();
     const url = new TextDecoder().decode(value).match(/http:\/\/[^\s]+/)![0];
     expect(existsSync(join(web, 'dist'))).toBe(false);
-    for (const name of ['login.js', 'onboarding.js']) {
+    for (const name of ['login.js', 'login-page.js', 'onboarding.js']) {
       const script = await fetch(new URL(`/${name}`, url));
       expect(script.status).toBe(200);
       expect(await script.text()).toBe(readFileSync(join(webDir, 'public', name), 'utf8'));
