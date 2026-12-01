@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAuth } from './auth';
@@ -88,10 +88,7 @@ test('onboarding: проверка Host, одноразовый pairing, имя 
 
 test('onboarding отдаёт скрипты из web/public даже без web/dist', async () => {
   const web = mkdtempSync(join(tmpdir(), 'secretary-web-'));
-  const publicDir = join(web, 'public');
-  mkdirSync(publicDir);
-  for (const name of ['login.js', 'onboarding.js'])
-    writeFileSync(join(publicDir, name), readFileSync(join(webDir, 'public', name)));
+  cpSync(join(webDir, 'public'), join(web, 'public'), { recursive: true });
   const home = mkdtempSync(join(tmpdir(), 'secretary-onboarding-'));
   const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0', SECRETARY_WEB_DIR: web }, stdout: 'pipe', stderr: 'pipe' });
   try {

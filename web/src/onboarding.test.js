@@ -1,12 +1,5 @@
 import { expect, test } from 'bun:test';
-import { normalizeHost, pairingEnabled, pairDevice, saveOwnerName, testHost } from '../public/onboarding.js';
-
-test('код сопряжения доступен только после успешной проверки Host', () => {
-  expect(pairingEnabled('idle')).toBe(false);
-  expect(pairingEnabled('testing')).toBe(false);
-  expect(pairingEnabled('error')).toBe(false);
-  expect(pairingEnabled('success')).toBe(true);
-});
+import { normalizeHost, pairDevice, saveOwnerName, testHost } from '../public/onboarding.js';
 
 test('проверка Host показывает ошибку при недоступном Host и успех у Secretary', async () => {
   await expect(testHost('https://host.test', async () => { throw new TypeError('network'); })).rejects.toThrow('не отвечает');

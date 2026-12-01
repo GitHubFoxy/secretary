@@ -11,10 +11,6 @@ export function normalizeHost(value) {
   return url.origin;
 }
 
-export function pairingEnabled(status) {
-  return status === 'success';
-}
-
 export async function testHost(host, fetchImpl = fetch) {
   const origin = normalizeHost(host);
   let response;

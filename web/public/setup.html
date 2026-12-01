@@ -13,12 +13,15 @@
     p { color: #a3a3a3; line-height: 1.5; }
     section, form, label { display: flex; flex-direction: column; gap: 12px; }
     section[hidden] { display: none; }
+    label[hidden] { display: none; }
     input, button { font: inherit; border: 1px solid #525252; border-radius: 8px; padding: 12px; }
     input { background: #171717; color: #fff; }
+    input:disabled { color: #737373; cursor: not-allowed; }
     button { background: #e5e5e5; color: #171717; cursor: pointer; }
     button:disabled { opacity: .45; cursor: not-allowed; }
     button.link { background: none; border: 0; color: #a3a3a3; padding: 4px 0; text-align: left; }
     .hint { font-size: .85rem; color: #737373; margin: 0; }
+    .hint[hidden] { display: none; }
     .status { font-size: .85rem; min-height: 1.2em; margin: 0; }
     .status[data-kind="testing"] { color: #a3a3a3; }
     .status[data-kind="success"] { color: #34d399; }
@@ -48,13 +51,14 @@
           <button id="test" type="button">Проверить</button>
           <p id="test-status" class="status" role="status" aria-live="polite"></p>
         </div>
-        <p class="hint">После проверки откроется Host. Код сопряжения понадобится на следующем шаге.</p>
-        <p id="connect-error" class="error" role="alert"></p>
-        <button id="connect" disabled>Продолжить</button>
+        <label id="code-field" hidden>Код сопряжения<input id="code" name="code" autocomplete="one-time-code" maxlength="9" placeholder="XXXX-XXXX" disabled></label>
+        <p id="pair-hint" class="hint" hidden>Код покажет Host в терминале.</p>
+        <p id="pair-error" class="error" role="alert"></p>
+        <button id="pair" type="button" disabled>Подключить</button>
       </form>
       <button id="back" type="button" class="link">Назад к имени</button>
     </section>
   </main>
-  <script type="module" src="./setup.js"></script>
+  <script type="module" src="./login.js"></script>
 </body>
 </html>
