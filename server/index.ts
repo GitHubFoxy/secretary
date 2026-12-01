@@ -9,7 +9,7 @@ import { chatPage, chatMessage } from './chat';
 import { claudeTurn } from './claude';
 import { codexRateLimits, codexTurn } from './codex';
 import { opencodeTurn } from './opencode';
-import { port, secretaryFolder } from './config';
+import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
 import { serveMcp } from './mcp';
@@ -172,7 +172,7 @@ function handleRequest(request: Request, server: any) {
     if (url.pathname === '/health' && request.method === 'GET')
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')
-      return new Response(Bun.file(`${import.meta.dir}/../web/dist${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
+      return new Response(Bun.file(`${webDir}/public${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.

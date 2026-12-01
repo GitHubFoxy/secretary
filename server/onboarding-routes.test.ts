@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, rm
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAuth } from './auth';
+import { webDir } from './config';
 
 test('onboarding: проверка Host, одноразовый pairing, имя Owner и старый вход', async () => {
   const home = mkdtempSync(join(tmpdir(), 'secretary-onboarding-'));
@@ -82,5 +83,32 @@ test('onboarding: проверка Host, одноразовый pairing, имя 
     proc.kill(); await proc.exited;
     rmSync(home, { recursive: true, force: true });
     if (createdIndex) { rmSync(index, { force: true }); try { rmdirSync(dist); } catch {} }
+  }
+});
+
+test('onboarding отдаёт скрипты из web/public даже без web/dist', async () => {
+  const web = mkdtempSync(join(tmpdir(), 'secretary-web-'));
+  const publicDir = join(web, 'public');
+  mkdirSync(publicDir);
+  for (const name of ['login.js', 'onboarding.js'])
+    writeFileSync(join(publicDir, name), readFileSync(join(webDir, 'public', name)));
+  const home = mkdtempSync(join(tmpdir(), 'secretary-onboarding-'));
+  const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0', SECRETARY_WEB_DIR: web }, stdout: 'pipe', stderr: 'pipe' });
+  try {
+    const { value } = await proc.stdout.getReader().read();
+    const url = new TextDecoder().decode(value).match(/http:\/\/[^\s]+/)![0];
+    expect(existsSync(join(web, 'dist'))).toBe(false);
+    for (const name of ['login.js', 'onboarding.js']) {
+      const script = await fetch(new URL(`/${name}`, url));
+      expect(script.status).toBe(200);
+      expect(await script.text()).toBe(readFileSync(join(webDir, 'public', name), 'utf8'));
+    }
+    const page = await fetch(new URL('/', url));
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('id="name-step"');
+  } finally {
+    proc.kill(); await proc.exited;
+    rmSync(web, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
   }
 });
