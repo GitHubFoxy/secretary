@@ -104,3 +104,18 @@ test('успешная проверка открывает код, неверн�
   await waitFor(() => doc.getElementById('pair-error').textContent.includes('Неверный или просроченный код'));
   expect(doc.getElementById('pair').disabled).toBe(false);
 });
+
+test('устаревший ответ не разрешает подключение к изменённому адресу', async () => {
+  const p = page();
+  const doc = p.dom.window.document;
+  let resolve;
+  p.respond(() => new Promise(r => { resolve = r; }));
+  doc.getElementById('name').value = 'Миша';
+  submit(p.dom, doc.getElementById('name-form'));
+  doc.getElementById('host').value = 'https://other.test';
+  doc.getElementById('host').dispatchEvent(new p.dom.window.Event('input', { bubbles: true }));
+  resolve(Response.json({ app: 'secretary' }));
+  await new Promise(r => setTimeout(r, 20));
+  expect(doc.getElementById('pair').disabled).toBe(true);
+  expect(doc.getElementById('code-field').hidden).toBe(true);
+});

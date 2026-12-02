@@ -36,7 +36,7 @@
     <section id="name-step" hidden>
       <h1>Привет, это Secretary. Как тебя зовут?</h1>
       <form id="name-form">
-        <label>Имя<input id="name" name="name" autocomplete="name" maxlength="80" required autofocus placeholder="Например, Михаил"></label>
+        <label>Имя<input id="name" name="name" aria-describedby="name-error" autocomplete="name" maxlength="80" required autofocus placeholder="Например, Михаил"></label>
         <p id="name-error" class="error" role="alert"></p>
         <button>Дальше</button>
       </form>
@@ -46,15 +46,16 @@
       <h1>Подключение к Host</h1>
       <p class="owner">Ты — <strong id="owner-label"></strong>.</p>
       <form id="host-form">
-        <label>Адрес Host<input id="host" name="host" type="url" inputmode="url" placeholder="https://host.tailnet.ts.net" required></label>
+        <p id="host-hint" class="hint">Адрес показан в конце установки Secretary на Host.</p>
+        <label>Адрес Host<input id="host" name="host" aria-describedby="host-hint test-status" type="url" inputmode="url" placeholder="https://host.tailnet.ts.net" required></label>
         <div class="row">
           <button id="test" type="button">Проверить</button>
           <p id="test-status" class="status" role="status" aria-live="polite"></p>
         </div>
-        <label id="code-field" hidden>Код сопряжения<input id="code" name="code" autocomplete="one-time-code" maxlength="9" placeholder="XXXX-XXXX" disabled></label>
-        <p id="pair-hint" class="hint" hidden>Код покажет Host в терминале.</p>
+        <label id="code-field" hidden>Код сопряжения<input id="code" name="code" aria-describedby="pair-hint pair-error" autocomplete="one-time-code" maxlength="9" placeholder="XXXX-XXXX" disabled></label>
+        <p id="pair-hint" class="hint" hidden>На Host выполните в терминале <code>secretary pair</code>. Код действует 10 минут; для нового кода повторите команду.</p>
         <p id="pair-error" class="error" role="alert"></p>
-        <button id="pair" type="button" disabled>Подключить</button>
+        <button id="pair" type="submit" disabled>Подключить</button>
       </form>
       <button id="back" type="button" class="link">Назад к имени</button>
     </section>

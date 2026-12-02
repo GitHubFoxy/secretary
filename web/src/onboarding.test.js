@@ -35,3 +35,16 @@ test('запрос сохранения имени Owner содержит имя
   expect(JSON.parse(seen[0][1].body)).toEqual({name:'Миша'});
   await expect(saveOwnerName('  ', async () => { throw new Error('не должен вызываться'); })).resolves.toBeUndefined();
 });
+
+test('проверка Host ограничена по времени и не следует перенаправлениям', async () => {
+  const original = AbortSignal.timeout;
+  AbortSignal.timeout = () => original(10);
+  try {
+    await expect(testHost('https://host.test', (url, options) => {
+      expect(options.redirect).toBe('error');
+      return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(options.signal.reason)));
+    })).rejects.toThrow('не ответил вовремя');
+  } finally {
+    AbortSignal.timeout = original;
+  }
+});
