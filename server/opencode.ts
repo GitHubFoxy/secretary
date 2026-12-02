@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareMcp } from './external-mcp';
+import { slashCommands } from './commands';
 import { onAbort, readJsonLines, spawnHarness, type Turn, type TurnOptions } from './harness';
 
 // OPENCODE_CONFIG_CONTENT merges over the owner's file config: the adapter forces allow-all permissions
@@ -95,12 +96,17 @@ export const opencodeTurn: Turn = async (options, text, images) => {
       options.onEvent({ type: 'opencode_result', text: answer, stopReason: compact.stopReason, usage: compact.usage });
       return compact.stopReason === 'end_turn';
     }
+    const match = text.match(/^\/([^\s]+)(?=\s|$)/);
+    const skills = match ? (await slashCommands('opencode', options.folder)).filter(skill => skill.name === match[1] && skill.path) : [];
+    const skill = skills.length === 1 ? skills[0] : undefined;
+    if (options.interrupt.aborted) return false;
+    const promptText = skill ? `${text}\n\nПрочитай и выполни инструкции skill: ${skill.path}` : text;
     dispatched = true;
     options.onDispatching();
     onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
     const prompt = await request('session/prompt', {
       sessionId,
-      prompt: [{ type: 'text', text }, ...images.map(image => ({ type: 'image', data: image.data, mimeType: image.type }))],
+      prompt: [{ type: 'text', text: promptText }, ...images.map(image => ({ type: 'image', data: image.data, mimeType: image.type }))],
     });
     // A turn with no updates still means the message reached the harness once it answers.
     if (!accepted) { accepted = true; options.onAccepted(); }

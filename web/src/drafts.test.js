@@ -2,14 +2,14 @@ import { expect, test } from 'bun:test';
 import { createDrafts } from './drafts.js';
 
 test('черновики синхронизируются между вкладками и сохраняются после переподключения', async () => {
-  const store = new Map(), tabs = [];
+  const store = new Map(), tabs = [], errors = [];
   let connected = true;
   function tab() {
     let selected = 1, text = '';
     const draft = createDrafts({
       selected: () => selected,
       setText: value => { text = value; },
-      onError: () => {},
+      onError: error => errors.push(error),
       request: async command => {
         if (!connected) throw Object.assign(new Error('offline'), {disconnected:true});
         if (command.type === 'draft') return {text:store.get(command.id) || ''};
@@ -28,6 +28,7 @@ test('черновики синхронизируются между вклад�
   connected = false; a.draft.schedule('без сети'); a.draft.save(1);
   await Promise.resolve();
   expect(a.draft.busy).toBe(true);
+  expect(errors).toEqual([]);
   connected = true; a.draft.reconnect();
   await Promise.resolve();
   expect(b.text()).toBe('без сети');

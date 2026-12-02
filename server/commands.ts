@@ -57,7 +57,11 @@ async function loadOpencode(cwd: string): Promise<SlashCommand[]> {
 }
 
 async function load(harness: string, cwd: string): Promise<SlashCommand[]> {
-  if (harness === 'opencode') return loadOpencode(cwd);
+  if (harness === 'opencode') {
+    const [commands, skills] = await Promise.all([loadOpencode(cwd), load('codex', cwd).catch(() => [])]);
+    const names = new Set(commands.map(command => command.name));
+    return [...commands, ...skills.filter(skill => !names.has(skill.name))];
+  }
   if (!['claude', 'codex'].includes(harness)) throw new Error('Неизвестный harness');
   const p = Bun.spawn(harness === 'claude' ? ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['codex', 'app-server'], {cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000)});
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };

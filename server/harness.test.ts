@@ -195,7 +195,7 @@ test('opencode: загрузка команд удаляет пустую сес
   const dir = join(root, `commands-${++folders}`);
   mkdirSync(dir);
   const commands = await slashCommands('opencode', dir);
-  expect(commands).toEqual([{ name: 'review', description: 'review changes' }]);
+  expect(commands).toContainEqual({ name: 'review', description: 'review changes' });
   const calls = readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   expect(calls).toContainEqual({ delete: 'opencode-session' });
 });

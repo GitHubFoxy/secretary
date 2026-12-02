@@ -10,7 +10,7 @@ export function createDrafts({request, selected, setText, onError}) {
     entry.timer = null;
     request({type:'draftSave', id, text:entry.text, from}).then(() => {
       if (pending.get(id) === entry) pending.delete(id);
-    }).catch(err => onError(`Не удалось сохранить черновик: ${err.message}`));
+    }).catch(err => { if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`); });
   }
   function schedule(text) {
     const id = selected();
