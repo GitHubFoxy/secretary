@@ -77,6 +77,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     saving = true;
     pairButton.disabled = true;
     pairError.textContent = '';
+    codeInput.removeAttribute('aria-invalid');
     const label = pairButton.textContent;
     pairButton.textContent = 'Подключаю…';
     try {
@@ -96,6 +97,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
       location.replace('/');
     } catch (error) {
       pairError.textContent = error.message;
+      if (!paired && testedOrigin === location.origin) codeInput.setAttribute('aria-invalid', 'true');
       pairButton.textContent = label;
       pairButton.disabled = false;
     } finally {
@@ -124,8 +126,9 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   nameForm.addEventListener('submit', event => {
     event.preventDefault();
     const value = nameInput.value.trim();
-    if (!value) { nameError.textContent = 'Введите имя'; return; }
+    if (!value) { nameError.textContent = 'Введите имя'; nameInput.setAttribute('aria-invalid', 'true'); return; }
     nameError.textContent = '';
+    nameInput.removeAttribute('aria-invalid');
     name = value;
     ownerLabel.textContent = name;
     sessionStorage.setItem(storageKey, name);
