@@ -18,7 +18,7 @@ function setup(db: Database = openDatabase(':memory:')) {
     start() { options.onSessionId(options.resumeId ?? `thread-${calls.length}`); options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
     end: resolve,
-    fail: () => reject(new Error('spawn failed')),
+    fail: (error?: Error) => reject(error ?? new Error('spawn failed')),
   }));
   const sessions = new Sessions(db, {
     turns: { claude: turn, codex: turn },
@@ -402,6 +402,49 @@ test('лимит создаёт событие, отчёт родителю и �
   sessions.schedules.tick(at + 60_000);
   expect(calls[2].text).toContain('Лимит подписки сбросился, продолжи работу с того места, где остановился');
   expect(sessions.schedules.list([child.id])).toHaveLength(0);
+});
+
+// Реальная ошибка Worker: OpenCode отклоняет session/prompt JSON-RPC ошибкой provider.quota, адаптер делает её сообщением события error.
+const quotaError = () => new Error(JSON.stringify({
+  code: -32603,
+  message: 'Internal error: OpenCode Go usage limit reached (5-hour, resets in 1h 7m). To keep going now, turn on Extra Usage or upgrade to Go Plus at https://opencode.ai/console/',
+  data: { service: 'session', errorName: 'provider.quota' },
+}));
+
+test('OpenCode quota: ход падает как лимит, задача уходит один раз, продолжение приходит после сброса', async () => {
+  const { db, calls, sessions, create } = setup();
+  const child = await create({ parentId: 1 });
+  child.send('задача'); calls[0].start();
+  const before = Date.now();
+  calls[0].fail(quotaError()); await tick();
+
+  expect(child.events().filter(e => e.type === 'usage_limit')).toHaveLength(1);
+  const limit = child.events().find(e => e.type === 'usage_limit');
+  // resets in 1h 7m, посчитано от времени падения хода
+  expect(limit.resetsAt).toBeGreaterThanOrEqual(before + 67 * 60_000);
+  expect(limit.resetsAt).toBeLessThanOrEqual(Date.now() + 67 * 60_000);
+  // сырая ошибка осталась в журнале сессии
+  expect(child.events().some(e => e.type === 'error' && e.message.includes('provider.quota'))).toBe(true);
+  // исходная задача ушла в harness ровно один раз и не повторяется
+  expect(history(child).filter(t => t === 'user задача')).toHaveLength(1);
+  // родитель получил понятный отчёт со временем сброса, а не сырую ошибку
+  expect(calls).toHaveLength(2);
+  expect(calls[1].text).toContain(`[report #${child.id} claude /tmp] Упёрся в лимит подписки, сброс в`);
+  expect(calls[1].text).not.toContain('provider.quota');
+  expect(calls[1].text).not.toContain('Ход упал');
+
+  // продолжение по существующему расписанию: reset + 60 секунд
+  const schedule = sessions.schedules.list([child.id])[0];
+  expect(schedule.text).toBe('Лимит подписки сбросился, продолжи работу с того места, где остановился');
+  expect(schedule.next_run).toBe(limit.resetsAt + 60_000);
+  sessions.schedules.tick(schedule.next_run);
+  expect(calls).toHaveLength(3);
+  // продолжение — отдельное сообщение, не повтор исходной задачи
+  expect(calls[2].text).toContain('Лимит подписки сбросился, продолжи работу с того места, где остановился');
+  expect(calls[2].text).not.toContain('задача');
+  expect(calls[2].options.resumeId).toBe('thread-1');
+  expect(history(child).filter(t => t === 'user задача')).toHaveLength(1);
+  await tick();
 });
 
 test('лимит без времени назначает продолжение через 30 минут', async () => {

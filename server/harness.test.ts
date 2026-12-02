@@ -120,6 +120,19 @@ test('миграция старого файла по умолчанию сох�
   expect(readFileSync(join(dir, 'AGENTS.md.bak'), 'utf8')).toBe(old);
 });
 
+test('миграция persona сохраняет блок Owner с именем', () => {
+  const dir = join(root, 'owner-block');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'AGENTS.md'),
+    '# Старые правила\n\n## Предпочтения владельца\n\nЛюблю чай.\n\n<!-- secretary:owner -->\n## Owner\n\nВладельца зовут **Михаил**. Обращайся к нему по имени.\n<!-- /secretary:owner -->\n\n## Системный контракт (лучше не менять)\n\nСтарый контракт.\n');
+  ensurePersona(dir);
+  const text = readFileSync(join(dir, 'AGENTS.md'), 'utf8');
+  expect(text).toContain('Люблю чай.');
+  expect(text).toContain('Владельца зовут **Михаил**');
+  expect(text).not.toContain('Системный контракт');
+  expect(text.match(/secretary:owner/g)).toHaveLength(2);
+});
+
 test('opencode: ход отдаёт ответ, принимает сообщение один раз и продолжает сессию', async () => {
   const t = run(opencodeTurn, 'привет', { resumeId: 'opencode-old' });
   expect(await t.result).toBe(true);
@@ -160,6 +173,12 @@ test('opencode без входа показывает команду для ав
 
 test('opencode: упавший harness отдаёт владельцу код выхода и конец stderr', async () => {
   await expect(run(opencodeTurn, 'CRASH').result).rejects.toThrow('OpenCode завершился с кодом 1: connection refused');
+});
+
+test('opencode: исчерпанная квота доходит до хода сырой JSON-RPC ошибкой provider.quota', async () => {
+  const t = run(opencodeTurn, 'привет', { folder: 'quota' });
+  await expect(t.result).rejects.toThrow('"errorName":"provider.quota"');
+  expect(t.log).toContain('dispatching');
 });
 
 test('opencode: compact принимается и с обновлением сжатия, и без него', async () => {

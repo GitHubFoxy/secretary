@@ -1,0 +1,106 @@
+import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { JSDOM } from 'jsdom';
+import { initOnboardingPage } from '../public/login-page.js';
+
+// Поведенческие DOM-тесты страницы подключения: поднимаем jsdom с настоящим HTML
+// и подставными fetch и Capacitor, проверяем состояние интерфейса, а не строки исходника.
+const html = readFileSync(join(import.meta.dir, '..', 'public', 'setup.html'), 'utf8');
+
+function page({ url = 'https://host.test/', capacitor = null } = {}) {
+  const dom = new JSDOM(html, { url });
+  globalThis.window = dom.window;
+  globalThis.document = dom.window.document;
+  globalThis.location = dom.window.location;
+  globalThis.history = dom.window.history;
+  globalThis.sessionStorage = dom.window.sessionStorage;
+  if (capacitor) dom.window.Capacitor = capacitor;
+  const calls = [];
+  let respond = async () => Response.json({ app: 'secretary' });
+  initOnboardingPage({ fetchImpl: (request, options) => { calls.push([String(request), options]); return respond(request, options); } });
+  return {
+    dom,
+    calls,
+    respond(next) { respond = next; },
+  };
+}
+
+const waitFor = async (check, ms = 1000) => {
+  for (let waited = 0; !check(); waited += 10) {
+    if (waited > ms) throw new Error('условие не выполнено за отведённое время');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+};
+const submit = (dom, form) => form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+
+test('имя из ссылки только подставляется: шаг подтверждения остаётся', async () => {
+  const p = page({ url: 'https://host.test/#name=Миша' });
+  await waitFor(() => p.dom.window.document.getElementById('name').value === 'Миша');
+  const doc = p.dom.window.document;
+  expect(doc.getElementById('name-step').hidden).toBe(false);
+  expect(doc.getElementById('host-step').hidden).toBe(true);
+  expect(doc.getElementById('host').value).toBe('');
+  expect(doc.getElementById('pair').disabled).toBe(true);
+});
+
+test('имя из нативного приложения тоже требует подтверждения', async () => {
+  const plugin = { pendingName: async () => ({ name: 'Михаил' }), connect: async () => {}, clearPendingName: async () => {} };
+  const p = page({ capacitor: { isNativePlatform: () => true, Plugins: { Host: plugin } } });
+  await waitFor(() => p.dom.window.document.getElementById('name').value === 'Михаил');
+  const doc = p.dom.window.document;
+  expect(doc.getElementById('name-step').hidden).toBe(false);
+  expect(doc.getElementById('host-step').hidden).toBe(true);
+});
+
+test('без имени шаг не пропускается, пустое имя не пускает дальше', () => {
+  const p = page();
+  const doc = p.dom.window.document;
+  submit(p.dom, doc.getElementById('name-form'));
+  expect(doc.getElementById('name-step').hidden).toBe(false);
+  expect(doc.getElementById('name-error').textContent).toBe('Введите имя');
+  doc.getElementById('name').value = 'Миша';
+  submit(p.dom, doc.getElementById('name-form'));
+  expect(doc.getElementById('name-step').hidden).toBe(true);
+  expect(doc.getElementById('host-step').hidden).toBe(false);
+  expect(doc.getElementById('owner-label').textContent).toBe('Миша');
+});
+
+test('неудачная проверка Host держит код и подключение недоступными', async () => {
+  const p = page();
+  const doc = p.dom.window.document;
+  p.respond(async () => { throw new TypeError('network'); });
+  doc.getElementById('name').value = 'Миша';
+  submit(p.dom, doc.getElementById('name-form'));
+  // Адрес уже подставлен, проверка запускается сама и падает.
+  await waitFor(() => doc.getElementById('test-status').dataset.kind === 'error');
+  expect(doc.getElementById('test-status').textContent).toContain('не отвечает');
+  expect(doc.getElementById('pair').disabled).toBe(true);
+  expect(doc.getElementById('code').disabled).toBe(true);
+  expect(doc.getElementById('code-field').hidden).toBe(true);
+  // Повторная проверка кнопкой тоже не открывает подключение.
+  doc.getElementById('test').click();
+  await waitFor(() => doc.getElementById('test-status').textContent.includes('не отвечает') && !doc.getElementById('test').disabled);
+  expect(doc.getElementById('pair').disabled).toBe(true);
+});
+
+test('успешная проверка открывает код, неверный код показывает ошибку', async () => {
+  const p = page();
+  const doc = p.dom.window.document;
+  doc.getElementById('name').value = 'Миша';
+  submit(p.dom, doc.getElementById('name-form'));
+  // Имя подтвердили — тест Host уже запущен автоматически на адресе текущего Host.
+  await waitFor(() => doc.getElementById('test-status').dataset.kind === 'success');
+  expect(doc.getElementById('pair').disabled).toBe(false);
+  expect(doc.getElementById('code').disabled).toBe(false);
+  expect(doc.getElementById('code-field').hidden).toBe(false);
+  expect(doc.getElementById('pair').textContent).toBe('Подключить');
+
+  p.respond(async request => String(request).endsWith('/pair')
+    ? new Response('Неверный или просроченный код.', { status: 401 })
+    : Response.json({ app: 'secretary' }));
+  doc.getElementById('code').value = 'WRONG-COD';
+  doc.getElementById('pair').click();
+  await waitFor(() => doc.getElementById('pair-error').textContent.includes('Неверный или просроченный код'));
+  expect(doc.getElementById('pair').disabled).toBe(false);
+});

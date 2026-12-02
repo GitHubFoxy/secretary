@@ -3,7 +3,8 @@
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
-  let { open = false, sessions = [], selected, connected = false, onhide, onrestore, onselect, onclose, onprofile, onlimits, ondownloads } = $props();
+  import { ownerInitial, ownerLabel } from '../owner.js';
+  let { open = false, sessions = [], selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, ondownloads } = $props();
 
   let hiddenOpen = $state(false);
   let offset = $state(0), dragging = $state(false);
@@ -142,12 +143,17 @@
       {/if}
     </nav>
     {#if Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Downloads')}
-      <button class="mx-2 cursor-pointer rounded-lg px-3 py-2 text-left text-sm text-neutral-200 hover:bg-neutral-900" onclick={ondownloads}>Загрузки</button>
+      <div class="px-2 pb-1">
+        <button class="flex w-full cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left text-sm text-neutral-200 transition-colors hover:bg-neutral-900 hover:text-neutral-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-neutral-300" onclick={ondownloads}>
+          <span class="grid size-8 shrink-0 place-items-center text-neutral-400" aria-hidden="true"><Icon name="download" class="size-5" /></span>
+          <span class="min-w-0 truncate">Загрузки</span>
+        </button>
+      </div>
     {/if}
     <div class="flex items-center gap-1 border-t border-neutral-900 p-2">
       <button class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-neutral-900" title="Настройки" onclick={onprofile}>
-        <span class="grid size-8 shrink-0 place-items-center rounded-full bg-neutral-800 text-sm font-medium text-neutral-100" aria-hidden="true">М</span>
-        <span class="truncate text-sm text-neutral-200">Mikhail</span>
+        <span class="grid size-8 shrink-0 place-items-center rounded-full bg-neutral-800 text-sm font-medium text-neutral-100" aria-hidden="true">{ownerInitial(ownerName)}</span>
+        <span class="truncate text-sm text-neutral-200">{ownerLabel(ownerName)}</span>
       </button>
       <button class="icon-btn shrink-0" aria-label="Лимиты" title="Лимиты" onclick={onlimits}>
         <Icon name="gauge" />

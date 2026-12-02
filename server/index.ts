@@ -2,13 +2,14 @@ import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { servePreview } from './preview';
 import { openAuth } from './auth';
+import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage } from './chat';
 import { claudeTurn } from './claude';
 import { codexRateLimits, codexTurn } from './codex';
 import { opencodeTurn } from './opencode';
-import { port, secretaryFolder } from './config';
+import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
 import { serveMcp } from './mcp';
@@ -20,6 +21,7 @@ import { SECRETARY_ID } from './session';
 import { listNotes, listAllNotes, saveNote, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
+import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
@@ -163,8 +165,15 @@ setInterval(() => sessions.schedules.tick(), 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
+const onboardingAssets = new Set(['/login.js', '/login-page.js', '/onboarding.js']);
+const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' data:; frame-ancestors 'none'";
+
 function handleRequest(request: Request, server: any) {
     const url = new URL(request.url);
+    if (url.pathname === '/health' && request.method === 'GET')
+      return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
+    if (onboardingAssets.has(url.pathname) && request.method === 'GET')
+      return new Response(Bun.file(`${webDir}/public${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.
@@ -172,11 +181,14 @@ function handleRequest(request: Request, server: any) {
       return request.formData().then(form => {
         const token = auth.pair(String(form.get('code') || ''), server.requestIP(request)?.address ?? 'unknown');
         if (!token) return new Response('Неверный или просроченный код.', { status: 401 });
-        return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`, 'Cache-Control': 'no-store' } });
+        const cookie = `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
+        if (request.headers.get('accept')?.includes('application/json'))
+          return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
+        return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (!auth.authorized(request)) {
-      if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${import.meta.dir}/login.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
+      if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
@@ -206,6 +218,19 @@ function handleRequest(request: Request, server: any) {
       return codexRateLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
     if (url.pathname === '/opencode/limits')
       return opencodeLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
+    if (url.pathname === '/orcarouter/limits')
+      return orcarouterLimits().then(limits => Response.json(limits, { headers: { 'Cache-Control': 'no-store' } }));
+    if (url.pathname === '/settings/owner') {
+      if (request.method === 'GET') return Response.json({ name: ownerName(secretaryFolder) }, { headers: { 'Cache-Control': 'no-store' } });
+      if (request.method === 'PUT') {
+        // Имя — единственное поле, 1 КБ хватает с запасом; больше — мусорный или вредоносный запрос.
+        const size = Number(request.headers.get('content-length'));
+        if (!size || size > 1024) return new Response('Слишком большой запрос', { status: 413 });
+        return request.json().then(data => Response.json({ name: saveOwnerName(secretaryFolder, data?.name) }))
+          .catch(error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить имя', { status: 400 }));
+      }
+      return new Response(null, { status: 405 });
+    }
     if (url.pathname === '/settings/agent-view') {
       if (request.method !== 'GET') return new Response(null, {status:405});
       return agentView(secretaryFolder, sessions, url.searchParams.get('session')).then(data => Response.json(data, {headers:{'Cache-Control':'no-store'}}), error => new Response(String(error), {status:400}));
@@ -231,7 +256,13 @@ function handleRequest(request: Request, server: any) {
     if (role) {
       const file = Bun.file(instructionsFile(secretaryFolder, role));
       if (request.method === 'GET') return file.exists().then(async exists => Response.json({ text: exists ? await file.text() : '', system: systemPrompts[role] }), error => new Response(String(error), { status: 500 }));
-      if (request.method === 'PUT') return request.text().then(text => Bun.write(file, text)).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 500 }));
+      if (request.method === 'PUT') {
+        if (role === 'specialist') return request.text().then(text => Bun.write(file, text)).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 500 }));
+        return request.text().then(text => {
+          saveInstructions(secretaryFolder, text);
+          return new Response(null, { status: 204 });
+        }).catch(error => new Response(error instanceof OwnerError ? error.message : 'Не удалось сохранить инструкции', { status: 400 }));
+      }
       return new Response(null, { status: 405 });
     }
     if (url.pathname === '/settings/specialist-model') {

@@ -1,0 +1,51 @@
+const loopback = new Set(['localhost', '127.0.0.1']);
+
+export function normalizeHost(value) {
+  let url;
+  try { url = new URL(String(value ?? '').trim()); }
+  catch { throw new Error('Введите адрес Host, например https://host.tailnet.ts.net'); }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback.has(url.hostname)))
+    throw new Error('Host должен открываться по HTTPS.');
+  if (!url.hostname || url.username || url.password || url.pathname !== '/' || url.search || url.hash)
+    throw new Error('Введите только адрес Host, без пути и параметров.');
+  return url.origin;
+}
+
+export async function testHost(host, fetchImpl = fetch) {
+  const origin = normalizeHost(host);
+  let response;
+  try {
+    response = await fetchImpl(`${origin}/health`, { cache: 'no-store', credentials: 'omit', headers: { Accept: 'application/json' } });
+  } catch { throw new Error('Host не отвечает. Проверьте адрес и сеть.'); }
+  if (!response.ok) throw new Error(`Host ответил ${response.status}. Проверьте адрес.`);
+  let data;
+  try { data = await response.json(); } catch { throw new Error('Host ответил не как Secretary.'); }
+  if (data?.app !== 'secretary') throw new Error('Это не Host Secretary.');
+  return origin;
+}
+
+export async function pairDevice(code, fetchImpl = fetch) {
+  const form = new FormData();
+  form.set('code', String(code ?? '').trim());
+  const response = await fetchImpl('/pair', {
+    method: 'POST',
+    body: form,
+    credentials: 'include',
+    headers: { Accept: 'application/json' },
+  });
+  if (response.ok) return;
+  if (response.status === 401) throw new Error('Неверный или просроченный код. Проверьте код в терминале Host.');
+  throw new Error(`Не удалось подключиться: Host ответил ${response.status}.`);
+}
+
+export async function saveOwnerName(name, fetchImpl = fetch) {
+  const value = String(name ?? '').trim();
+  if (!value) return;
+  const response = await fetchImpl('/settings/owner', {
+    method: 'PUT',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: value }),
+  });
+  if (!response.ok) throw new Error(`Не удалось сохранить имя: ${await response.text()}`);
+}

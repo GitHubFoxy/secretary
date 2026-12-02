@@ -1,4 +1,5 @@
 import { syncSkills } from './skills';
+import { findOwnerBlock, stripOwnerBlocks } from './owner';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 
 export const SECRETARY_PROMPT = `# Secretary Agent
@@ -139,9 +140,14 @@ export function ensurePersona(folder: string) {
   else {
     const content = readFileSync(path, 'utf8');
     if (/^## Системный контракт(?:[^\n]*)$/m.test(content)) {
-      const preferences = content.match(/^## Предпочтения владельца[^\n]*\n[\s\S]*?(?=^## |$(?![\s\S]))/m)?.[0] ?? DEFAULT_PREFERENCES;
+      const cleaned = stripOwnerBlocks(content.match(/^## Предпочтения владельца[^\n]*\n[\s\S]*?(?=^## |$(?![\s\S]))/m)?.[0] ?? DEFAULT_PREFERENCES);
+      const block = findOwnerBlock(content);
+      // Миграция переписывает файл — блок Owner с именем должен пережить её.
+      const restored = block
+        ? `${cleaned.replace(/\s+$/, '')}\n\n${block.endsWith('\n') ? block : `${block}\n`}`
+        : cleaned;
       copyFileSync(path, `${path}.bak`);
-      writeFileSync(path, preferences);
+      writeFileSync(path, restored);
     }
   }
   syncSkills(folder);
