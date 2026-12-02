@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cleanOwnerName, ownerName, saveInstructions, saveOwnerName } from './owner';
@@ -84,6 +84,32 @@ test('owner.json переносится в AGENTS.md и удаляется', () 
     const text = readFileSync(join(root, 'AGENTS.md'), 'utf8');
     expect(text).toContain('Владельца зовут **Старое имя**');
     expect(ownerName(root)).toBe('Старое имя');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('ошибка записи сохраняет owner.json для повторной миграции', () => {
+  const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
+  try {
+    const legacy = join(root, 'owner.json');
+    const original = JSON.stringify({ name: 'Старое имя' });
+    writeFileSync(legacy, original);
+    const temporary = join(root, `AGENTS.md.${process.pid}.tmp`);
+    mkdirSync(temporary);
+    expect(ownerName(root)).toBe('');
+    expect(readFileSync(legacy, 'utf8')).toBe(original);
+    rmSync(temporary, { recursive: true });
+    expect(ownerName(root)).toBe('Старое имя');
+    expect(existsSync(legacy)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('повреждённый owner.json сохраняется при неудачной миграции', () => {
+  const root = mkdtempSync(join(tmpdir(), 'secretary-owner-'));
+  try {
+    const legacy = join(root, 'owner.json');
+    writeFileSync(legacy, '{broken');
+    expect(ownerName(root)).toBe('');
+    expect(readFileSync(legacy, 'utf8')).toBe('{broken');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

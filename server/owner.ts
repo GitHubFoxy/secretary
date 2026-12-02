@@ -71,8 +71,11 @@ export function ownerName(folder: string): string {
       name = migrated;
     } catch {}
   }
-  try { unlinkSync(ownerFile(folder)); } catch {}
-  return isValidName(name) ? name : '';
+  if (isValidName(name)) {
+    try { unlinkSync(ownerFile(folder)); } catch {}
+    return name;
+  }
+  return '';
 }
 
 export function saveOwnerName(folder: string, value: unknown): string {
