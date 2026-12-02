@@ -106,3 +106,33 @@ test('поисковый индекс перестраивается при см
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('удаление события очищает поиск, даже если rowid используется повторно', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const id = writeEvent(db, 2, {type:'result', result:'удалённый факт'});
+    expect(recall(db, 2, 'удалённый')).toHaveLength(1);
+    db.query('DELETE FROM events WHERE session_id = ?').run(2);
+    expect(recall(db, 2, 'удалённый')).toEqual([]);
+    expect(writeEvent(db, 2, {type:'result', result:'новый факт'})).toBe(id);
+    expect(recall(db, 2, 'новый')).toHaveLength(1);
+    expect(recall(db, 2, 'удалённый')).toEqual([]);
+  } finally { db.close(); }
+});
+
+test('миграция версии 1 удаляет устаревшие записи поиска с повторно использованным rowid', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-search-stale-'));
+  const path = join(dir, 'db');
+  try {
+    let db = openDatabase(path);
+    const id = writeEvent(db, 2, {type:'result', result:'актуальный факт'});
+    db.run('DELETE FROM message_search');
+    db.query('INSERT INTO message_search VALUES (?, ?, ?, ?)').run('удалённый факт', 2, '2026-01-01', id);
+    db.run('UPDATE search_projection SET version = 1');
+    db.close();
+    db = openDatabase(path);
+    expect(recall(db, 2, 'удалённый')).toEqual([]);
+    expect(recall(db, 2, 'актуальный')).toHaveLength(1);
+    db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

@@ -13,6 +13,7 @@ jobs:
         with:
           bun-version: 1.3.5
       - run: bun install --cwd web --frozen-lockfile
+      - run: bun run test
       - run: bun run --cwd web build
       - run: |
           tar -czf secretary.tar.gz server web/dist secretary install.sh update.sh scripts

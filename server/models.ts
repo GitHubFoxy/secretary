@@ -1,4 +1,5 @@
 import { readJsonLines } from './harness';
+import { jsonRpc } from './json-rpc';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,7 +45,7 @@ async function claudeModels() {
 }
 
 async function codexModels(): Promise<ModelDetails[]> {
-  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000) });
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'secretary', version: '0.1' }, capabilities: null } });
   send({ method: 'initialized' });
@@ -77,20 +78,7 @@ async function opencodeModels(): Promise<ModelDetails[]> {
       env: { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions: [{ action: '*', resource: '*', effect: 'allow' }] }) },
       signal: AbortSignal.timeout(120_000) });
     const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
-    let id = 0;
-    // Model switches resolve out of order, so each response is matched by its request id.
-    const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-    const request = (method: string, params: object): Promise<any> => new Promise((resolve, reject) => {
-      pending.set(++id, { resolve, reject });
-      send({ jsonrpc: '2.0', id, method, params });
-    });
-    const reading = readJsonLines(p.stdout, msg => {
-      if (msg.method || msg.id === undefined) return;
-      const waiter = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) waiter?.reject(new Error(msg.error.message ?? 'OpenCode не ответил'));
-      else waiter?.resolve(msg.result);
-    });
+    const { request, done } = jsonRpc(p.stdout, send);
     try {
       await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
       const session = await request('session/new', { cwd: root, mcpServers: [] });
@@ -106,7 +94,7 @@ async function opencodeModels(): Promise<ModelDetails[]> {
       // The listing session is empty: delete it so model lookups don't fill the OpenCode history.
       await request('session/delete', { sessionId });
       return parseOpencodeModels(models, efforts);
-    } finally { p.kill(); await reading.catch(() => {}); }
+    } finally { p.kill(); await done; }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

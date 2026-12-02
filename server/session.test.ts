@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { openDatabase } from './database';
+import { openDatabase, recall } from './database';
 import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
@@ -492,4 +492,16 @@ test('первая сессия без claude создаётся на перво
   const sessions = new Sessions(db, { turns: { opencode: noop }, checkModel: async () => {}, onEvent() {}, onChange() {} });
   sessions.load('/home/u/.secretary');
   expect(sessions.get(1).info).toMatchObject({ harness: 'opencode', model: 'pag/muse-spark-1.3-contributor', reasoning: 'high' });
+});
+
+test('удалённая Session не оставляет сообщения в recall', async () => {
+  const { db, calls, create, sessions } = setup();
+  const old = await create();
+  old.send('уникальный удаляемый факт'); calls[0].start(); calls[0].answer('готово'); await tick();
+  expect(recall(db, old.id, 'удаляемый')).toHaveLength(1);
+  sessions.delete(old.id);
+  expect(recall(db, old.id, 'удаляемый')).toEqual([]);
+  const next = await create();
+  expect(recall(db, next.id, 'удаляемый')).toEqual([]);
+  db.close();
 });

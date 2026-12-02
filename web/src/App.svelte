@@ -7,6 +7,7 @@
   import { createCamera } from './camera.js';
   import { mergeHistory, insertVoices, mergeApprovals } from './history.js';
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
+  import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker } from './updates.js';
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
@@ -267,7 +268,7 @@
       } catch {}
     }
     drafts.receive(msg, document.activeElement?.id === 'message');
-    if (msg.type === 'notesChanged' && (msg.sessionId === selected || current?.secretary)) notesRevision++;
+    if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
     if (msg.type === 'speech_start') speech.start();
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
     if (msg.type === 'speech_audio' && speech.audio(msg.data, msg.rate)) {

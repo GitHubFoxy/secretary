@@ -1,1 +1,9 @@
-{"name":"secretary","private":true,"scripts":{"start":"bun run --cwd web build && bun run --cwd server start"}}
+{
+  "name": "secretary",
+  "private": true,
+  "scripts": {
+    "start": "bun run --cwd web build && bun run --cwd server start",
+    "test": "(cd server && bun test) && (cd web && bun test)",
+    "verify": "bash scripts/verify.sh"
+  }
+}

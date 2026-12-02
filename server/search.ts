@@ -1,11 +1,15 @@
 import type { Database } from 'bun:sqlite';
 import { chatMessage } from './chat';
 
-const projectionVersion = 1;
+const projectionVersion = 2;
 
 export function prepareSearch(db: Database) {
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text, session_id UNINDEXED, time UNINDEXED, event_id UNINDEXED)");
   db.run('CREATE TABLE IF NOT EXISTS search_projection (version INTEGER NOT NULL)');
+  // The projection must follow event deletion even when SQLite reuses a rowid.
+  db.run(`CREATE TRIGGER IF NOT EXISTS events_search_delete AFTER DELETE ON events BEGIN
+    DELETE FROM message_search WHERE event_id = OLD.rowid;
+  END`);
   db.transaction(() => {
     const version = db.query('SELECT version FROM search_projection').get() as {version: number} | null;
     if (version?.version !== projectionVersion) {
