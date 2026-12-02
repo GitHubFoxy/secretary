@@ -156,6 +156,21 @@ test('OpenCode: повтор после rate-limit распознаётся ка
   expect(usageLimit(retry('provider.auth'))).toBeNull();
 });
 
+// Реальная ошибка Worker: OpenCode отклоняет session/prompt JSON-RPC ошибкой, адаптер делает её сообщением события error.
+const quotaPayload = (message = 'Internal error: OpenCode Go usage limit reached (5-hour, resets in 1h 7m). To keep going now, turn on Extra Usage or upgrade to Go Plus at https://opencode.ai/console/') =>
+  JSON.stringify({ code: -32603, message, data: { service: 'session', errorName: 'provider.quota' } });
+const quotaEvent = (emittedAtMs?: number) => ({ type: 'error', message: `Error: ${quotaPayload()}`, ...(emittedAtMs !== undefined ? { emittedAtMs } : {}) });
+
+test('OpenCode: квота provider.quota — это лимит со временем сброса, auth и прочие ошибки — нет', () => {
+  const now = new Date(2026, 11, 1, 12, 0).getTime();
+  expect(usageLimit(quotaEvent(now))).toEqual({ resetsAt: now + 67 * 60_000 });
+  expect(chatMessage(quotaEvent(now))).toBeNull();
+  expect(chatMessage({ type: 'usage_limit', resetsAt: now + 67 * 60_000 }).text).toContain('Упёрся в лимит подписки, сброс в');
+  expect(usageLimit({ type: 'error', message: `Error: ${JSON.stringify({ code: -32603, message: 'Internal error: OpenCode Go not logged in', data: { service: 'session', errorName: 'provider.auth' } })}` })).toBeNull();
+  expect(usageLimit({ type: 'error', message: 'Internal error: OpenCode Go usage limit reached (5-hour, resets in 1h 7m)' })).toBeNull();
+  expect(usageLimit({ type: 'error', message: `Error: ${quotaPayload('Internal error: OpenCode Go usage limit reached (5-hour).')}` })).toEqual({});
+});
+
 test('OpenCode: обновления дочерних сессий показываются как обычные шаги', () => {
   const child = { 'opencode/child-session': { id: 'ses_child', parentID: 'ses_1', depth: 1, title: 'Explore' } };
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'ses_child:call_1', name: 'read', kind: 'read', title: 'Explore the codebase: src/app.ts', status: 'pending', rawInput: { path: 'src/app.ts' }, _meta: child })))

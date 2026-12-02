@@ -48,6 +48,7 @@ Android-приложение — оболочка Capacitor, которая за
 - `harness.ts`, `claude.ts`, `codex.ts`, `opencode.ts` — адаптеры. Каждый реализует один ход (`Turn`) по контракту из `harness.ts`: сообщить об отправке и приёме, выдать события, по `AbortSignal` прервать ход (до отправки — не отправлять), вернуть «ход завершён успешно или нет». OpenCode говорит ACP (`opencode acp`, JSON-RPC по stdin/stdout, приватный сервер на ход) — выбор транспорта записан в [ADR 0010](adr/0010-opencode-over-acp.md).
 - `chat.ts` — единственное место, которое знает, как событие Claude Code, Codex или OpenCode превращается в сообщение чата, и формат отчёта `[report #id harness folder]` ([ADR 0007](adr/0007-chat-messages-built-on-server.md)).
 - `models.ts` — списки моделей и уровней reasoning у самих harness, с кэшем в памяти.
+- `opencode-limits.ts`, `orcarouter-limits.ts` — лимиты OpenCode Go и баланс OrcaRouter. Ключи читаются только на Host; браузер получает нормализованные значения без секретов. Для OrcaRouter используется официальный `GET /v1/tools/balance`, при отсутствии ключа карточка честно показывает «Баланс OrcaRouter недоступен».
 
 Тесты: `session.test.ts` проверяет `Sessions`, `Session` и очередь в процессе, на базе `:memory:` и сценарном `Turn` вместо настоящих harness. `harness.test.ts` проверяет контракт адаптеров на фейковых `claude`, `codex` и `opencode` из `test-fixtures/`.
 

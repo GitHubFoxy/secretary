@@ -20,6 +20,7 @@ import { SECRETARY_ID } from './session';
 import { listNotes, listAllNotes, saveNote, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
+import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
@@ -206,6 +207,8 @@ function handleRequest(request: Request, server: any) {
       return codexRateLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
     if (url.pathname === '/opencode/limits')
       return opencodeLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
+    if (url.pathname === '/orcarouter/limits')
+      return orcarouterLimits().then(limits => Response.json(limits, { headers: { 'Cache-Control': 'no-store' } }));
     if (url.pathname === '/settings/agent-view') {
       if (request.method !== 'GET') return new Response(null, {status:405});
       return agentView(secretaryFolder, sessions, url.searchParams.get('session')).then(data => Response.json(data, {headers:{'Cache-Control':'no-store'}}), error => new Response(String(error), {status:400}));
