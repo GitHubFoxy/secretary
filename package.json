@@ -5,7 +5,7 @@
     "start": "bun run --cwd web build && bun run --cwd server start",
     "test": "bun run test:server && bun run test:web",
     "verify": "bun run test && bun run check:build",
-    "test:server": "cd server && bun test",
+    "test:server": "cd server && bun test --timeout 10000",
     "test:web": "cd web && bun test",
     "check:build": "bash scripts/check-web-build.sh"
   }

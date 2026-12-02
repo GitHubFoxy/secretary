@@ -135,9 +135,7 @@ export class Sessions {
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    // A Worker whose parent is deleted becomes a top-level Specialist on its next turn.
-    // Workers never receive this token until their current database role allows it.
-    this.tokens.set(row.id, token);
+    if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
     const session = new Session(this.db, row, this.options.turns, r => {
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };

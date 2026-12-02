@@ -8,7 +8,7 @@ import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { MessageQueue, type Message } from './queue';
 
-export type SessionRow = { id: number; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number };
+export type SessionRow = { id: number; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole'>;
 
@@ -20,8 +20,8 @@ export function isInternal(row: Pick<SessionRow, 'id' | 'folder'>) {
 }
 
 // Level-1 Specialist: direct child of Secretary Agent or a top-level session created by the Owner.
-export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id'>) {
-  return row.id !== SECRETARY_ID && (row.parent_id === null || row.parent_id === SECRETARY_ID);
+export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphaned_worker'>) {
+  return row.id !== SECRETARY_ID && !row.orphaned_worker && (row.parent_id === null || row.parent_id === SECRETARY_ID);
 }
 
 type ActiveTurn = {
@@ -94,7 +94,7 @@ export class Session {
     if (this.id === SECRETARY_ID) throw new Error('Нельзя удалить Secretary Agent');
     if (this.turn) throw new Error('Сначала остановите сессию');
     this.db.transaction(() => {
-      this.db.query('UPDATE sessions SET parent_id = NULL WHERE parent_id = ?').run(this.id);
+      this.db.query('UPDATE sessions SET parent_id = NULL, orphaned_worker = 1 WHERE parent_id = ?').run(this.id);
       this.queue.discard();
       this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);

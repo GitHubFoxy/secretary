@@ -33,11 +33,13 @@ test('JSON-RPC отклоняет все ожидающие и новые зап
 test('ошибка ответа не закрывает остальные запросы', async () => {
   const {rpc, sent, reply, close} = fixture();
   const a = rpc.request('first', {}), b = rpc.request('second', {});
-  const error = expect(a).rejects.toThrow('denied');
+  const outcomes = Promise.allSettled([a,b]);
   reply({id:sent[0].id, error:{message:'denied'}});
   reply({id:sent[1].id, result:42});
-  await error;
-  expect(await b).toBe(42);
+  const [first, second] = await outcomes;
+  expect(first.status).toBe('rejected');
+  expect((first as PromiseRejectedResult).reason.message).toBe('denied');
+  expect(second).toEqual({status:'fulfilled', value:42});
   close(); await rpc.done;
 });
 
@@ -56,8 +58,10 @@ test('подтверждение записывается до следующе�
 test('ошибка записи подтверждения отклоняет запрос и завершает транспорт', async () => {
   const {rpc, sent, reply, close} = fixture();
   const request = rpc.request('turn/start', {}, () => { throw new Error('storage failed'); });
-  const result = expect(request).rejects.toThrow('storage failed');
+  const result = Promise.allSettled([request]);
   reply({id:sent[0].id, result:{}});
-  await result;
+  const [outcome] = await result;
+  expect(outcome.status).toBe('rejected');
+  expect((outcome as PromiseRejectedResult).reason.message).toBe('storage failed');
   expect((await rpc.done).message).toBe('storage failed');
 });

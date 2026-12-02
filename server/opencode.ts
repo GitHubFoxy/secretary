@@ -53,7 +53,7 @@ export const opencodeTurn: Turn = async (options, text, images) => {
   let dispatched = false, accepted = false, answer = '', sessionId = '';
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
-    onEof: () => harness.failure('OpenCode'),
+    onEof: async () => { await harness.close(); return harness.failure('OpenCode'); },
     onMessage: message => {
       if (message.method === 'session/update') {
         // The first update after the prompt means OpenCode holds the message, like Claude's first event.

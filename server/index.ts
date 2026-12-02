@@ -140,7 +140,7 @@ const server = Bun.serve({
   },
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
-    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); },
+    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); },
     close(socket) { camera.remove(socket.data as (message: object) => void); },
     async message(socket, message) {
       let cmd: any;

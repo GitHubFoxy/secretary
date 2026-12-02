@@ -44,7 +44,7 @@ export const codexTurn: Turn = async (options, text, images) => {
   const completed = new Promise<boolean>(resolve => { finish = resolve; });
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
-    onEof: () => harness.failure('Codex'),
+    onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
       options.onEvent(message);

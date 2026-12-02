@@ -588,8 +588,8 @@ test('идентификатор потерянного ACK не повторя�
   expect(history(restored)).toEqual(['delivery_uncertain задача']);
 });
 
-test('после удаления родителя следующий ход бывшего Worker получает роль Specialist', async () => {
-  const { calls, create, sessions } = setup();
+test('после удаления родителя Worker не получает расширенные полномочия', async () => {
+  const { db, calls, create, sessions } = setup();
   const parent = await create();
   const child = await create({parentId:parent.id});
   child.send('работа'); calls[0].start();
@@ -598,7 +598,19 @@ test('после удаления родителя следующий ход б�
   expect(calls[0].options.mcpToken).toBeUndefined();
   calls[0].answer('готово'); await tick();
   child.send('новая задача');
-  expect(calls[1].options.mcpRole).toBe('specialist');
-  expect(sessions.authorizeMcp(child.id, 'Bearer ' + calls[1].options.mcpToken)).toBe(true);
+  expect(calls[1].options.mcpRole).toBe('worker');
+  expect(calls[1].options.mcpToken).toBeUndefined();
+  expect(child.info.orphaned_worker).toBe(1);
   calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(setup(db).sessions.get(child.id).context.mcpRole).toBe('worker');
+});
+
+test('удалённый id Session не адресует новую Session даже после рестарта', async () => {
+  const before = setup();
+  const old = await before.create();
+  before.sessions.delete(old.id);
+  const after = setup(before.db);
+  const next = await after.create();
+  expect(next.id).toBeGreaterThan(old.id);
+  expect(() => after.sessions.get(old.id)).toThrow('Сессия не найдена');
 });

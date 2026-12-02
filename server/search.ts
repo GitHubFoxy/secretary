@@ -1,22 +1,23 @@
 import type { Database } from 'bun:sqlite';
 import { chatMessage } from './chat';
 
-const projectionVersion = 2;
+const projectionVersion = 3;
 
 export function prepareSearch(db: Database) {
   db.run("CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(text, session_id UNINDEXED, time UNINDEXED, event_id UNINDEXED)");
   db.run('CREATE TABLE IF NOT EXISTS search_projection (version INTEGER NOT NULL)');
-  // The projection must follow event deletion even when SQLite reuses a rowid.
-  db.run(`CREATE TRIGGER IF NOT EXISTS events_search_delete AFTER DELETE ON events BEGIN
-    DELETE FROM message_search WHERE event_id = OLD.rowid;
-  END`);
   db.transaction(() => {
     const version = db.query('SELECT version FROM search_projection').get() as {version: number} | null;
     if (version?.version !== projectionVersion) {
+      db.run('DROP TRIGGER IF EXISTS events_search_delete');
       db.run('DELETE FROM message_search');
       db.run('DELETE FROM search_projection');
       db.query('INSERT INTO search_projection VALUES (?)').run(projectionVersion);
     }
+    // The FTS primary key equals the event rowid; deleting one event is a keyed lookup.
+    db.run(`CREATE TRIGGER IF NOT EXISTS events_search_delete AFTER DELETE ON events BEGIN
+      DELETE FROM message_search WHERE rowid = OLD.rowid;
+    END`);
     const existing = new Set((db.query('SELECT event_id FROM message_search').all() as {event_id: number}[]).map(row => row.event_id));
     const rows = db.query('SELECT rowid, session_id, json, time FROM events').all() as {rowid: number; session_id: number; json: string; time: string}[];
     for (const row of rows) if (!existing.has(row.rowid)) indexEvent(db, row.rowid, row.session_id, JSON.parse(row.json), row.time);
@@ -26,7 +27,7 @@ export function prepareSearch(db: Database) {
 export function indexEvent(db: Database, id: number, sessionId: number, event: unknown, time: string) {
   const message = chatMessage(event);
   if (message && ['user', 'agent', 'report'].includes(message.kind) && 'text' in message && message.text)
-    db.query('INSERT INTO message_search VALUES (?, ?, ?, ?)').run(message.text, sessionId, time, id);
+    db.query('INSERT INTO message_search(rowid, text, session_id, time, event_id) VALUES (?, ?, ?, ?, ?)').run(id, message.text, sessionId, time, id);
 }
 export function recall(db: Database, sessionId: number, query: string) {
   const words = query.slice(0, 500).match(/[\p{L}\p{N}_]+/gu);

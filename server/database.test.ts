@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { migrateDatabase, openDatabase, recall, writeEvent } from './database';
+import { prepareSearch } from './search';
 
 test('переносит историю из WAL и не заменяет существующую базу', () => {
   const dir = mkdtempSync(join(tmpdir(), 'secretary-copy-'));
@@ -31,10 +32,18 @@ test('обновляет старую базу без потери данных 
     const old = new Database(path);
     old.run("CREATE TABLE sessions (id INTEGER PRIMARY KEY, parent_id INTEGER, harness TEXT NOT NULL, model TEXT NOT NULL, folder TEXT NOT NULL, harness_session_id TEXT, status TEXT NOT NULL)");
     old.run("INSERT INTO sessions VALUES (1, NULL, 'claude', 'opus', '/tmp', NULL, 'idle')");
+    old.run("INSERT INTO sessions VALUES (42, 1, 'claude', 'opus', '/tmp/work', 'resume', 'idle')");
     old.close();
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path);
       expect(db.query('SELECT model, hidden FROM sessions WHERE id = 1').get()).toEqual({ model: 'opus', hidden: 0 });
+      if (i === 0) {
+        expect(db.query('SELECT parent_id,harness_session_id FROM sessions WHERE id=42').get()).toEqual({parent_id:1,harness_session_id:'resume'});
+        db.run('DELETE FROM sessions WHERE id=42');
+      } else {
+        const result = db.run("INSERT INTO sessions (harness,model,folder,status) VALUES ('claude','opus','/tmp','idle')");
+        expect(Number(result.lastInsertRowid)).toBeGreaterThan(42);
+      }
       db.close();
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -135,4 +144,20 @@ test('миграция версии 1 удаляет устаревшие зап
     expect(recall(db, 2, 'актуальный')).toHaveLength(1);
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('миграция версии 2 связывает FTS rowid с исходными событиями', () => {
+  const db = openDatabase(':memory:');
+  try {
+    writeEvent(db, 2, {type:'tool_use', name:'Bash'});
+    const id = writeEvent(db, 2, {type:'result', result:'сохранённый факт'});
+    db.run('DROP TRIGGER events_search_delete');
+    db.run('DELETE FROM message_search');
+    db.query('INSERT INTO message_search(rowid,text,session_id,time,event_id) VALUES (99,?,2,?,?)').run('сохранённый факт','2026-01-01',id);
+    db.run('UPDATE search_projection SET version = 2');
+    prepareSearch(db);
+    expect(db.query('SELECT rowid, event_id FROM message_search').all()).toEqual([{rowid:id,event_id:id}]);
+    db.query('DELETE FROM events WHERE rowid = ?').run(id);
+    expect(recall(db, 2, 'сохранённый')).toEqual([]);
+  } finally { db.close(); }
 });

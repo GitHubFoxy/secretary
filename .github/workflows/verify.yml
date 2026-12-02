@@ -14,6 +14,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.3.5
+      - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: bun run test:server
   web:
     runs-on: ubuntu-latest
