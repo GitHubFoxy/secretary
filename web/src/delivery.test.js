@@ -35,3 +35,31 @@ test('потеря ACK не объявляется подтверждённой 
   expect(deliveryError(Object.assign(new Error('offline'), {disconnected:true}))).toContain('Проверьте историю');
   expect(deliveryError(new Error('Речь не распознана'))).toBe('Речь не распознана');
 });
+
+test('повтор после потерянного ACK использует тот же payload и не загружает файл снова', async () => {
+  const commands = [], uploads = [];
+  const delivery = createDelivery({request: async command => {
+    commands.push(command);
+    if (commands.length === 1) throw Object.assign(new Error('lost'), {disconnected:true});
+  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}});
+  const id = crypto.randomUUID();
+  await delivery.send({id, sessionId:1, text:'задача', images:[{ready:Promise.resolve({file:{name:'a'}, frames:[]})}]});
+  await delivery.retry(id);
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).toEqual(commands[1]);
+  expect(commands[0].clientMessageId).toBe(id);
+  expect(uploads).toHaveLength(1);
+});
+
+test('голос и обычные сообщения проходят одну очередь отправки', async () => {
+  let ready;
+  const requests = [];
+  const delivery = createDelivery({request: async command => requests.push(command), fetch: async () => {}, onChange: () => {}, revoke: () => {}});
+  const voice = delivery.submit(1, 'voice', () => new Promise(resolve => { ready = resolve; }));
+  const text = delivery.send({id:'text', sessionId:1, text:'second', images:[]});
+  await delivery.send({id:'other', sessionId:2, text:'other', images:[]});
+  expect(requests.map(r => r.text)).toEqual(['other']);
+  ready({text:'first', voice:true});
+  await Promise.all([voice, text]);
+  expect(requests.map(r => r.text)).toEqual(['other','first','second']);
+});

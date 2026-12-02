@@ -553,3 +553,52 @@ test('ограниченная сырая история сохраняет хр
   expect(s.events(2)).toEqual([{type:'system', i:8}, {type:'system', i:9}]);
   expect(s.events()).toHaveLength(10);
 });
+
+test('повтор после потерянного ACK не создаёт ещё одну задачу, даже после рестарта', async () => {
+  const before = setup();
+  const s = await before.create();
+  const id = crypto.randomUUID();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(before.calls).toHaveLength(1);
+  expect(s.queue.list()).toHaveLength(1);
+  before.calls[0].start(); before.calls[0].answer('готово'); await tick();
+  const after = setup(before.db);
+  const restored = after.sessions.get(s.id);
+  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(after.calls).toHaveLength(0);
+  expect(history(restored)).toEqual(['user задача']);
+  expect(() => restored.send('другая задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  const other = await after.create();
+  expect(() => other.send('задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  after.sessions.delete(s.id);
+  expect(before.db.query('SELECT * FROM message_receipts').all()).toEqual([]);
+});
+
+test('идентификатор потерянного ACK не повторяет ход с неопределённой доставкой', async () => {
+  const before = setup();
+  const s = await before.create();
+  const id = crypto.randomUUID();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  before.calls[0].options.onDispatching();
+  const after = setup(before.db);
+  const restored = after.sessions.get(s.id);
+  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(after.calls).toHaveLength(0);
+  expect(history(restored)).toEqual(['delivery_uncertain задача']);
+});
+
+test('после удаления родителя следующий ход бывшего Worker получает роль Specialist', async () => {
+  const { calls, create, sessions } = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('работа'); calls[0].start();
+  expect(calls[0].options.mcpRole).toBe('worker');
+  sessions.delete(parent.id);
+  expect(calls[0].options.mcpToken).toBeUndefined();
+  calls[0].answer('готово'); await tick();
+  child.send('новая задача');
+  expect(calls[1].options.mcpRole).toBe('specialist');
+  expect(sessions.authorizeMcp(child.id, 'Bearer ' + calls[1].options.mcpToken)).toBe(true);
+  calls[1].start(); calls[1].answer('готово'); await tick();
+});

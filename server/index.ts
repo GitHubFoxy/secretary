@@ -107,7 +107,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   send: (cmd, send) => {
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files, cmd.clientMessageId);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];

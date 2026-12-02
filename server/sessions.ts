@@ -10,6 +10,7 @@ import type { Turn } from './harness';
 import { SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
+import { allowedModel } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { folder: string; branch?: string | null; parentId?: number | null; name?: string | null };
@@ -31,7 +32,10 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const token = this.tokens.get(id);
-    return !!token && authorization === `Bearer ${token}`;
+    const session = this.all.get(id);
+    if (!session || !token || authorization !== `Bearer ${token}`) return false;
+    const row = session.info;
+    return row.id === SECRETARY_ID || isSpecialist(row);
   }
 
   constructor(private db: Database, private options: Options) { this.schedules = new Schedules(db, this); }
@@ -119,10 +123,7 @@ export class Sessions {
 
   async check({ harness, model, reasoning }: SessionSettings) {
     if (!this.harnesses.includes(harness) || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
-    if (harness === 'opencode') {
-      const allowed = (process.env.SECRETARY_OPENCODE_MODELS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      if (allowed.length && !allowed.includes(model)) throw new Error('Модель недоступна на этом Host');
-    }
+    if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
     if (reasoning !== null) await this.options.checkModel(harness, model, reasoning);
   }
 
@@ -134,7 +135,9 @@ export class Sessions {
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
+    // A Worker whose parent is deleted becomes a top-level Specialist on its next turn.
+    // Workers never receive this token until their current database role allows it.
+    this.tokens.set(row.id, token);
     const session = new Session(this.db, row, this.options.turns, r => {
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };

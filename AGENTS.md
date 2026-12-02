@@ -11,7 +11,7 @@
 | Задача | Начни здесь | Проверка |
 | --- | --- | --- |
 | Доставка, остановка, очередь | `server/session.ts`, `queue.ts`, `sessions.ts`; `web/src/delivery.js`, `connection.js` | `server/session.test.ts`, `server/schedules.test.ts`, `web/src/delivery.test.js` |
-| Harness, модели, команды | `server/harness.ts`, `claude.ts`, `codex.ts`, `opencode.ts`, `models.ts`, `commands.ts`, `json-rpc.ts` | `server/harness.test.ts`, `models.test.ts`, `commands.test.ts`, `json-rpc.test.ts` |
+| Harness, модели, команды | `server/harness.ts`, `claude.ts`, `codex.ts`, `opencode.ts`, `models.ts`, `model-policy.ts`, `commands.ts`, `json-rpc.ts` | `server/harness.test.ts`, `models.test.ts`, `model-policy.test.ts`, `commands.test.ts`, `json-rpc.test.ts` |
 | История, поиск, проекция | `server/database.ts`, `search.ts`, `chat.ts`; `web/src/history.js`, `components/MessageList.svelte` | `server/database.test.ts`, `chat.test.ts`, `web/src/history.test.js` |
 | Роли, MCP, память | `server/mcp.ts`, `sessions.ts`, `persona.ts`, `external-mcp.ts`, `memory.ts`, `skills.ts` | `server/mcp.test.ts`, `external-mcp.test.ts`, `memory.test.ts`, `skills.test.ts` |
 | Вход, файлы и доверие | `server/auth.ts`, `index.ts`, `files.ts`, `preview.ts`; `web/public/onboarding.js`, `login-page.js` | `server/auth.test.ts`, `security-headers.test.ts`, `files.test.ts`, `web/src/login-page.test.js` |

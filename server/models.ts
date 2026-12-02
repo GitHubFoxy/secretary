@@ -1,5 +1,6 @@
 import { readJsonLines } from './harness';
 import { jsonRpc } from './json-rpc';
+import { allowedModel } from './model-policy';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,17 +101,6 @@ async function opencodeModels(): Promise<ModelDetails[]> {
   }
 }
 
-// Hosted: SECRETARY_OPENCODE_MODELS ограничивает список моделей OpenCode (через запятую).
-// Пусто — все модели провайдера. Задаёт и список в UI, и проверку при смене модели.
-function opencodeAllowlist(): string[] {
-  return (process.env.SECRETARY_OPENCODE_MODELS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-}
-
-function applyOpencodeAllowlist(list: ModelDetails[]): ModelDetails[] {
-  const allowed = opencodeAllowlist();
-  if (!allowed.length) return list;
-  return list.filter(m => allowed.includes(m.id) || m.aliases?.some(a => allowed.includes(a)));
-}
 const loaders: Record<string, () => Promise<ModelDetails[]>> = { claude: claudeModels, codex: codexModels, opencode: opencodeModels };
 const cache = new Map<string, Promise<ModelDetails[]>>();
 
@@ -119,21 +109,15 @@ export function modelDetails(harness: string, fresh = false) {
   const load = loaders[harness];
   if (!load) throw new Error('Unknown harness');
   if (fresh || !cache.has(harness)) {
-    const models = load().then(list => harness === 'opencode' ? applyOpencodeAllowlist(list) : list);
+    const models = load();
     cache.set(harness, models);
-    models.catch(() => cache.delete(harness));
+    models.catch(() => { if (cache.get(harness) === models) cache.delete(harness); });
   }
-  return cache.get(harness)!;
+  return cache.get(harness)!.then(list => list.filter(model => allowedModel(harness, model.id)));
 }
 
 export async function checkReasoning(harness: string, model: string, reasoning: string) {
-  if (harness === 'opencode') {
-    const allowed = opencodeAllowlist();
-    if (allowed.length && !allowed.includes(model)) {
-      const details = (await modelDetails(harness)).find(m => m.id === model || m.aliases?.includes(model));
-      if (!details || !allowed.includes(details.id)) throw new Error('Модель недоступна на этом Host');
-    }
-  }
+  if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
   const details = (await modelDetails(harness)).find(m => m.id === model || m.aliases?.includes(model));
   if (!details?.supportedReasoningEfforts.some(e => e.reasoningEffort === reasoning)) throw new Error('Unsupported model or reasoning level');
 }

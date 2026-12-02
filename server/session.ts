@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
 import { agentAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
@@ -54,7 +55,7 @@ export class Session {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
 
-  get context() { return this.turnContext(this.row); }
+  get context() { return this.turnContext(this.info); }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   events(limit?: number) {
@@ -79,6 +80,7 @@ export class Session {
   // Switching harness starts a new harness session: the old context cannot be resumed by the other harness.
   // The chat itself goes on; the next turn hands the new harness a transcript.
   configure(harness: string, model: string, reasoning: string | null) {
+    if (this.deleted) throw new Error('Сессия удалена');
     if (this.turn) throw new Error('Сессия работает');
     const { harness: oldHarness, model: oldModel, reasoning: oldReasoning } = this.row;
     if (harness === oldHarness && model === oldModel && reasoning === oldReasoning) return;
@@ -94,6 +96,7 @@ export class Session {
     this.db.transaction(() => {
       this.db.query('UPDATE sessions SET parent_id = NULL WHERE parent_id = ?').run(this.id);
       this.queue.discard();
+      this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
@@ -107,16 +110,25 @@ export class Session {
 
   // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown) {
+    if (this.deleted) throw new Error('Сессия удалена');
+    if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
     const images = validateImages(input);
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    if (this.deleted) throw new Error('Сессия удалена');
-    this.stopped = false;
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice])).digest('hex');
+    const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string} | null;
+    if (receipt) {
+      if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
+      return;
+    }
     const urgent = immediate && !!this.turn;
-    this.queue.add(text, images, urgent, voice, speechTarget, files);
+    this.queue.add(text, images, urgent, voice, speechTarget, files, false, digest === undefined ? undefined : () => {
+      this.db.query('INSERT INTO message_receipts VALUES (?, ?, ?)').run(clientMessageId as string, this.id, digest);
+    });
+    this.stopped = false;
     this.startOrInterrupt(urgent);
   }
 
@@ -212,7 +224,7 @@ export class Session {
       const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       completed = await this.turns[this.row.harness]({
-        ...this.turnContext(this.row),
+        ...this.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
