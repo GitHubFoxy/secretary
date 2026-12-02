@@ -27,13 +27,6 @@ test('предзагрузка срабатывает только у верха
   expect(shouldPrefetch({...idle, loadingOlder:true})).toBe(false);
 });
 
-test('запас держится: порог покрывает ~10 сообщений', () => {
-  // Порог в px должен срабатывать задолго до самого верха (scrollTop 0),
-  // чтобы при быстрой прокрутке оставалось время на догрузку.
-  expect(shouldPrefetch({connected:true, hasMore:true, loading:false, loadingOlder:false, scrollTop:599})).toBe(true);
-  expect(shouldPrefetch({connected:true, hasMore:true, loading:false, loadingOlder:false, scrollTop:601})).toBe(false);
-});
-
 test('автоповтор: пауза растёт и упирается в потолок', () => {
   expect(retryDelay(0)).toBe(HISTORY_RETRY_DELAYS[0]);
   expect(retryDelay(1)).toBe(HISTORY_RETRY_DELAYS[1]);

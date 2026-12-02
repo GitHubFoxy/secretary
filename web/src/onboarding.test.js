@@ -27,7 +27,7 @@ test('неверный код даёт понятную ошибку, успеш
   await expect(pairDevice('AAAA-BBBB', async () => Response.json({ok:true}))).resolves.toBeUndefined();
 });
 
-test('имя Owner сохраняется только после подключения', async () => {
+test('запрос сохранения имени Owner содержит имя и не отправляется для пустого имени', async () => {
   const seen = [];
   await saveOwnerName('Миша', async (url, options) => { seen.push([url, options]); return Response.json({name:'Миша'}); });
   expect(seen[0][0]).toBe('/settings/owner');

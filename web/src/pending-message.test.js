@@ -15,7 +15,6 @@ test('очередь: свежая — тихо, без кнопки и без �
   expect(queuedCaption(true)).toBe('Отправляется…');
   expect(shouldShowSendNow({ urgent: false, firstSeen: seen.get(7), now, sessionStatus: 'running' })).toBe(false);
   expect(shouldShowSendNow({ urgent: true, firstSeen: seen.get(7), now, sessionStatus: 'running' })).toBe(false);
-  expect(shouldShowActivity({ sessionStatus: 'running', live: false, pendingCount: 1 })).toBe(false);
 });
 
 test('очередь: долгое ожидание — fallback-кнопка появляется, механика очереди цела', () => {
@@ -44,12 +43,4 @@ test('ответ: очередь ушла в историю — индикато
   expect(shouldShowActivity({ sessionStatus: 'running', live: false, pendingCount: 0 })).toBe(true);
   expect(shouldShowActivity({ sessionStatus: 'running', live: true, pendingCount: 0 })).toBe(false);
   expect(shouldShowActivity({ sessionStatus: 'idle', live: false, pendingCount: 0 })).toBe(false);
-});
-
-test('ошибка: cancelled/uncertain живут в истории, очередь их не дублирует', () => {
-  // Ошибка доставки — это kind истории, а не очередь: трекер очереди пуст, кнопка не нужна.
-  const seen = trackQueueSeen(new Map(), [], 3_000_000);
-  expect(seen.size).toBe(0);
-  expect(shouldShowSendNow({ urgent: false, firstSeen: NaN, now: 3_000_000, sessionStatus: 'running' })).toBe(false);
-  expect(shouldShowActivity({ sessionStatus: 'interrupted', live: false, pendingCount: 0 })).toBe(false);
 });

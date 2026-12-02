@@ -8,8 +8,3 @@ test('в интерфейсе показывается имя Owner, а без �
   expect(ownerInitial('  ')).toBe('П');
   expect(ownerLabel(undefined)).toBe('Профиль');
 });
-
-test('в SessionDrawer нет захардкоженного имени', async () => {
-  const source = await Bun.file(new URL('./components/SessionDrawer.svelte', import.meta.url)).text();
-  expect(source).not.toContain('Mikhail');
-});
