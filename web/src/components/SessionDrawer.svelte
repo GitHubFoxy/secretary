@@ -3,7 +3,8 @@
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
-  let { open = false, sessions = [], selected, connected = false, onhide, onrestore, onselect, onclose, onprofile, onlimits, ondownloads } = $props();
+  import { ownerInitial, ownerLabel } from '../owner.js';
+  let { open = false, sessions = [], selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, ondownloads } = $props();
 
   let hiddenOpen = $state(false);
   let offset = $state(0), dragging = $state(false);
@@ -151,8 +152,8 @@
     {/if}
     <div class="flex items-center gap-1 border-t border-neutral-900 p-2">
       <button class="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-neutral-900" title="Настройки" onclick={onprofile}>
-        <span class="grid size-8 shrink-0 place-items-center rounded-full bg-neutral-800 text-sm font-medium text-neutral-100" aria-hidden="true">М</span>
-        <span class="truncate text-sm text-neutral-200">Mikhail</span>
+        <span class="grid size-8 shrink-0 place-items-center rounded-full bg-neutral-800 text-sm font-medium text-neutral-100" aria-hidden="true">{ownerInitial(ownerName)}</span>
+        <span class="truncate text-sm text-neutral-200">{ownerLabel(ownerName)}</span>
       </button>
       <button class="icon-btn shrink-0" aria-label="Лимиты" title="Лимиты" onclick={onlimits}>
         <Icon name="gauge" />

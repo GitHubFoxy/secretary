@@ -19,8 +19,10 @@
     assistantStatus = '',
     secretary = null,
     sessions = [],
+    ownerName = '',
     dirty = $bindable(false),
     onback,
+    onownerchange,
     request,
     onsaveTtsEngine,
     onsaveVoiceModel,
@@ -42,6 +44,29 @@
   }
   let screen = $state('main');
   let specialistModel = $state(undefined);
+  let editedOwner = $state(ownerName);
+  let ownerStatus = $state('');
+  let ownerSaving = $state(false);
+  $effect(() => { editedOwner = ownerName; });
+
+  async function saveOwner(event) {
+    event.preventDefault();
+    const name = editedOwner.trim();
+    if (!name || ownerSaving) return;
+    ownerSaving = true;
+    ownerStatus = 'Сохраняю…';
+    try {
+      const response = await fetch('/settings/owner', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+      if (!response.ok) throw new Error(await response.text());
+      const saved = await response.json();
+      onownerchange?.(saved.name);
+      ownerStatus = 'Сохранено';
+    } catch (error) {
+      ownerStatus = `Не удалось сохранить: ${error.message}`;
+    } finally {
+      ownerSaving = false;
+    }
+  }
 
   async function loadSpecialistModel() {
     try { const response = await fetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
@@ -91,6 +116,19 @@
     </header>
 
     <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
+      <section class="flex flex-col gap-2">
+        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Owner</h2>
+        <form class="flex flex-col gap-2 rounded-xl border border-neutral-800 bg-neutral-900/50 p-3.5" onsubmit={saveOwner}>
+          <label class="flex flex-col gap-1.5 text-sm text-neutral-100" for="owner-name">Имя
+            <input id="owner-name" class="field" bind:value={editedOwner} maxlength="80" autocomplete="name" placeholder="Как к тебе обращаться" />
+          </label>
+          <div class="flex items-center justify-between gap-3">
+            <span role="status" class="text-xs text-neutral-400">{ownerStatus}</span>
+            <button class="btn shrink-0" disabled={!editedOwner.trim() || ownerSaving || editedOwner.trim() === ownerName}>Сохранить</button>
+          </div>
+        </form>
+      </section>
+
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Агенты</h2>
         <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50">

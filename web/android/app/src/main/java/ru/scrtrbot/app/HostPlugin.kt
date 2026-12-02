@@ -30,8 +30,20 @@ class HostPlugin : Plugin() {
         }
         activity.stopService(Intent(activity, ReplyService::class.java))
         HostAddress.set(activity, address)
+        HostAddress.setPendingName(activity, call.getString("name")?.trim()?.take(80)?.ifEmpty { null })
         call.resolve()
         activity.runOnUiThread { activity.recreate() }
+    }
+
+    @PluginMethod
+    fun pendingName(call: PluginCall) {
+        call.resolve(JSObject().put("name", HostAddress.pendingName(activity) ?: ""))
+    }
+
+    @PluginMethod
+    fun clearPendingName(call: PluginCall) {
+        HostAddress.setPendingName(activity, null)
+        call.resolve()
     }
 
     @PluginMethod
@@ -66,6 +78,7 @@ class HostPlugin : Plugin() {
     fun reset(call: PluginCall) {
         activity.stopService(Intent(activity, ReplyService::class.java))
         HostAddress.set(activity, null)
+        HostAddress.setPendingName(activity, null)
         activity.runOnUiThread {
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
