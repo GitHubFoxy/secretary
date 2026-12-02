@@ -63,10 +63,7 @@ export class Sessions {
         this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
       }
       const session = this.attach(row);
-      if (row.status === 'running') this.db.transaction(() => {
-        this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(row.id);
-        if (hadHarnessSession) session.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
-      })();
+      if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
     }
   }
 

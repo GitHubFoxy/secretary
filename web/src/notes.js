@@ -29,3 +29,39 @@ export function shouldReloadNotes(message, selectedId, secretaryView) {
 export function noteSessionId(note, fallbackId) {
   return note?.session_id ?? fallbackId;
 }
+
+// Capture the complete write when editing, not when the debounce expires:
+// selection and the list of notes may change before the request is sent.
+export function createNoteAutosave({request, onError, schedule = setTimeout, cancel = clearTimeout}) {
+  let pending = null, timer = null;
+  const writing = new Map();
+  function flush() {
+    if (timer !== null) cancel(timer);
+    timer = null;
+    const command = pending;
+    pending = null;
+    if (!command) return;
+    let task;
+    try { task = Promise.resolve(request(command)); }
+    catch (error) { onError(error); return; }
+    writing.set(command.noteId, task);
+    task.catch(onError).finally(() => {
+      if (writing.get(command.noteId) === task) writing.delete(command.noteId);
+    });
+  }
+  return {
+    change(command) {
+      if (pending && pending.noteId !== command.noteId) flush();
+      if (timer !== null) cancel(timer);
+      pending = {...command};
+      timer = schedule(flush, 500);
+    },
+    flush,
+    discard(noteId) {
+      if (pending?.noteId !== noteId) return;
+      if (timer !== null) cancel(timer);
+      timer = null; pending = null;
+    },
+    busy(noteId) { return pending?.noteId === noteId || writing.has(noteId); },
+  };
+}

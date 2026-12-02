@@ -505,3 +505,51 @@ test('удалённая Session не оставляет сообщения в r
   expect(recall(db, next.id, 'удаляемый')).toEqual([]);
   db.close();
 });
+
+test('успешный ответ без подтверждения не объявляется завершённой задачей', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  const reports: string[] = [];
+  s.onComplete = answer => reports.push(answer);
+  s.send('задача');
+  calls[0].end(true); await tick();
+  expect(s.info.status).toBe('interrupted');
+  expect(s.queue.list().map(m => m.text)).toEqual(['задача']);
+  expect(reports).toEqual([]);
+  expect(calls).toHaveLength(1);
+});
+
+test('поздний ответ остановленного хода не создаёт отчёт о выполнении', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  const reports: string[] = [];
+  s.onComplete = answer => reports.push(answer);
+  s.send('старая'); calls[0].start();
+  s.stop(); s.send('новая');
+  calls[0].answer('устарело'); await tick();
+  expect(reports).toEqual([]);
+  expect(calls[1].text).toBe('новая');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(reports).toEqual(['готово']);
+});
+
+test('расписание возобновляет остановленную Session и не теряет очередь', async () => {
+  const { calls, create, sessions } = setup();
+  const s = await create();
+  s.stop();
+  const now = Date.now();
+  sessions.schedules.add(s.id, 'задача', undefined, new Date(now + 1000).toISOString(), now);
+  sessions.schedules.tick(now + 1000);
+  expect(calls).toHaveLength(1);
+  calls[0].start(); calls[0].answer('готово'); await tick();
+  expect(s.info.status).toBe('idle');
+  expect(s.queue.length).toBe(0);
+});
+
+test('ограниченная сырая история сохраняет хронологию', async () => {
+  const { create } = setup();
+  const s = await create();
+  for (let i = 0; i < 10; i++) s.emit({type:'system', i});
+  expect(s.events(2)).toEqual([{type:'system', i:8}, {type:'system', i:9}]);
+  expect(s.events()).toHaveLength(10);
+});

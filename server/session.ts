@@ -4,6 +4,7 @@ import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
+import type { Image } from './images';
 import { MessageQueue, type Message } from './queue';
 
 export type SessionRow = { id: number; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number };
@@ -26,8 +27,7 @@ type ActiveTurn = {
   items: Message[];
   interrupt: AbortController;
   stop: AbortController;
-  dispatched: boolean;
-  accepted: boolean;
+  delivery: 'waiting' | 'dispatched' | 'accepted';
   // Interrupted for an urgent message: the queue goes on without idle status or a report to the parent.
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
@@ -57,7 +57,12 @@ export class Session {
   get context() { return this.turnContext(this.row); }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
-  events() { return (this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id) as { json: string }[]).map(row => JSON.parse(row.json)); }
+  events(limit?: number) {
+    const rows = limit === undefined
+      ? this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id)
+      : this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC LIMIT ?').all(this.id, limit).reverse();
+    return (rows as { json: string }[]).map(row => JSON.parse(row.json));
+  }
   onEvent(callback: (event: any, cursor?: number) => void) { this.listeners.push(callback); }
 
   setHidden(hidden: boolean) {
@@ -119,22 +124,8 @@ export class Session {
     if (this.deleted) throw new Error('Сессия удалена');
     if (this.turn || this.queue.length) throw new Error('Сессия работает или в очереди есть сообщения');
     if (!this.row.harness_session_id) throw new Error('Нет контекста для сжатия');
-    const turn: ActiveTurn = this.turn = { items: [], interrupt: new AbortController(), stop: new AbortController(), dispatched: false, accepted: false, restarting: false, answer: '' };
     this.stopped = false;
-    this.setStatus('running');
-    let completed = false;
-    let failure: string | undefined;
-    try {
-      completed = await this.turns[this.row.harness]({
-        ...this.turnContext(this.row), folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning,
-        resumeId: this.row.harness_session_id, compact: true, secretary: this.id === SECRETARY_ID,
-        interrupt: turn.interrupt.signal, stop: turn.stop.signal,
-        onSessionId: () => {}, onDispatching: () => { turn.dispatched = true; },
-        onAccepted: () => { turn.accepted = true; }, onEvent: event => this.emit(event),
-      }, '/compact', []);
-      if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) this.emit({type:'error', message:'Не удалось сжать контекст'});
-    } catch (error) { this.emit({type:'error', message:String(error)}); }
-    this.finish(turn, completed, failure);
+    await this.runTurn([], true);
   }
 
   showFiles(files: FileAttachment[], text: string) { this.emit({ type: 'agent_files', text, files }); }
@@ -161,9 +152,24 @@ export class Session {
   stop() {
     this.stopped = true;
     const turn = this.turn;
-    this.queue.dropAll(item => turn?.dispatched && turn.items.includes(item) ? 'delivery_uncertain' : 'cancelled');
+    this.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item) ? 'delivery_uncertain' : 'cancelled');
     if (turn) turn.stop.abort();
     else this.setStatus('stopped');
+  }
+
+  // Advancing the schedule and persisting its message must be one transaction.
+  enqueueScheduled(text: string, commit: () => void) {
+    if (this.deleted) throw new Error('Сессия удалена');
+    this.queue.add(text, [], false, false, undefined, [], false, commit);
+    this.stopped = false;
+    this.resumePending();
+  }
+
+  recoverInterrupted(hadHarnessSession: boolean) {
+    this.db.transaction(() => {
+      this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
+      if (hadHarnessSession) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
+    })();
   }
 
   resumePending() {
@@ -178,45 +184,74 @@ export class Session {
 
   private setStatus(status: Status) {
     if (this.info.status === status) return;
-    this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
-    this.emit({ type: 'status', status });
+    const event = { type: 'status', status };
+    const cursor = this.db.transaction(() => {
+      this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
+      return writeEvent(this.db, this.id, event);
+    })();
+    this.publish(event, cursor);
   }
 
   private async next() {
     const items = this.queue.peek();
     if (!items.length) return;
-    const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), dispatched: false, accepted: false, restarting: false, answer: '' };
+    await this.runTurn(items, false);
+  }
+
+  // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
+  private async runTurn(items: Message[], compact: boolean) {
+    const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     this.setStatus('running');
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
-    // Several urgent messages go as one turn but stay separate in history.
-    const history = this.row.harness_session_id ? '' : chatTranscript(this.db, this.id);
-    const text = history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
-    const images = items.flatMap(item => item.images);
     let completed = false;
     let failure: string | undefined;
     try {
+      // Several urgent messages go as one turn but stay separate in history.
+      const history = !compact && !this.row.harness_session_id ? chatTranscript(this.db, this.id) : '';
+      const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const images: Image[] = items.flatMap(item => item.images);
       completed = await this.turns[this.row.harness]({
         ...this.turnContext(this.row),
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
+        ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         onSessionId: id => {
-          if (id === this.row.harness_session_id) return;
-          this.row.harness_session_id = id;
+          if (compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
+          this.row.harness_session_id = id;
         },
-        onDispatching: () => { this.queue.inFlight(items); turn.dispatched = true; },
-        onAccepted: () => { turn.accepted = true; this.queue.accept(items); },
-        onEvent: event => { turn.limit = usageLimit(event) ?? turn.limit; turn.answer = agentAnswer(event) ?? turn.answer; if (speechTarget) this.publish({type:'speech_event', event}); this.emit(event); },
+        onDispatching: () => {
+          if (turn.delivery !== 'waiting') return;
+          this.queue.inFlight(items);
+          turn.delivery = 'dispatched';
+        },
+        onAccepted: () => {
+          if (turn.delivery === 'accepted') return;
+          if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
+          this.queue.accept(items);
+          turn.delivery = 'accepted';
+        },
+        onEvent: event => {
+          if (!compact) {
+            turn.limit = usageLimit(event) ?? turn.limit;
+            turn.answer = agentAnswer(event) ?? turn.answer;
+          }
+          if (speechTarget) this.publish({type:'speech_event', event});
+          this.emit(event);
+        },
       }, text, images);
-      if (!turn.accepted && !completed && !turn.interrupt.signal.aborted && !this.stopped) this.emit({ type: 'error', message: 'Агент завершился без подтверждения сообщения' });
+      if (!compact && completed && turn.delivery !== 'accepted') completed = false;
+      if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
+        if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
+        else if (turn.delivery !== 'accepted') this.emit({type:'error', message:'Агент завершился без подтверждения сообщения'});
+      }
     } catch (error) {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
-      if (!turn.restarting) {
-        failure = error instanceof Error ? error.message : String(error);
-        // A thrown error (e.g. OpenCode quota) reaches the chat as an error event; usageLimit tells a limit from it.
+      if (compact || !turn.restarting) {
+        if (!compact) failure = error instanceof Error ? error.message : String(error);
         const event = { type: 'error', message: String(error) };
-        turn.limit = usageLimit(event) ?? turn.limit;
+        if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
         this.emit(event);
       }
     }
@@ -226,14 +261,14 @@ export class Session {
 
   private finish(turn: ActiveTurn, completed: boolean, failure?: string) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
-    if (turn.userInterrupt || (turn.dispatched && !turn.accepted)) this.queue.drop(turn.items, turn.dispatched ? 'delivery_uncertain' : 'cancelled');
+    if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
     this.turn = undefined;
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
     if (!this.stopped && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted');
-    if (!completed && turn.limit && !turn.userInterrupt && !this.stopped) {
+    if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
       try { this.onUsageLimit?.(turn.limit); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
@@ -241,10 +276,10 @@ export class Session {
     // so a broken launch does not loop; resumePending or the next message retries.
     if (!this.stopped && !turn.items.some(item => this.queue.has(item)) && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
-    if (failure && !completed && !turn.limit && !turn.userInterrupt && !this.stopped && !turn.restarting) {
+    if (failure && !completed && !turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped && !turn.restarting) {
       try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`); } catch (error) { console.error('Report failed', error); }
     }
-    if (completed && !turn.userInterrupt && turn.items.length) {
+    if (completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
       try { this.onComplete?.(turn.answer); } catch (error) { console.error('Report failed', error); }
     }
   }

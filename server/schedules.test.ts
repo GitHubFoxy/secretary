@@ -14,7 +14,7 @@ test('cron проверяет поля и находит следующее ме
 test('простой объединяет пропуски, разовое расписание срабатывает один раз', () => {
   const db = openDatabase(':memory:');
   const queue = new MessageQueue(db, 1, () => {});
-  const schedules = new Schedules(db, { get: () => ({ queue, resumePending() {} }) } as unknown as Sessions);
+  const schedules = new Schedules(db, { get: () => ({ enqueueScheduled(text: string, commit: () => void) { queue.add(text, [], false, false, undefined, [], false, commit); } }) } as unknown as Sessions);
   const start = new Date(2026, 0, 1, 10, 0).getTime();
   schedules.add(1, 'повтор', '* * * * *', undefined, start);
   schedules.add(1, 'разово', undefined, new Date(start + 60000).toISOString(), start);
