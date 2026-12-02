@@ -14,9 +14,13 @@ export function normalizeHost(value) {
 export async function testHost(host, fetchImpl = fetch) {
   const origin = normalizeHost(host);
   let response;
+  const signal = AbortSignal.timeout(10000);
   try {
-    response = await fetchImpl(`${origin}/health`, { cache: 'no-store', credentials: 'omit', headers: { Accept: 'application/json' } });
-  } catch { throw new Error('Host не отвечает. Проверьте адрес и сеть.'); }
+    response = await fetchImpl(`${origin}/health`, { cache: 'no-store', credentials: 'omit', redirect: 'error', signal, headers: { Accept: 'application/json' } });
+  } catch {
+    if (signal.aborted) throw new Error('Host не ответил вовремя. Проверьте адрес и сеть и попробуйте снова.');
+    throw new Error('Host не отвечает. Проверьте адрес и сеть.');
+  }
   if (!response.ok) throw new Error(`Host ответил ${response.status}. Проверьте адрес.`);
   let data;
   try { data = await response.json(); } catch { throw new Error('Host ответил не как Secretary.'); }

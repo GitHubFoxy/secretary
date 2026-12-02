@@ -29,6 +29,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   let testedOrigin = '';
   let paired = false;
   let saving = false;
+  let testVersion = 0;
 
   function status(text, kind = '') {
     testStatus.textContent = text;
@@ -53,17 +54,20 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   }
 
   async function runTest() {
+    const version = ++testVersion;
     setTested('');
     status('Проверяю…', 'testing');
     testButton.disabled = true;
     try {
-      setTested(await testHost(hostInput.value, fetchImpl));
+      const origin = await testHost(hostInput.value, fetchImpl);
+      if (version !== testVersion) return;
+      setTested(origin);
       status(testedOrigin === location.origin ? 'Host отвечает. Введите код сопряжения.' : 'Host отвечает. Продолжите подключение.', 'success');
       if (!codeInput.disabled) codeInput.focus();
     } catch (error) {
-      status(error.message, 'error');
+      if (version === testVersion) status(error.message, 'error');
     } finally {
-      testButton.disabled = false;
+      if (version === testVersion) testButton.disabled = false;
     }
   }
 
@@ -82,7 +86,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     try {
       if (testedOrigin !== location.origin) {
         if (window.Capacitor?.isNativePlatform?.()) await nativeHost().connect({ url: testedOrigin, name });
-        else location.assign(testedOrigin);
+        else location.assign(`${testedOrigin}/#${new URLSearchParams({ name })}`);
         return;
       }
       if (!paired) {
@@ -138,18 +142,19 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     else hostInput.focus();
   });
 
-  hostInput.addEventListener('input', () => { setTested(''); status('', ''); });
+  hostInput.addEventListener('input', () => { testVersion++; testButton.disabled = false; setTested(''); status('', ''); });
 
   testButton.addEventListener('click', runTest);
 
   hostForm.addEventListener('submit', event => {
     event.preventDefault();
-    finish();
+    if (testedOrigin) finish();
+    else runTest();
   });
 
-  pairButton.addEventListener('click', finish);
-
   backButton.addEventListener('click', () => {
+    testVersion++;
+    testButton.disabled = false;
     setTested('');
     status('', '');
     setStep('name');
