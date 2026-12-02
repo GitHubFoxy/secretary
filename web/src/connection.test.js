@@ -63,3 +63,30 @@ test('тайм-аут чтения отклоняет запрос и игнор
   await next; expect(timers[1].cancelled).toBe(true);
   c.stop();
 });
+
+test('повтор requestId не заменяет ожидающий запрос', async () => {
+  let socket;
+  class FakeSocket { constructor() { socket = this; this.readyState = 1; } send() {} close() {} }
+  const c = createConnection({url:'ws://test', WebSocketImpl:FakeSocket, onOpen:()=>{}, onClose:()=>{}, onMessage:()=>{}});
+  c.connect();
+  const first = c.request({type:'read', requestId:'same'});
+  await expect(c.request({type:'read', requestId:'same'})).rejects.toThrow('уже выполняется');
+  socket.onmessage({data:JSON.stringify({type:'reply', requestId:'same', value:1})});
+  expect(await first).toMatchObject({value:1});
+  c.stop();
+});
+
+test('синхронный сбой отправки освобождает requestId и таймер', async () => {
+  let socket, fail = true;
+  const timers = [];
+  class FakeSocket { constructor() { socket = this; this.readyState = 1; } send() { if (fail) throw new Error('send failed'); } close() {} }
+  const c = createConnection({url:'ws://test', WebSocketImpl:FakeSocket, schedule:() => { const timer = {}; timers.push(timer); return timer; }, cancel:timer => { timer.cancelled = true; }, onOpen:()=>{}, onClose:()=>{}, onMessage:()=>{}});
+  c.connect();
+  await expect(c.request({type:'read', requestId:'same'}, 10)).rejects.toThrow('send failed');
+  expect(timers[0].cancelled).toBe(true);
+  fail = false;
+  const next = c.request({type:'read', requestId:'same'}, 10);
+  socket.onmessage({data:JSON.stringify({type:'reply', requestId:'same'})});
+  await next;
+  c.stop();
+});

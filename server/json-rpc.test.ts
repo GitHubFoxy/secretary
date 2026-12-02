@@ -5,7 +5,7 @@ function fixture() {
   let controller!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({start(value) { controller = value; }});
   const sent: any[] = [], notifications: any[] = [];
-  const rpc = jsonRpc(stream, message => sent.push(message), message => notifications.push(message));
+  const rpc = jsonRpc(stream, message => sent.push(message), {onMessage: message => notifications.push(message)});
   return {rpc, sent, notifications, reply: (message: object) => controller.enqueue(new TextEncoder().encode(JSON.stringify(message) + '\n')), close: () => controller.close()};
 }
 
@@ -39,4 +39,25 @@ test('ошибка ответа не закрывает остальные за�
   await error;
   expect(await b).toBe(42);
   close(); await rpc.done;
+});
+
+test('подтверждение записывается до следующего события из того же чанка', async () => {
+  const events: string[] = [];
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const stream = new ReadableStream<Uint8Array>({start(value) { controller = value; }});
+  const rpc = jsonRpc(stream, () => {}, {onMessage: () => events.push('event')});
+  const request = rpc.request('turn/start', {}, () => events.push('accepted'));
+  controller.enqueue(new TextEncoder().encode('{"id":1,"result":{}}\n{"method":"event"}\n'));
+  await request;
+  expect(events).toEqual(['accepted','event']);
+  controller.close(); await rpc.done;
+});
+
+test('ошибка записи подтверждения отклоняет запрос и завершает транспорт', async () => {
+  const {rpc, sent, reply, close} = fixture();
+  const request = rpc.request('turn/start', {}, () => { throw new Error('storage failed'); });
+  const result = expect(request).rejects.toThrow('storage failed');
+  reply({id:sent[0].id, result:{}});
+  await result;
+  expect((await rpc.done).message).toBe('storage failed');
 });

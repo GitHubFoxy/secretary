@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
   import { createConnection } from './connection.js';
-  import { createDelivery } from './delivery.js';
+  import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
   import { mergeHistory, insertVoices, mergeApprovals } from './history.js';
@@ -210,7 +210,7 @@
           setQueue(second.queue ?? queue);
           hasMore = second.hasMore;
         }
-        history = messages;
+        history = mergeHistory(history, messages, undefined).messages;
         historyHasMore = hasMore;
         historyLoaded = true;
         historyVersion++;
@@ -322,7 +322,7 @@
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:err.message} : v);
+      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:deliveryError(err)} : v);
     }
   }
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }

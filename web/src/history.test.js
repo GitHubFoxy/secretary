@@ -32,3 +32,7 @@ test('история связывает результат подтвержде�
     {kind:'skill', id:'2', name:'example', status:undefined},
   ]);
 });
+
+test('первичная загрузка сохраняет live-события, пришедшие между двумя страницами', () => {
+  expect(mergeHistory(messages(4, 5), messages(1, 2, 3, 4), undefined)).toEqual({messages:messages(1, 2, 3, 4, 5), overlap:false});
+});

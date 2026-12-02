@@ -30,9 +30,9 @@ async function loadOpencode(cwd: string): Promise<SlashCommand[]> {
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   let found!: (commands: SlashCommand[]) => void;
   const ready = new Promise<SlashCommand[]>(resolve => { found = resolve; });
-  const { request, done } = jsonRpc(p.stdout, send, message => {
+  const { request, done } = jsonRpc(p.stdout, send, {onMessage: message => {
     if (message.method === 'session/update' && message.params?.update?.sessionUpdate === 'available_commands_update') found(parseOpencodeCommands(message.params.update));
-  });
+  }});
   try {
     await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
     const session = await request('session/new', { cwd, mcpServers: [] });

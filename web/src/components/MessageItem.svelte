@@ -75,7 +75,7 @@
       </div>
       {#if m.error}
         <p class="max-w-[85%] text-right text-xs text-red-400">
-          Не удалось распознать: {m.error}
+          {m.error}
           <button class="text-neutral-200 underline" disabled={!connected} onclick={() => onretryVoice(m)}>Повторить</button>
           <button class="text-neutral-200 underline" onclick={() => oncancelVoice(m)}>Отменить</button>
         </p>
@@ -85,7 +85,7 @@
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
-      {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? `Не отправлено: ${m.error}` : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
+      {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? m.error : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
       {#if m.kind === 'queued'}<span class="text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
       {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">Не отправлено: сессия остановлена</span>{/if}
       {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}

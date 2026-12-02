@@ -1,6 +1,7 @@
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { onAbort, readJsonLines, spawnHarness, type Turn } from './harness';
+import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 
@@ -34,33 +35,23 @@ export async function codexLaunch(options: import('./harness').TurnOptions) {
 }
 
 export const codexTurn: Turn = async (options, text, images) => {
-  if (options.interrupt.aborted) return false;
+  if (options.interrupt.aborted || options.stop.aborted) return false;
   const { args, env } = await codexLaunch(options);
+  if (options.interrupt.aborted || options.stop.aborted) return false;
   const harness = spawnHarness(args, options.folder, options, env);
-  let id = 0, dispatched = false;
-  // `accepted` runs as soon as the response is read, before the notifications that follow it in the same chunk.
-  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; accepted?: () => void }>();
-  let done!: (value: boolean) => void;
-  const completed = new Promise<boolean>(resolve => { done = resolve; });
-  const request = (method: string, params: unknown, accepted?: () => void): Promise<any> => new Promise((resolve, reject) => {
-    pending.set(++id, { resolve, reject, accepted });
-    harness.write({ jsonrpc: '2.0', id, method, params });
-  });
-  const reading = readJsonLines(harness.child.stdout, message => {
-    if (message.id !== undefined && !message.method) {
-      const waiter = pending.get(message.id);
-      pending.delete(message.id);
-      if (message.error) waiter?.reject(new Error(JSON.stringify(message.error)));
-      else { waiter?.accepted?.(); waiter?.resolve(message.result); }
-    } else if (message.method) {
+  let dispatched = false;
+  let finish!: (value: boolean) => void;
+  const completed = new Promise<boolean>(resolve => { finish = resolve; });
+  const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
+    errorMessage: error => JSON.stringify(error),
+    onEof: () => harness.failure('Codex'),
+    onMessage: message => {
+      if (!message.method) return;
       options.onEvent(message);
-      if (message.method === 'turn/completed') done(message.params.turn.status === 'completed');
-    }
-  }).finally(async () => {
-    const error = await harness.failure('Codex');
-    for (const waiter of pending.values()) waiter.reject(error);
-    done(false);
+      if (message.method === 'turn/completed') finish(message.params.turn.status === 'completed');
+    },
   });
+  const result = Promise.race([completed, done.then(() => false)]);
   try {
     await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null });
     harness.write({ jsonrpc: '2.0', method: 'initialized' });
@@ -72,28 +63,29 @@ export const codexTurn: Turn = async (options, text, images) => {
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: true, developerInstructions })
       : await request('thread/start', start);
     options.onSessionId(thread.thread.id);
-    if (options.interrupt.aborted) return false;
+    if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.compact) {
+      dispatched = true;
       options.onDispatching();
       await request('thread/compact/start', { threadId: thread.thread.id }, options.onAccepted);
-      return await completed;
+      return await result;
     }
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
     const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
-    if (options.interrupt.aborted) return false;
+    if (options.interrupt.aborted || options.stop.aborted) return false;
     const turn: TurnStartParams = { threadId: thread.thread.id, model: options.model, effort: options.reasoning, input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
     dispatched = true;
     options.onDispatching();
     const started = await request('turn/start', turn, options.onAccepted);
     onAbort(options.interrupt, () => { request('turn/interrupt', { threadId: thread.thread.id, turnId: started.turn.id }).catch(() => {}); });
-    return await completed;
+    return await result;
   } catch (error) {
-    if (options.interrupt.aborted && !dispatched) return false;
+    if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
     throw error;
   } finally {
     await harness.close();
-    await reading;
+    await done;
   }
 };
 

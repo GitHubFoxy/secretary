@@ -1,3 +1,7 @@
+export function deliveryError(error) {
+  return error.disconnected ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
+}
+
 export function createDelivery({request, fetch, onChange, revoke}) {
   const deliveries = new Map();
   let preparing = [];
@@ -32,7 +36,7 @@ export function createDelivery({request, fetch, onChange, revoke}) {
       update(preparing.filter(item => item.id !== sent.id));
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
-      const detail = err.disconnected ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : err.message;
+      const detail = deliveryError(err);
       update(preparing.map(item => item.id === sent.id ? {...item, error:detail} : item));
     } finally {
       await previous;

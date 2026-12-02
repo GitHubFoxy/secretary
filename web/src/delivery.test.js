@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createDelivery } from './delivery.js';
+import { createDelivery, deliveryError } from './delivery.js';
 
 test('сохраняет порядок внутри Session и независимость разных Session', async () => {
   let release;
@@ -29,4 +29,9 @@ test('связывает кадры с оригиналами и сохраня�
   expect(changes.at(-1)[0].error).toContain('Проверьте историю');
   expect(delivery.restore('2').text).toBe('failed');
   expect(changes.at(-1)).toEqual([]);
+});
+
+test('потеря ACK не объявляется подтверждённой ошибкой доставки', () => {
+  expect(deliveryError(Object.assign(new Error('offline'), {disconnected:true}))).toContain('Проверьте историю');
+  expect(deliveryError(new Error('Речь не распознана'))).toBe('Речь не распознана');
 });
