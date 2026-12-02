@@ -57,14 +57,42 @@ test('автосохранение удерживает владельца и с
   expect(sent.map(({id,text}) => [id,text])).toEqual([[2,'первая'],[4,'вторая']]);
 });
 
-test('удаление заметки отменяет отложенное сохранение', async () => {
-  const sent = [];
-  const autosave = createNoteAutosave({request: async command => sent.push(command), onError: () => {}, schedule: () => 1, cancel: () => {}});
-  autosave.change({type:'noteSave', id:2, noteId:'a', text:'текст'});
-  expect(autosave.busy('a')).toBe(true);
-  autosave.discard('a'); autosave.flush();
-  await Promise.resolve();
-  expect(sent).toEqual([]);
+test('неудачное удаление сохраняет текст для повторного сохранения', async () => {
+  const stored = new Map([['a', 'старый текст']]);
+  let offline = true;
+  const autosave = createNoteAutosave({request: async command => {
+    if (offline) throw new Error('offline');
+    if (command.type === 'noteDelete') stored.delete(command.noteId);
+    else stored.set(command.noteId, command.text);
+  }, onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'новый текст'});
+  await expect(autosave.remove({type:'noteDelete', id:2, noteId:'a'})).rejects.toThrow('offline');
+  expect(autosave.overlay([{id:'a', text:stored.get('a')}], 2, false)[0].text).toBe('новый текст');
+  offline = false;
+  autosave.flush();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(stored.get('a')).toBe('новый текст');
+  expect(autosave.busy('a')).toBe(false);
+});
+
+test('успешное удаление ожидает текущее сохранение и отменяет отложенное', async () => {
+  const commands = [];
+  let finish;
+  const autosave = createNoteAutosave({request: command => {
+    commands.push(command.type);
+    if (command.type === 'noteSave') return new Promise(resolve => { finish = resolve; });
+    return Promise.resolve();
+  }, onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'первый'});
+  autosave.flush();
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'второй'});
+  const deleting = autosave.remove({type:'noteDelete', id:2, noteId:'a'});
+  autosave.flush();
+  expect(commands).toEqual(['noteSave']);
+  finish();
+  await deleting;
+  autosave.flush();
+  expect(commands).toEqual(['noteSave', 'noteDelete']);
   expect(autosave.busy('a')).toBe(false);
 });
 

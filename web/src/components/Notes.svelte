@@ -57,9 +57,8 @@
     title = note.title ?? ''; text = note.text;
   }
   function remove(note) {
-    autosave.discard(note.id);
     if (editing === note.id) editing = null;
-    connection.request({type:'noteDelete', id:noteSessionId(note, sessionId), noteId:note.id}).catch(error => status = error.message);
+    autosave.remove({type:'noteDelete', id:noteSessionId(note, sessionId), noteId:note.id}).catch(error => status = error.message);
   }
 </script>
 <svelte:window onkeydown={(event) => { if (open && event.key === 'Escape') { event.stopPropagation(); close(); } }} />

@@ -33,14 +33,14 @@ export function noteSessionId(note, fallbackId) {
 // Capture the complete write when editing, not when the debounce expires:
 // selection and the list of notes may change before the request is sent.
 export function createNoteAutosave({request, onError, onBusy = () => {}, schedule = setTimeout, cancel = clearTimeout}) {
-  const pending = new Map(), writing = new Map();
+  const pending = new Map(), writing = new Map(), deleting = new Set();
   let timer = null;
   const changed = () => onBusy(pending.size > 0 || writing.size > 0);
   function flush() {
     if (timer !== null) cancel(timer);
     timer = null;
     for (const [id, command] of pending) {
-      if (writing.has(id)) continue;
+      if (writing.has(id) || deleting.has(id)) continue;
       let task;
       try { task = Promise.resolve(request(command)); }
       catch (error) { onError(error); continue; }
@@ -64,7 +64,21 @@ export function createNoteAutosave({request, onError, onBusy = () => {}, schedul
       changed();
     },
     flush,
-    discard(noteId) { pending.delete(noteId); changed(); },
+    async remove(command) {
+      const id = command.noteId;
+      if (deleting.has(id)) return;
+      deleting.add(id);
+      const snapshot = pending.get(id);
+      try {
+        await writing.get(id)?.catch(() => {});
+        await request(command);
+        if (pending.get(id) === snapshot) pending.delete(id);
+      } finally {
+        deleting.delete(id);
+        changed();
+        if (pending.has(id) && pending.get(id) !== snapshot) flush();
+      }
+    },
     busy(noteId) { return pending.has(noteId) || writing.has(noteId); },
     overlay(notes, sessionId, all) {
       const byId = new Map(notes.map(note => [note.id,note]));
