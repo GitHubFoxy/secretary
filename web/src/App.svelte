@@ -2,11 +2,12 @@
   import { onMount, tick } from 'svelte';
   import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
   import { createConnection } from './connection.js';
-  import { createDelivery } from './delivery.js';
+  import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
   import { mergeHistory, insertVoices, mergeApprovals } from './history.js';
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
+  import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker } from './updates.js';
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
@@ -133,7 +134,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
-  let notesOpen = false, notesRevision = 0, notesCount = 0;
+  let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
     try { const response = await fetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
@@ -149,9 +150,12 @@
     const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
     if (next !== queueFirstSeen) queueFirstSeen = next;
   }
-  const delivery = createDelivery({request: value => connection.request(value), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let messageReceipts = false;
+  const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
+  let updateAvailable = false;
   const updates = createUpdateChecker({
+    onAvailable: value => updateAvailable = value,
     currentVersion: __SECRETARY_BUILD_ID__,
     fetchVersion: async () => {
       const response = await fetch('/build-version.json', {cache:'no-store'});
@@ -159,13 +163,13 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.some(item => !item.error) || voiceMessages.some(item => !item.error) || Object.values(interruptStates).some(state => state?.pending) || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => location.replace('/?update'),
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
@@ -209,7 +213,7 @@
           setQueue(second.queue ?? queue);
           hasMore = second.hasMore;
         }
-        history = messages;
+        history = mergeHistory(history, messages, undefined).messages;
         historyHasMore = hasMore;
         historyLoaded = true;
         historyVersion++;
@@ -259,6 +263,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
     if (camera.receive(msg)) return;
     if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
       try {
@@ -267,7 +272,7 @@
       } catch {}
     }
     drafts.receive(msg, document.activeElement?.id === 'message');
-    if (msg.type === 'notesChanged' && (msg.sessionId === selected || current?.secretary)) notesRevision++;
+    if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
     if (msg.type === 'speech_start') speech.start();
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
     if (msg.type === 'speech_audio' && speech.audio(msg.data, msg.rate)) {
@@ -309,19 +314,22 @@
     if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
     else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     try {
+      const delivered = await delivery.submit(item.id, item.key, async () => {
       const wav = await item.wav;
       if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav});
+      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
       if (!response.ok) throw new Error(await response.text());
       const {text} = await response.json();
       if (item.timing) item.timing.recognized = performance.now();
       if (!text) throw new Error('Речь не распознана');
       if (item.timing) voiceTimings.set(item.key, item.timing);
-      await connection.request({type:'send', id:item.id, text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined});
+      return {text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+      });
+      if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:err.message} : v);
+      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:deliveryError(err)} : v);
     }
   }
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
@@ -483,7 +491,7 @@
       onsettings={openSettings}
     />
 
-    <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
 
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
@@ -527,13 +535,19 @@
       </div>
     </Modal>
 
+    {#if updateAvailable}
+      <div class="flex items-center justify-between gap-2 px-3 py-1 text-xs text-neutral-300">
+        <span>Доступно обновление. Сохраните изменения перед перезагрузкой.</span>
+        <button class="btn-ghost" onclick={() => { if (confirm('Перезагрузить приложение? Несохранённые сообщения и заметки могут быть потеряны.')) updates.apply(); }}>Обновить</button>
+      </div>
+    {/if}
     {#if error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error}</p>
     {/if}
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList ondecide={(kind, id, approved, password) => connection.request({type: `${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']: id, ...(password ? {password} : {})})} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => voiceMessages = voiceMessages.filter(v => v.key !== item.key)} />
+        <MessageList ondecide={(kind, id, approved, password) => connection.request({type: `${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']: id, ...(password ? {password} : {})})} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">

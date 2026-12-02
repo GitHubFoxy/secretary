@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type { Database } from 'bun:sqlite';
-import { openDatabase } from './database';
+import { openDatabase, recall } from './database';
 import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
@@ -492,4 +492,125 @@ test('первая сессия без claude создаётся на перво
   const sessions = new Sessions(db, { turns: { opencode: noop }, checkModel: async () => {}, onEvent() {}, onChange() {} });
   sessions.load('/home/u/.secretary');
   expect(sessions.get(1).info).toMatchObject({ harness: 'opencode', model: 'pag/muse-spark-1.3-contributor', reasoning: 'high' });
+});
+
+test('удалённая Session не оставляет сообщения в recall', async () => {
+  const { db, calls, create, sessions } = setup();
+  const old = await create();
+  old.send('уникальный удаляемый факт'); calls[0].start(); calls[0].answer('готово'); await tick();
+  expect(recall(db, old.id, 'удаляемый')).toHaveLength(1);
+  sessions.delete(old.id);
+  expect(recall(db, old.id, 'удаляемый')).toEqual([]);
+  const next = await create();
+  expect(recall(db, next.id, 'удаляемый')).toEqual([]);
+  db.close();
+});
+
+test('успешный ответ без подтверждения не объявляется завершённой задачей', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  const reports: string[] = [];
+  s.onComplete = answer => reports.push(answer);
+  s.send('задача');
+  calls[0].end(true); await tick();
+  expect(s.info.status).toBe('interrupted');
+  expect(s.queue.list().map(m => m.text)).toEqual(['задача']);
+  expect(reports).toEqual([]);
+  expect(calls).toHaveLength(1);
+});
+
+test('поздний ответ остановленного хода не создаёт отчёт о выполнении', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  const reports: string[] = [];
+  s.onComplete = answer => reports.push(answer);
+  s.send('старая'); calls[0].start();
+  s.stop(); s.send('новая');
+  calls[0].answer('устарело'); await tick();
+  expect(reports).toEqual([]);
+  expect(calls[1].text).toBe('новая');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(reports).toEqual(['готово']);
+});
+
+test('расписание возобновляет остановленную Session и не теряет очередь', async () => {
+  const { calls, create, sessions } = setup();
+  const s = await create();
+  s.stop();
+  const now = Date.now();
+  sessions.schedules.add(s.id, 'задача', undefined, new Date(now + 1000).toISOString(), now);
+  sessions.schedules.tick(now + 1000);
+  expect(calls).toHaveLength(1);
+  calls[0].start(); calls[0].answer('готово'); await tick();
+  expect(s.info.status).toBe('idle');
+  expect(s.queue.length).toBe(0);
+});
+
+test('ограниченная сырая история сохраняет хронологию', async () => {
+  const { create } = setup();
+  const s = await create();
+  for (let i = 0; i < 10; i++) s.emit({type:'system', i});
+  expect(s.events(2)).toEqual([{type:'system', i:8}, {type:'system', i:9}]);
+  expect(s.events()).toHaveLength(10);
+});
+
+test('повтор после потерянного ACK не создаёт ещё одну задачу, даже после рестарта', async () => {
+  const before = setup();
+  const s = await before.create();
+  const id = crypto.randomUUID();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(before.calls).toHaveLength(1);
+  expect(s.queue.list()).toHaveLength(1);
+  before.calls[0].start(); before.calls[0].answer('готово'); await tick();
+  const after = setup(before.db);
+  const restored = after.sessions.get(s.id);
+  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(after.calls).toHaveLength(0);
+  expect(history(restored)).toEqual(['user задача']);
+  expect(() => restored.send('другая задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  const other = await after.create();
+  expect(() => other.send('задача', undefined, false, false, undefined, undefined, id)).toThrow('id сообщения');
+  after.sessions.delete(s.id);
+  expect(before.db.query('SELECT * FROM message_receipts').all()).toEqual([]);
+});
+
+test('идентификатор потерянного ACK не повторяет ход с неопределённой доставкой', async () => {
+  const before = setup();
+  const s = await before.create();
+  const id = crypto.randomUUID();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  before.calls[0].options.onDispatching();
+  const after = setup(before.db);
+  const restored = after.sessions.get(s.id);
+  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(after.calls).toHaveLength(0);
+  expect(history(restored)).toEqual(['delivery_uncertain задача']);
+});
+
+test('после удаления родителя Worker не получает расширенные полномочия', async () => {
+  const { db, calls, create, sessions } = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('работа'); calls[0].start();
+  expect(calls[0].options.mcpRole).toBe('worker');
+  sessions.delete(parent.id);
+  expect(calls[0].options.mcpToken).toBeUndefined();
+  calls[0].answer('готово'); await tick();
+  child.send('новая задача');
+  expect(calls[1].options.mcpRole).toBe('worker');
+  expect(calls[1].options.mcpToken).toBeUndefined();
+  expect(child.info.orphaned_worker).toBe(1);
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(setup(db).sessions.get(child.id).context.mcpRole).toBe('worker');
+});
+
+test('удалённый id Session не адресует новую Session даже после рестарта', async () => {
+  const before = setup();
+  const old = await before.create();
+  before.sessions.delete(old.id);
+  const after = setup(before.db);
+  const next = await after.create();
+  expect(next.id).toBeGreaterThan(old.id);
+  expect(() => after.sessions.get(old.id)).toThrow('Сессия не найдена');
 });

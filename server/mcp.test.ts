@@ -123,6 +123,8 @@ test('read по умолчанию отдаёт очищенные сообще�
 
   const raw = await env.callTool(1, 'read', { id: s1, raw: true, limit: 10 });
   expect(raw.data.some((e: any) => e.type === 'tool_use')).toBe(true);
+  const tail = await env.callTool(1, 'read', { id: s1, raw: true, limit: 2 });
+  expect(tail.data).toEqual(raw.data.slice(-2));
 });
 
 test('send_file показывает копию файла в чате того, кто его отправил: Secretary Agent или Specialist', async () => {

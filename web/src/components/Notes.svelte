@@ -1,18 +1,21 @@
 <script>
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  import { noteTitle, notePreview, noteSessionId, openedNote } from '../notes.js';
-  let { open, sessionId, secretary = false, connection, revision, onclose, oncount } = $props();
-  let notes = $state([]), editing = $state(null), title = $state(''), text = $state(''), timer;
+  import { noteTitle, notePreview, noteSessionId, openedNote, createNoteAutosave } from '../notes.js';
+  let { open, sessionId, secretary = false, connection, connected, revision, onclose, oncount, onbusy } = $props();
+  let notes = $state([]), editing = $state(null), title = $state(''), text = $state('');
+  let editingSession = null, loadGeneration = 0;
+  const autosave = createNoteAutosave({request: command => connection.request(command, 30000), onError: error => status = 'Не сохранено: ' + error.message, onBusy: busy => { onbusy(busy); if (!busy) status = ''; }});
   let loadedKey = $state(''), minimized = $state(false);
   const scope = () => `${secretary ? 'all' : 'one'}:${sessionId}`;
   async function load(id) {
+    const generation = ++loadGeneration;
     try {
       const result = await connection.request({type:'notes', id});
-      if (id === sessionId) {
-        notes = result.notes; status = '';
+      if (id === sessionId && generation === loadGeneration) {
+        notes = autosave.overlay(result.notes, id, secretary);
         oncount(notes.length);
-        if (editing && !timer) {
+        if (editing && !autosave.busy(editing)) {
           const note = openedNote(notes, editing);
           if (note) { title = note.title ?? ''; text = note.text; }
           else editing = null;
@@ -20,31 +23,41 @@
       }
     }
     // Before the socket reconnects the request fails at once; revision++ on reconnect reloads, so this error is not shown.
-    catch (error) { if (!error.disconnected) status = error.message; }
+    catch (error) { if (generation === loadGeneration && !error.disconnected) status = error.message; }
   }
   let status = $state('');
   $effect(() => {
     if (sessionId != null) {
       revision;
-      if (loadedKey !== scope()) { editing = null; loadedKey = scope(); }
+      if (loadedKey !== scope()) { autosave.flush(); editing = null; notes = autosave.overlay([], sessionId, secretary); loadedKey = scope(); }
       load(sessionId);
     }
   });
+  $effect(() => { if (connected) untrack(() => autosave.flush()); });
   $effect(() => { if (!open) untrack(() => { back(); minimized = false; }); });
   function save() {
-    clearTimeout(timer); timer = null;
-    const note = openedNote(notes, editing);
-    if (editing) connection.request({type:'noteSave', id:noteSessionId(note, sessionId), noteId:editing, text, title}).catch(error => status = error.message);
+    if (editing) autosave.change({type:'noteSave', id:editingSession, noteId:editing, text, title});
   }
   function change(field, event) {
     if (field === 'title') title = event.target.value;
     else text = event.target.value;
-    clearTimeout(timer); timer = setTimeout(save, 500);
+    save();
   }
-  function back() { if (timer) save(); editing = null; }
+  function back() { autosave.flush(); editing = null; }
   function close() { back(); onclose(); }
-  function add() { if (timer) save(); editing = crypto.randomUUID(); title = ''; text = ''; save(); }
+  function add() {
+    autosave.flush();
+    editing = crypto.randomUUID(); editingSession = sessionId; title = ''; text = '';
+    save(); autosave.flush();
+  }
+  function openNote(note) {
+    if (editing === note.id) return;
+    autosave.flush();
+    editing = note.id; editingSession = noteSessionId(note, sessionId);
+    title = note.title ?? ''; text = note.text;
+  }
   function remove(note) {
+    autosave.discard(note.id);
     if (editing === note.id) editing = null;
     connection.request({type:'noteDelete', id:noteSessionId(note, sessionId), noteId:note.id}).catch(error => status = error.message);
   }
@@ -63,11 +76,11 @@
         <button class="icon-btn" aria-label="Свернуть в пузырь" onclick={() => minimized = true}><Icon name="chevron" class="size-4" /></button>
         <button class="icon-btn" aria-label="Закрыть" onclick={close}><Icon name="close" class="size-4" /></button>
       </div>
-      {#if status}<p class="px-3 text-sm text-red-400">{status}</p>{/if}
+      {#if status}<p class="px-3 text-sm text-red-400">{status} <button class="underline" onclick={() => { status = ''; autosave.flush(); }}>Повторить</button></p>{/if}
       <div class="max-h-[40%] shrink-0 overflow-y-auto py-1.5">
         {#each notes as note (note.id)}
           <div class="mx-2 flex items-center gap-2 rounded-xl px-3 py-2 {editing === note.id ? 'bg-neutral-900' : ''}">
-            <button class="min-w-0 flex-1 text-left" onclick={() => { if (timer) save(); editing = note.id; title = note.title ?? ''; text = note.text; }}>
+            <button class="min-w-0 flex-1 text-left" onclick={() => openNote(note)}>
               <span class="block truncate text-sm font-medium text-neutral-200">{noteTitle(note)}</span>
               <span class="block truncate text-xs text-neutral-500">{secretary && note.session_name ? `${note.session_name} · ` : ''}{notePreview(note)}</span>
             </button>

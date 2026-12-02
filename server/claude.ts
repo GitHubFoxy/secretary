@@ -18,8 +18,9 @@ export async function claudeLaunch(options: import('./harness').TurnOptions) {
 }
 
 export const claudeTurn: Turn = async (options, text, images) => {
-  if (options.interrupt.aborted) return false;
+  if (options.interrupt.aborted || options.stop.aborted) return false;
   const { args, env } = await claudeLaunch(options);
+  if (options.interrupt.aborted || options.stop.aborted) return false;
   const harness = spawnHarness(args, options.folder, options, env);
   const content = images.length
     ? [{ type: 'text', text }, ...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.data } }))]

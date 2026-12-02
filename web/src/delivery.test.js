@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { createDelivery } from './delivery.js';
+import { createDelivery, deliveryError } from './delivery.js';
 
 test('сохраняет порядок внутри Session и независимость разных Session', async () => {
   let release;
@@ -27,6 +27,65 @@ test('связывает кадры с оригиналами и сохраня�
   expect(revoked).toEqual(['a', 'b']);
   await delivery.send({id:'2', sessionId:'a', text:'failed', images:[]});
   expect(changes.at(-1)[0].error).toContain('Проверьте историю');
-  expect(delivery.restore('2').text).toBe('failed');
+  expect(delivery.restore('2')).toBeUndefined();
+  delivery.discard('2');
   expect(changes.at(-1)).toEqual([]);
+});
+
+test('потеря ACK не объявляется подтверждённой ошибкой доставки', () => {
+  expect(deliveryError(Object.assign(new Error('offline'), {disconnected:true}))).toContain('Проверьте историю');
+  expect(deliveryError(new Error('Речь не распознана'))).toBe('Речь не распознана');
+});
+
+test('повтор после потерянного ACK использует тот же payload и не загружает файл снова', async () => {
+  const commands = [], uploads = [];
+  const delivery = createDelivery({request: async command => {
+    commands.push(command);
+    if (commands.length === 1) throw Object.assign(new Error('lost'), {disconnected:true});
+  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
+  const id = crypto.randomUUID();
+  await delivery.send({id, sessionId:1, text:'задача', images:[{ready:Promise.resolve({file:{name:'a'}, frames:[]})}]});
+  await delivery.retry(id);
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).toEqual(commands[1]);
+  expect(commands[0].clientMessageId).toBe(id);
+  expect(uploads).toHaveLength(1);
+});
+
+test('голос и обычные сообщения проходят одну очередь отправки', async () => {
+  let ready;
+  const requests = [];
+  const delivery = createDelivery({request: async command => requests.push(command), fetch: async () => {}, onChange: () => {}, revoke: () => {}});
+  const voice = delivery.submit(1, 'voice', () => new Promise(resolve => { ready = resolve; }));
+  const text = delivery.send({id:'text', sessionId:1, text:'second', images:[]});
+  await delivery.send({id:'other', sessionId:2, text:'other', images:[]});
+  expect(requests.map(r => r.text)).toEqual(['other']);
+  ready({text:'first', voice:true});
+  await Promise.all([voice, text]);
+  expect(requests.map(r => r.text)).toEqual(['other','first','second']);
+});
+
+test('не повторяет неопределённую отправку через Host без поддержки receipts', async () => {
+  let supported = false;
+  const sent = [];
+  const delivery = createDelivery({request: async (command, timeout) => {
+    sent.push(command);
+    expect(timeout).toBe(30000);
+    throw Object.assign(new Error('timeout'), {uncertain:true});
+  }, fetch: async () => {}, onChange: () => {}, revoke: () => {}, supportsReceipts: () => supported});
+  await delivery.send({id:'a', sessionId:1, text:'задача', images:[]});
+  supported = true;
+  await delivery.retry('a');
+  expect(sent).toHaveLength(1);
+});
+
+test('тайм-аут ACK освобождает очередь следующего сообщения', async () => {
+  const sent = [];
+  const delivery = createDelivery({request: async (command, timeout) => {
+    sent.push(command);
+    expect(timeout).toBe(30000);
+    if (command.text === 'first') throw Object.assign(new Error('timeout'), {uncertain:true});
+  }, fetch: async () => {}, onChange: () => {}, revoke: () => {}});
+  await Promise.all([delivery.send({id:'a', sessionId:1, text:'first', images:[]}), delivery.send({id:'b', sessionId:1, text:'second', images:[]})]);
+  expect(sent.map(c => c.text)).toEqual(['first','second']);
 });

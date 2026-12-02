@@ -37,10 +37,16 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
     request(command, timeout = 0) {
       if (!socket || socket.readyState !== 1) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();
+      if (waiting.has(requestId)) return Promise.reject(new Error('Запрос с таким id уже выполняется'));
       return new Promise((resolve, reject) => {
-        const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(new Error('Время ожидания истекло')); }, timeout) : null;
+        const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true})); }, timeout) : null;
         waiting.set(requestId, {resolve, reject, timer});
-        socket.send(JSON.stringify({...command, requestId}));
+        try { socket.send(JSON.stringify({...command, requestId})); }
+        catch (error) {
+          waiting.delete(requestId);
+          if (timer != null) cancel(timer);
+          reject(error);
+        }
       });
     },
     stop() { stopped = true; clearTimer(); failWaiting(); const current = socket; socket = null; current?.close(); },

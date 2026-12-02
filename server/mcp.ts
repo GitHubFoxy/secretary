@@ -160,9 +160,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
       ['id'],
       async ({ sessions, callerId, resolveTarget }: ToolContext, args: any) => {
         const target = resolveTarget(callerId, isSecretary, args.id, isSecretary);
-        const limit = Math.max(1, Math.min(100, Number(args.limit) || 10));
+        const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
         if (args.raw === true) {
-          return target.events().slice(-limit).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
+          return target.events(limit).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
         return sessions.chatHistory(target.id, limit).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },

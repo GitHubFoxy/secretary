@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { notePreview, noteSessionId, noteTitle, openedNote, shouldReloadNotes } from './notes.js';
+import { notePreview, noteSessionId, noteTitle, openedNote, shouldReloadNotes, createNoteAutosave } from './notes.js';
 
 test('заголовок: поле title показывается в списке и в окне', () => {
   expect(noteTitle({ title: 'План', text: 'первая строка\nвторая' })).toBe('План');
@@ -42,4 +42,57 @@ test('сохранение идёт в Session-владелицу заметки
   expect(noteSessionId({ id: 'a', session_id: 3 }, 1)).toBe(3);
   expect(noteSessionId({ id: 'a' }, 1)).toBe(1);
   expect(noteSessionId(null, 1)).toBe(1);
+});
+
+test('автосохранение удерживает владельца и снимок текста при смене Session', async () => {
+  const sent = [];
+  const autosave = createNoteAutosave({request: async command => sent.push(command), onError: () => {}, schedule: () => 1, cancel: () => {}});
+  const first = {type:'noteSave', id:2, noteId:'a', text:'первая', title:''};
+  autosave.change(first);
+  first.id = 3; first.text = 'изменено';
+  autosave.flush();
+  autosave.change({type:'noteSave', id:4, noteId:'b', text:'вторая', title:''});
+  autosave.flush();
+  await Promise.resolve();
+  expect(sent.map(({id,text}) => [id,text])).toEqual([[2,'первая'],[4,'вторая']]);
+});
+
+test('удаление заметки отменяет отложенное сохранение', async () => {
+  const sent = [];
+  const autosave = createNoteAutosave({request: async command => sent.push(command), onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'текст'});
+  expect(autosave.busy('a')).toBe(true);
+  autosave.discard('a'); autosave.flush();
+  await Promise.resolve();
+  expect(sent).toEqual([]);
+  expect(autosave.busy('a')).toBe(false);
+});
+
+test('flush отправляет сохранение до последующей команды удаления', () => {
+  const commands = [];
+  const request = async command => { commands.push(command.type); };
+  const autosave = createNoteAutosave({request, onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'текст'});
+  autosave.flush();
+  request({type:'noteDelete', id:2, noteId:'a'});
+  expect(commands).toEqual(['noteSave','noteDelete']);
+});
+
+test('ошибка сети сохраняет локальный текст при переключении и повторном чтении', async () => {
+  let offline = true;
+  const sent = [];
+  const autosave = createNoteAutosave({request: async command => {
+    sent.push(command);
+    if (offline) throw new Error('offline');
+  }, onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'новый текст', title:''});
+  autosave.flush();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(autosave.busy('a')).toBe(true);
+  expect(autosave.overlay([{id:'a',text:'старый'}],2,false)[0].text).toBe('новый текст');
+  offline = false;
+  autosave.flush();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(sent).toHaveLength(2);
+  expect(autosave.busy('a')).toBe(false);
 });

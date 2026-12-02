@@ -28,19 +28,36 @@ export function openDatabase(path: string) {
     if (!columns.some(column => column.name === name)) db.run(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
   };
   db.run(`CREATE TABLE IF NOT EXISTS sessions (
-    id INTEGER PRIMARY KEY, parent_id INTEGER, harness TEXT NOT NULL, model TEXT NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, harness TEXT NOT NULL, model TEXT NOT NULL,
     folder TEXT NOT NULL, harness_session_id TEXT, status TEXT NOT NULL
   )`);
   addColumn('sessions', 'branch TEXT');
   addColumn('sessions', 'name TEXT');
   addColumn('sessions', 'reasoning TEXT');
   addColumn('sessions', 'hidden INTEGER NOT NULL DEFAULT 0');
+  addColumn('sessions', 'orphaned_worker INTEGER NOT NULL DEFAULT 0');
+  // Existing IDs stay intact. Future deletes must never allow stale commands to address a new Session.
+  const schema = db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get() as {sql: string};
+  if (!/AUTOINCREMENT/i.test(schema.sql)) db.transaction(() => {
+    db.run(`CREATE TABLE sessions_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER, harness TEXT NOT NULL, model TEXT NOT NULL,
+      folder TEXT NOT NULL, harness_session_id TEXT, status TEXT NOT NULL, branch TEXT, name TEXT, reasoning TEXT,
+      hidden INTEGER NOT NULL DEFAULT 0, orphaned_worker INTEGER NOT NULL DEFAULT 0
+    )`);
+    const columns = 'id, parent_id, harness, model, folder, harness_session_id, status, branch, name, reasoning, hidden, orphaned_worker';
+    db.run(`INSERT INTO sessions_new (${columns}) SELECT ${columns} FROM sessions`);
+    db.run('DROP TABLE sessions');
+    db.run('ALTER TABLE sessions_new RENAME TO sessions');
+  })();
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
   // Messages confirmed to the client that have not reached a harness yet. They survive a restart.
   db.run(`CREATE TABLE IF NOT EXISTS pending_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, urgent INTEGER NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL)`);
   addColumn('pending_messages', 'in_flight INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'voice INTEGER NOT NULL DEFAULT 0');
+  // Stable client message identities survive queue resolution and process restarts.
+  db.run('CREATE TABLE IF NOT EXISTS message_receipts (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, digest TEXT NOT NULL)');
+  db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
   db.run(`CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`);

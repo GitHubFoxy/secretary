@@ -1,4 +1,6 @@
 import { readJsonLines } from './harness';
+import { jsonRpc } from './json-rpc';
+import { allowedModel } from './model-policy';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,7 +46,7 @@ async function claudeModels() {
 }
 
 async function codexModels(): Promise<ModelDetails[]> {
-  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000) });
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'secretary', version: '0.1' }, capabilities: null } });
   send({ method: 'initialized' });
@@ -77,20 +79,7 @@ async function opencodeModels(): Promise<ModelDetails[]> {
       env: { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ permissions: [{ action: '*', resource: '*', effect: 'allow' }] }) },
       signal: AbortSignal.timeout(120_000) });
     const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
-    let id = 0;
-    // Model switches resolve out of order, so each response is matched by its request id.
-    const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
-    const request = (method: string, params: object): Promise<any> => new Promise((resolve, reject) => {
-      pending.set(++id, { resolve, reject });
-      send({ jsonrpc: '2.0', id, method, params });
-    });
-    const reading = readJsonLines(p.stdout, msg => {
-      if (msg.method || msg.id === undefined) return;
-      const waiter = pending.get(msg.id);
-      pending.delete(msg.id);
-      if (msg.error) waiter?.reject(new Error(msg.error.message ?? 'OpenCode не ответил'));
-      else waiter?.resolve(msg.result);
-    });
+    const { request, done } = jsonRpc(p.stdout, send);
     try {
       await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
       const session = await request('session/new', { cwd: root, mcpServers: [] });
@@ -106,23 +95,12 @@ async function opencodeModels(): Promise<ModelDetails[]> {
       // The listing session is empty: delete it so model lookups don't fill the OpenCode history.
       await request('session/delete', { sessionId });
       return parseOpencodeModels(models, efforts);
-    } finally { p.kill(); await reading.catch(() => {}); }
+    } finally { p.kill(); await done; }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-// Hosted: SECRETARY_OPENCODE_MODELS ограничивает список моделей OpenCode (через запятую).
-// Пусто — все модели провайдера. Задаёт и список в UI, и проверку при смене модели.
-function opencodeAllowlist(): string[] {
-  return (process.env.SECRETARY_OPENCODE_MODELS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-}
-
-function applyOpencodeAllowlist(list: ModelDetails[]): ModelDetails[] {
-  const allowed = opencodeAllowlist();
-  if (!allowed.length) return list;
-  return list.filter(m => allowed.includes(m.id) || m.aliases?.some(a => allowed.includes(a)));
-}
 const loaders: Record<string, () => Promise<ModelDetails[]>> = { claude: claudeModels, codex: codexModels, opencode: opencodeModels };
 const cache = new Map<string, Promise<ModelDetails[]>>();
 
@@ -131,21 +109,15 @@ export function modelDetails(harness: string, fresh = false) {
   const load = loaders[harness];
   if (!load) throw new Error('Unknown harness');
   if (fresh || !cache.has(harness)) {
-    const models = load().then(list => harness === 'opencode' ? applyOpencodeAllowlist(list) : list);
+    const models = load();
     cache.set(harness, models);
-    models.catch(() => cache.delete(harness));
+    models.catch(() => { if (cache.get(harness) === models) cache.delete(harness); });
   }
-  return cache.get(harness)!;
+  return cache.get(harness)!.then(list => list.filter(model => allowedModel(harness, model.id)));
 }
 
 export async function checkReasoning(harness: string, model: string, reasoning: string) {
-  if (harness === 'opencode') {
-    const allowed = opencodeAllowlist();
-    if (allowed.length && !allowed.includes(model)) {
-      const details = (await modelDetails(harness)).find(m => m.id === model || m.aliases?.includes(model));
-      if (!details || !allowed.includes(details.id)) throw new Error('Модель недоступна на этом Host');
-    }
-  }
+  if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
   const details = (await modelDetails(harness)).find(m => m.id === model || m.aliases?.includes(model));
   if (!details?.supportedReasoningEfforts.some(e => e.reasoningEffort === reasoning)) throw new Error('Unsupported model or reasoning level');
 }

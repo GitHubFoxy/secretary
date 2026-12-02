@@ -105,17 +105,22 @@ test('успешная проверка открывает код, неверн�
   expect(doc.getElementById('pair').disabled).toBe(false);
 });
 
-test('устаревший ответ не разрешает подключение к изменённому адресу', async () => {
+test('запоздавшая проверка не разрешает подключение к старому адресу', async () => {
   const p = page();
   const doc = p.dom.window.document;
-  let resolve;
-  p.respond(() => new Promise(r => { resolve = r; }));
+  let resolveOld;
+  p.respond(() => new Promise(resolve => { resolveOld = resolve; }));
   doc.getElementById('name').value = 'Миша';
   submit(p.dom, doc.getElementById('name-form'));
-  doc.getElementById('host').value = 'https://other.test';
-  doc.getElementById('host').dispatchEvent(new p.dom.window.Event('input', { bubbles: true }));
-  resolve(Response.json({ app: 'secretary' }));
-  await new Promise(r => setTimeout(r, 20));
+  const host = doc.getElementById('host');
+  host.value = 'https://other.test';
+  host.dispatchEvent(new p.dom.window.Event('input'));
+  resolveOld(Response.json({app:'secretary'}));
+  await new Promise(resolve => setTimeout(resolve, 0));
   expect(doc.getElementById('pair').disabled).toBe(true);
-  expect(doc.getElementById('code-field').hidden).toBe(true);
+  expect(doc.getElementById('test-status').dataset.kind).toBe('');
+  p.respond(async () => Response.json({app:'secretary'}));
+  doc.getElementById('test').click();
+  await waitFor(() => doc.getElementById('test-status').dataset.kind === 'success');
+  expect(doc.getElementById('pair').textContent).toBe('Продолжить');
 });

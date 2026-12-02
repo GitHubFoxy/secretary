@@ -10,6 +10,7 @@ import type { Turn } from './harness';
 import { SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
+import { allowedModel } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { folder: string; branch?: string | null; parentId?: number | null; name?: string | null };
@@ -31,7 +32,10 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const token = this.tokens.get(id);
-    return !!token && authorization === `Bearer ${token}`;
+    const session = this.all.get(id);
+    if (!session || !token || authorization !== `Bearer ${token}`) return false;
+    const row = session.info;
+    return row.id === SECRETARY_ID || isSpecialist(row);
   }
 
   constructor(private db: Database, private options: Options) { this.schedules = new Schedules(db, this); }
@@ -63,10 +67,7 @@ export class Sessions {
         this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
       }
       const session = this.attach(row);
-      if (row.status === 'running') this.db.transaction(() => {
-        this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(row.id);
-        if (hadHarnessSession) session.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
-      })();
+      if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
     }
   }
 
@@ -122,10 +123,7 @@ export class Sessions {
 
   async check({ harness, model, reasoning }: SessionSettings) {
     if (!this.harnesses.includes(harness) || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
-    if (harness === 'opencode') {
-      const allowed = (process.env.SECRETARY_OPENCODE_MODELS ?? '').split(',').map(s => s.trim()).filter(Boolean);
-      if (allowed.length && !allowed.includes(model)) throw new Error('Модель недоступна на этом Host');
-    }
+    if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
     if (reasoning !== null) await this.options.checkModel(harness, model, reasoning);
   }
 

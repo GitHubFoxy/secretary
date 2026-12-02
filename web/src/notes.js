@@ -29,3 +29,50 @@ export function shouldReloadNotes(message, selectedId, secretaryView) {
 export function noteSessionId(note, fallbackId) {
   return note?.session_id ?? fallbackId;
 }
+
+// Capture the complete write when editing, not when the debounce expires:
+// selection and the list of notes may change before the request is sent.
+export function createNoteAutosave({request, onError, onBusy = () => {}, schedule = setTimeout, cancel = clearTimeout}) {
+  const pending = new Map(), writing = new Map();
+  let timer = null;
+  const changed = () => onBusy(pending.size > 0 || writing.size > 0);
+  function flush() {
+    if (timer !== null) cancel(timer);
+    timer = null;
+    for (const [id, command] of pending) {
+      if (writing.has(id)) continue;
+      let task;
+      try { task = Promise.resolve(request(command)); }
+      catch (error) { onError(error); continue; }
+      writing.set(id, task);
+      task.then(() => {
+        if (pending.get(id) === command) pending.delete(id);
+      }, onError).finally(() => {
+        writing.delete(id);
+        changed();
+        // Send a newer local edit only after the previous write has settled.
+        if (pending.has(id) && pending.get(id) !== command) flush();
+      });
+    }
+    changed();
+  }
+  return {
+    change(command) {
+      if (timer !== null) cancel(timer);
+      pending.set(command.noteId, {...command});
+      timer = schedule(flush, 500);
+      changed();
+    },
+    flush,
+    discard(noteId) { pending.delete(noteId); changed(); },
+    busy(noteId) { return pending.has(noteId) || writing.has(noteId); },
+    overlay(notes, sessionId, all) {
+      const byId = new Map(notes.map(note => [note.id,note]));
+      for (const [id, command] of pending) {
+        if (!all && command.id !== sessionId) continue;
+        byId.set(id, {...byId.get(id), id, session_id:command.id, text:command.text, title:command.title});
+      }
+      return [...byId.values()];
+    },
+  };
+}

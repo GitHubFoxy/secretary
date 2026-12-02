@@ -29,7 +29,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   let testedOrigin = '';
   let paired = false;
   let saving = false;
-  let testVersion = 0;
+  let testGeneration = 0;
 
   function status(text, kind = '') {
     testStatus.textContent = text;
@@ -53,21 +53,28 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     codeInput.disabled = !sameHost;
   }
 
+  function invalidateTest() {
+    testGeneration++;
+    setTested('');
+    status('', '');
+    testButton.disabled = false;
+  }
+
   async function runTest() {
-    const version = ++testVersion;
+    const generation = ++testGeneration;
     setTested('');
     status('Проверяю…', 'testing');
     testButton.disabled = true;
     try {
       const origin = await testHost(hostInput.value, fetchImpl);
-      if (version !== testVersion) return;
+      if (generation !== testGeneration) return;
       setTested(origin);
       status(testedOrigin === location.origin ? 'Host отвечает. Введите код сопряжения.' : 'Host отвечает. Продолжите подключение.', 'success');
       if (!codeInput.disabled) codeInput.focus();
     } catch (error) {
-      if (version === testVersion) status(error.message, 'error');
+      if (generation === testGeneration) status(error.message, 'error');
     } finally {
-      if (version === testVersion) testButton.disabled = false;
+      if (generation === testGeneration) testButton.disabled = false;
     }
   }
 
@@ -137,15 +144,14 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     ownerLabel.textContent = name;
     sessionStorage.setItem(storageKey, name);
     setStep('host');
-    setTested('');
-    status('', '');
+    invalidateTest();
     // В setup адрес Host всегда вводят; на Host он и так текущий.
     if (!hostInput.value && !isSetup()) hostInput.value = location.origin;
     if (hostInput.value) runTest();
     else hostInput.focus();
   });
 
-  hostInput.addEventListener('input', () => { testVersion++; testButton.disabled = false; setTested(''); status('', ''); });
+  hostInput.addEventListener('input', invalidateTest);
 
   testButton.addEventListener('click', runTest);
 
@@ -156,10 +162,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   });
 
   backButton.addEventListener('click', () => {
-    testVersion++;
-    testButton.disabled = false;
-    setTested('');
-    status('', '');
+    invalidateTest();
     setStep('name');
     nameInput.focus();
   });

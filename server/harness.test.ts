@@ -233,3 +233,20 @@ test('спавн: setsid идёт абсолютным путём, пропав�
   const harness = spawnHarness(['echo', 'hi'], dir, { interrupt: interrupt.signal, stop: stop.signal }, {});
   await harness.close();
 });
+
+for (const [name, turn] of [['claude', claudeTurn], ['codex', codexTurn], ['opencode', opencodeTurn]] as const) {
+  test(`${name}: отмена во время подготовки не отправляет сообщение`, async () => {
+    const t = run(turn, 'не отправлять');
+    t.interrupt.abort();
+    expect(await t.result).toBe(false);
+    expect(t.log).not.toContain('dispatching');
+    expect(t.calls()).toEqual([]);
+  });
+  test(`${name}: stop во время подготовки не отправляет сообщение`, async () => {
+    const t = run(turn, 'не отправлять');
+    t.stop.abort();
+    expect(await t.result).toBe(false);
+    expect(t.log).not.toContain('dispatching');
+    expect(t.calls()).toEqual([]);
+  });
+}
