@@ -21,3 +21,13 @@ test('does not reload after checker is stopped during a request', async () => {
   const checker = createUpdateChecker({currentVersion:'a', fetchVersion:() => new Promise(r => resolve = r), isBusy:() => false, reload:() => reloads++});
   const pending = checker.check(); checker.stop(); resolve('b'); await pending; expect(reloads).toBe(0);
 });
+
+test('отложенное обновление можно применить явно', async () => {
+  let reloads = 0, available = false;
+  const checker = createUpdateChecker({currentVersion:'a', fetchVersion:async () => 'b', isBusy:() => true, reload:() => reloads++, onAvailable:value => available = value});
+  await checker.check();
+  expect(available).toBe(true);
+  expect(reloads).toBe(0);
+  checker.apply(); checker.apply();
+  expect(reloads).toBe(1);
+});

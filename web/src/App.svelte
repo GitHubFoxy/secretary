@@ -134,7 +134,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
-  let notesOpen = false, notesRevision = 0, notesCount = 0;
+  let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
     try { const response = await fetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
@@ -150,9 +150,12 @@
     const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
     if (next !== queueFirstSeen) queueFirstSeen = next;
   }
-  const delivery = createDelivery({request: value => connection.request(value), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let messageReceipts = false;
+  const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
+  let updateAvailable = false;
   const updates = createUpdateChecker({
+    onAvailable: value => updateAvailable = value,
     currentVersion: __SECRETARY_BUILD_ID__,
     fetchVersion: async () => {
       const response = await fetch('/build-version.json', {cache:'no-store'});
@@ -160,13 +163,13 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => location.replace('/?update'),
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
@@ -260,6 +263,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
     if (camera.receive(msg)) return;
     if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
       try {
@@ -313,7 +317,7 @@
       const delivered = await delivery.submit(item.id, item.key, async () => {
       const wav = await item.wav;
       if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav});
+      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
       if (!response.ok) throw new Error(await response.text());
       const {text} = await response.json();
       if (item.timing) item.timing.recognized = performance.now();
@@ -487,7 +491,7 @@
       onsettings={openSettings}
     />
 
-    <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
 
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
@@ -531,6 +535,12 @@
       </div>
     </Modal>
 
+    {#if updateAvailable}
+      <div class="flex items-center justify-between gap-2 px-3 py-1 text-xs text-neutral-300">
+        <span>Доступно обновление. Сохраните изменения перед перезагрузкой.</span>
+        <button class="btn-ghost" onclick={() => { if (confirm('Перезагрузить приложение? Несохранённые сообщения и заметки могут быть потеряны.')) updates.apply(); }}>Обновить</button>
+      </div>
+    {/if}
     {#if error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error}</p>
     {/if}

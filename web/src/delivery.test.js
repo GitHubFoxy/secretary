@@ -27,7 +27,8 @@ test('связывает кадры с оригиналами и сохраня�
   expect(revoked).toEqual(['a', 'b']);
   await delivery.send({id:'2', sessionId:'a', text:'failed', images:[]});
   expect(changes.at(-1)[0].error).toContain('Проверьте историю');
-  expect(delivery.restore('2').text).toBe('failed');
+  expect(delivery.restore('2')).toBeUndefined();
+  delivery.discard('2');
   expect(changes.at(-1)).toEqual([]);
 });
 
@@ -41,7 +42,7 @@ test('повтор после потерянного ACK использует т
   const delivery = createDelivery({request: async command => {
     commands.push(command);
     if (commands.length === 1) throw Object.assign(new Error('lost'), {disconnected:true});
-  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}});
+  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
   const id = crypto.randomUUID();
   await delivery.send({id, sessionId:1, text:'задача', images:[{ready:Promise.resolve({file:{name:'a'}, frames:[]})}]});
   await delivery.retry(id);
@@ -62,4 +63,29 @@ test('голос и обычные сообщения проходят одну 
   ready({text:'first', voice:true});
   await Promise.all([voice, text]);
   expect(requests.map(r => r.text)).toEqual(['other','first','second']);
+});
+
+test('не повторяет неопределённую отправку через Host без поддержки receipts', async () => {
+  let supported = false;
+  const sent = [];
+  const delivery = createDelivery({request: async (command, timeout) => {
+    sent.push(command);
+    expect(timeout).toBe(30000);
+    throw Object.assign(new Error('timeout'), {uncertain:true});
+  }, fetch: async () => {}, onChange: () => {}, revoke: () => {}, supportsReceipts: () => supported});
+  await delivery.send({id:'a', sessionId:1, text:'задача', images:[]});
+  supported = true;
+  await delivery.retry('a');
+  expect(sent).toHaveLength(1);
+});
+
+test('тайм-аут ACK освобождает очередь следующего сообщения', async () => {
+  const sent = [];
+  const delivery = createDelivery({request: async (command, timeout) => {
+    sent.push(command);
+    expect(timeout).toBe(30000);
+    if (command.text === 'first') throw Object.assign(new Error('timeout'), {uncertain:true});
+  }, fetch: async () => {}, onChange: () => {}, revoke: () => {}});
+  await Promise.all([delivery.send({id:'a', sessionId:1, text:'first', images:[]}), delivery.send({id:'b', sessionId:1, text:'second', images:[]})]);
+  expect(sent.map(c => c.text)).toEqual(['first','second']);
 });

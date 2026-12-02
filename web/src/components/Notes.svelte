@@ -2,10 +2,10 @@
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { noteTitle, notePreview, noteSessionId, openedNote, createNoteAutosave } from '../notes.js';
-  let { open, sessionId, secretary = false, connection, revision, onclose, oncount } = $props();
+  let { open, sessionId, secretary = false, connection, connected, revision, onclose, oncount, onbusy } = $props();
   let notes = $state([]), editing = $state(null), title = $state(''), text = $state('');
   let editingSession = null, loadGeneration = 0;
-  const autosave = createNoteAutosave({request: command => connection.request(command), onError: error => status = error.message});
+  const autosave = createNoteAutosave({request: command => connection.request(command, 30000), onError: error => status = 'Не сохранено: ' + error.message, onBusy: busy => { onbusy(busy); if (!busy) status = ''; }});
   let loadedKey = $state(''), minimized = $state(false);
   const scope = () => `${secretary ? 'all' : 'one'}:${sessionId}`;
   async function load(id) {
@@ -13,7 +13,7 @@
     try {
       const result = await connection.request({type:'notes', id});
       if (id === sessionId && generation === loadGeneration) {
-        notes = result.notes; status = '';
+        notes = autosave.overlay(result.notes, id, secretary);
         oncount(notes.length);
         if (editing && !autosave.busy(editing)) {
           const note = openedNote(notes, editing);
@@ -29,10 +29,11 @@
   $effect(() => {
     if (sessionId != null) {
       revision;
-      if (loadedKey !== scope()) { autosave.flush(); editing = null; notes = []; loadedKey = scope(); }
+      if (loadedKey !== scope()) { autosave.flush(); editing = null; notes = autosave.overlay([], sessionId, secretary); loadedKey = scope(); }
       load(sessionId);
     }
   });
+  $effect(() => { if (connected) untrack(() => autosave.flush()); });
   $effect(() => { if (!open) untrack(() => { back(); minimized = false; }); });
   function save() {
     if (editing) autosave.change({type:'noteSave', id:editingSession, noteId:editing, text, title});
@@ -75,7 +76,7 @@
         <button class="icon-btn" aria-label="Свернуть в пузырь" onclick={() => minimized = true}><Icon name="chevron" class="size-4" /></button>
         <button class="icon-btn" aria-label="Закрыть" onclick={close}><Icon name="close" class="size-4" /></button>
       </div>
-      {#if status}<p class="px-3 text-sm text-red-400">{status}</p>{/if}
+      {#if status}<p class="px-3 text-sm text-red-400">{status} <button class="underline" onclick={() => { status = ''; autosave.flush(); }}>Повторить</button></p>{/if}
       <div class="max-h-[40%] shrink-0 overflow-y-auto py-1.5">
         {#each notes as note (note.id)}
           <div class="mx-2 flex items-center gap-2 rounded-xl px-3 py-2 {editing === note.id ? 'bg-neutral-900' : ''}">

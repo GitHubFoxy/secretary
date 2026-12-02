@@ -39,7 +39,7 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
       const requestId = command.requestId ?? crypto.randomUUID();
       if (waiting.has(requestId)) return Promise.reject(new Error('Запрос с таким id уже выполняется'));
       return new Promise((resolve, reject) => {
-        const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(new Error('Время ожидания истекло')); }, timeout) : null;
+        const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true})); }, timeout) : null;
         waiting.set(requestId, {resolve, reject, timer});
         try { socket.send(JSON.stringify({...command, requestId})); }
         catch (error) {

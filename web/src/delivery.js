@@ -1,13 +1,14 @@
 export function deliveryError(error) {
-  return error.disconnected ? 'Не удалось подтвердить доставку. Проверьте историю или повторите отправку того же сообщения.' : error.message;
+  return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю; повтор безопасен только при поддержке Host.' : error.message;
 }
 
-export function createDelivery({request, fetch, onChange, revoke}) {
-  const deliveries = new Map(), prepared = new Map(), active = new Set();
+export function createDelivery({request, fetch, onChange, revoke, supportsReceipts = () => false}) {
+  const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [];
   function update(items) { preparing = items; onChange(items); }
   async function submit(sessionId, key, prepare) {
     if (active.has(key)) return false;
+    if (uncertain.has(key) && (!uncertain.get(key) || !supportsReceipts())) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
     active.add(key);
     const previous = deliveries.get(sessionId) ?? Promise.resolve();
     let finish;
@@ -18,8 +19,15 @@ export function createDelivery({request, fetch, onChange, revoke}) {
       const command = prepared.get(key) ?? {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
       prepared.set(key, command);
       await previous;
-      await request(command);
+      const protectedSend = supportsReceipts();
+      if (uncertain.has(key) && (!uncertain.get(key) || !protectedSend)) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
+      try { await request(command, 30000); }
+      catch (error) {
+        if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
+        throw error;
+      }
       prepared.delete(key);
+      uncertain.delete(key);
       return true;
     } finally {
       await previous;
@@ -40,7 +48,7 @@ export function createDelivery({request, fetch, onChange, revoke}) {
     }).filter(Boolean);
     const uploaded = await Promise.all(results.map(async result => {
       if (!result.file) return null;
-      const response = await fetch(`/files?name=${encodeURIComponent(result.file.name)}`, {method:'POST', headers:{'Content-Type':result.file.type || 'application/octet-stream'}, body:result.file});
+      const response = await fetch(`/files?name=${encodeURIComponent(result.file.name)}`, {method:'POST', headers:{'Content-Type':result.file.type || 'application/octet-stream'}, body:result.file, signal:AbortSignal.timeout(180000)});
       if (!response.ok) throw new Error(await response.text());
       return response.json();
     }));
@@ -57,17 +65,20 @@ export function createDelivery({request, fetch, onChange, revoke}) {
       update(preparing.filter(item => item.id !== sent.id));
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
-      update(preparing.map(item => item.id === sent.id ? {...sent, error:deliveryError(err), uncertain:!!err.disconnected} : item));
+      update(preparing.map(item => item.id === sent.id ? {...sent, error:deliveryError(err), uncertain:uncertain.has(sent.id)} : item));
     }
   }
-  function forget(key) { prepared.delete(key); }
+  function forget(key) { prepared.delete(key); uncertain.delete(key); }
   function restore(id) {
     const item = preparing.find(entry => entry.id === id);
-    if (item && !active.has(id)) { forget(id); update(preparing.filter(entry => entry.id !== id)); return item; }
+    if (item && !item.uncertain && !active.has(id)) { forget(id); update(preparing.filter(entry => entry.id !== id)); return item; }
   }
   function discard(id) {
-    const item = restore(id);
-    item?.images.forEach(image => { if (image.url) revoke(image.url); });
+    const item = preparing.find(entry => entry.id === id);
+    if (!item || active.has(id)) return;
+    forget(id);
+    update(preparing.filter(entry => entry.id !== id));
+    item.images.forEach(image => { if (image.url) revoke(image.url); });
   }
   function retry(id) {
     const item = preparing.find(entry => entry.id === id && entry.error);

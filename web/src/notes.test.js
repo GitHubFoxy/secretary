@@ -77,3 +77,22 @@ test('flush отправляет сохранение до последующе�
   request({type:'noteDelete', id:2, noteId:'a'});
   expect(commands).toEqual(['noteSave','noteDelete']);
 });
+
+test('ошибка сети сохраняет локальный текст при переключении и повторном чтении', async () => {
+  let offline = true;
+  const sent = [];
+  const autosave = createNoteAutosave({request: async command => {
+    sent.push(command);
+    if (offline) throw new Error('offline');
+  }, onError: () => {}, schedule: () => 1, cancel: () => {}});
+  autosave.change({type:'noteSave', id:2, noteId:'a', text:'новый текст', title:''});
+  autosave.flush();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(autosave.busy('a')).toBe(true);
+  expect(autosave.overlay([{id:'a',text:'старый'}],2,false)[0].text).toBe('новый текст');
+  offline = false;
+  autosave.flush();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(sent).toHaveLength(2);
+  expect(autosave.busy('a')).toBe(false);
+});
