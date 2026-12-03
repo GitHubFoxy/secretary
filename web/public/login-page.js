@@ -4,6 +4,7 @@ const storageKey = 'secretary-setup-name';
 // Страница одна и та же: Host отдаёт её на '/', приложение без настроенного Host открывает '/setup.html'.
 const isSetup = () => location.pathname.endsWith('/setup.html');
 const nativeHost = () => window.Capacitor?.Plugins?.Host;
+const gatewayOrigin = 'https://app.scrtrbot.ru';
 
 // Общий поток подключения: имя → проверка Host → pairing на этом Host или переход к нему.
 // Различие только в финале: pairing через код либо Host.connect нативного приложения.
@@ -25,6 +26,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   const pairError = document.getElementById('pair-error');
   const backButton = document.getElementById('back');
   const edition = document.getElementById('edition');
+  const editionField = document.getElementById('edition-field');
   const hostedPanel = document.getElementById('hosted-panel');
   const hostedCode = document.getElementById('hosted-code');
   const hostedButton = document.getElementById('hosted-claim');
@@ -46,6 +48,13 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
 
   async function startHosted() {
     if (hostedRunning) return;
+    if (location.origin !== gatewayOrigin) {
+      try {
+        if (window.Capacitor?.isNativePlatform?.()) await nativeHost().connect({ url: gatewayOrigin, name });
+        else location.assign(gatewayOrigin);
+      } catch (error) { hostedError.textContent = error.message; }
+      return;
+    }
     hostedRunning = true;
     hostedButton.disabled = true;
     hostedError.textContent = '';
@@ -209,6 +218,32 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
 
   setStep('name');
   selectEdition();
+  if (location.origin === gatewayOrigin) {
+    editionField.hidden = true;
+    edition.value = 'hosted';
+    selectEdition();
+    hostedStatus(fetchImpl).then(state => {
+      if (state === 'ready') location.replace('/');
+      else if (state === 'provisioning') {
+        hostedStatusLabel.textContent = 'Создаю Hosted…';
+        hostedRunning = true;
+        const poll = async () => {
+          try {
+            let current = 'provisioning';
+            while (current === 'provisioning') {
+              await new Promise(resolve => setTimeout(resolve, 1500));
+              current = await hostedStatus(fetchImpl);
+              hostedStatusLabel.textContent = current === 'provisioning' ? 'Создаю Hosted…' : current === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.';
+            }
+            if (current === 'ready') location.replace('/');
+            else throw new Error(current === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
+          } catch (error) { hostedError.textContent = error.message; hostedStatusLabel.textContent = ''; }
+          finally { hostedRunning = false; }
+        };
+        poll();
+      }
+    }).catch(() => {});
+  }
   pendingName().then(initial => {
     if (initial) nameInput.value = initial;
     nameInput.focus();

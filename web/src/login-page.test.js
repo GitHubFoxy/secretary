@@ -53,6 +53,30 @@ test('имя из нативного приложения тоже требуе�
   expect(doc.getElementById('host-step').hidden).toBe(true);
 });
 
+test('Hosted в локальном Android вызывает HostPlugin с каноническим Gateway origin', async () => {
+  let connected;
+  const plugin = { pendingName: async () => ({}), connect: async value => { connected = value; } };
+  const p = page({ capacitor: { isNativePlatform: () => true, Plugins: { Host: plugin } } });
+  const doc = p.dom.window.document;
+  doc.getElementById('name').value = 'Миша'; submit(p.dom, doc.getElementById('name-form'));
+  await waitFor(() => doc.getElementById('test-status').dataset.kind === 'success');
+  doc.getElementById('edition').value = 'hosted'; doc.getElementById('edition').dispatchEvent(new p.dom.window.Event('change'));
+  doc.getElementById('hosted-panel').dispatchEvent(new p.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitFor(() => connected);
+  expect(connected).toEqual({ url: 'https://app.scrtrbot.ru', name: 'Миша' });
+  expect(p.calls.some(([url]) => url.includes('/hosted/'))).toBe(false);
+});
+
+test('Gateway origin сразу выбирает Hosted и resume проверяет status без формы Developer', async () => {
+  const p = page({ url: 'https://app.scrtrbot.ru/' });
+  const doc = p.dom.window.document;
+  await waitFor(() => p.calls.some(([url]) => url === '/hosted/status'));
+  expect(doc.getElementById('edition').value).toBe('hosted');
+  expect(doc.getElementById('edition-field').hidden).toBe(true);
+  expect(doc.getElementById('hosted-panel').hidden).toBe(false);
+  expect(doc.getElementById('host-form').hidden).toBe(true);
+});
+
 test('без имени шаг не пропускается, пустое имя не пускает дальше', () => {
   const p = page();
   const doc = p.dom.window.document;
