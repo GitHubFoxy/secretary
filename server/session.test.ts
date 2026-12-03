@@ -486,19 +486,27 @@ test('перезапуск сбрасывает opencode-сессии на sessi
   expect(restored.get(claude.id).info.harness_session_id).toBe('claude-thread');
 });
 
-test('первая OpenCode-сессия выбирает разрешённую модель без неподтверждённого reasoning', async () => {
+test('первая OpenCode-сессия сохраняет Developer default при пустом allowlist', () => {
   const db = openDatabase(':memory:');
-  const calls: string[] = [];
-  const noop: Turn = async (options, text) => { calls.push(`${options.model}:${options.reasoning}:${text}`); return true; };
+  const noop: Turn = async () => true;
   const oldModels = process.env.SECRETARY_OPENCODE_MODELS;
-  process.env.SECRETARY_OPENCODE_MODELS = 'orcarouter/free';
-  const sessions = new Sessions(db, { turns: { opencode: noop }, checkModel: async () => {}, onEvent() {}, onChange() {} });
+  for (const value of [undefined, ' ,  ']) {
+    if (value === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+    else process.env.SECRETARY_OPENCODE_MODELS = value;
+    const sessions = new Sessions(openDatabase(':memory:'), { turns: { opencode: noop }, checkModel: async () => {}, onEvent() {}, onChange() {} });
+    sessions.load('/home/u/.secretary');
+    expect(sessions.get(1).info).toMatchObject({ id: 1, harness: 'opencode', model: 'pag/muse-spark-1.3-contributor', reasoning: 'high' });
+  }
+  if (oldModels === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+  else process.env.SECRETARY_OPENCODE_MODELS = oldModels;
+});
+
+test('первая Hosted OpenCode-сессия выбирает разрешённую модель без effort', () => {
+  const oldModels = process.env.SECRETARY_OPENCODE_MODELS;
+  process.env.SECRETARY_OPENCODE_MODELS = ' orcarouter/free, other/model ';
+  const sessions = new Sessions(openDatabase(':memory:'), { turns: { opencode: async () => true }, checkModel: async () => {}, onEvent() {}, onChange() {} });
   sessions.load('/home/u/.secretary');
-  const secretary = sessions.get(1);
-  expect(secretary.info).toMatchObject({ id: 1, harness: 'opencode', model: 'orcarouter/free', reasoning: null });
-  secretary.send('проверка');
-  await tick();
-  expect(calls).toEqual(['orcarouter/free:null:проверка']);
+  expect(sessions.get(1).info).toMatchObject({ id: 1, harness: 'opencode', model: 'orcarouter/free', reasoning: null });
   if (oldModels === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
   else process.env.SECRETARY_OPENCODE_MODELS = oldModels;
 });

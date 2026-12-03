@@ -10,7 +10,7 @@ import type { Turn } from './harness';
 import { SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
-import { allowedModel, defaultModel } from './model-policy';
+import { allowedModel, allowedModels } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { folder: string; branch?: string | null; parentId?: number | null; name?: string | null };
@@ -52,8 +52,9 @@ export class Sessions {
     if (!rows.length) {
       // Первый запуск: дефолт зависит от доступных harness (на hosted с SECRETARY_HARNESSES=opencode это OpenCode).
       const harness = this.harnesses.includes('claude') ? 'claude' : this.harnesses[0];
+      const allowed = harness === 'opencode' ? allowedModels() : [];
       this.insert(harness === 'opencode'
-        ? { harness, model: defaultModel(harness, 'pag/muse-spark-1.3-contributor'), reasoning: null, folder: secretaryFolder }
+        ? { harness, model: allowed[0] ?? 'pag/muse-spark-1.3-contributor', reasoning: allowed.length ? null : 'high', folder: secretaryFolder }
         : { harness, model: 'opus', reasoning: null, folder: secretaryFolder });
     }
     else for (const row of rows) {
