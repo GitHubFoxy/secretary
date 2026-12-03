@@ -486,12 +486,21 @@ test('перезапуск сбрасывает opencode-сессии на sessi
   expect(restored.get(claude.id).info.harness_session_id).toBe('claude-thread');
 });
 
-test('первая сессия без claude создаётся на первом доступном harness', () => {
+test('первая OpenCode-сессия выбирает разрешённую модель без неподтверждённого reasoning', async () => {
   const db = openDatabase(':memory:');
-  const noop: Turn = async () => true;
+  const calls: string[] = [];
+  const noop: Turn = async (options, text) => { calls.push(`${options.model}:${options.reasoning}:${text}`); return true; };
+  const oldModels = process.env.SECRETARY_OPENCODE_MODELS;
+  process.env.SECRETARY_OPENCODE_MODELS = 'orcarouter/free';
   const sessions = new Sessions(db, { turns: { opencode: noop }, checkModel: async () => {}, onEvent() {}, onChange() {} });
   sessions.load('/home/u/.secretary');
-  expect(sessions.get(1).info).toMatchObject({ harness: 'opencode', model: 'pag/muse-spark-1.3-contributor', reasoning: 'high' });
+  const secretary = sessions.get(1);
+  expect(secretary.info).toMatchObject({ id: 1, harness: 'opencode', model: 'orcarouter/free', reasoning: null });
+  secretary.send('проверка');
+  await tick();
+  expect(calls).toEqual(['orcarouter/free:null:проверка']);
+  if (oldModels === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+  else process.env.SECRETARY_OPENCODE_MODELS = oldModels;
 });
 
 test('удалённая Session не оставляет сообщения в recall', async () => {
