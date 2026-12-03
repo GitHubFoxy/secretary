@@ -451,7 +451,7 @@
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals.map(item => item.id))).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
