@@ -1,4 +1,4 @@
-import { pairDevice, saveOwnerName, testHost } from './onboarding.js';
+import { claimHosted, hostedStatus, pairDevice, saveOwnerName, testHost } from './onboarding.js';
 
 const storageKey = 'secretary-setup-name';
 // Страница одна и та же: Host отдаёт её на '/', приложение без настроенного Host открывает '/setup.html'.
@@ -24,12 +24,50 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   const pairButton = document.getElementById('pair');
   const pairError = document.getElementById('pair-error');
   const backButton = document.getElementById('back');
+  const edition = document.getElementById('edition');
+  const hostedPanel = document.getElementById('hosted-panel');
+  const hostedCode = document.getElementById('hosted-code');
+  const hostedButton = document.getElementById('hosted-claim');
+  const hostedStatusLabel = document.getElementById('hosted-status');
+  const hostedError = document.getElementById('hosted-error');
 
   let name = '';
   let testedOrigin = '';
   let paired = false;
   let saving = false;
   let testGeneration = 0;
+  let hostedRunning = false;
+
+  function selectEdition() {
+    const hosted = edition.value === 'hosted';
+    hostForm.hidden = hosted;
+    hostedPanel.hidden = !hosted;
+  }
+
+  async function startHosted() {
+    if (hostedRunning) return;
+    hostedRunning = true;
+    hostedButton.disabled = true;
+    hostedError.textContent = '';
+    hostedCode.removeAttribute('aria-invalid');
+    hostedStatusLabel.textContent = 'Создаю Hosted…';
+    try {
+      await claimHosted(hostedCode.value, fetchImpl, state => { hostedStatusLabel.textContent = state === 'provisioning' ? 'Создаю Hosted…' : state === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.'; });
+      let state = await hostedStatus(fetchImpl);
+      while (state === 'provisioning') {
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        state = await hostedStatus(fetchImpl);
+        hostedStatusLabel.textContent = state === 'provisioning' ? 'Создаю Hosted…' : state === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.';
+      }
+      if (state === 'ready') location.replace('/');
+      else throw new Error(state === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
+    } catch (error) {
+      hostedError.textContent = error.message;
+      hostedCode.setAttribute('aria-invalid', 'true');
+      hostedStatusLabel.textContent = '';
+      hostedButton.disabled = false;
+    } finally { hostedRunning = false; }
+  }
 
   function status(text, kind = '') {
     testStatus.textContent = text;
@@ -152,6 +190,8 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   });
 
   hostInput.addEventListener('input', invalidateTest);
+  edition.addEventListener('change', selectEdition);
+  hostedPanel.addEventListener('submit', event => { event.preventDefault(); startHosted(); });
 
   testButton.addEventListener('click', runTest);
 
@@ -168,6 +208,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   });
 
   setStep('name');
+  selectEdition();
   pendingName().then(initial => {
     if (initial) nameInput.value = initial;
     nameInput.focus();

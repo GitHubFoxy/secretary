@@ -43,8 +43,16 @@
     </section>
 
     <section id="host-step" hidden>
-      <h1>Подключение к Host</h1>
+      <h1>Подключение</h1>
       <p class="owner">Ты — <strong id="owner-label"></strong>.</p>
+      <label>Версия<select id="edition"><option value="hosted">Hosted Version</option><option value="developer">Developer Edition</option></select></label>
+      <form id="hosted-panel" hidden>
+        <p>Подключись к Secretary Hosted по коду приглашения.</p>
+        <label>Код приглашения<input id="hosted-code" autocomplete="one-time-code" required></label>
+        <p id="hosted-status" class="status" role="status" aria-live="polite"></p>
+        <p id="hosted-error" class="error" role="alert"></p>
+        <button id="hosted-claim">Создать Hosted</button>
+      </form>
       <form id="host-form">
         <p id="host-hint" class="hint">Адрес показан в конце установки Secretary на Host.</p>
         <label>Адрес Host<input id="host" name="host" aria-describedby="host-hint test-status" type="url" inputmode="url" placeholder="https://host.tailnet.ts.net" required></label>
