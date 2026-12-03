@@ -18,7 +18,6 @@
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
   import MessageList from './components/MessageList.svelte';
-  import ApprovalCard from './components/ApprovalCard.svelte';
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
@@ -451,7 +450,7 @@
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`}))), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
@@ -540,13 +539,6 @@
     />
 
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
-    {#each pendingApprovals.filter(item => item.kind !== 'secret') as approval (approval.id)}
-      <div class="mx-auto w-full max-w-3xl px-4 pt-3">
-        <div class="mb-1 flex items-center justify-between text-xs text-neutral-400"><span>Запрос из {sessions.find(s => s.id === approval.sessionId)?.name || `Session #${approval.sessionId}`}</span><button class="underline" onclick={() => select(approval.sessionId)}>Открыть чат</button></div>
-        <ApprovalCard message={approval} {connected} ondecide={decideApproval} />
-      </div>
-    {/each}
-
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
         <label class="flex flex-col gap-2 text-sm">Название чата
