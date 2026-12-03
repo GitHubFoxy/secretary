@@ -55,6 +55,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor) {
+    if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}))});
     if (event.type === 'secretary_reply') { publish(event); return; }
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
@@ -75,6 +76,7 @@ function sameOrigin(request: Request, url: URL) {
 
 // The browser adapter. Every command gets exactly one answer with its requestId: `reply` with the result or `error`.
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  pendingApprovals: () => ({ approvals: sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'})) }),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -140,7 +142,7 @@ const server = Bun.serve({
   },
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
-    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); },
+    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'})) })); },
     close(socket) { camera.remove(socket.data as (message: object) => void); },
     async message(socket, message) {
       let cmd: any;

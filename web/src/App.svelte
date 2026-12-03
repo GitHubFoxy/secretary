@@ -18,6 +18,7 @@
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
   import MessageList from './components/MessageList.svelte';
+  import ApprovalCard from './components/ApprovalCard.svelte';
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
@@ -63,6 +64,7 @@
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
+  let pendingApprovals = [];
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
@@ -168,7 +170,7 @@
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
+    onOpen: () => { connected = true; notesRevision++; drafts.reconnect(); camera.reconnect(); connection.request({type:'pendingApprovals'}).then(result => pendingApprovals = result.approvals || []).catch(() => {}); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
     onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
@@ -263,6 +265,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
     if (camera.receive(msg)) return;
     if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
@@ -284,7 +287,7 @@
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
     if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
-    if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
+    if (msg.type === 'message' && msg.sessionId === selected && msg.message?.kind !== 'secret' && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
@@ -492,6 +495,12 @@
     />
 
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    {#each pendingApprovals as approval (approval.id)}
+      <div class="mx-auto w-full max-w-3xl px-4 pt-3">
+        <div class="mb-1 flex items-center justify-between text-xs text-neutral-400"><span>Запрос из {sessions.find(s => s.id === approval.sessionId)?.name || `Session #${approval.sessionId}`}</span><button class="underline" onclick={() => select(approval.sessionId)}>Открыть чат</button></div>
+        <ApprovalCard message={approval} {connected} ondecide={async (kind, id, approved, password) => { const result = await connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, sudoId:id, ...(password ? {password} : {})}); pendingApprovals = pendingApprovals.filter(item => item.id !== id); return result; }} />
+      </div>
+    {/each}
 
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
