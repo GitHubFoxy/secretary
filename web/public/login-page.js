@@ -1,4 +1,4 @@
-import { claimHosted, hostedStatus, pairDevice, saveOwnerName, testHost } from './onboarding.js';
+import { claimHosted, hostedStatus, waitForHosted, pairDevice, saveOwnerName, testHost } from './onboarding.js';
 
 const storageKey = 'secretary-setup-name';
 // Страница одна и та же: Host отдаёт её на '/', приложение без настроенного Host открывает '/setup.html'.
@@ -40,6 +40,12 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   let testGeneration = 0;
   let hostedRunning = false;
 
+  async function pollHosted() {
+    const current = await waitForHosted(fetchImpl, value => { hostedStatusLabel.textContent = value === 'provisioning' ? 'Создаю Hosted…' : value === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.'; });
+    if (current === 'ready') location.replace('/');
+    else throw new Error(current === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
+  }
+
   function selectEdition() {
     const hosted = edition.value === 'hosted';
     hostForm.hidden = hosted;
@@ -61,15 +67,8 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     hostedCode.removeAttribute('aria-invalid');
     hostedStatusLabel.textContent = 'Создаю Hosted…';
     try {
-      await claimHosted(hostedCode.value, fetchImpl, state => { hostedStatusLabel.textContent = state === 'provisioning' ? 'Создаю Hosted…' : state === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.'; });
-      let state = await hostedStatus(fetchImpl);
-      while (state === 'provisioning') {
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        state = await hostedStatus(fetchImpl);
-        hostedStatusLabel.textContent = state === 'provisioning' ? 'Создаю Hosted…' : state === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.';
-      }
-      if (state === 'ready') location.replace('/');
-      else throw new Error(state === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
+      await claimHosted(hostedCode.value, fetchImpl);
+      await pollHosted();
     } catch (error) {
       hostedError.textContent = error.message;
       hostedCode.setAttribute('aria-invalid', 'true');
@@ -219,28 +218,22 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   setStep('name');
   selectEdition();
   if (location.origin === gatewayOrigin) {
-    editionField.hidden = true;
-    edition.value = 'hosted';
-    selectEdition();
     hostedStatus(fetchImpl).then(state => {
-      if (state === 'ready') location.replace('/');
+      if (state === 'unauthenticated') {
+        edition.value = 'hosted';
+        selectEdition();
+      } else if (state === 'ready') location.replace('/');
       else if (state === 'provisioning') {
+        edition.value = 'hosted';
+        selectEdition();
         hostedStatusLabel.textContent = 'Создаю Hosted…';
         hostedRunning = true;
-        const poll = async () => {
-          try {
-            let current = 'provisioning';
-            while (current === 'provisioning') {
-              await new Promise(resolve => setTimeout(resolve, 1500));
-              current = await hostedStatus(fetchImpl);
-              hostedStatusLabel.textContent = current === 'provisioning' ? 'Создаю Hosted…' : current === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.';
-            }
-            if (current === 'ready') location.replace('/');
-            else throw new Error(current === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
-          } catch (error) { hostedError.textContent = error.message; hostedStatusLabel.textContent = ''; }
+        const resume = async () => {
+          try { await pollHosted(); }
+          catch (error) { hostedError.textContent = error.message; hostedStatusLabel.textContent = ''; }
           finally { hostedRunning = false; }
         };
-        poll();
+        resume();
       }
     }).catch(() => {});
   }

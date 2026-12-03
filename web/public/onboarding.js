@@ -65,8 +65,21 @@ export async function claimHosted(code, fetchImpl = fetch, onState = () => {}) {
 
 export async function hostedStatus(fetchImpl = fetch) {
   const response = await fetchImpl('/hosted/status', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+  let data;
+  try { data = await response.json(); } catch { throw new Error('Gateway вернул неверный ответ.'); }
+  if (response.status === 401 && data?.state === 'unauthenticated') return data.state;
   if (!response.ok) throw new Error(`Не удалось проверить создание Hosted: ${response.status}.`);
-  const data = await response.json();
   if (!['provisioning', 'ready', 'expired', 'failed'].includes(data?.state)) throw new Error('Gateway вернул неверный статус.');
   return data.state;
+}
+
+export async function waitForHosted(fetchImpl = fetch, onState = () => {}) {
+  let state = await hostedStatus(fetchImpl);
+  while (state === 'provisioning') {
+    onState(state);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    state = await hostedStatus(fetchImpl);
+  }
+  onState(state);
+  return state;
 }

@@ -8,7 +8,7 @@ import { initOnboardingPage } from '../public/login-page.js';
 // и подставными fetch и Capacitor, проверяем состояние интерфейса, а не строки исходника.
 const html = readFileSync(join(import.meta.dir, '..', 'public', 'setup.html'), 'utf8');
 
-function page({ url = 'https://host.test/', capacitor = null } = {}) {
+function page({ url = 'https://host.test/', capacitor = null, respond = async () => Response.json({ app: 'secretary' }) } = {}) {
   const dom = new JSDOM(html, { url });
   globalThis.window = dom.window;
   globalThis.document = dom.window.document;
@@ -17,7 +17,6 @@ function page({ url = 'https://host.test/', capacitor = null } = {}) {
   globalThis.sessionStorage = dom.window.sessionStorage;
   if (capacitor) dom.window.Capacitor = capacitor;
   const calls = [];
-  let respond = async () => Response.json({ app: 'secretary' });
   initOnboardingPage({ fetchImpl: (request, options) => { calls.push([String(request), options]); return respond(request, options); } });
   return {
     dom,
@@ -67,14 +66,30 @@ test('Hosted в локальном Android вызывает HostPlugin с кан
   expect(p.calls.some(([url]) => url.includes('/hosted/'))).toBe(false);
 });
 
-test('Gateway origin сразу выбирает Hosted и resume проверяет status без формы Developer', async () => {
-  const p = page({ url: 'https://app.scrtrbot.ru/' });
+test('Gateway marker выбирает Hosted, same-origin без marker сохраняет Developer', async () => {
+  const p = page({ url: 'https://app.scrtrbot.ru/', respond: async url => String(url) === '/hosted/status'
+    ? new Response(JSON.stringify({ state: 'unauthenticated' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+    : Response.json({ app: 'secretary' }) });
   const doc = p.dom.window.document;
+  doc.getElementById('name').value = 'Миша'; submit(p.dom, doc.getElementById('name-form'));
   await waitFor(() => p.calls.some(([url]) => url === '/hosted/status'));
+  await waitFor(() => doc.getElementById('edition').value === 'hosted');
   expect(doc.getElementById('edition').value).toBe('hosted');
-  expect(doc.getElementById('edition-field').hidden).toBe(true);
   expect(doc.getElementById('hosted-panel').hidden).toBe(false);
   expect(doc.getElementById('host-form').hidden).toBe(true);
+
+  const unmarked = page({ url: 'https://app.scrtrbot.ru/', respond: async url => String(url) === '/hosted/status'
+    ? Response.json({ error: 'not found' }, { status: 404 })
+    : Response.json({ app: 'secretary' }) });
+  const other = unmarked.dom.window.document;
+  other.getElementById('name').value = 'Миша'; submit(unmarked.dom, other.getElementById('name-form'));
+  await waitFor(() => unmarked.calls.some(([url]) => url === '/hosted/status'));
+  await waitFor(() => unmarked.calls.length > 1);
+  expect(other.getElementById('edition').value).toBe('developer');
+  other.getElementById('edition').value = 'developer';
+  other.getElementById('edition').dispatchEvent(new unmarked.dom.window.Event('change'));
+  expect(other.getElementById('host-form').hidden).toBe(false);
+  expect(other.getElementById('hosted-panel').hidden).toBe(true);
 });
 
 test('без имени шаг не пропускается, пустое имя не пускает дальше', () => {
