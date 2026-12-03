@@ -1,6 +1,6 @@
 // A fake `codex app-server` for adapter tests: JSON-RPC over lines, logs each turn/start to calls.log in its cwd.
 // LONG holds the turn until turn/interrupt; HANG never answers turn/start; a cwd containing "slow-thread" delays thread/start.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const send = (message: object) => process.stdout.write(JSON.stringify(message) + '\n');
@@ -14,6 +14,17 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (id === undefined) return;
   if (method === 'initialize') return send({ id, result: {} });
   if (method === 'account/read') return send({ id, result: { account: process.cwd().includes('no-auth') ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true } });
+  const reset = `${process.env.CODEX_HOME}/used-reset`;
+  if (method === 'account/rateLimits/read' && params?.excludeResetCreditDetails === true) {
+    const spent = existsSync(reset);
+    return send({ id, result: { rateLimitResetCredits: { availableCount: spent ? 0 : 1, credits: null }, rateLimits: { primary: { usedPercent: spent ? 0 : 100, resetsAt: 1800000000 } } } });
+  }
+  if (method === 'account/rateLimitResetCredit/consume' && process.env.CODEX_HOME && params?.idempotencyKey && params.creditId === undefined) {
+    if (existsSync(reset)) return send({ id, result: { outcome: readFileSync(reset, 'utf8') === params.idempotencyKey ? 'alreadyRedeemed' : 'noCredit' } });
+    writeFileSync(reset, params.idempotencyKey);
+    if (existsSync(`${process.env.CODEX_HOME}/drop-reset-response`)) process.exit(0);
+    return send({ id, result: { outcome: 'reset' } });
+  }
   if (method === 'thread/start' || method === 'thread/resume') {
     prompt = params.developerInstructions;
     model = params.model;

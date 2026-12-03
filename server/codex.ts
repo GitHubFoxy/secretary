@@ -89,22 +89,38 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
 };
 
-// Лимиты читает отдельный app-server: он не мешает ходам сессий и закрывается сразу после ответа.
-export async function codexRateLimits() {
-  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15_000) });
+// Запросы к лимитам идут через отдельный app-server, чтобы не мешать ходам сессий.
+async function codexLimitRequest(method: string, params: object) {
+  const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
+  const deadline = setTimeout(() => p.kill('SIGKILL'), 15_000);
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
-  send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null } });
-  send({ method: 'initialized' });
-  send({ id: 2, method: 'account/rateLimits/read' });
-  let limits: any;
+  let result: any;
   try {
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null } });
+    send({ method: 'initialized' });
+    send({ id: 2, method, params });
     await readJsonLines(p.stdout, message => {
       if (message.id !== 2) return;
       if (message.error) throw new Error(message.error.message);
-      limits = message.result;
+      result = message.result;
       return false;
     });
-  } finally { p.kill(); }
-  if (!limits) throw new Error('Codex не ответил на запрос лимитов');
-  return limits;
+  } finally {
+    clearTimeout(deadline);
+    p.kill('SIGKILL');
+    await p.exited;
+  }
+  if (!result) throw new Error('Codex не ответил на запрос лимитов');
+  return result;
+}
+
+export function codexRateLimits() {
+  return codexLimitRequest('account/rateLimits/read', { excludeResetCreditDetails: true });
+}
+
+export async function consumeCodexReset(idempotencyKey: string) {
+  const { outcome } = await codexLimitRequest('account/rateLimitResetCredit/consume', { idempotencyKey });
+  if (!['reset', 'alreadyRedeemed', 'noCredit', 'nothingToReset'].includes(outcome))
+    throw new Error('Codex вернул неизвестный результат сброса');
+  return { outcome };
 }

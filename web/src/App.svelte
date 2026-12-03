@@ -130,6 +130,10 @@
   $: secretaryForShare = sessions.find(s => s.secretary);
   $: if (shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
   let limitsOpen = false, limits = null, limitsStatus = '';
+  let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
+  const pendingResetStorage = 'secretary:codex-reset-attempt';
+  try { resetKey = sessionStorage.getItem(pendingResetStorage); } catch {}
+  $: resetCount = limits?.rateLimitResetCredits?.availableCount;
   let opencodeLimits = null, opencodeLimitsStatus = '';
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
@@ -356,11 +360,51 @@
   }
   function openProfile() { drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
   async function loadLimits() {
+    const read = ++limitsRead;
     try {
-      const response = await fetch('/codex/limits');
+      const response = await fetch('/codex/limits', { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(await response.text());
-      limits = await response.json(); limitsStatus = '';
-    } catch (err) { limitsStatus = `Не удалось загрузить: ${err.message || err}`; }
+      const result = await response.json();
+      if (read === limitsRead) { limits = result; limitsStatus = ''; }
+    } catch (err) {
+      if (read === limitsRead) limitsStatus = `Не удалось загрузить: ${err.message || err}`;
+    }
+  }
+  async function resetCodexLimits() {
+    if (resetting) return;
+    if (!resetKey) {
+      if (!Number.isSafeInteger(resetCount) || resetCount <= 0 || !confirm('Потратить один ручной сброс лимитов Codex?')) return;
+      const key = crypto.randomUUID();
+      try {
+        sessionStorage.setItem(pendingResetStorage, key);
+        resetKey = key;
+      } catch {
+        resetStatus = 'Не удалось сохранить ключ попытки. Сброс не отправлен.';
+        return;
+      }
+    }
+    resetting = true; resetStatus = '';
+    try {
+      const response = await fetch('/codex/limits/reset', { method: 'POST', headers: { 'Idempotency-Key': resetKey }, signal: AbortSignal.timeout(20_000) });
+      if (!response.ok) throw new Error();
+      const { outcome } = await response.json();
+      const message = {
+        reset: 'Лимиты Codex сброшены.',
+        alreadyRedeemed: 'Этот сброс уже выполнен.',
+        noCredit: 'Доступные ручные сбросы закончились.',
+        nothingToReset: 'Сейчас нет лимитов Codex, которые можно сбросить.',
+      }[outcome];
+      if (!message) throw new Error();
+      sessionStorage.removeItem(pendingResetStorage);
+      resetStatus = message;
+      resetKey = null;
+    } catch {
+      resetStatus = 'Codex не подтвердил результат. Можно повторить запрос с тем же ключом.';
+    } finally {
+      limits = null; limitsStatus = '';
+      await loadLimits();
+      resetting = false;
+    }
   }
   function openLimits() {
     drawerOpen = false; limitsOpen = true; limits = null; limitsStatus = ''; opencodeLimits = null; opencodeLimitsStatus = '';
@@ -516,7 +560,7 @@
             <h3 class="text-sm font-semibold text-neutral-100">Codex</h3>
             <span class="text-xs text-neutral-500">Лимиты подписки</span>
           </div>
-          <CodexLimits {limits} status={limitsStatus} onrefresh={loadLimits} />
+          <CodexLimits {limits} status={limitsStatus} onrefresh={loadLimits} {resetCount} {resetting} retryReset={!!resetKey} {resetStatus} onreset={resetCodexLimits} />
         </section>
         <section class="flex min-w-0 flex-col gap-3 rounded-xl border border-neutral-800/80 bg-neutral-900/40 p-4">
           <div class="flex items-baseline justify-between gap-3">

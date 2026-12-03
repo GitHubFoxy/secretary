@@ -7,7 +7,7 @@ import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage } from './chat';
 import { claudeTurn } from './claude';
-import { codexRateLimits, codexTurn } from './codex';
+import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
 import { opencodeTurn } from './opencode';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
@@ -214,8 +214,15 @@ function handleRequest(request: Request, server: any) {
     }
     if (url.pathname === '/harnesses')
       return Response.json({ harnesses: sessions.harnesses });
-    if (url.pathname === '/codex/limits')
-      return codexRateLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
+    if (url.pathname === '/codex/limits' && request.method === 'GET')
+      return codexRateLimits().then(limits => Response.json(limits, { headers: { 'Cache-Control': 'no-store' } }), error => new Response(error.message, { status: 500 }));
+    if (url.pathname === '/codex/limits/reset') {
+      if (request.method !== 'POST') return new Response(null, { status: 405 });
+      const key = request.headers.get('Idempotency-Key');
+      if (!key || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(key))
+        return new Response('Некорректный ключ запроса', { status: 400 });
+      return consumeCodexReset(key).then(result => Response.json(result), () => new Response(null, { status: 502 }));
+    }
     if (url.pathname === '/opencode/limits')
       return opencodeLimits().then(limits => Response.json(limits), error => new Response(error.message, { status: 500 }));
     if (url.pathname === '/orcarouter/limits')

@@ -3,7 +3,8 @@
   import LimitsNotice from './LimitsNotice.svelte';
   import LimitsSkeleton from './LimitsSkeleton.svelte';
   // Окна лимитов приходят в минутах: 300 — пять часов, 10080 — неделя.
-  let { limits = null, status = '', onrefresh } = $props();
+  let { limits = null, status = '', onrefresh, resetCount, resetting, retryReset, resetStatus, onreset } = $props();
+  const countKnown = $derived(Number.isSafeInteger(resetCount) && resetCount >= 0);
 
   const windowName = minutes => {
     if (!minutes) return 'Окно';
@@ -77,11 +78,23 @@
               <div class="h-full rounded-full {barClass(window.usedPercent)}" style:width="{left(window)}%"></div>
             </div>
             {#if window.resetsAt}
-              <p class="text-xs text-neutral-500">До сброса: <span class="font-mono tabular-nums text-neutral-300">{countdown(window.resetsAt)}</span> · {resetText(window.resetsAt)}</p>
+              <p class="text-xs text-neutral-500">До автоматического обновления: <span class="font-mono tabular-nums text-neutral-300">{countdown(window.resetsAt)}</span> · {resetText(window.resetsAt)}</p>
             {/if}
           </div>
         {/each}
       </section>
     {/each}
+  </div>
+{/if}
+
+{#if limits || resetting || retryReset || resetStatus}
+  <div class="flex flex-wrap items-center justify-between gap-2 border-t border-neutral-800 pt-3">
+    <span class="text-sm text-neutral-300">Ручные сбросы: {countKnown ? resetCount : 'нет данных'}</span>
+    {#if (countKnown && resetCount > 0) || retryReset || resetting}
+      <button type="button" class="btn-ghost" onclick={onreset} disabled={resetting}>
+        {resetting ? 'Выполняется…' : retryReset ? 'Повторить запрос' : 'Потратить сброс'}
+      </button>
+    {/if}
+    {#if resetStatus}<p role="status" class="w-full text-xs text-neutral-400">{resetStatus}</p>{/if}
   </div>
 {/if}
