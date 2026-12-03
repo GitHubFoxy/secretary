@@ -19,10 +19,12 @@ export function insertVoices(history, voices) {
   return messages;
 }
 
-export function mergeApprovals(history) {
+export function mergeApprovals(history, pendingIds = []) {
   const kinds = ['sudo', 'skill', 'secret'];
+  const pending = new Set(pendingIds);
   return history.filter(m => !kinds.includes(m.kind) || !m.status).map(m => kinds.includes(m.kind)
-    ? {...m, status: history.findLast(e => e.kind === m.kind && e.id === m.id && e.status)?.status} : m);
+    ? {...m, status: history.findLast(e => e.kind === m.kind && e.id === m.id && e.status)?.status} : m)
+    .filter(m => m.kind !== 'secret' || m.status || !pending.has(m.id));
 }
 
 export function isNewLiveMessage(history, message) {
