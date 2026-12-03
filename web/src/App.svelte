@@ -292,7 +292,7 @@
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
     if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
-    if (msg.type === 'message' && msg.sessionId === selected && msg.message?.kind !== 'secret' && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
+    if (msg.type === 'message' && msg.sessionId === selected && (msg.message?.kind !== 'secret' || msg.message.status) && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;

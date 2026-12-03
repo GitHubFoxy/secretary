@@ -55,3 +55,16 @@ test('глобально показанный pending secret скрываетс�
   ]);
   expect(mergeApprovals(history)[0]).toMatchObject({id:'same', status:'saved'});
 });
+
+test('live result остаётся завершённым после обновления pending, даже если результат пришёл первым', () => {
+  let history = [{kind:'secret', id:'same', reason:'обновить ключ'}];
+  let pendingIds = ['same'];
+  expect(mergeApprovals(history, pendingIds)).toEqual([]);
+
+  const result = {kind:'secret', id:'same', status:'saved'};
+  if (isNewLiveMessage(history, result)) history = [...history, result];
+  expect(mergeApprovals(history, pendingIds)).toMatchObject([{id:'same', kind:'secret', status:'saved'}]);
+
+  pendingIds = [];
+  expect(mergeApprovals(history, pendingIds)).toMatchObject([{id:'same', kind:'secret', status:'saved'}]);
+});
