@@ -46,6 +46,24 @@ test('неизвестный сброс rolling скрывает общий ср
   expect(opencodeWindows(data, now)[0].effectiveResetsAt).toBeUndefined();
 });
 
+test('истёкший limited weekly ожидает свежий ответ и не обещает срок', () => {
+  const data = windows(100, 16);
+  data[1].resetsAt = '2026-12-02T00:00:00Z';
+  const result = opencodeWindows(data, now);
+  expect(result[0]).toMatchObject({ blockedBy: ['weekly'], waitingForRefresh: true, effectivePercent: 100 });
+  expect(result[0].effectiveResetsAt).toBeUndefined();
+  expect(result[1].waitingForRefresh).toBe(true);
+});
+
+test('истёкшая limited дата одного из окон оставляет общий срок неизвестным', () => {
+  const data = windows(100, 100);
+  data[1].resetsAt = '2026-12-02T00:00:00Z';
+  const result = opencodeWindows(data, now)[0];
+  expect(result.blockedBy).toEqual(['weekly', 'monthly']);
+  expect(result.waitingForRefresh).toBe(true);
+  expect(result.effectiveResetsAt).toBeUndefined();
+});
+
 test('доступные окна сохраняют фактический остаток', () => {
   expect(opencodeWindows(windows(16, 16), now)[0]).toEqual(windows(16, 16)[0]);
 });

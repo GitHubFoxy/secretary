@@ -47,13 +47,13 @@
     {#each windows as window}
       <div class="flex min-w-0 flex-col gap-2">
         <div class="flex items-baseline justify-between gap-3">
-          <span class="min-w-0 text-sm text-neutral-300 [overflow-wrap:anywhere]">{names[window.id] ?? window.id}{#if window.blockedBy}<span class="text-red-400"> · недоступно: {window.blockedBy.map(id => names[id]).join(', ')} (фактически {Math.max(0, 100 - window.percent)}% осталось)</span>{:else if window.limited}<span class="text-red-400"> · лимит исчерпан</span>{/if}</span>
+          <span class="min-w-0 text-sm text-neutral-300 [overflow-wrap:anywhere]">{names[window.id] ?? window.id}{#if window.blockedBy}<span class="text-red-400"> · недоступно: {window.blockedBy.map(id => names[id]).join(', ')} (фактически {Math.max(0, 100 - window.percent)}% осталось)</span>{:else if window.limited}<span class="text-red-400"> · лимит исчерпан</span>{/if}{#if window.waitingForRefresh}<span class="text-amber-300"> · ожидает обновления</span>{/if}</span>
           <span class="shrink-0 inline-flex items-baseline gap-1 text-neutral-400"><span class="font-mono text-lg font-semibold tabular-nums text-neutral-100">{left(window)}%</span> доступно</span>
         </div>
         <div class="h-1.5 overflow-hidden rounded-full bg-neutral-800" role="meter" aria-label="Осталось" aria-valuemin="0" aria-valuemax="100" aria-valuenow={left(window)}>
           <div class="h-full rounded-full {barClass(window.percent)}" style:width="{left(window)}%"></div>
         </div>
-        {#if window.blockedBy ? window.effectiveResetsAt : window.resetsAt}
+        {#if window.blockedBy ? window.effectiveResetsAt : window.waitingForRefresh ? null : window.resetsAt}
           {@const resetAt = window.blockedBy ? window.effectiveResetsAt : window.resetsAt}
           <p class="text-xs text-neutral-500">До сброса: <span class="font-mono tabular-nums text-neutral-300">{countdown(resetAt)}</span> · {resetText(resetAt)}</p>
         {/if}
