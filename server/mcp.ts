@@ -60,9 +60,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
         return sessions.schedules.remove(args.id, allowed);
       },
     ],
-    ['request_secret', 'Запросить секрет у владельца.', { name: { type: 'string' }, reason: { type: 'string' } }, ['name', 'reason'],
+    ['request_secret', 'Запросить секрет у владельца. Если он уже сохранён, передайте replace=true для явного подтверждения замены.', { name: { type: 'string' }, reason: { type: 'string' }, replace: { type: 'boolean' } }, ['name', 'reason'],
       async ({ callerId, secrets }: ToolContext, args: any) => {
-        return secrets.request(callerId, args.name, args.reason);
+        return secrets.request(callerId, args.name, args.reason, args.replace === true);
       },
     ],
     ['sudo_run', 'Запросить подтверждение владельца и выполнить команду с sudo.', { command: { type: 'string' }, reason: { type: 'string' } }, ['command', 'reason'],

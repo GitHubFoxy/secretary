@@ -26,7 +26,7 @@
   {#if m.kind === 'skill'}
     <p>Предложение skill: {m.name}</p>
   {:else if m.kind === 'secret'}
-    <p>Агент запрашивает секрет: {m.name}</p>
+    <p>{m.replace ? 'Агент запрашивает замену сохранённого секрета:' : 'Агент запрашивает секрет:'} {m.name}</p>
   {:else}
     <p>Агент хочет выполнить от root:</p>
     <pre class="my-2 whitespace-pre-wrap break-all">{m.command}</pre>

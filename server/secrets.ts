@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { secretaryFolder } from './config';
 
 export class Secrets {
-  private pending = new Map<string, { sessionId: number; name: string; reason: string; finish: (result: string) => void }>();
+  private pending = new Map<string, { sessionId: number; name: string; reason: string; replace: boolean; finish: (result: string) => void }>();
   private writes = Promise.resolve();
   constructor(private root = secretaryFolder, private emit: (sessionId: number, event: object) => void = () => {}) {}
 
@@ -37,18 +37,18 @@ export class Secrets {
     await work;
   }
 
-  async request(sessionId: number, name: string, reason: string) {
+  async request(sessionId: number, name: string, reason: string, replace = false) {
     if (typeof name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof reason !== 'string' || !reason.trim()) throw new Error('Укажите корректные name и reason');
-    if (await this.get(name) !== undefined) return `Секрет ${name} уже сохранён`;
+    if (await this.get(name) !== undefined && !replace) return `Секрет ${name} уже сохранён; для замены явно вызовите request_secret с replace=true`;
     const id = crypto.randomUUID();
     return new Promise<string>(resolve => {
       const timer = setTimeout(() => finish('Время ожидания истекло'), 600_000);
       const finish = (result: string) => { clearTimeout(timer); this.pending.delete(id); this.emit(sessionId, { type: 'secret_result', id, status: result }); resolve(result === 'saved' ? `Секрет ${name} сохранён` : result); };
-      this.pending.set(id, { sessionId, name, reason, finish });
-      this.emit(sessionId, { type: 'secret_request', id, name, reason });
+      this.pending.set(id, { sessionId, name, reason, replace, finish });
+      this.emit(sessionId, { type: 'secret_request', id, name, reason, replace });
     });
   }
-  listPending() { return [...this.pending].map(([id, request]) => ({ id, sessionId: request.sessionId, name: request.name, reason: request.reason })); }
+  listPending() { return [...this.pending].map(([id, request]) => ({ id, sessionId: request.sessionId, name: request.name, reason: request.reason, replace: request.replace })); }
   async approve(id: string, value: string) {
     const request = this.pending.get(id);
     if (!request) throw new Error('Запрос уже завершён или не найден');

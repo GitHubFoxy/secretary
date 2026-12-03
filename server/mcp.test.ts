@@ -62,6 +62,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
 
   const tools = await env.rpc(1, 'tools/list');
   expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'camera_frame', 'report_issue']);
+  expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
   expect(listed.isError).toBe(false);
