@@ -18,6 +18,7 @@
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
   import MessageList from './components/MessageList.svelte';
+  import ApprovalCard from './components/ApprovalCard.svelte';
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
@@ -63,6 +64,7 @@
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
+  let pendingApprovals = [];
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
@@ -178,6 +180,7 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
+  const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   function clearHistoryRetry() { if (historyRetryTimer) { clearTimeout(historyRetryTimer); historyRetryTimer = null; } }
   function scheduleHistoryRetry(id, older, sync) {
     clearHistoryRetry();
@@ -267,6 +270,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
     if (camera.receive(msg)) return;
     if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
@@ -288,7 +292,7 @@
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
     if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
-    if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
+    if (msg.type === 'message' && msg.sessionId === selected && msg.message?.kind !== 'secret' && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
@@ -447,7 +451,7 @@
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals.map(item => item.id))).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
@@ -536,6 +540,12 @@
     />
 
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    {#each pendingApprovals as approval (approval.id)}
+      <div class="mx-auto w-full max-w-3xl px-4 pt-3">
+        <div class="mb-1 flex items-center justify-between text-xs text-neutral-400"><span>Запрос из {sessions.find(s => s.id === approval.sessionId)?.name || `Session #${approval.sessionId}`}</span><button class="underline" onclick={() => select(approval.sessionId)}>Открыть чат</button></div>
+        <ApprovalCard message={approval} {connected} ondecide={decideApproval} />
+      </div>
+    {/each}
 
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
@@ -591,7 +601,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList ondecide={(kind, id, approved, password) => connection.request({type: `${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']: id, ...(password ? {password} : {})})} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">

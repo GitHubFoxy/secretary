@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { secretaryFolder } from './config';
 
 export class Secrets {
-  private pending = new Map<string, { name: string; finish: (result: string) => void }>();
+  private pending = new Map<string, { sessionId: number; name: string; reason: string; finish: (result: string) => void }>();
   private writes = Promise.resolve();
   constructor(private root = secretaryFolder, private emit: (sessionId: number, event: object) => void = () => {}) {}
 
@@ -44,10 +44,11 @@ export class Secrets {
     return new Promise<string>(resolve => {
       const timer = setTimeout(() => finish('Время ожидания истекло'), 600_000);
       const finish = (result: string) => { clearTimeout(timer); this.pending.delete(id); this.emit(sessionId, { type: 'secret_result', id, status: result }); resolve(result === 'saved' ? `Секрет ${name} сохранён` : result); };
-      this.pending.set(id, { name, finish });
+      this.pending.set(id, { sessionId, name, reason, finish });
       this.emit(sessionId, { type: 'secret_request', id, name, reason });
     });
   }
+  listPending() { return [...this.pending].map(([id, request]) => ({ id, sessionId: request.sessionId, name: request.name, reason: request.reason })); }
   async approve(id: string, value: string) {
     const request = this.pending.get(id);
     if (!request) throw new Error('Запрос уже завершён или не найден');

@@ -42,3 +42,16 @@ test('live-события без cursor добавляются к истории
   expect(isNewLiveMessage(history, {kind:'secret', id:'request-id'})).toBe(true);
   expect(isNewLiveMessage([...history, {kind:'secret', id:'request-id', cursor:7}], {kind:'secret', id:'request-id', cursor:7})).toBe(false);
 });
+
+test('глобально показанный pending secret скрывается из истории, но завершённый статус остаётся', () => {
+  const history = [
+    {kind:'secret', id:'same', reason:'источник'},
+    {kind:'secret', id:'same', status:'saved'},
+    {kind:'secret', id:'other', reason:'другой'},
+  ];
+  expect(mergeApprovals(history, ['same'])).toEqual([
+    {kind:'secret', id:'same', reason:'источник', status:'saved'},
+    {kind:'secret', id:'other', reason:'другой', status:undefined},
+  ]);
+  expect(mergeApprovals(history)[0]).toMatchObject({id:'same', status:'saved'});
+});
