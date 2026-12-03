@@ -43,36 +43,43 @@ test('live-события без cursor добавляются к истории
   expect(isNewLiveMessage([...history, {kind:'secret', id:'request-id', cursor:7}], {kind:'secret', id:'request-id', cursor:7})).toBe(false);
 });
 
-test('история показывает secret только после терминального результата', () => {
+test('secret активен только при наличии в pending snapshot и показывает терминальный статус', () => {
   const history = [
     {kind:'secret', id:'same', reason:'источник'},
     {kind:'secret', id:'same', status:'saved'},
     {kind:'secret', id:'other', reason:'другой'},
   ];
-  expect(mergeApprovals(history)).toEqual([
+  expect(mergeApprovals(history)).toMatchObject([{kind:'secret', id:'same', status:'saved'}]);
+  expect(mergeApprovals(history, [{id:'same', name:'KEY', reason:'тест'}])).toEqual([
     {kind:'secret', id:'same', reason:'источник', status:'saved'},
   ]);
-  expect(mergeApprovals(history)[0]).toMatchObject({id:'same', status:'saved'});
+  expect(mergeApprovals(history, [{id:'same', name:'KEY', reason:'тест'}])[0]).toMatchObject({id:'same', status:'saved'});
 });
 
-test('secret остаётся скрытым между пустым snapshot и live result, включая reconnect со stale history', () => {
+test('snapshot → result/reconnect не оживляет завершённую карточку', () => {
   const staleHistory = [{kind:'secret', id:'same', reason:'обновить ключ', cursor:4}];
   let history = staleHistory;
 
-  expect(mergeApprovals(history)).toEqual([]);
-
-  // Disconnect до live result: повторная загрузка старого запроса не делает его интерактивным.
-  history = staleHistory.slice();
-  expect(mergeApprovals(history)).toEqual([]);
+  const pending = [{id:'same', name:'KEY', reason:'обновить ключ'}];
+  expect(mergeApprovals(history, pending)[0]).toMatchObject({kind:'secret', id:'same', status:undefined});
 
   const result = {kind:'secret', id:'same', status:'saved', cursor:5};
   if (isNewLiveMessage(history, result)) history = [...history, result];
-  expect(mergeApprovals(history)).toEqual([
+  expect(mergeApprovals(history, [])[0]).toEqual(
     {kind:'secret', id:'same', reason:'обновить ключ', cursor:4, status:'saved'},
-  ]);
+  );
 
-  // Повторная загрузка и повторное live-сообщение не дублируют терминальный результат.
+  // Reconnect может вернуть старый запрос и новый результат вместе; форма остаётся закрытой.
   const reloaded = [...staleHistory, result];
-  expect(mergeApprovals(reloaded)).toEqual(mergeApprovals(history));
+  expect(mergeApprovals(reloaded, pending)).toEqual(mergeApprovals(history, []));
   expect(isNewLiveMessage(history, result)).toBe(false);
+});
+
+test('pending карточка принадлежит только выбранной Session и дедуплицируется по cursor', () => {
+  const request = {kind:'secret', id:'request', name:'KEY', cursor:8};
+  const selectedHistory = [request];
+  const pending = [{id:'request', name:'KEY', sessionId:2}];
+  expect(mergeApprovals(selectedHistory, pending)).toHaveLength(1);
+  expect(mergeApprovals([], pending)).toEqual([]); // другая выбранная Session
+  expect(isNewLiveMessage(selectedHistory, request)).toBe(false);
 });

@@ -292,7 +292,7 @@
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
     if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
-    if (msg.type === 'message' && msg.sessionId === selected && (msg.message?.kind !== 'secret' || msg.message.status) && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
+    if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
@@ -451,7 +451,7 @@
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`}))), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
@@ -540,7 +540,7 @@
     />
 
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
-    {#each pendingApprovals as approval (approval.id)}
+    {#each pendingApprovals.filter(item => item.kind !== 'secret') as approval (approval.id)}
       <div class="mx-auto w-full max-w-3xl px-4 pt-3">
         <div class="mb-1 flex items-center justify-between text-xs text-neutral-400"><span>Запрос из {sessions.find(s => s.id === approval.sessionId)?.name || `Session #${approval.sessionId}`}</span><button class="underline" onclick={() => select(approval.sessionId)}>Открыть чат</button></div>
         <ApprovalCard message={approval} {connected} ondecide={decideApproval} />

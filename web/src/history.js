@@ -19,11 +19,15 @@ export function insertVoices(history, voices) {
   return messages;
 }
 
-export function mergeApprovals(history) {
+export function mergeApprovals(history, activeSecrets = []) {
   const kinds = ['sudo', 'skill', 'secret'];
-  return history.filter(m => !kinds.includes(m.kind) || !m.status).map(m => kinds.includes(m.kind)
-    ? {...m, status: history.findLast(e => e.kind === m.kind && e.id === m.id && e.status)?.status} : m)
-    .filter(m => m.kind !== 'secret' || m.status);
+  const active = new Map(activeSecrets.map(item => [item.id, item]));
+  return history.filter(m => !kinds.includes(m.kind) || !m.status).map(m => {
+    const result = history.findLast(e => e.kind === m.kind && e.id === m.id && e.status);
+    if (m.kind !== 'secret') return {...m, status:result?.status};
+    const snapshot = result ? undefined : active.get(m.id);
+    return {...m, ...(snapshot ? {name:snapshot.name, reason:snapshot.reason, replace:snapshot.replace, status:undefined} : {status:result?.status})};
+  }).filter(m => m.kind !== 'secret' || !!active.has(m.id) || !!m.status);
 }
 
 export function isNewLiveMessage(history, message) {
