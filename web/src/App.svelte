@@ -5,7 +5,7 @@
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
-  import { mergeHistory, insertVoices, mergeApprovals } from './history.js';
+  import { mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
@@ -284,7 +284,7 @@
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
     if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
-    if (msg.type === 'message' && msg.sessionId === selected && !history.some(m => m.cursor === msg.message.cursor)) history = [...history, msg.message];
+    if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;

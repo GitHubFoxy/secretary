@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mergeHistory, insertVoices, mergeApprovals } from './history.js';
+import { mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
 
 const messages = (...ids) => ids.map(cursor => ({cursor, text:`сообщение ${cursor}`}));
 
@@ -35,4 +35,10 @@ test('история связывает результат подтвержде�
 
 test('первичная загрузка сохраняет live-события, пришедшие между двумя страницами', () => {
   expect(mergeHistory(messages(4, 5), messages(1, 2, 3, 4), undefined)).toEqual({messages:messages(1, 2, 3, 4, 5), overlap:false});
+});
+
+test('live-события без cursor добавляются к истории, а события с cursor дедуплицируются', () => {
+  const history = [{kind:'agent', text:'ответ'}];
+  expect(isNewLiveMessage(history, {kind:'secret', id:'request-id'})).toBe(true);
+  expect(isNewLiveMessage([...history, {kind:'secret', id:'request-id', cursor:7}], {kind:'secret', id:'request-id', cursor:7})).toBe(false);
 });

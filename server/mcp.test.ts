@@ -344,12 +344,13 @@ test('запрос секрета через MCP завершается посл
   const root = await mkdtemp(join(tmpdir(), 'approval-mcp-'));
   const env = setup(root); servers.push(env.server);
   try {
-    const waiting = env.callTool(1, 'request_secret', {name:'EXAMPLE', reason:'проверка'});
+    const specialistId = (await env.callTool(1, 'send', {name:'Тестовый специалист', folder:root, message:'проверка'})).data.id;
+    const waiting = env.callTool(specialistId, 'request_secret', {name:'EXAMPLE', reason:'проверка'});
     let settled = false;
     void waiting.then(() => { settled = true; });
     let request: any;
     for (let n = 0; n < 100 && !request; n++) {
-      request = env.sessions.get(1).events().find((event: any) => event.type === 'secret_request');
+      request = env.sessions.get(specialistId).events().find((event: any) => event.type === 'secret_request');
       if (!request) await Bun.sleep(5);
     }
     expect(request?.id).toBeDefined();
@@ -358,7 +359,7 @@ test('запрос секрета через MCP завершается посл
     const result = await waiting;
     expect(result.isError).toBe(false);
     expect(result.data).toBe('Секрет EXAMPLE сохранён');
-    expect(env.sessions.get(1).events().find((event: any) => event.type === 'secret_result')).toMatchObject({id:request.id, status:'saved'});
-    expect(JSON.stringify(env.sessions.get(1).events())).not.toContain('example-value');
+    expect(env.sessions.get(specialistId).events().find((event: any) => event.type === 'secret_result')).toMatchObject({id:request.id, status:'saved'});
+    expect(JSON.stringify(env.sessions.get(specialistId).events())).not.toContain('example-value');
   } finally { await rm(root, {recursive:true, force:true}); }
 });

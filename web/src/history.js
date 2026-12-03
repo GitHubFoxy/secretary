@@ -24,3 +24,7 @@ export function mergeApprovals(history) {
   return history.filter(m => !kinds.includes(m.kind) || !m.status).map(m => kinds.includes(m.kind)
     ? {...m, status: history.findLast(e => e.kind === m.kind && e.id === m.id && e.status)?.status} : m);
 }
+
+export function isNewLiveMessage(history, message) {
+  return message.cursor === undefined || !history.some(item => item.cursor === message.cursor);
+}
