@@ -1,9 +1,10 @@
-import { pairDevice, saveOwnerName, testHost } from './onboarding.js';
+import { claimHosted, hostedStatus, waitForHosted, pairDevice, saveOwnerName, testHost } from './onboarding.js';
 
 const storageKey = 'secretary-setup-name';
 // Страница одна и та же: Host отдаёт её на '/', приложение без настроенного Host открывает '/setup.html'.
 const isSetup = () => location.pathname.endsWith('/setup.html');
 const nativeHost = () => window.Capacitor?.Plugins?.Host;
+const gatewayOrigin = 'https://app.scrtrbot.ru';
 
 // Общий поток подключения: имя → проверка Host → pairing на этом Host или переход к нему.
 // Различие только в финале: pairing через код либо Host.connect нативного приложения.
@@ -24,12 +25,63 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   const pairButton = document.getElementById('pair');
   const pairError = document.getElementById('pair-error');
   const backButton = document.getElementById('back');
+  const edition = document.getElementById('edition');
+  const editionField = document.getElementById('edition-field');
+  const hostedPanel = document.getElementById('hosted-panel');
+  const hostedCodeField = document.getElementById('hosted-code-field');
+  const hostedCode = document.getElementById('hosted-code');
+  const hostedButton = document.getElementById('hosted-claim');
+  const hostedStatusLabel = document.getElementById('hosted-status');
+  const hostedError = document.getElementById('hosted-error');
 
   let name = '';
   let testedOrigin = '';
   let paired = false;
   let saving = false;
   let testGeneration = 0;
+  let hostedRunning = false;
+
+  async function pollHosted() {
+    const current = await waitForHosted(fetchImpl, value => { hostedStatusLabel.textContent = value === 'provisioning' ? 'Создаю Hosted…' : value === 'ready' ? 'Готово. Открываю чат…' : 'Создание завершено.'; });
+    if (current === 'ready') location.replace('/');
+    else throw new Error(current === 'expired' ? 'Срок действия приглашения истёк.' : 'Не удалось создать Hosted.');
+  }
+
+  function selectEdition() {
+    const hosted = edition.value === 'hosted';
+    hostForm.hidden = hosted;
+    hostedPanel.hidden = !hosted;
+    const onGateway = location.origin === gatewayOrigin;
+    hostedCodeField.hidden = !onGateway;
+    hostedCode.disabled = !onGateway;
+    hostedCode.required = onGateway;
+    hostedButton.textContent = onGateway ? 'Создать Hosted' : 'Продолжить';
+  }
+
+  async function startHosted() {
+    if (hostedRunning) return;
+    if (location.origin !== gatewayOrigin) {
+      try {
+        if (window.Capacitor?.isNativePlatform?.()) await nativeHost().connect({ url: gatewayOrigin, name });
+        else location.assign(gatewayOrigin);
+      } catch (error) { hostedError.textContent = error.message; }
+      return;
+    }
+    hostedRunning = true;
+    hostedButton.disabled = true;
+    hostedError.textContent = '';
+    hostedCode.removeAttribute('aria-invalid');
+    hostedStatusLabel.textContent = 'Создаю Hosted…';
+    try {
+      await claimHosted(hostedCode.value, fetchImpl);
+      await pollHosted();
+    } catch (error) {
+      hostedError.textContent = error.message;
+      hostedCode.setAttribute('aria-invalid', 'true');
+      hostedStatusLabel.textContent = '';
+      hostedButton.disabled = false;
+    } finally { hostedRunning = false; }
+  }
 
   function status(text, kind = '') {
     testStatus.textContent = text;
@@ -152,6 +204,8 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   });
 
   hostInput.addEventListener('input', invalidateTest);
+  edition.addEventListener('change', selectEdition);
+  hostedPanel.addEventListener('submit', event => { event.preventDefault(); startHosted(); });
 
   testButton.addEventListener('click', runTest);
 
@@ -168,6 +222,31 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   });
 
   setStep('name');
+  selectEdition();
+  if (location.origin === gatewayOrigin) {
+    hostedStatus(fetchImpl).then(state => {
+      if (state === 'unauthenticated') {
+        edition.value = 'hosted';
+        selectEdition();
+      } else if (state === 'ready') location.replace('/');
+      else if (state === 'provisioning') {
+        edition.value = 'hosted';
+        selectEdition();
+        hostedStatusLabel.textContent = 'Создаю Hosted…';
+        hostedRunning = true;
+        const resume = async () => {
+          try { await pollHosted(); }
+          catch (error) { hostedError.textContent = error.message; hostedStatusLabel.textContent = ''; }
+          finally { hostedRunning = false; }
+        };
+        resume();
+      } else if (state === 'expired' || state === 'failed') {
+        edition.value = 'hosted';
+        selectEdition();
+        hostedError.textContent = state === 'expired' ? 'Срок действия приглашения истёк. Введите новый код.' : 'Не удалось создать Hosted. Попробуйте ещё раз.';
+      }
+    }).catch(() => {});
+  }
   pendingName().then(initial => {
     if (initial) nameInput.value = initial;
     nameInput.focus();

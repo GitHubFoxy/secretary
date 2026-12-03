@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { normalizeHost, pairDevice, saveOwnerName, testHost } from '../public/onboarding.js';
+import { claimHosted, hostedStatus, normalizeHost, pairDevice, saveOwnerName, testHost, waitForHosted } from '../public/onboarding.js';
 
 test('проверка Host показывает ошибку при недоступном Host и успех у Secretary', async () => {
   await expect(testHost('https://host.test', async () => { throw new TypeError('network'); })).rejects.toThrow('не отвечает');
@@ -47,4 +47,41 @@ test('проверка Host ограничена по времени и не с�
   } finally {
     AbortSignal.timeout = original;
   }
+});
+
+test('Hosted claim принимает provisioning и ready, отклоняет неверный контракт и HTTP ошибки', async () => {
+  const states = [];
+  await claimHosted('CODE', async (url, options) => {
+    expect(url).toBe('/hosted/claim');
+    expect(JSON.parse(options.body)).toEqual({ code: 'CODE' });
+    return Response.json({ state: 'provisioning' });
+  }, state => states.push(state));
+  expect(states).toEqual(['provisioning']);
+  await expect(claimHosted('CODE', async () => Response.json({ state: 'ready' }), state => states.push(state))).resolves.toBeUndefined();
+  expect(states.at(-1)).toBe('ready');
+  await expect(claimHosted('CODE', async () => Response.json({ state: 'unknown' }))).rejects.toThrow('неверный статус');
+  await expect(claimHosted('CODE', async () => new Response('', { status: 401 }))).rejects.toThrow('Неверный или просроченный');
+});
+
+test('Hosted после claim берет итоговый provisioning → ready только из GET status', async () => {
+  const calls = [];
+  let poll = 0;
+  await claimHosted('CODE', async (url, options) => {
+    calls.push(url);
+    return Response.json({ state: 'ready' });
+  });
+  const states = [];
+  const final = await waitForHosted(async url => { calls.push(url); return Response.json({ state: ++poll === 1 ? 'provisioning' : 'ready' }); }, state => states.push(state));
+  expect(final).toBe('ready');
+  expect(states).toEqual(['provisioning', 'ready']);
+  expect(calls).toEqual(['/hosted/claim', '/hosted/status', '/hosted/status']);
+});
+
+test('Hosted status принимает provisioning, ready, expired и отклоняет неверный ответ', async () => {
+  for (const state of ['provisioning', 'ready', 'expired'])
+    await expect(hostedStatus(async url => { expect(url).toBe('/hosted/status'); return Response.json({ state }); })).resolves.toBe(state);
+  await expect(hostedStatus(async () => Response.json({ state: 'unauthenticated' }, { status: 401 }))).resolves.toBe('unauthenticated');
+  await expect(hostedStatus(async () => Response.json({ error: 'unauthorized' }, { status: 401 }))).rejects.toThrow('проверить создание Hosted');
+  await expect(hostedStatus(async () => Response.json({ state: 'invalid' }))).rejects.toThrow('неверный статус');
+  await expect(hostedStatus(async () => new Response('', { status: 401 }))).rejects.toThrow('неверный ответ');
 });

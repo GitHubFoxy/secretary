@@ -53,3 +53,33 @@ export async function saveOwnerName(name, fetchImpl = fetch) {
   });
   if (!response.ok) throw new Error(`Не удалось сохранить имя: ${await response.text()}`);
 }
+
+export async function claimHosted(code, fetchImpl = fetch, onState = () => {}) {
+  const response = await fetchImpl('/hosted/claim', { method: 'POST', credentials: 'include', headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ code: String(code ?? '').trim() }) });
+  if (!response.ok) throw new Error(response.status === 401 ? 'Неверный или просроченный код приглашения.' : `Не удалось создать Hosted: ${response.status}.`);
+  let data;
+  try { data = await response.json(); } catch { throw new Error('Gateway вернул неверный ответ.'); }
+  if (!['provisioning', 'ready', 'expired', 'failed'].includes(data?.state)) throw new Error('Gateway вернул неверный статус.');
+  onState(data.state);
+}
+
+export async function hostedStatus(fetchImpl = fetch) {
+  const response = await fetchImpl('/hosted/status', { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' } });
+  let data;
+  try { data = await response.json(); } catch { throw new Error('Gateway вернул неверный ответ.'); }
+  if (response.status === 401 && data?.state === 'unauthenticated') return data.state;
+  if (!response.ok) throw new Error(`Не удалось проверить создание Hosted: ${response.status}.`);
+  if (!['provisioning', 'ready', 'expired', 'failed'].includes(data?.state)) throw new Error('Gateway вернул неверный статус.');
+  return data.state;
+}
+
+export async function waitForHosted(fetchImpl = fetch, onState = () => {}) {
+  let state = await hostedStatus(fetchImpl);
+  while (state === 'provisioning') {
+    onState(state);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    state = await hostedStatus(fetchImpl);
+  }
+  onState(state);
+  return state;
+}
