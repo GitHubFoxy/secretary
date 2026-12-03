@@ -60,10 +60,28 @@ test('Hosted в локальном Android вызывает HostPlugin с кан
   doc.getElementById('name').value = 'Миша'; submit(p.dom, doc.getElementById('name-form'));
   await waitFor(() => doc.getElementById('test-status').dataset.kind === 'success');
   doc.getElementById('edition').value = 'hosted'; doc.getElementById('edition').dispatchEvent(new p.dom.window.Event('change'));
-  doc.getElementById('hosted-panel').dispatchEvent(new p.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  expect(doc.getElementById('hosted-code-field').hidden).toBe(true);
+  expect(doc.getElementById('hosted-code').disabled).toBe(true);
+  expect(doc.getElementById('hosted-code').required).toBe(false);
+  expect(doc.getElementById('hosted-claim').textContent).toBe('Продолжить');
+  const form = doc.getElementById('hosted-panel');
+  expect(form.checkValidity()).toBe(true);
+  form.requestSubmit();
   await waitFor(() => connected);
   expect(connected).toEqual({ url: 'https://app.scrtrbot.ru', name: 'Миша' });
   expect(p.calls.some(([url]) => url.includes('/hosted/'))).toBe(false);
+});
+
+test.each(['expired', 'failed'])('Gateway %s probe показывает ошибку в Hosted форме', async state => {
+  const p = page({ url: 'https://app.scrtrbot.ru/', respond: async url => String(url) === '/hosted/status'
+    ? Response.json({ state })
+    : Response.json({ app: 'secretary' }) });
+  const doc = p.dom.window.document;
+  doc.getElementById('name').value = 'Миша'; submit(p.dom, doc.getElementById('name-form'));
+  await waitFor(() => doc.getElementById('hosted-error').textContent.length > 0);
+  expect(doc.getElementById('edition').value).toBe('hosted');
+  expect(doc.getElementById('hosted-panel').hidden).toBe(false);
+  expect(doc.getElementById('hosted-error').textContent).toContain(state === 'expired' ? 'истёк' : 'Не удалось создать Hosted');
 });
 
 test('Gateway marker выбирает Hosted, same-origin без marker сохраняет Developer', async () => {

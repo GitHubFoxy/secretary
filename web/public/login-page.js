@@ -28,6 +28,7 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
   const edition = document.getElementById('edition');
   const editionField = document.getElementById('edition-field');
   const hostedPanel = document.getElementById('hosted-panel');
+  const hostedCodeField = document.getElementById('hosted-code-field');
   const hostedCode = document.getElementById('hosted-code');
   const hostedButton = document.getElementById('hosted-claim');
   const hostedStatusLabel = document.getElementById('hosted-status');
@@ -50,6 +51,11 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
     const hosted = edition.value === 'hosted';
     hostForm.hidden = hosted;
     hostedPanel.hidden = !hosted;
+    const onGateway = location.origin === gatewayOrigin;
+    hostedCodeField.hidden = !onGateway;
+    hostedCode.disabled = !onGateway;
+    hostedCode.required = onGateway;
+    hostedButton.textContent = onGateway ? 'Создать Hosted' : 'Продолжить';
   }
 
   async function startHosted() {
@@ -234,6 +240,10 @@ export function initOnboardingPage({ fetchImpl = fetch } = {}) {
           finally { hostedRunning = false; }
         };
         resume();
+      } else if (state === 'expired' || state === 'failed') {
+        edition.value = 'hosted';
+        selectEdition();
+        hostedError.textContent = state === 'expired' ? 'Срок действия приглашения истёк. Введите новый код.' : 'Не удалось создать Hosted. Попробуйте ещё раз.';
       }
     }).catch(() => {});
   }
