@@ -1,17 +1,18 @@
 <script>
   import LimitsNotice from './LimitsNotice.svelte';
   import LimitsSkeleton from './LimitsSkeleton.svelte';
+  import { opencodeWindows } from '../opencode-limits.js';
   // Окна Go: rolling — 5 часов, weekly — неделя, monthly — месяц. Формат — из GET /opencode/limits.
   let { limits = null, status = '', onrefresh } = $props();
 
   const names = { rolling: '5 часов', weekly: 'Неделя', monthly: 'Месяц' };
-  const left = window => Math.max(0, 100 - window.percent);
+  const left = window => Math.max(0, 100 - (window.effectivePercent ?? window.percent));
   const barClass = percent => percent >= 100 ? 'bg-red-500' : percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
   const resetText = iso => new Date(iso).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 
-  const windows = $derived(limits?.windows ?? []);
   const minute = 60_000;
   let now = $state(Date.now());
+  const windows = $derived(opencodeWindows(limits?.windows ?? [], now));
   let lastRefresh = 0;
 
   const countdown = iso => {
@@ -46,14 +47,15 @@
     {#each windows as window}
       <div class="flex min-w-0 flex-col gap-2">
         <div class="flex items-baseline justify-between gap-3">
-          <span class="truncate text-sm text-neutral-300">{names[window.id] ?? window.id}{#if window.limited}<span class="text-red-400"> · лимит исчерпан</span>{/if}</span>
-          <span class="shrink-0 inline-flex items-baseline gap-1 text-neutral-400"><span class="font-mono text-lg font-semibold tabular-nums text-neutral-100">{left(window)}%</span> осталось</span>
+          <span class="min-w-0 text-sm text-neutral-300 [overflow-wrap:anywhere]">{names[window.id] ?? window.id}{#if window.blockedBy}<span class="text-red-400"> · недоступно: {window.blockedBy.map(id => names[id]).join(', ')} (фактически {Math.max(0, 100 - window.percent)}% осталось)</span>{:else if window.limited}<span class="text-red-400"> · лимит исчерпан</span>{/if}</span>
+          <span class="shrink-0 inline-flex items-baseline gap-1 text-neutral-400"><span class="font-mono text-lg font-semibold tabular-nums text-neutral-100">{left(window)}%</span> доступно</span>
         </div>
         <div class="h-1.5 overflow-hidden rounded-full bg-neutral-800" role="meter" aria-label="Осталось" aria-valuemin="0" aria-valuemax="100" aria-valuenow={left(window)}>
           <div class="h-full rounded-full {barClass(window.percent)}" style:width="{left(window)}%"></div>
         </div>
-        {#if window.resetsAt}
-          <p class="text-xs text-neutral-500">До сброса: <span class="font-mono tabular-nums text-neutral-300">{countdown(window.resetsAt)}</span> · {resetText(window.resetsAt)}</p>
+        {#if window.blockedBy ? window.effectiveResetsAt : window.resetsAt}
+          {@const resetAt = window.blockedBy ? window.effectiveResetsAt : window.resetsAt}
+          <p class="text-xs text-neutral-500">До сброса: <span class="font-mono tabular-nums text-neutral-300">{countdown(resetAt)}</span> · {resetText(resetAt)}</p>
         {/if}
       </div>
     {/each}
