@@ -53,7 +53,7 @@ const scrollTop = () =>
 const reset = async (m) => {
   await mode(m);
   await ev("localStorage.clear()");
-  await send("Page.reload", { ignoreCache: true });
+  await send("Page.navigate", { url: server + "/" });
   await Bun.sleep(600);
 };
 // Ширина 390px по задаче.
@@ -258,4 +258,24 @@ await until(
 if (await ev(`document.body.innerText.includes('synthetic failure')`))
   throw Error("older error leaked into other session");
 console.log("PASS older error does not leak after reconnect");
+
+// --- URL удерживает Session при переходах и перезагрузке без кэша ---
+const sessionInUrl = id => `new URLSearchParams(location.search).get('session') === '${id}'`;
+await until(sessionInUrl(2), "selected Session is in the URL");
+await ev("history.back()");
+await until(
+  `${sessionInUrl(1)} && document.body.innerText.includes('synthetic 60')`,
+  "Back restores the previous Session",
+);
+await ev("history.forward()");
+await until(
+  `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
+  "Forward restores the selected Session",
+);
+await ev(`localStorage.removeItem('last-chat')`);
+await send("Page.reload");
+await until(
+  `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
+  "reload restores Session from URL without cache",
+);
 ws.close();
