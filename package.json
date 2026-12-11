@@ -4,9 +4,13 @@
   "scripts": {
     "start": "bun run --cwd web build && bun run --cwd server start",
     "test": "bun run test:server && bun run test:web",
+    "test:tear": "tear test server/queue.tear.ts --runs 200 --seed 7",
     "verify": "bun run test && bun run check:build",
     "test:server": "cd server && bun test --timeout 10000",
     "test:web": "cd web && bun test",
     "check:build": "bash scripts/check-web-build.sh"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.3.1"
   }
 }
