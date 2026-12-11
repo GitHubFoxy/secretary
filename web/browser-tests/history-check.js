@@ -264,7 +264,7 @@ const sessionInUrl = id => `new URLSearchParams(location.search).get('session') 
 await until(sessionInUrl(2), "selected Session is in the URL");
 await ev("history.back()");
 await until(
-  `${sessionInUrl(1)} && document.body.innerText.includes('synthetic 60')`,
+  `location.search === '' && document.body.innerText.includes('synthetic 60')`,
   "Back restores the previous Session",
 );
 await ev("history.forward()");
@@ -278,4 +278,36 @@ await until(
   `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
   "reload restores Session from URL without cache",
 );
+
+// --- Корень и старый URL session=1 всегда открывают Secretary Agent ---
+await ev(`localStorage.setItem('last-chat', JSON.stringify({selected:2, sessions:[{id:1,secretary:true,name:'Secretary'},{id:2,name:'Other'}], history:[], hasMore:false}))`);
+await send("Page.navigate", {url: server + "/?session=1"});
+await until(
+  `location.search === '' && document.body.innerText.includes('synthetic 60')`,
+  "legacy Secretary URL canonicalizes with replaceState",
+);
+await ev(`localStorage.setItem('last-chat', JSON.stringify({selected:2, sessions:[{id:1,secretary:true,name:'Secretary'},{id:2,name:'Other'}], history:[], hasMore:false}))`);
+await send("Page.navigate", {url: server + "/"});
+await until(
+  `location.search === '' && document.body.innerText.includes('synthetic 60')`,
+  "clean root opens Secretary despite cached Specialist",
+);
+// Back/forward must retain ordinary Session URLs and restore the corresponding chat.
+await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
+await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await until(
+  `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
+  "selecting another Session keeps its URL",
+);
+await ev("history.back()");
+await until(
+  `location.search === '' && document.body.innerText.includes('synthetic 60')`,
+  "Back restores Secretary Agent",
+);
+await ev("history.forward()");
+await until(
+  `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
+  "Forward restores other Session",
+);
+
 ws.close();

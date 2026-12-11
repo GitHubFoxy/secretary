@@ -39,7 +39,8 @@
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
-  const useSessionUrl = !overlay && !launchParams.has('secretary') && !Capacitor.isNativePlatform();
+  const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
+  const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
   const sessionFromUrl = () => new URLSearchParams(location.search).get('session');
   const initialSession = useSessionUrl ? sessionFromUrl() : null;
   const overlayBridge = globalThis.SecretaryOverlay;
@@ -62,8 +63,11 @@
     drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true; voiceKey++;
   }
-  if ((overlay || launchParams.has('secretary')) && !cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
-  if (initialSession !== null && initialSession !== String(cached?.selected)) cached = null;
+  if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
+    if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
+  } else if (initialSession !== null && initialSession !== String(cached?.selected)) {
+    cached = null;
+  }
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
@@ -260,10 +264,12 @@
   const drafts = createDrafts({request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
   function setSessionUrl(id, method) {
-    if (!useSessionUrl || sessionFromUrl() === String(id)) return;
+    if (!useSessionUrl) return;
+    const isSecretary = sessions.find(s => s.id === id)?.secretary;
     const url = new URL(location.href);
-    url.searchParams.set('session', id);
-    window.history[method](null, '', url);
+    if (isSecretary) url.searchParams.delete('session');
+    else url.searchParams.set('session', id);
+    if (url.href !== location.href) window.history[method](null, '', url);
   }
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
@@ -282,9 +288,9 @@
   function restoreSessionFromUrl() {
     if (!sessionsReceived) return;
     const requested = useSessionUrl ? sessionFromUrl() : null;
-    const target = requested === null
-      ? sessions.find(s => s.id === selected)
-      : sessions.find(s => String(s.id) === requested);
+    const target = requested !== null
+      ? sessions.find(s => String(s.id) === requested)
+      : sessions.find(s => useSessionUrl ? s.secretary : s.id === selected);
     const fallback = sessions.find(s => s.secretary) ?? sessions[0];
     const id = (target ?? fallback)?.id;
     if (id !== undefined) {
