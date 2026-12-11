@@ -37,7 +37,11 @@
   let cached;
   try { cached = JSON.parse(localStorage.getItem('last-chat')); } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
-  const overlay = new URLSearchParams(location.search).has('overlay');
+  const launchParams = new URLSearchParams(location.search);
+  const overlay = launchParams.has('overlay');
+  const useSessionUrl = !overlay && !launchParams.has('secretary') && !Capacitor.isNativePlatform();
+  const sessionFromUrl = () => new URLSearchParams(location.search).get('session');
+  const initialSession = useSessionUrl ? sessionFromUrl() : null;
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
@@ -58,12 +62,13 @@
     drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true; voiceKey++;
   }
-  if ((overlay || new URLSearchParams(location.search).has('secretary')) && !cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
+  if ((overlay || launchParams.has('secretary')) && !cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
+  if (initialSession !== null && initialSession !== String(cached?.selected)) cached = null;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
-  let pendingApprovals = [];
+  let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
@@ -169,7 +174,11 @@
       return (await response.json()).version;
     },
     isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
-    reload: () => location.replace('/?update'),
+    reload: () => {
+      const url = new URL(useSessionUrl ? location.href : '/', location.origin);
+      url.searchParams.set('update', '');
+      location.replace(url);
+    },
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
@@ -250,7 +259,16 @@
   }
   const drafts = createDrafts({request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
-  function select(id) {
+  function setSessionUrl(id, method) {
+    if (!useSessionUrl || sessionFromUrl() === String(id)) return;
+    const url = new URL(location.href);
+    url.searchParams.set('session', id);
+    window.history[method](null, '', url);
+  }
+  function select(id, urlMethod = 'pushState') {
+    if (id == null) return;
+    sessionUnavailable = false;
+    setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
       clearHistoryRetry(); historyRetryAttempt = 0;
@@ -259,6 +277,25 @@
       drafts.select(id);
     }
     historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false; loadHistory(id);
+  }
+  let sessionsReceived = false;
+  function restoreSessionFromUrl() {
+    if (!sessionsReceived) return;
+    const requested = useSessionUrl ? sessionFromUrl() : null;
+    const target = requested === null
+      ? sessions.find(s => s.id === selected)
+      : sessions.find(s => String(s.id) === requested);
+    const fallback = sessions.find(s => s.secretary) ?? sessions[0];
+    const id = (target ?? fallback)?.id;
+    if (id !== undefined) {
+      if (id !== selected) {
+        settingsOpen = false;
+        select(id, 'replaceState');
+      } else {
+        setSessionUrl(id, 'replaceState');
+      }
+    }
+    if (requested !== null && !target) sessionUnavailable = true;
   }
   let openSecretaryPending = false;
   function openSecretary() {
@@ -290,7 +327,12 @@
     if (msg.type === 'speech_done') speech.done();
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
-    if (msg.type === 'sessions') { sessions = msg.sessions; if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary(); if (!sessions.some(s => s.id === selected) && sessions.length) { message = ''; settingsOpen = false; select((sessions.find(s => s.secretary) ?? sessions[0]).id); } }
+    if (msg.type === 'sessions') {
+      sessions = msg.sessions;
+      sessionsReceived = true;
+      if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
+      restoreSessionFromUrl();
+    }
     if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
@@ -484,6 +526,7 @@
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     // Тихий тик для порога fallback-кнопки зависшей очереди.
     const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
+    if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
@@ -493,7 +536,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -587,8 +630,8 @@
         <button class="btn-ghost" onclick={() => { if (confirm('Перезагрузить приложение? Несохранённые сообщения и заметки могут быть потеряны.')) updates.apply(); }}>Обновить</button>
       </div>
     {/if}
-    {#if error}
-      <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error}</p>
+    {#if sessionUnavailable || error}
+      <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
