@@ -1,7 +1,7 @@
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, mcpPort, secretaryFolder, previewUrl } from './config';
-import { publishHtml } from './preview';
+import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
 import { storeFile } from './files';
 import { modelDetails } from './models';
 import { specialistModel } from './persona';
@@ -211,6 +211,48 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
         const result = await publishHtml(hostPath(args.path.trim(), caller.info.folder), root, previewBase);
         caller.emit({ type: 'agent_preview', ...result });
         return result;
+      },
+    ],
+    ['apps', 'Статические приложения Host. create и open показывают карточку в чате. Ссылка доступна всем, у кого она есть. Закреплённое приложение доступно без ограничения срока.', {
+      action: { type: 'string', enum: ['list', 'get', 'open', 'create', 'update', 'pin', 'unpin', 'delete'] },
+      id: { type: 'string', description: 'Обязателен для всех действий кроме list и create.' },
+      name: { type: 'string', description: 'Название для create или новое название для update.' },
+      path: { type: 'string', description: 'HTML-файл или каталог с index.html для create или update.' },
+    }, ['action'],
+      async ({ sessions, callerId, root, previewBase }: ToolContext, args: any) => {
+        const { action } = args;
+        if (action === 'list') return listApps(root, previewBase);
+        const caller = sessions.get(callerId);
+        function field(key: string) {
+          const value = args[key];
+          if (typeof value !== 'string' || !value.trim()) throw new Error(`Укажите ${key}`);
+          return value.trim();
+        }
+        const path = () => hostPath(field('path'), caller.info.folder);
+        if (action === 'create' || action === 'open') {
+          const app = action === 'create'
+            ? await createApp(field('name'), path(), root, previewBase)
+            : await getApp(field('id'), root, previewBase);
+          caller.emit({ type: 'agent_preview', ...app });
+          return app;
+        }
+        const id = field('id');
+        switch (action) {
+          case 'get': return getApp(id, root, previewBase);
+          case 'update': {
+            if (args.name === undefined && args.path === undefined) throw new Error('Укажите name или path');
+            const changes: { name?: string; path?: string } = {};
+            if (args.name !== undefined) changes.name = field('name');
+            if (args.path !== undefined) changes.path = path();
+            return updateApp(id, changes, root, previewBase);
+          }
+          case 'pin':
+          case 'unpin': return setAppPinned(id, action === 'pin', root, previewBase);
+          case 'delete':
+            await deleteApp(id, root, previewBase);
+            return { deleted: true };
+          default: throw new Error('Неизвестное действие apps');
+        }
       },
     ],
     ...(isSecretary ? [['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],

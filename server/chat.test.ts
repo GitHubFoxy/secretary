@@ -176,3 +176,12 @@ test('OpenCode: обновления дочерних сессий показы�
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'ses_child:call_1', name: 'read', kind: 'read', title: 'Explore the codebase: src/app.ts', status: 'pending', rawInput: { path: 'src/app.ts' }, _meta: child })))
     .toEqual({ kind: 'step', tool: 'read', summary: 'src/app.ts' });
 });
+
+test('agent_preview сохраняет формат временной ссылки и показывает данные приложения', () => {
+  const link = { url: 'https://preview.example.com/a/', expires_at: '2026-12-17T00:00:00Z' };
+  const app = { ...link, id: 'a', name: 'Календарь', pinned: false };
+  for (const preview of [link, app, { ...app, pinned: true, expires_at: null }]) {
+    expect(chatMessage({ type: 'agent_preview', ...preview, path: '/private' }))
+      .toStrictEqual({ kind: 'agent', text: '', preview });
+  }
+});
