@@ -3,7 +3,7 @@
   let { preview, onmissing } = $props();
   let app = $derived($apps.items?.find(item => item.id === preview.id));
   let busy = $state(false), error = $state(false);
-  const warning = 'Доступно любому по ссылке без срока до открепления';
+  const warning = 'Любой, у кого есть ссылка, может открыть приложение. Пока оно закреплено, срок не ограничен. После открепления ссылка действует ещё 24 часа.';
 
   async function toggle() {
     if (!app.pinned && !confirm(`Закрепить «${app.name}»?\n${warning}`)) return;
