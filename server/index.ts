@@ -1,3 +1,4 @@
+import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { servePreview } from './preview';
@@ -189,11 +190,14 @@ function handleRequest(request: Request, server: any) {
         return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
+    if (url.pathname === '/movie-picker/' && request.method === 'GET') return moviePickerShell();
     if (!auth.authorized(request)) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
+    if (url.pathname === '/movie-picker/api/history') return moviePickerApi(request);
+    if (url.pathname.startsWith('/movie-picker/')) return new Response('Not found', { status: 404 });
     if (url.pathname === '/files' && request.method === 'POST')
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
