@@ -1,6 +1,6 @@
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
-import { servePreview } from './preview';
+import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
@@ -194,6 +194,12 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
+    const app = url.pathname.match(/^\/apps\/([a-f0-9]{32})\/(pin|unpin)$/);
+    if ((url.pathname === '/apps' && request.method === 'GET') || (app && request.method === 'POST')) {
+      const result = app ? setAppPinned(app[1], app[2] === 'pin') : listApps();
+      return result.then(data => Response.json(data, { headers: { 'Cache-Control': 'no-store' } }),
+        error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
+    }
     if (url.pathname === '/files' && request.method === 'POST')
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);

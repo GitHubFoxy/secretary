@@ -3,11 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAuth } from './auth';
+import { createApp } from './preview';
 import { saveFile } from './files';
 
 test('HTTP responses include security headers', async () => {
   const home = mkdtempSync(join(tmpdir(), 'secretary-headers-'));
-  const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0' }, stdout: 'pipe', stderr: 'pipe' });
+  const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_PREVIEW_URL: 'https://preview.example.com', SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0' }, stdout: 'pipe', stderr: 'pipe' });
   try {
     const reader = proc.stdout.getReader();
     const { value } = await reader.read();
@@ -15,6 +16,16 @@ test('HTTP responses include security headers', async () => {
     expect(url).toBeDefined();
     const auth = openAuth(join(home, '.secretary'));
     const token = auth.pair(auth.createCode(), 'test');
+    const html = join(home, 'index.html');
+    await Bun.write(html, 'test');
+    const app = await createApp('Тест', html, join(home, '.secretary'), 'https://preview.example.com');
+    const cookie = `secretary=${token}`;
+    const apps = new URL('/apps', url);
+    expect((await fetch(apps)).status).toBe(401);
+    expect(await (await fetch(apps, { headers: { cookie } })).json()).toEqual([app]);
+    const pin = new URL('/apps/' + app.id + '/pin', url);
+    expect((await fetch(pin, { method: 'POST', headers: { cookie, origin: 'https://preview.example.com' } })).status).toBe(403);
+    expect(await (await fetch(pin, { method: 'POST', headers: { cookie, origin: apps.origin } })).json()).toEqual({ ...app, pinned: true, expires_at: null });
     const file = await saveFile(new Request('http://localhost/files?name=test.html', { method:'POST', body:'<script>1</script>' }), join(home, '.secretary'));
     const path = `files/${file.id}/${file.name}?preview`;
     expect((await fetch(new URL(path, url))).status).toBe(401);
