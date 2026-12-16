@@ -5,7 +5,7 @@ import type { FileAttachment } from './files';
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'user' | 'cancelled' | 'uncertain'; text: string; images: Image[]; files?: FileAttachment[] }
-  | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } }
+  | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
@@ -197,7 +197,11 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
     return { kind: 'error', text: friendlyErrorMessage(event.params.turn.error.message || 'Неизвестная ошибка') };
   }
   if (event?.type === 'model_switch') return { kind: 'switch', from: event.from, to: event.to };
-  if (event?.type === 'agent_preview') return { kind: 'agent', text: '', preview: { url: event.url, expires_at: event.expires_at } };
+  if (event?.type === 'agent_preview') {
+    const { id, name, url, pinned, expires_at } = event;
+    const preview = id == null ? { url, expires_at } : { id, name, url, pinned, expires_at };
+    return { kind: 'agent', text: '', preview };
+  }
   if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files };
   const answer = agentAnswer(event);
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;

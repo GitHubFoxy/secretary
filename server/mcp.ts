@@ -1,7 +1,7 @@
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, mcpPort, secretaryFolder, previewUrl } from './config';
-import { publishHtml } from './preview';
+import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
 import { storeFile } from './files';
 import { modelDetails } from './models';
 import { specialistModel } from './persona';
@@ -213,6 +213,47 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
         return result;
       },
     ],
+    ['apps', 'Статические приложения Host. create и open показывают карточку в чате. Ссылка доступна всем, у кого она есть. Закреплённое приложение доступно без ограничения срока.', {
+      action: { type: 'string', enum: ['list', 'get', 'open', 'create', 'update', 'pin', 'unpin', 'delete'] },
+      id: { type: 'string', description: 'Обязателен для всех действий кроме list и create.' },
+      name: { type: 'string', description: 'Название для create или новое название для update.' },
+      path: { type: 'string', description: 'HTML-файл или каталог с index.html для create или update.' },
+    }, ['action'],
+      async ({ sessions, callerId, root, previewBase }: ToolContext, args: any) => {
+        const { action } = args;
+        if (action === 'list') return listApps(root, previewBase);
+        const caller = sessions.get(callerId);
+        function field(key: string) {
+          const value = args[key];
+          if (typeof value !== 'string' || !value.trim()) throw new Error(`Укажите ${key}`);
+          return value.trim();
+        }
+        const path = () => hostPath(field('path'), caller.info.folder);
+        if (action === 'create' || action === 'open') {
+          const app = action === 'create'
+            ? await createApp(field('name'), path(), root, previewBase)
+            : await getApp(field('id'), root, previewBase);
+          caller.emit({ type: 'agent_preview', ...app });
+          return app;
+        }
+        const id = field('id');
+        switch (action) {
+          case 'get': return getApp(id, root, previewBase);
+          case 'update': {
+            const changes: { name?: string; path?: string } = {};
+            if (args.name !== undefined) changes.name = field('name');
+            if (args.path !== undefined) changes.path = path();
+            return updateApp(id, changes, root, previewBase);
+          }
+          case 'pin':
+          case 'unpin': return setAppPinned(id, action === 'pin', root, previewBase);
+          case 'delete':
+            await deleteApp(id, root, previewBase);
+            return { deleted: true };
+          default: throw new Error('Неизвестное действие apps');
+        }
+      },
+    ],
     ...(isSecretary ? [['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!isSecretary) throw new Error('Неизвестный инструмент');
@@ -239,7 +280,7 @@ export function toolsFor(isSecretary: boolean, harnesses: string[]) {
   return toolDefinitions(isSecretary, harnesses).map(({call, ...schema}) => schema);
 }
 
-export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
+export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
   const { sudo, secrets, skills } = sessions.approvals;
 
   async function availableModels() {
@@ -265,7 +306,9 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
     const tool = toolDefinitions(isSecretary, sessions.harnesses).find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    return (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
+    return result;
   }
 
   const server = Bun.serve({

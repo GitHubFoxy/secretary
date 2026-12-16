@@ -24,6 +24,8 @@
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
+  import AppsScreen from './components/AppsScreen.svelte';
+  import { apps } from './apps.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -60,7 +62,7 @@
     voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
-    drawerOpen = settingsOpen = renameOpen = profileOpen = false;
+    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true; voiceKey++;
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
@@ -126,7 +128,7 @@
         return new File([await response.blob()], file.name, {type:file.type});
       }));
       if (selected !== secretary.id) select(secretary.id);
-      drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
+      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
       await tick();
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
@@ -146,7 +148,7 @@
   $: resetCount = limits?.rateLimitResetCredits?.availableCount;
   let opencodeLimits = null, opencodeLimitsStatus = '';
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
-  let profileOpen = false, downloadsOpen = false, instructionsDirty = false;
+  let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
@@ -186,7 +188,7 @@
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
+    onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
     onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
@@ -305,7 +307,7 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -322,6 +324,7 @@
       } catch {}
     }
     drafts.receive(msg, document.activeElement?.id === 'message');
+    if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
     if (msg.type === 'speech_start') speech.start();
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
@@ -552,6 +555,8 @@
   <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close()} onopenapp={() => overlayBridge?.openApp()} />
 {:else if voiceMode}
   {#key voiceKey}<VoiceMode variant="full" {...voiceProps} onclose={() => (voiceMode = false)} />{/key}
+{:else if appsOpen}
+  <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
@@ -657,6 +662,6 @@
     </div>
 
 
-    <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}

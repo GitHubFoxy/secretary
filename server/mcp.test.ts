@@ -11,7 +11,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -31,6 +31,7 @@ function setup(root = '/nonexistent', previewBase?: string) {
     port: 0,
     root,
     previewBase,
+    onAppsChanged,
     listModels: async harness => {
       if (harness === 'codex') throw new Error('codex not installed');
       return [{ id: 'opus', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }];
@@ -61,7 +62,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'camera_frame', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'camera_frame', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -363,4 +364,38 @@ test('запрос секрета через MCP завершается посл
     expect(env.sessions.get(specialistId).events().find((event: any) => event.type === 'secret_result')).toMatchObject({id:request.id, status:'saved'});
     expect(JSON.stringify(env.sessions.get(specialistId).events())).not.toContain('example-value');
   } finally { await rm(root, {recursive:true, force:true}); }
+});
+
+test('apps общие для Host, create и open показывают карточку только в чате вызвавшего агента', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mcp-apps-'));
+  try {
+    await writeFile(join(root, 'page.html'), '<h1>hello</h1>');
+    let changes = 0;
+    const { server, sessions, callTool } = setup(root, 'https://preview.example.com', () => { changes++; });
+    servers.push(server);
+    const specialist = (await callTool(1, 'send', { name: 'Проект', folder: root, message: 'старт' })).data.id;
+    const cards = (caller: number) => sessions.chatHistory(caller, 20).flatMap(message =>
+      message.kind === 'agent' && message.preview ? [message.preview] : []);
+    const created = await callTool(specialist, 'apps', { action: 'create', name: 'Проект', path: 'page.html' });
+    expect(created.isError).toBe(false);
+    const app = created.data;
+    expect(app).toMatchObject({ name: 'Проект', pinned: false, expires_at: expect.any(String) });
+    expect(app.url).toStartWith('https://preview.example.com/');
+    expect((await callTool(1, 'apps', { action: 'list' })).data).toContainEqual(app);
+    const { id } = app;
+    expect((await callTool(1, 'apps', { action: 'get', id })).data).toEqual(app);
+    expect((await callTool(1, 'apps', { action: 'update', id })).isError).toBe(true);
+    expect((await callTool(1, 'apps', { action: 'update', id, name: 'Новое' })).data.name).toBe('Новое');
+    expect((await callTool(specialist, 'apps', { action: 'update', id, path: './page.html' })).data.name).toBe('Новое');
+    const pinned = (await callTool(1, 'apps', { action: 'pin', id })).data;
+    expect(pinned).toMatchObject({ id, name: 'Новое', pinned: true, expires_at: null });
+    expect((await callTool(1, 'apps', { action: 'open', id })).data).toEqual(pinned);
+    expect((await callTool(1, 'apps', { action: 'unpin', id })).data.pinned).toBe(false);
+    expect((await callTool(1, 'apps', { action: 'delete', id })).isError).toBe(false);
+    expect((await callTool(1, 'apps', { action: 'open', id })).isError).toBe(true);
+    // Two updates, pin, unpin and deletion. Create/open publish a chat event instead.
+    expect(changes).toBe(5);
+    expect(cards(specialist)).toEqual([app]);
+    expect(cards(1)).toEqual([pinned]);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
