@@ -159,7 +159,8 @@ const server = Bun.serve({
 
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
-serveMcp(sessions, { cameraFrame: () => camera.request() });
+const appsChanged = () => publish({ type: 'apps_changed' });
+serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: () => camera.request() });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
@@ -194,10 +195,13 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
-    const app = url.pathname.match(/^\/apps\/([a-f0-9]{32})\/(pin|unpin)$/);
+    const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
     if ((url.pathname === '/apps' && request.method === 'GET') || (app && request.method === 'POST')) {
       const result = app ? setAppPinned(app[1], app[2] === 'pin') : listApps();
-      return result.then(data => Response.json(data, { headers: { 'Cache-Control': 'no-store' } }),
+      return result.then(data => {
+        if (app) appsChanged();
+        return Response.json(data, { headers: { 'Cache-Control': 'no-store' } });
+      },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
     if (url.pathname === '/files' && request.method === 'POST')

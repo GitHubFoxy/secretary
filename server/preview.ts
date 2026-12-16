@@ -1,4 +1,4 @@
-import { constants, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { constants, lstatSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, rename, open, readdir, rm, writeFile, lstat } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { basename, join } from 'node:path';
@@ -6,6 +6,8 @@ import { secretaryFolder, previewPort, previewUrl } from './config';
 
 const lifetime = 24 * 60 * 60 * 1000;
 const idPattern = /^[a-f0-9]{32}$/;
+// Older Hosts delete any 32-hex directory with a non-ISO deadline on startup.
+const appId = (id: string) => id.startsWith('app-') && idPattern.test(id.slice(4));
 const maxSize = 100 * 1024 * 1024;
 
 function origin(base: string | undefined) {
@@ -76,9 +78,12 @@ function publication(dir: string): Manifest | undefined {
   try { raw = readFileSync(join(dir, '.expires'), 'utf8').trim(); }
   catch (error: any) { if (error.code === 'ENOENT') return; throw error; }
   if (!raw.startsWith('{')) return { name: '', revision: '', expires_at: raw };
-  const entry = JSON.parse(raw);
-  if (!idPattern.test(entry.revision) || !entry.name) throw new Error('Повреждена запись приложения');
-  return entry;
+  try {
+    const entry = JSON.parse(raw);
+    if (typeof entry?.revision === 'string' && idPattern.test(entry.revision)
+      && typeof entry.name === 'string' && entry.name
+      && (entry.expires_at === null || typeof entry.expires_at === 'string')) return entry;
+  } catch { /* Leave a damaged manifest on disk for recovery. */ }
 }
 
 function active(entry: Manifest | undefined): entry is Manifest {
@@ -90,6 +95,12 @@ function appName(name: string) {
   return name.trim();
 }
 
+function available(dir: string, entry: Manifest) {
+  const snapshot = join(dir, '.' + entry.revision);
+  return lstatSync(snapshot, { throwIfNoEntry: false })?.isDirectory()
+    && lstatSync(join(snapshot, 'index.html'), { throwIfNoEntry: false })?.isFile();
+}
+
 function describe(id: string, entry: Manifest, host: string) {
   return { id, name: entry.name, url: `${host}/${id}/`, pinned: entry.expires_at === null, expires_at: entry.expires_at };
 }
@@ -99,7 +110,7 @@ export class AppNotFound extends Error {
 }
 
 function lookup(id: string, root: string) {
-  if (typeof id !== 'string' || !idPattern.test(id)) throw new AppNotFound();
+  if (typeof id !== 'string' || !appId(id)) throw new AppNotFound();
   const dir = join(root, 'preview', id);
   const entry = publication(dir);
   if (!active(entry) || !entry.revision) throw new AppNotFound();
@@ -118,7 +129,7 @@ export async function createApp(name: string, path: string, root = secretaryFold
   const host = origin(base);
   const entry = { name: appName(name), revision: newId(), expires_at: tomorrow() };
   const folder = join(root, 'preview');
-  const id = newId();
+  const id = 'app-' + newId();
   const dir = join(folder, '.' + id);
   await mkdir(dir, { recursive: true });
   try {
@@ -136,25 +147,33 @@ export async function listApps(root = secretaryFolder, base = previewUrl) {
   await mkdir(folder, { recursive: true });
   const apps = [];
   for (const id of await readdir(folder)) {
-    if (!idPattern.test(id)) continue;
-    const entry = publication(join(folder, id));
-    if (active(entry) && entry.revision) apps.push(describe(id, entry, host));
+    if (!appId(id)) continue;
+    const dir = join(folder, id);
+    const entry = publication(dir);
+    if (!active(entry) || !entry.revision) continue;
+    const app = describe(id, entry, host);
+    apps.push(available(dir, entry) ? app : { ...app, available: false });
   }
   return apps.sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export async function getApp(id: string, root = secretaryFolder, base = previewUrl) {
-  return describe(id, lookup(id, root).entry, origin(base));
+  const { dir, entry } = lookup(id, root);
+  if (!available(dir, entry)) throw new AppNotFound();
+  return describe(id, entry, origin(base));
 }
 
 export async function setAppPinned(id: string, pinned: boolean, root = secretaryFolder, base = previewUrl) {
   const host = origin(base);
   const { dir, entry } = lookup(id, root);
+  const accessible = available(dir, entry);
+  if (pinned && !accessible) throw new AppNotFound();
   if (pinned !== (entry.expires_at === null)) {
     entry.expires_at = pinned ? null : tomorrow();
     commit(dir, entry);
   }
-  return describe(id, entry, host);
+  const app = describe(id, entry, host);
+  return accessible ? app : { ...app, available: false };
 }
 
 export async function updateApp(id: string, changes: { name?: string; path?: string }, root = secretaryFolder, base = previewUrl) {
@@ -192,7 +211,7 @@ export async function cleanPreviews(root = secretaryFolder) {
   const folder = join(root, 'preview');
   await mkdir(folder, { recursive: true });
   for (const id of await readdir(folder)) {
-    if (!idPattern.test(id)) continue;
+    if (!idPattern.test(id) && !appId(id)) continue;
     const dir = join(folder, id);
     const entry = publication(dir);
     if (entry && !active(entry)) await discard(dir);
@@ -208,13 +227,13 @@ export async function previewResponse(req: Request, root = secretaryFolder) {
   let parts: string[];
   try { parts = raw.split('/').slice(1).map(decodeURIComponent); } catch { return missing(); }
   const id = parts.shift() || '';
-  if (!idPattern.test(id) || parts.some(p => p.startsWith('.') || p.includes('/') || p.includes('\\'))) return missing();
+  if ((!idPattern.test(id) && !appId(id)) || parts.some(p => p.startsWith('.') || p.includes('/') || p.includes('\\'))) return missing();
   if (parts.at(-1) === '') parts[parts.length - 1] = 'index.html';
   if (!parts.length || parts.some(p => !p)) return missing();
   try {
     const folder = join(root, 'preview', id);
     const entry = publication(folder);
-    if (!active(entry)) return missing();
+    if (!active(entry) || (appId(id) && (!entry.revision || !available(folder, entry)))) return missing();
     let current = entry.revision ? join(folder, '.' + entry.revision) : folder;
     for (const part of parts) {
       current = join(current, part);

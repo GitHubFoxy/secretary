@@ -240,7 +240,6 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
         switch (action) {
           case 'get': return getApp(id, root, previewBase);
           case 'update': {
-            if (args.name === undefined && args.path === undefined) throw new Error('Укажите name или path');
             const changes: { name?: string; path?: string } = {};
             if (args.name !== undefined) changes.name = field('name');
             if (args.path !== undefined) changes.path = path();
@@ -281,7 +280,7 @@ export function toolsFor(isSecretary: boolean, harnesses: string[]) {
   return toolDefinitions(isSecretary, harnesses).map(({call, ...schema}) => schema);
 }
 
-export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
+export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
   const { sudo, secrets, skills } = sessions.approvals;
 
   async function availableModels() {
@@ -307,7 +306,9 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
     const tool = toolDefinitions(isSecretary, sessions.harnesses).find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    return (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
+    return result;
   }
 
   const server = Bun.serve({

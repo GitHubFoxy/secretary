@@ -11,7 +11,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -31,6 +31,7 @@ function setup(root = '/nonexistent', previewBase?: string) {
     port: 0,
     root,
     previewBase,
+    onAppsChanged,
     listModels: async harness => {
       if (harness === 'codex') throw new Error('codex not installed');
       return [{ id: 'opus', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }];
@@ -369,7 +370,8 @@ test('apps общие для Host, create и open показывают карт�
   const root = await mkdtemp(join(tmpdir(), 'mcp-apps-'));
   try {
     await writeFile(join(root, 'page.html'), '<h1>hello</h1>');
-    const { server, sessions, callTool } = setup(root, 'https://preview.example.com');
+    let changes = 0;
+    const { server, sessions, callTool } = setup(root, 'https://preview.example.com', () => { changes++; });
     servers.push(server);
     const specialist = (await callTool(1, 'send', { name: 'Проект', folder: root, message: 'старт' })).data.id;
     const cards = (caller: number) => sessions.chatHistory(caller, 20).flatMap(message =>
@@ -391,6 +393,8 @@ test('apps общие для Host, create и open показывают карт�
     expect((await callTool(1, 'apps', { action: 'unpin', id })).data.pinned).toBe(false);
     expect((await callTool(1, 'apps', { action: 'delete', id })).isError).toBe(false);
     expect((await callTool(1, 'apps', { action: 'open', id })).isError).toBe(true);
+    // Two updates, pin, unpin and deletion. Create/open publish a chat event instead.
+    expect(changes).toBe(5);
     expect(cards(specialist)).toEqual([app]);
     expect(cards(1)).toEqual([pinned]);
   } finally { await rm(root, { recursive: true, force: true }); }

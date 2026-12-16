@@ -324,7 +324,7 @@
       } catch {}
     }
     drafts.receive(msg, document.activeElement?.id === 'message');
-    if (msg.type === 'message' && msg.message.preview?.id) apps.refresh();
+    if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
     if (msg.type === 'speech_start') speech.start();
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();

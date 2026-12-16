@@ -89,3 +89,35 @@ test('истёкшее приложение нельзя открыть или �
     expect(await Bun.file(file).exists()).toBe(false);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('потеря index.html видна в списке, обновление восстанавливает приложение по тому же адресу', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'apps-test-'));
+  const base = 'https://preview.example.com';
+  try {
+    const html = join(root, 'index.html');
+    await writeFile(html, 'movie');
+    const app = await createApp('Кино', html, root, base);
+    const dir = join(root, 'preview', app.id);
+    const { revision } = JSON.parse(await readFile(join(dir, '.expires'), 'utf8'));
+    await rm(join(dir, '.' + revision, 'index.html'));
+    expect(await listApps(root, base)).toEqual([{ ...app, available: false }]);
+    await expect(setAppPinned(app.id, true, root, base)).rejects.toThrow();
+    expect(await updateApp(app.id, { path: html }, root, base)).toEqual(app);
+    expect(await (await previewResponse(new Request(app.url), root)).text()).toBe('movie');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('повреждённая запись не блокирует список и очистку остальных публикаций', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'apps-test-'));
+  const base = 'https://preview.example.com';
+  try {
+    const html = join(root, 'index.html');
+    await writeFile(html, 'movie');
+    const first = await createApp('Первое', html, root, base);
+    const second = await createApp('Второе', html, root, base);
+    await writeFile(join(root, 'preview', first.id, '.expires'), '{');
+    await cleanPreviews(root);
+    expect(await listApps(root, base)).toEqual([second]);
+    expect((await previewResponse(new Request(first.url), root)).status).toBe(404);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
