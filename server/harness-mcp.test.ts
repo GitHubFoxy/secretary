@@ -9,6 +9,8 @@ import { Sessions } from './sessions';
 import { claudeLaunch } from './claude';
 import { codexLaunch } from './codex';
 import { opencodeLaunch, opencodeServers } from './opencode';
+import { agyLaunch, agyServers } from './agy';
+import { agyLaunch, agyServers } from './agy';
 import type { TurnOptions } from './harness';
 
 const parallel = {
@@ -22,7 +24,7 @@ const disabled = { name: 'disabled', enabled: false, roles: ['worker', 'speciali
 const unallowed = { name: 'unallowed', enabled: true, roles: ['secretary'], type: 'http', url: 'https://example.org/unallowed', headers: { Authorization: '${secret:MISSING}' } };
 
 type Capture = { options: TurnOptions; names: string[]; config: string; env: NodeJS.ProcessEnv };
-for (const harness of ['claude', 'codex', 'opencode'] as const) {
+for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
   test(`${harness}: роли Session управляют конфигурацией внешних MCP при запуске`, async () => {
     const root = await mkdtemp(join(tmpdir(), 'secretary-harness-mcp-'));
     const db = openDatabase(':memory:');
@@ -46,9 +48,9 @@ for (const harness of ['claude', 'codex', 'opencode'] as const) {
             config = launch.args.join(' ');
             names = [...config.matchAll(/mcp_servers\.([\w-]+)\./g)].map(match => match[1]);
           } else {
-            const launch = await opencodeLaunch(options);
+            const launch = harness === 'opencode' ? await opencodeLaunch(options) : await agyLaunch(options);
             env = launch.env;
-            const servers = opencodeServers(options, launch.prepared);
+            const servers = harness === 'opencode' ? opencodeServers(options, launch.prepared) : agyServers(options, launch.prepared);
             names = servers.map(server => server.name);
             config = JSON.stringify(servers);
           }
@@ -82,7 +84,7 @@ for (const harness of ['claude', 'codex', 'opencode'] as const) {
       const after = await launch(worker);
       expect(after.names.sort()).toEqual(['parallel', 'worker_only']);
       expect(after.config).toContain(parallel.url);
-      if (harness === 'opencode') {
+      if (harness === 'opencode' || harness === 'agy') {
         const entry = JSON.parse(after.config).find((server: any) => server.name === 'parallel');
         expect(entry).toEqual({ name: 'parallel', type: 'http', url: parallel.url, headers: [{ name: 'Authorization', value: 'Bearer test-key' }] });
       } else {

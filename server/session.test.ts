@@ -21,7 +21,7 @@ function setup(db: Database = openDatabase(':memory:')) {
     fail: (error?: Error) => reject(error ?? new Error('spawn failed')),
   }));
   const sessions = new Sessions(db, {
-    turns: { claude: turn, codex: turn },
+    turns: { claude: turn, codex: turn, agy: turn },
     checkModel: async (_, model) => { if (model === 'bad') throw new Error('Unsupported model'); },
     onEvent: (_, event) => published.push(event),
     onChange() {},
@@ -484,6 +484,27 @@ test('перезапуск сбрасывает opencode-сессии на sessi
   expect(restored.get(opencode.id).info.harness_session_id).toBeNull();
   expect((db.query('SELECT harness_session_id AS h FROM sessions WHERE id = ?').get(opencode.id) as { h: unknown }).h).toBeNull();
   expect(restored.get(claude.id).info.harness_session_id).toBe('claude-thread');
+});
+
+test('agy: сессия выбирается, продолжает контекст и при смене harness получает историю', async () => {
+  const { calls, sessions, create } = setup();
+  const s = await create({ harness: 'agy', model: 'gemini-4-neon-high', reasoning: null });
+  expect(sessions.harnesses).toContain('agy');
+  s.send('первый'); calls[0].start(); calls[0].answer('ответ'); await tick();
+  expect(s.info).toMatchObject({ harness: 'agy', harness_session_id: 'thread-1' });
+  s.send('второй'); calls[1].start(); calls[1].answer('ok'); await tick();
+  expect(calls[1].options.resumeId).toBe('thread-1');
+  await sessions.configure(s.id, { harness: 'claude', model: 'sonnet', reasoning: null });
+  expect(s.info.harness_session_id).toBeNull();
+  s.send('третий'); calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(calls[2].options.resumeId).toBeNull();
+  expect(calls[2].text).toContain('Пользователь: первый');
+});
+
+test('первая agy-only сессия получает модель по умолчанию', () => {
+  const sessions = new Sessions(openDatabase(':memory:'), { turns: { agy: async () => true }, checkModel: async () => {}, onEvent() {}, onChange() {} });
+  sessions.load('/home/u/.secretary');
+  expect(sessions.get(1).info).toMatchObject({ harness: 'agy', model: '', reasoning: null });
 });
 
 test('первая OpenCode-сессия сохраняет Developer default при пустом allowlist', () => {

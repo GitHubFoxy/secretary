@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseClaudeCommands, parseCodexSkills, parseOpencodeCommands } from './commands';
+import { parseAgyCommands, parseClaudeCommands, parseCodexSkills, parseOpencodeCommands } from './commands';
 
 test('команды Claude исключают compact и ошибки не скрываются', () => {
   expect(parseClaudeCommands({response:{subtype:'success', response:{commands:[{name:'compact'}, {name:'test', description:'описание'}]}}})).toEqual([{name:'test', description:'описание'}]);
@@ -9,6 +9,12 @@ test('команды Claude исключают compact и ошибки не ск
 test('Codex возвращает только включённые skills с путями', () => {
   expect(parseCodexSkills({data:[{skills:[{name:'one', path:'/one', enabled:true}, {name:'two', path:'/two', enabled:false}]}]})).toEqual([{name:'one', path:'/one', description:''}]);
   expect(() => parseCodexSkills({data:[{errors:[{message:'ошибка'}]}]})).toThrow('ошибка');
+});
+
+test('Agy возвращает команды ACP кроме compact и не скрывает ошибки', () => {
+  expect(parseAgyCommands({ availableCommands: [{ name: 'compact', description: 'сжать' }, { name: 'plan', description: 'план' }, { name: 'x' }] }))
+    .toEqual([{ name: 'plan', description: 'план' }, { name: 'x', description: '' }]);
+  expect(() => parseAgyCommands({})).toThrow('Antigravity CLI не вернул список команд');
 });
 
 test('OpenCode возвращает команды кроме compact, skills выполняет сам', () => {

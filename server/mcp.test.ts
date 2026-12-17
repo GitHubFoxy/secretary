@@ -21,7 +21,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   }));
   const db = openDatabase(':memory:');
   const sessions = new Sessions(db, {
-    turns: { claude: turn, codex: turn },
+    turns: { claude: turn, codex: turn, agy: turn },
     checkModel: async () => {},
     onEvent() {},
     onChange() {},
@@ -68,7 +68,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   const listed = await env.callTool(1, 'list');
   expect(listed.isError).toBe(false);
   expect(listed.data.sessions).toEqual([]);
-  expect(listed.data.models).toEqual({ claude: [{ id: 'opus', reasoning: ['low', 'high'] }] });
+  expect(listed.data.models).toEqual({ claude: [{ id: 'opus', reasoning: ['low', 'high'] }], agy: [{ id: 'opus', reasoning: ['low', 'high'] }] });
 
   const created = await env.callTool(1, 'send', { name: 'Заметки', folder: '/tmp/notes', message: 'разбери' });
   expect(created.isError).toBe(false);
@@ -81,6 +81,20 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
 
   await env.callTool(1, 'send', { id: specId, message: 'срочно', immediate: true });
   expect(env.calls[0].options.interrupt.aborted).toBe(true);
+});
+
+test('MCP: agy входит в выбор send/list, Specialist и Worker наследуют harness и модель', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const tools = await env.rpc(1, 'tools/list');
+  const sendTool = tools.body.result.tools.find((tool: any) => tool.name === 'send');
+  expect(sendTool.inputSchema.properties.harness.enum).toContain('agy');
+  const created = await env.callTool(1, 'send', { name: 'Antigravity', folder: '/tmp/agy', message: 'go', harness: 'agy', model: 'opus' });
+  expect(created.isError).toBe(false);
+  expect(env.sessions.get(created.data.id).info).toMatchObject({ harness: 'agy', model: 'opus' });
+  const worker = await env.callTool(created.data.id, 'send', { name: 'worker', message: 'w' });
+  expect(worker.isError).toBe(false);
+  expect(env.sessions.get(worker.data.id).info).toMatchObject({ parent_id: created.data.id, harness: 'agy', model: 'opus' });
 });
 
 test('Specialist изолирован на своих детях, наследует folder, а Worker не имеет доступа к внутреннему MCP', async () => {

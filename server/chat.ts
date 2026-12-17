@@ -29,6 +29,7 @@ export function reportText(child: Child, answer: string) {
 export function agentAnswer(event: any): string | null {
   if (event?.type === 'result' && typeof event.result === 'string') return event.result;
   if (event?.type === 'opencode_result' && typeof event.text === 'string') return event.text;
+  if (event?.type === 'agy_result' && typeof event.text === 'string') return event.text;
   const item = event?.method === 'item/completed' ? event.params?.item : null;
   return item?.type === 'agentMessage' && typeof item.text === 'string' ? item.text : null;
 }
@@ -38,7 +39,7 @@ export function visibleAnswer(text: string | null | undefined): text is string {
 }
 
 export function speechAnswer(event: any) {
-  return event?.type === 'opencode_result' && typeof event.text === 'string' ? event.text
+  return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
     : event?.type === 'assistant'
     ? (event.message?.content || []).filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')
     : event?.method === 'item/completed' && event.params?.item?.type === 'agentMessage' ? event.params.item.text : '';
@@ -127,6 +128,7 @@ export function friendlyErrorMessage(raw: unknown): string {
       if (/claude/.test(lower)) return 'Claude Code не вошёл в подписку. На Host выполните: claude auth login';
       if (/codex/.test(lower)) return 'Codex не вошёл в подписку. На Host выполните: codex login --device-auth';
       if (/opencode/.test(lower)) return 'OpenCode требует входа. На Host выполните: opencode auth login';
+      if (/agy|antigravity/.test(lower)) return 'Antigravity CLI требует входа. На Host выполните: agy login';
       return 'Агент не вошёл в подписку. Проверьте вход на Host и повторите.';
     }
     return 'Агент неожиданно завершился. Подробности — в журнале службы на Host, попробуйте повторить.';
@@ -138,7 +140,7 @@ export function friendlyErrorMessage(raw: unknown): string {
 export function chatMessage(event: any, time = ''): ChatMessage | null {
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
-  if (event?.type === 'opencode_result' && event.stopReason !== 'end_turn') return null;
+  if ((event?.type === 'opencode_result' || event?.type === 'agy_result') && event.stopReason !== 'end_turn') return null;
   if ((event?.type === 'system' && event.subtype === 'compact_boundary') ||
       (event?.method === 'item/completed' && event.params?.item?.type === 'contextCompaction') ||
       (event?.params?.update?.sessionUpdate === 'compaction_update' && ['completed', 'failed'].includes(event.params.update.status)) ||

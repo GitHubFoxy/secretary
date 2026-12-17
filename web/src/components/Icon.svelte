@@ -100,5 +100,7 @@
       <path d="M180 240H60V120H180V240Z" fill-opacity="0.2" />
       <path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" />
     </g>
+  {:else if name === 'agy'}
+    <path fill="currentColor" stroke="none" d="M12 3 4 20h4l1.7-4h4.6L16 20h4L12 3Zm0 6 1.5 3.5h-3L12 9Z" />
   {/if}
 </svg>

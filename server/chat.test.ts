@@ -67,6 +67,8 @@ test('сырые технические ошибки показываются к
     .toEqual({ kind: 'error', text: 'Codex не вошёл в подписку. На Host выполните: codex login --device-auth' });
   expect(chatMessage({ type: 'error', message: 'Агент завершился без подтверждения сообщения' }))
     .toEqual({ kind: 'error', text: 'Агент завершился без подтверждения сообщения' });
+  expect(chatMessage({ type: 'error', message: 'Antigravity CLI завершился с кодом 1: Authentication required' }))
+    .toEqual({ kind: 'error', text: 'Antigravity CLI требует входа. На Host выполните: agy login' });
 });
 
 test('прерывание хода не создаёт сообщение в чате', () => {
@@ -123,10 +125,12 @@ test('распознаёт лимит Claude Code и Codex, но не обычн
 
 const opencodeUpdate = (update: object) => ({ method: 'session/update', params: { sessionId: 'ses_1', update } });
 
-test('OpenCode: итог хода становится ответом, отмена — ничем', () => {
-  expect(chatMessage({ type: 'opencode_result', text: 'ответ', stopReason: 'end_turn', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
-  expect(chatMessage({ type: 'opencode_result', text: 'NO_REPLY', stopReason: 'end_turn', usage: {} })).toBeNull();
-  expect(chatMessage({ type: 'opencode_result', text: 'частично', stopReason: 'cancelled', usage: {} })).toBeNull();
+test('OpenCode и Agy: итог хода становится ответом, отмена — ничем', () => {
+  for (const type of ['opencode_result', 'agy_result']) {
+    expect(chatMessage({ type, text: 'ответ', stopReason: 'end_turn', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
+    expect(chatMessage({ type, text: 'NO_REPLY', stopReason: 'end_turn', usage: {} })).toBeNull();
+    expect(chatMessage({ type, text: 'частично', stopReason: 'cancelled', usage: {} })).toBeNull();
+  }
 });
 
 test('OpenCode: чанки и вызовы инструментов становятся сообщениями чата', () => {

@@ -1,4 +1,5 @@
 import { readJsonLines } from './harness';
+import { isHarness } from './harnesses';
 import { jsonRpc } from './json-rpc';
 
 export type SlashCommand = { name: string; description: string; path?: string };
@@ -19,37 +20,53 @@ export function parseCodexSkills(result: any): SlashCommand[] {
   return commands;
 }
 
-export function parseOpencodeCommands(update: any): SlashCommand[] {
-  if (!Array.isArray(update?.availableCommands)) throw new Error('OpenCode не вернул список команд');
+function parseAcpCommands(update: any, harness: string): SlashCommand[] {
+  if (!Array.isArray(update?.availableCommands)) throw new Error(`${harness} не вернул список команд`);
   return update.availableCommands.filter((item: any) => typeof item.name === 'string' && item.name !== 'compact')
     .map((item: any) => ({ name: item.name, description: item.description || '' }));
 }
 
-async function loadOpencode(cwd: string): Promise<SlashCommand[]> {
-  const p = Bun.spawn(['opencode', 'acp'], { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', env: { ...process.env }, signal: AbortSignal.timeout(15000) });
+export function parseOpencodeCommands(update: any): SlashCommand[] {
+  return parseAcpCommands(update, 'OpenCode');
+}
+
+export function parseAgyCommands(update: any): SlashCommand[] {
+  return parseAcpCommands(update, 'Antigravity CLI');
+}
+
+async function loadAcp(harness: 'opencode' | 'agy', cwd: string): Promise<SlashCommand[]> {
+  const args = harness === 'agy' ? ['agy', 'acp', '--dangerously-skip-permissions'] : ['opencode', 'acp'];
+  const parse = harness === 'agy' ? parseAgyCommands : parseOpencodeCommands;
+  const p = Bun.spawn(args, { cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', env: { ...process.env }, signal: AbortSignal.timeout(15000) });
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   let found!: (commands: SlashCommand[]) => void;
   const ready = new Promise<SlashCommand[]>(resolve => { found = resolve; });
-  const { request, done } = jsonRpc(p.stdout, send, {onMessage: message => {
-    if (message.method === 'session/update' && message.params?.update?.sessionUpdate === 'available_commands_update') found(parseOpencodeCommands(message.params.update));
-  }});
+  const { request, done } = jsonRpc(p.stdout, send, { onMessage: message => {
+    if (message.method === 'session/update' && message.params?.update?.sessionUpdate === 'available_commands_update') found(parse(message.params.update));
+  } });
   try {
     await request('initialize', { protocolVersion: 1, clientCapabilities: {} });
     const session = await request('session/new', { cwd, mcpServers: [] });
     const commands = await Promise.race([ready, done.then(error => { throw error; })]);
-    // The listing session is empty: delete it so command lookups don't fill the project's OpenCode history.
-    await request('session/delete', { sessionId: session.sessionId });
+    // The listing session is empty: close it so command lookups don't fill harness history.
+    await request(harness === 'agy' ? 'session/close' : 'session/delete', { sessionId: session.sessionId });
     return commands;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (harness === 'agy' && /authentication required|auth_required|please sign in|not logged in/i.test(message))
+      throw new Error('Antigravity CLI требует входа. На Host выполните: agy login');
+    throw error;
   } finally { p.kill(); }
 }
 
 async function load(harness: string, cwd: string): Promise<SlashCommand[]> {
+  if (!isHarness(harness)) throw new Error('Неизвестный harness');
   if (harness === 'opencode') {
-    const [commands, skills] = await Promise.all([loadOpencode(cwd), load('codex', cwd).catch(() => [])]);
+    const [commands, skills] = await Promise.all([loadAcp('opencode', cwd), load('codex', cwd).catch(() => [])]);
     const names = new Set(commands.map(command => command.name));
     return [...commands, ...skills.filter(skill => !names.has(skill.name))];
   }
-  if (!['claude', 'codex'].includes(harness)) throw new Error('Неизвестный harness');
+  if (harness === 'agy') return loadAcp('agy', cwd);
   const p = Bun.spawn(harness === 'claude' ? ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['codex', 'app-server'], {cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000)});
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   if (harness === 'claude') send({type:'control_request', request_id:'commands', request:{subtype:'initialize'}});

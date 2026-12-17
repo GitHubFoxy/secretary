@@ -10,6 +10,9 @@ import { chatPage, chatMessage } from './chat';
 import { claudeTurn } from './claude';
 import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
 import { opencodeTurn } from './opencode';
+import { agyTurn } from './agy';
+import { selectHarnesses, type Harness } from './harnesses';
+import type { Turn } from './harness';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -47,10 +50,10 @@ let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
 const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
-const allTurns = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn };
+const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
-const onlyHarnesses = (process.env.SECRETARY_HARNESSES ?? '').split(',').map(s => s.trim()).filter(Boolean);
-const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => !onlyHarnesses.length || onlyHarnesses.includes(name)));
+const enabled = new Set(selectHarnesses());
+const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
 const sessions = new Sessions(db, {
   turns,
   checkModel: checkReasoning,
