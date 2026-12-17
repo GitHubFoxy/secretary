@@ -34,6 +34,7 @@ type AcpSpec = {
   reasoningConfigId: string;
   resultType: string;
   preparePrompt?: (text: string, options: TurnOptions) => Promise<string>;
+  checkAgentInfo?: (info: any) => void;
   onMessage?: (message: any, harness: { write(message: object): void }) => void;
   authError?: (message: string) => string | null;
 };
@@ -60,7 +61,9 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
     },
   });
   try {
-    await request('initialize', { protocolVersion: 1, clientCapabilities: spec.capabilities });
+    const initialized = await request('initialize', { protocolVersion: 1, clientCapabilities: spec.capabilities });
+    if (aborted()) return false;
+    if (servers.length) spec.checkAgentInfo?.(initialized?.agentInfo);
     const meta = spec.sessionMeta?.(options) ?? {};
     const session = options.resumeId
       ? await request('session/resume', { sessionId: options.resumeId, cwd: options.folder, mcpServers: servers, ...meta })
@@ -69,6 +72,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
     options.onSessionId(sessionId);
     if (aborted()) return false;
     if (options.model && options.model !== 'default') await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
+    if (aborted()) return false;
     if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: spec.reasoningConfigId, value: options.reasoning });
     if (aborted()) return false;
     const prompt = async (promptText: string, blocks: any[]) => {
@@ -152,18 +156,31 @@ export function agyServers(options: Pick<TurnOptions, 'mcpUrl' | 'mcpToken'>, pr
   return acpServers(options, prepared);
 }
 
+function versionAtLeast(version: unknown, min: [number, number, number]): boolean {
+  if (typeof version !== 'string') return false;
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version.trim());
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  for (let i = 0; i < min.length; i++) {
+    if (parts[i] !== min[i]) return parts[i] > min[i];
+  }
+  return true;
+}
+
 export const agyTurn: Turn = (options, text, images) => acpTurn({
   name: 'Antigravity CLI',
   launch: agyLaunch,
   capabilities: {},
+  checkAgentInfo: info => {
+    if (!versionAtLeast(info?.version, [1, 5, 31]))
+      throw new Error(`AGY ${info?.version ?? 'неизвестной версии'} сохраняет секреты MCP: обновите AGY до версии 1.5.31 или новее`);
+  },
   sessionMeta: options => options.systemPrompt ? { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } } : {},
   reasoningConfigId: 'thought_level',
   resultType: 'agy_result',
   onMessage: (message, harness) => {
     if (message.method === 'session/request_permission' && message.id !== undefined) {
-      const choices = Array.isArray(message.params?.options) ? message.params.options : [];
-      const choice = choices.find((item: any) => item.kind === 'allow_once') ?? choices.find((item: any) => item.kind === 'allow_always') ?? choices[0];
-      harness.write({ jsonrpc: '2.0', id: message.id, result: { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } } });
+      harness.write({ jsonrpc: '2.0', id: message.id, result: { outcome: { outcome: 'cancelled' } } });
     }
   },
   authError: message => /auth(?:entication)? required|auth_required|please sign in|not logged in/i.test(message)

@@ -21,14 +21,15 @@ afterAll(() => {
 });
 
 let folders = 0;
-function run(text: string, { resumeId = null as string | null, folder = 'f', compact = false, systemPrompt = undefined as string | undefined } = {}) {
+function run(text: string, { resumeId = null as string | null, folder = 'f', compact = false, systemPrompt = undefined as string | undefined, reasoning = null as string | null, mcpUrl = undefined as string | undefined, version = undefined as string | undefined } = {}) {
+  if (version === undefined) delete process.env.FAKE_AGY_VERSION; else process.env.FAKE_AGY_VERSION = version;
   const dir = join(root, `${folder}-${++folders}`);
   mkdirSync(dir);
   const interrupt = new AbortController(), stop = new AbortController();
   const log: string[] = [];
   const events: any[] = [];
   const result = agyTurn({
-    folder: dir, model: 'gemini-4-neon-high', reasoning: null, resumeId, compact, systemPrompt,
+    folder: dir, model: 'gemini-4-neon-high', reasoning, resumeId, compact, systemPrompt, mcpUrl, mcpToken: mcpUrl ? 'secret-token' : undefined,
     interrupt: interrupt.signal, stop: stop.signal,
     onSessionId: id => log.push(`session ${id}`),
     onEvent: event => { events.push(event); if (typeof event.text === 'string') log.push(event.text); },
@@ -49,9 +50,22 @@ test('agy: ход отдаёт ответ, принимает сообщение
 });
 
 test('agy: системный промпт и MCP уходят в session/new и resume', async () => {
-  const t = run('привет', { systemPrompt: 'ПРАВИЛА' });
+  const t = run('привет', { systemPrompt: 'ПРАВИЛА', mcpUrl: 'http://127.0.0.1/mcp' });
   expect(await t.result).toBe(true);
-  expect(t.calls()[0]).toMatchObject({ setup: 'new', systemPrompt: 'ПРАВИЛА' });
+  expect(t.calls()[0]).toMatchObject({ setup: 'new', systemPrompt: 'ПРАВИЛА', mcpServers: [{ name: 'secretary', type: 'http', url: 'http://127.0.0.1/mcp' }] });
+
+  const old = run('привет', { mcpUrl: 'http://127.0.0.1/mcp', version: '1.5.30' });
+  await expect(old.result).rejects.toThrow('обновите AGY до версии 1.5.31');
+  expect(old.calls()).toEqual([]);
+  expect(old.log).not.toContain('dispatching');
+
+  const unknown = run('привет', { mcpUrl: 'http://127.0.0.1/mcp', version: 'unknown' });
+  await expect(unknown.result).rejects.toThrow('обновите AGY до версии 1.5.31');
+  expect(unknown.calls()).toEqual([]);
+
+  const noMcp = run('привет', { version: '1.5.30' });
+  expect(await noMcp.result).toBe(true);
+  expect(noMcp.calls()[0]).toMatchObject({ setup: 'new', mcpServers: [] });
 });
 
 test('agy: прерывание завершает долгий ход и отменяет зависший после дедлайна', async () => {
@@ -66,6 +80,35 @@ test('agy: прерывание завершает долгий ход и отм
   await expect(hang.result).rejects.toThrow();
   expect(hang.log).not.toContain('accepted');
   expect(hang.log).toContain('dispatching');
+});
+
+test('agy: запрос разрешения получает cancelled, в том числе после отмены', async () => {
+  const t = run('PERM');
+  expect(await t.result).toBe(true);
+  expect(t.calls().find(call => 'permission' in call)?.permission).toEqual({ outcome: 'cancelled' });
+
+  const aborted = run('PERM_HANG');
+  await until(() => aborted.calls().some(call => call.text));
+  aborted.interrupt.abort();
+  expect(await aborted.result).toBe(false);
+  await until(() => aborted.calls().some(call => 'permission' in call));
+  expect(aborted.calls().find(call => 'permission' in call)?.permission).toEqual({ outcome: 'cancelled' });
+});
+
+test('agy: отмена во время initialize не запускает session/new', async () => {
+  const t = run('привет', { folder: 'slow-init' });
+  await until(() => existsSync(join(t.dir, 'initialize.log')));
+  t.interrupt.abort();
+  expect(await t.result).toBe(false);
+  expect(t.calls()).toEqual([]);
+});
+
+test('agy: отмена между настройками сессии не отправляет следующую', async () => {
+  const t = run('привет', { folder: 'slow-config', reasoning: 'high' });
+  await until(() => t.calls().some(call => call.config === 'model'));
+  t.interrupt.abort();
+  expect(await t.result).toBe(false);
+  expect(t.calls().some(call => call.config === 'thought_level')).toBe(false);
 });
 
 test('agy без входа просит выполнить agy login, падение показывает stderr', async () => {
