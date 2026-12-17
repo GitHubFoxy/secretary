@@ -6,4 +6,5 @@ test('allowlist ограничивает только OpenCode, пустая с�
   expect(allowedModel('opencode', 'provider/ab', 'provider/a')).toBe(false);
   expect(allowedModel('opencode', 'other', ' , ')).toBe(true);
   expect(allowedModel('codex', 'other', 'provider/a')).toBe(true);
+  expect(allowedModel('agy', 'gemini-4-neon-high', 'provider/a')).toBe(true);
 });

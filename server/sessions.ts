@@ -55,7 +55,9 @@ export class Sessions {
       const allowed = harness === 'opencode' ? allowedModels() : [];
       this.insert(harness === 'opencode'
         ? { harness, model: allowed[0] ?? 'pag/muse-spark-1.3-contributor', reasoning: allowed.length ? null : 'high', folder: secretaryFolder }
-        : { harness, model: 'opus', reasoning: null, folder: secretaryFolder });
+        : harness === 'agy'
+          ? { harness, model: '', reasoning: null, folder: secretaryFolder }
+          : { harness, model: 'opus', reasoning: null, folder: secretaryFolder });
     }
     else for (const row of rows) {
       // OpenCode держит MCP-серверы в своей сессии: неудачное рукопожатие (рестарт застал resume)

@@ -4,7 +4,102 @@ import { join } from 'node:path';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { onAbort, spawnHarness, type Turn, type TurnOptions } from './harness';
+import type { Image } from './images';
 import { jsonRpc } from './json-rpc';
+
+export type McpServer = { name: string } & (
+  | { type: 'http'; url: string; headers: { name: string; value: string }[] }
+  | { command: string; args: string[]; env: { name: string; value: string }[] }
+);
+
+type Prepared = Awaited<ReturnType<typeof prepareMcp>>;
+type Launch = { args: string[]; env: NodeJS.ProcessEnv; prepared: Prepared };
+
+export function acpServers(options: Pick<TurnOptions, 'mcpUrl' | 'mcpToken'>, prepared: Prepared): McpServer[] {
+  const servers: McpServer[] = [];
+  if (options.mcpUrl) servers.push({ type: 'http', name: 'secretary', url: options.mcpUrl, headers: [{ name: 'Authorization', value: `Bearer ${options.mcpToken}` }] });
+  for (const { server, mapped } of prepared.servers) {
+    const values = Object.entries(mapped).map(([name, key]) => ({ name, value: prepared.env[key] ?? '' }));
+    if (server.type === 'stdio') servers.push({ name: server.name, command: server.command, args: server.args, env: values });
+    else servers.push({ type: 'http', name: server.name, url: server.url, headers: values });
+  }
+  return servers;
+}
+
+type AcpSpec = {
+  name: string;
+  launch: (options: Pick<TurnOptions, 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) => Promise<Launch>;
+  capabilities: Record<string, unknown>;
+  sessionMeta?: (options: TurnOptions) => Record<string, unknown>;
+  reasoningConfigId: string;
+  resultType: string;
+  preparePrompt?: (text: string, options: TurnOptions) => Promise<string>;
+  onMessage?: (message: any, harness: { write(message: object): void }) => void;
+  authError?: (message: string) => string | null;
+};
+
+export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string, images: Image[]): Promise<boolean> {
+  const aborted = () => options.interrupt.aborted || options.stop.aborted;
+  if (aborted()) return false;
+  const { args, env, prepared } = await spec.launch(options);
+  if (aborted()) return false;
+  const servers = acpServers(options, prepared);
+  const harness = spawnHarness(args, options.folder, options, env);
+  let dispatched = false, accepted = false, answer = '', sessionId = '';
+  const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
+    errorMessage: error => JSON.stringify(error),
+    onEof: async () => { await harness.close(); return harness.failure(spec.name); },
+    onMessage: message => {
+      spec.onMessage?.(message, harness);
+      if (message.method === 'session/update') {
+        if (dispatched && !accepted) { accepted = true; options.onAccepted(); }
+        const chunk = message.params?.update?.sessionUpdate === 'agent_message_chunk' ? message.params.update.content?.text : null;
+        if (typeof chunk === 'string') answer += chunk;
+      }
+      if (message.method) options.onEvent(message);
+    },
+  });
+  try {
+    await request('initialize', { protocolVersion: 1, clientCapabilities: spec.capabilities });
+    const meta = spec.sessionMeta?.(options) ?? {};
+    const session = options.resumeId
+      ? await request('session/resume', { sessionId: options.resumeId, cwd: options.folder, mcpServers: servers, ...meta })
+      : await request('session/new', { cwd: options.folder, mcpServers: servers, ...meta });
+    sessionId = options.resumeId ?? session.sessionId;
+    options.onSessionId(sessionId);
+    if (aborted()) return false;
+    if (options.model && options.model !== 'default') await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
+    if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: spec.reasoningConfigId, value: options.reasoning });
+    if (aborted()) return false;
+    const prompt = async (promptText: string, blocks: any[]) => {
+      dispatched = true;
+      options.onDispatching();
+      onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
+      const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
+      if (!accepted) { accepted = true; options.onAccepted(); }
+      return result;
+    };
+    if (options.compact) {
+      const result = await prompt('/compact', []);
+      options.onEvent({ type: spec.resultType, text: answer, stopReason: result.stopReason, usage: result.usage });
+      return result.stopReason === 'end_turn';
+    }
+    const promptText = spec.preparePrompt ? await spec.preparePrompt(text, options) : text;
+    if (aborted()) return false;
+    const result = await prompt(promptText, images.map(image => ({ type: 'image', data: image.data, mimeType: image.type })));
+    options.onEvent({ type: spec.resultType, text: answer, stopReason: result.stopReason, usage: result.usage });
+    return result.stopReason === 'end_turn';
+  } catch (error) {
+    if (aborted() && !dispatched) return false;
+    const message = error instanceof Error ? error.message : String(error);
+    const authError = spec.authError?.(message);
+    if (authError) throw new Error(authError);
+    throw error;
+  } finally {
+    await harness.close();
+    await done;
+  }
+}
 
 // OPENCODE_CONFIG_CONTENT merges over the owner's file config: the adapter forces allow-all permissions
 // (agents run without confirmations, like Claude with --dangerously-skip-permissions) and passes the
@@ -28,84 +123,50 @@ export async function opencodeLaunch(options: Pick<TurnOptions, 'systemPrompt' |
   return { args, env, prepared };
 }
 
-type McpServer = { name: string } & (
-  | { type: 'http'; url: string; headers: { name: string; value: string }[] }
-  | { command: string; args: string[]; env: { name: string; value: string }[] }
-);
-
-export function opencodeServers(options: Pick<TurnOptions, 'mcpUrl' | 'mcpToken'>, prepared: Awaited<ReturnType<typeof prepareMcp>>): McpServer[] {
-  const servers: McpServer[] = [];
-  if (options.mcpUrl) servers.push({ type: 'http', name: 'secretary', url: options.mcpUrl, headers: [{ name: 'Authorization', value: `Bearer ${options.mcpToken}` }] });
-  for (const { server, mapped } of prepared.servers) {
-    const values = Object.entries(mapped).map(([name, key]) => ({ name, value: prepared.env[key] ?? '' }));
-    if (server.type === 'stdio') servers.push({ name: server.name, command: server.command, args: server.args, env: values });
-    else servers.push({ type: 'http', name: server.name, url: server.url, headers: values });
-  }
-  return servers;
+export function opencodeServers(options: Pick<TurnOptions, 'mcpUrl' | 'mcpToken'>, prepared: Prepared): McpServer[] {
+  return acpServers(options, prepared);
 }
 
-export const opencodeTurn: Turn = async (options, text, images) => {
-  if (options.interrupt.aborted || options.stop.aborted) return false;
-  const { args, env, prepared } = await opencodeLaunch(options);
-  if (options.interrupt.aborted || options.stop.aborted) return false;
-  const servers = opencodeServers(options, prepared);
-  const harness = spawnHarness(args, options.folder, options, env);
-  let dispatched = false, accepted = false, answer = '', sessionId = '';
-  const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
-    errorMessage: error => JSON.stringify(error),
-    onEof: async () => { await harness.close(); return harness.failure('OpenCode'); },
-    onMessage: message => {
-      if (message.method === 'session/update') {
-        // The first update after the prompt means OpenCode holds the message, like Claude's first event.
-        if (dispatched && !accepted) { accepted = true; options.onAccepted(); }
-        const chunk = message.params?.update?.sessionUpdate === 'agent_message_chunk' ? message.params.update.content?.text : null;
-        if (typeof chunk === 'string') answer += chunk;
-      }
-      if (message.method) options.onEvent(message);
-    },
-  });
-  try {
-    await request('initialize', { protocolVersion: 1, clientCapabilities: { session: { compaction: true } } });
-    const session = options.resumeId
-      ? await request('session/resume', { sessionId: options.resumeId, cwd: options.folder, mcpServers: servers })
-      : await request('session/new', { cwd: options.folder, mcpServers: servers });
-    sessionId = options.resumeId ?? session.sessionId;
-    options.onSessionId(sessionId);
-    if (options.interrupt.aborted || options.stop.aborted) return false;
-    await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
-    if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: 'effort', value: options.reasoning });
-    if (options.interrupt.aborted || options.stop.aborted) return false;
-    if (options.compact) {
-      options.onDispatching();
-      dispatched = true;
-      onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
-      const compact = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: '/compact' }] });
-      if (!accepted) { accepted = true; options.onAccepted(); }
-      options.onEvent({ type: 'opencode_result', text: answer, stopReason: compact.stopReason, usage: compact.usage });
-      return compact.stopReason === 'end_turn';
-    }
+export const opencodeTurn: Turn = (options, text, images) => acpTurn({
+  name: 'OpenCode',
+  launch: opencodeLaunch,
+  capabilities: { session: { compaction: true } },
+  reasoningConfigId: 'effort',
+  resultType: 'opencode_result',
+  preparePrompt: async (text, options) => {
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
     const skills = match ? (await slashCommands('opencode', options.folder)).filter(skill => skill.name === match[1] && skill.path) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
-    if (options.interrupt.aborted || options.stop.aborted) return false;
-    const promptText = skill ? `${text}\n\nПрочитай и выполни инструкции skill: ${skill.path}` : text;
-    dispatched = true;
-    options.onDispatching();
-    onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
-    const prompt = await request('session/prompt', {
-      sessionId,
-      prompt: [{ type: 'text', text: promptText }, ...images.map(image => ({ type: 'image', data: image.data, mimeType: image.type }))],
-    });
-    // A turn with no updates still means the message reached the harness once it answers.
-    if (!accepted) { accepted = true; options.onAccepted(); }
-    options.onEvent({ type: 'opencode_result', text: answer, stopReason: prompt.stopReason, usage: prompt.usage });
-    return prompt.stopReason === 'end_turn';
-  } catch (error) {
-    if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
-    if (/auth_required/i.test(error instanceof Error ? error.message : String(error))) throw new Error('OpenCode требует входа. На Host выполните: opencode auth login');
-    throw error;
-  } finally {
-    await harness.close();
-    await done;
-  }
-};
+    return skill ? `${text}\n\nПрочитай и выполни инструкции skill: ${skill.path}` : text;
+  },
+  authError: message => /auth_required/i.test(message) ? 'OpenCode требует входа. На Host выполните: opencode auth login' : null,
+}, options, text, images);
+
+export async function agyLaunch(options: Pick<TurnOptions, 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) {
+  const args = ['agy', 'acp', '--dangerously-skip-permissions'];
+  const prepared = await prepareMcp(options.mcpRoot, options.mcpRole);
+  return { args, env: prepared.env, prepared };
+}
+
+export function agyServers(options: Pick<TurnOptions, 'mcpUrl' | 'mcpToken'>, prepared: Prepared): McpServer[] {
+  return acpServers(options, prepared);
+}
+
+export const agyTurn: Turn = (options, text, images) => acpTurn({
+  name: 'Antigravity CLI',
+  launch: agyLaunch,
+  capabilities: {},
+  sessionMeta: options => options.systemPrompt ? { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } } : {},
+  reasoningConfigId: 'thought_level',
+  resultType: 'agy_result',
+  onMessage: (message, harness) => {
+    if (message.method === 'session/request_permission' && message.id !== undefined) {
+      const choices = Array.isArray(message.params?.options) ? message.params.options : [];
+      const choice = choices.find((item: any) => item.kind === 'allow_once') ?? choices.find((item: any) => item.kind === 'allow_always') ?? choices[0];
+      harness.write({ jsonrpc: '2.0', id: message.id, result: { outcome: choice ? { outcome: 'selected', optionId: choice.optionId } : { outcome: 'cancelled' } } });
+    }
+  },
+  authError: message => /auth(?:entication)? required|auth_required|please sign in|not logged in/i.test(message)
+    ? 'Antigravity CLI требует входа. На Host выполните: agy login'
+    : null,
+}, options, text, images);

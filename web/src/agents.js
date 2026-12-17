@@ -2,6 +2,7 @@ export const harnesses = [
   { value: 'claude', title: 'Claude Code', accent: 'text-[#D97757]' },
   { value: 'codex', title: 'Codex', accent: 'text-neutral-100' },
   { value: 'opencode', title: 'OpenCode', accent: 'text-sky-400' },
+  { value: 'agy', title: 'Antigravity', accent: 'text-violet-400' },
 ];
 export const harnessInfo = value => harnesses.find(h => h.value === value) ?? { value, title: value, accent: '' };
 

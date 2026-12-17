@@ -4,7 +4,7 @@
 
 ## Коротко
 
-Secretary — одна программа на Bun, которая работает на Host. Она запускает Claude Code и Codex по подписке пользователя и OpenCode через PAG, хранит их историю в SQLite и даёт пользователю один чат с Secretary Agent. Secretary Agent отвечает сам или поручает работу Specialists через MCP-инструмент `delegate`. Своей модели у продукта нет: весь интеллект живёт в harness.
+Secretary — одна программа на Bun, которая работает на Host. Она запускает Claude Code, Codex, Antigravity CLI и OpenCode (Claude Code и Codex — по подписке пользователя, OpenCode — через PAG), хранит их историю в SQLite и даёт пользователю один чат с Secretary Agent. Secretary Agent отвечает сам или поручает работу Specialists через MCP-инструмент `delegate`. Своей модели у продукта нет: весь интеллект живёт в harness.
 
 ```
 Телефон (Capacitor) / браузер
@@ -101,6 +101,7 @@ SQLite в `server/secretary.sqlite`:
 - Снаружи сервер доступен через Cloudflare Tunnel (`secretary-tunnel.service`) по адресу `app.scrtrbot.ru`.
 - Вход: `secretary pair` выдаёт одноразовый код на 10 минут, браузер получает cookie на год.
 - Пользователь один — владелец.
+- Штатный обязательный набор harness на omarchy: `codex`, `claude` (Claude Code, CC), `agy` (Antigravity CLI; перед использованием нужен `agy login`), `opencode` (OpenCode v2, ID harness остаётся `opencode`). Ограничения Hosted на состав harness сохраняются.
 
 ## Куда идём
 

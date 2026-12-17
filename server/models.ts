@@ -1,6 +1,7 @@
 import { readJsonLines } from './harness';
 import { jsonRpc } from './json-rpc';
 import { allowedModel } from './model-policy';
+import type { Harness } from './harnesses';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -101,7 +102,34 @@ async function opencodeModels(): Promise<ModelDetails[]> {
   }
 }
 
-const loaders: Record<string, () => Promise<ModelDetails[]>> = { claude: claudeModels, codex: codexModels, opencode: opencodeModels };
+export function parseAgyModels(output: string): ModelDetails[] {
+  const models: ModelDetails[] = [];
+  const seen = new Set<string>();
+  for (const raw of output.split('\n')) {
+    const line = raw.trim();
+    if (!line || /^(?:fetching|loading|error|warning|failed|please)\b/i.test(line)) continue;
+    const id = line.split(/\s+/)[0];
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    // У agy уровень reasoning уже зашит в id модели (gemini-4-neon-high), отдельной оси нет.
+    models.push({ id, supportedReasoningEfforts: [] });
+  }
+  if (!models.length) throw new Error('Antigravity CLI не вернул список моделей');
+  return models;
+}
+
+async function agyModels(): Promise<ModelDetails[]> {
+  const p = Bun.spawn(['agy', 'models'], { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: { ...process.env }, signal: AbortSignal.timeout(15000) });
+  try {
+    const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    if (/please sign in|authentication required|not logged in/i.test(`${stdout}\n${stderr}`))
+      throw new Error('Antigravity CLI требует входа. На Host выполните: agy login');
+    if (code !== 0) throw new Error(stderr.trim() || 'Antigravity CLI не вернул список моделей');
+    return parseAgyModels(stdout);
+  } finally { p.kill(); }
+}
+
+const loaders: Record<Harness, () => Promise<ModelDetails[]>> = { claude: claudeModels, codex: codexModels, opencode: opencodeModels, agy: agyModels };
 const cache = new Map<string, Promise<ModelDetails[]>>();
 
 // Asking a harness for its models takes seconds, so validation reuses the last list. The settings screen asks for a fresh one.

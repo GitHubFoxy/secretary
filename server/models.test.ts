@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { parseClaudeModels, parseOpencodeModels } from './models';
+import { parseAgyModels, parseClaudeModels, parseOpencodeModels } from './models';
 
 test('читает модели и доступные уровни из ответа Claude Code', () => {
   const output = JSON.stringify({type:'control_response', response:{subtype:'success', request_id:'models', response:{models:[
@@ -15,6 +15,17 @@ test('читает модели и доступные уровни из отве
   expect(() => parseClaudeModels('')).toThrow();
   expect(() => parseClaudeModels(JSON.stringify({type:'control_response', response:{subtype:'success',request_id:'models',response:{models:[]}}}))).toThrow();
   expect(() => parseClaudeModels(JSON.stringify({type:'control_response', response:{subtype:'success',request_id:'models',response:{models:[{value:'legacy', displayName:'Legacy'}]}}}))).toThrow();
+});
+
+test('Agy models: TSV и голые id, служебные строки и ошибки отбрасываются', () => {
+  const output = 'Fetching available models...\n\ngemini-4-neon-high\tGemini 4 Neon (High)\n\n  gemini-4-neon-medium   Gemini 4 Neon (Medium)  \nclaude-sonnet-5-5-max\tClaude Sonnet 5.5 (Max)\ngemini-4-neon-high\tDuplicate\nError: Please sign in to view available models.\n';
+  expect(parseAgyModels(output)).toEqual([
+    { id: 'gemini-4-neon-high', supportedReasoningEfforts: [] },
+    { id: 'gemini-4-neon-medium', supportedReasoningEfforts: [] },
+    { id: 'claude-sonnet-5-5-max', supportedReasoningEfforts: [] },
+  ]);
+  expect(() => parseAgyModels('')).toThrow('Antigravity CLI не вернул список моделей');
+  expect(() => parseAgyModels('Error: Please sign in to view available models.\n')).toThrow();
 });
 
 test('уровни effort у моделей OpenCode разные, default не уровень', () => {
