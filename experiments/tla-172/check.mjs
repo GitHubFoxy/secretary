@@ -43,6 +43,7 @@ for (const mode of ['legacy', 'fixed']) {
     failBeforeDispatch()
     passiveRestart()
     if (fixed) {
+      passiveRestart()
       manualRetry()
       success()
       assert.deepEqual([starts, manual, reports, queued, running, noUnrequestedRetry()],

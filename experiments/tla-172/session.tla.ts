@@ -5,7 +5,7 @@ let launchFailed = false
 let starts = 0
 let reports = 0
 let manual = 0
-let restarted = false
+let restarts = 0
 
 export function start() {
   if (starts === 0 && queued) {
@@ -30,8 +30,8 @@ export function success() {
 }
 
 export function passiveRestart() {
-  if (!running && starts > 0 && !restarted) {
-    restarted = true
+  if (!running && starts > 0 && restarts < 2) {
+    restarts++
     if (queued && !(fixed && launchFailed)) {
       running = true
       starts++
