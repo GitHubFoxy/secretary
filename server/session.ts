@@ -110,7 +110,7 @@ export class Session {
 
   // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -118,7 +118,7 @@ export class Session {
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice])).digest('hex');
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : [])])).digest('hex');
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
@@ -129,7 +129,7 @@ export class Session {
     }
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     this.queue.add(text, images, urgent, voice, speechTarget, files, {
-      clientMessageId,
+      clientMessageId, callId,
       commit: digest === undefined ? undefined : pendingId => {
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
@@ -257,6 +257,7 @@ export class Session {
     const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     this.queue.begin(items);
     this.setStatus('running');
+    const callId = items[0]?.callId;
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
@@ -289,14 +290,14 @@ export class Session {
           this.queue.accept(items);
           turn.delivery = 'accepted';
         },
-        onPreview: text => this.publish({ type: 'agent_preview', text }),
+        onPreview: text => this.publish({ type: 'agent_preview', text, callId }),
         onEvent: event => {
           if (!compact) {
             turn.limit = usageLimit(event) ?? turn.limit;
             turn.answer = agentAnswer(event) ?? turn.answer;
           }
           if (speechTarget) this.publish({type:'speech_event', event});
-          this.emit(event);
+          this.emit(callId && turn.delivery === 'accepted' ? {...event, callId} : event);
         },
       }, text, images);
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;

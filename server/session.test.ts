@@ -1,3 +1,4 @@
+import { VoiceCalls } from './calls';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
-import { chatMessage, chatPage } from './chat';
+import { chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
@@ -959,4 +960,101 @@ test('при рестарте срочная задача запускается
   const legacy = setup(db);
   legacy.sessions.resumePending();
   expect(legacy.calls).toHaveLength(0);
+});
+
+test('звонки разделены по ходу, поздние ответы и обычные голосовые не смешиваются', async () => {
+  const {db, sessions, calls, published} = setup();
+  const live: any[] = [];
+  const voice = new VoiceCalls(db, (event: any) => live.push(event.message));
+  const socket = () => {};
+  const session = sessions.get(1);
+  const a = {id:1, callId:crypto.randomUUID()};
+  const b = {id:1, callId:crypto.randomUUID()};
+  session.send('до звонка', [], false, true);
+  calls[0].start();
+  voice.start(a, socket);
+  session.send('первый', [], true, true, socket, [], undefined, a.callId);
+  voice.end({...a, durationMs:90000}, socket);
+  voice.start(b, socket);
+  session.send('второй', [], true, true, socket, [], undefined, b.callId);
+  session.send('отдельно', [], true, true);
+  calls[0].answer('старый ответ'); await tick();
+  calls[1].start();
+  calls[1].options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', text:'подождите'}}});
+  calls[1].answer('один'); await tick();
+  calls[2].start(); calls[2].answer('два'); await tick();
+  calls[3].start(); calls[3].answer('три'); await tick();
+  voice.close(socket);
+  expect(live[1]).toEqual({...live[0], durationMs:90000});
+  expect(live[3].cursor).toBe(live[2].cursor);
+  expect(published.find(e => e.result === 'один').callId).toBe(a.callId);
+  const restored = new VoiceCalls(db, () => {});
+  expect(restored.transcript(a).messages).toEqual([
+    {role:'user',text:'первый'}, {role:'assistant',text:'подождите'}, {role:'assistant',text:'один'},
+  ]);
+  expect(restored.transcript(b).messages).toEqual([{role:'user',text:'второй'}, {role:'assistant',text:'два'}]);
+  expect(chatPage(db,1).messages.map(m => m.kind === 'call' ? m : m.text))
+    .toEqual(['до звонка', live[1], live[3], 'старый ответ', 'отдельно', 'три']);
+  expect(sessions.chatHistory(1, 20)).toContainEqual({kind:'agent', text:'один'});
+  expect(chatTranscript(db,1)).toContain('Агент: один');
+});
+
+test('звонок принадлежит соединению Secretary, после обрыва UUID нельзя использовать повторно', () => {
+  const {db} = setup();
+  const voice = new VoiceCalls(db, () => {});
+  const socket = () => {};
+  const cmd = {id:1, callId:crypto.randomUUID()};
+  expect(() => voice.start({...cmd,id:2}, socket)).toThrow();
+  expect(() => voice.start({...cmd,callId:'x'}, socket)).toThrow();
+  voice.start(cmd, socket);
+  voice.start(cmd, socket);
+  expect(() => voice.transcript({...cmd,id:2})).toThrow();
+  expect(() => voice.requireActive(cmd, () => {})).toThrow();
+  expect(() => voice.end({...cmd,durationMs:-1}, socket)).toThrow();
+  voice.close(socket);
+  expect(() => voice.requireActive(cmd, socket)).toThrow();
+  expect(() => voice.start(cmd, socket)).toThrow();
+  expect(chatPage(db,1).messages).toHaveLength(1);
+});
+
+test('сохранённая очередь помнит звонок после перезапуска', async () => {
+  const {db, sessions} = setup();
+  const cmd = {id:1, callId:crypto.randomUUID()};
+  const socket = () => {};
+  const voice = new VoiceCalls(db, () => {});
+  voice.start(cmd, socket);
+  sessions.get(1).send('в очереди', [], false, true, socket, [], undefined, cmd.callId);
+  voice.end({...cmd,durationMs:1234}, socket);
+  const restarted = setup(db);
+  restarted.sessions.resumePending();
+  restarted.calls[0].start(); restarted.calls[0].answer('готово'); await tick();
+  expect(voice.transcript(cmd).messages).toEqual([{role:'user',text:'в очереди'}, {role:'assistant',text:'готово'}]);
+  expect(chatPage(db,1).messages).toMatchObject([{kind:'call',durationMs:1234}]);
+});
+
+test('после открытия базы длинный звонок занимает одно место на границе страниц', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'call-history-'));
+  const path = join(folder, 'history.sqlite');
+  let db = openDatabase(path);
+  try {
+    const session = setup(db).sessions.get(1);
+    const voice = new VoiceCalls(db, () => {});
+    const cmd = {id:1, callId:crypto.randomUUID()};
+    const socket = () => {};
+    session.emit({type:'user', message:{content:'раньше'}});
+    voice.start(cmd, socket);
+    for (let i = 0; i < 205; i++) session.emit({type:'result', result:String(i), callId:cmd.callId});
+    voice.end({...cmd, durationMs:90000}, socket);
+    for (let i = 0; i < 19; i++) session.emit({type:'result', result:'после'});
+    db.close();
+    db = openDatabase(path);
+    const page = chatPage(db,1);
+    expect(page.hasMore).toBe(true);
+    expect(page.messages[0]).toMatchObject({kind:'call', callId:cmd.callId, durationMs:90000});
+    expect(chatPage(db,1,page.messages[0].cursor).messages).toMatchObject([{kind:'user',text:'раньше'}]);
+    expect(new VoiceCalls(db, () => {}).transcript(cmd).messages).toHaveLength(205);
+  } finally {
+    db.close();
+    rmSync(folder, {recursive:true});
+  }
 });

@@ -3,7 +3,7 @@ import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
-export type Message = { id: number; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: (message: object) => void };
+export type Message = { id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: (message: object) => void };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
@@ -21,7 +21,7 @@ export class MessageQueue {
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
-      return { id: row.id, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { id: row.id, callId: saved.callId, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
     const inFlight = new Set(rows.filter(row => row.in_flight).map(row => row.id));
@@ -48,13 +48,13 @@ export class MessageQueue {
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
-  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: (message: object) => void, files: FileAttachment[] = [], { system = false, commit, clientMessageId }: { system?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: (message: object) => void, files: FileAttachment[] = [], { system = false, commit, clientMessageId, callId }: { callId?: string; system?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice) VALUES (?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice) VALUES (?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callId}), voice ? 1 : 0);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
-    const item: Message = { id: Number(saved.lastInsertRowid), clientMessageId, text, images, files, urgent, voice, speechTarget, system, delivering: false };
+    const item: Message = { id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, delivering: false };
     this.items.splice(urgent ? this.items.filter(m => m.urgent).length : this.items.length, 0, item);
   }
 
@@ -68,7 +68,10 @@ export class MessageQueue {
 
   // The next turn: all waiting urgent messages together, so they don't wait for each other; otherwise one ordinary message.
   peek() {
-    return this.items[0]?.urgent ? this.items.filter(item => item.urgent) : this.items.slice(0, 1);
+    if (!this.items[0]?.urgent) return this.items.slice(0, 1);
+    // One harness answer must belong to exactly one conversation.
+    const boundary = this.items.findIndex(item => !item.urgent || item.callId !== this.items[0].callId);
+    return this.items.slice(0, boundary < 0 ? this.items.length : boundary);
   }
 
   inFlight(batch: Message[]) {
@@ -76,7 +79,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[]) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {
