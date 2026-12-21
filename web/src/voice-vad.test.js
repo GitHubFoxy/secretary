@@ -106,3 +106,15 @@ test('тишина и затянувшийся шум сбрасывают ка�
     expect(frames(state, 0.1, 2, true).interrupt).toBe(false);
   }
 });
+
+test('#369 390-barge: короткие потери тона суммарно ограничены 150 мс', () => {
+  // Left channel, run 1. Each '+' is voiced, 'x' is loud but lacks pitch.
+  function replay(trace) {
+    let state = initialVoiceActivity();
+    for (const window of trace) state = voiceActivity(state, 0.1, true, window === '+');
+    return state;
+  }
+  expect(replay('++x+++xxx++').candidate).toBe(true);
+  expect(replay('++x+++xxx++x+x++').interrupt).toBe(true);
+  expect(replay('++x+++xxx++x+xx++').interrupt).toBe(false);
+});
