@@ -26,6 +26,7 @@ try {
         }
         publish({type:'reply',requestId:cmd.requestId,smartTurn:false,messages:[],queue:[],apps:[],notes:[],text:'',draft:''});
       });
+      publish({type:'hello'});
       publish({type:'sessions',sessions:[{id:1,secretary:true,harness:'opencode',status:'idle'}]});
     });
     let requests = 0;
@@ -48,16 +49,23 @@ try {
         const tone = context.createOscillator();
         tone.frequency.value = 180;
         tone.connect(destination);
-        tone.start(context.currentTime + 0.1);
-        tone.stop(context.currentTime + 0.85);
+        window.speak = () => {
+          tone.start();
+          tone.stop(context.currentTime + 1.2);
+        };
         tracks.push(...destination.stream.getTracks());
         return destination.stream;
       };
     });
     await page.goto('http://127.0.0.1:5187/');
     const click = name => page.getByRole('button',{name,exact:true}).click();
-    const first = page.waitForRequest('**/voice');
+    const speak = async () => {
+      await page.getByRole('button',{name:'Выключить микрофон',exact:true,pressed:true}).waitFor();
+      await page.evaluate(() => window.speak());
+    };
     await click('Позвонить');
+    const first = page.waitForRequest('**/voice');
+    await speak();
     const req = await first;
     if (scenario === 'mute') {
       const aborted = page.waitForEvent('requestfailed',{predicate:r => r === req});
@@ -66,6 +74,7 @@ try {
       assert(await page.evaluate(() => tracks.length > 0 && tracks.every(t => t.readyState === 'ended')));
       assert.equal(sent.length,0);
       await click('Включить микрофон');
+      await speak();
       await within(delivered.promise);
       await click('Выключить микрофон');
       assert.equal(requests,2);
@@ -73,7 +82,7 @@ try {
     } else {
       if (scenario === 'duringASR') await socket.close();
       await page.getByRole('button',{name:'Включить микрофон',exact:true,disabled:false}).waitFor();
-      await click('Завершить звонок');
+      await click('Выйти из звонка');
       const retry = page.getByRole('button',{name:'Повторить',exact:true});
       if (scenario === 'lostAck') {
         await page.getByText(/Доставка фразы/).waitFor({state:'hidden'});

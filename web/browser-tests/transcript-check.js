@@ -32,6 +32,7 @@ try {
         }
         publish({type:'reply', requestId, messages:[calls[0], {kind:'user',cursor:2,text:'Обычное сообщение'},calls[1]], queue:[], apps:[], notes:[], text:'', draft:''});
       });
+      publish({type:'hello'});
       publish({type:'sessions',sessions:[{id:1,secretary:true,harness:'opencode',status:'idle'}]});
     });
     await page.route('**/*', route => {
@@ -63,7 +64,7 @@ try {
     await within(first.promise);
     await socket.close();
     await within(second.promise);
-    await button(/^Завершить звонок$/).click();
+    await button(/^Выйти из звонка$/).click();
     await within(ended.promise);
     assert.equal(starts.length, 2);
     assert.notEqual(starts[0], starts[1]);
