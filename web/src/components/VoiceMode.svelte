@@ -7,7 +7,7 @@
   import { isTurnComplete } from '../voice-turn.js';
   let {
     variant = 'sheet', mini = false, ontoggle, session, onchangeModel, speechError = false,
-    voiceMessages = [], sessionId, running = false, processing = false, speaking = false,
+    voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onscreenshot, onstopspeech, onclose, onopenapp,
   } = $props();
@@ -136,7 +136,7 @@
       if (rms > Math.max(VAD.floor, vad.noise * VAD.noiseFactor)) active.lastLoud = performance.now();
       if (vad.interrupt) { active.interrupted = true; onstopspeech?.(); }
       if (vad.end && !active.checking) {
-        if (active.incomplete && vad.silence >= 2000) finish(true, true);
+        if (!smartTurn || (active.incomplete && vad.silence >= 2000)) finish(true, true);
         else if (!active.incomplete) checkTurn();
       }
       if (vad.silence === 0) active.incomplete = false;

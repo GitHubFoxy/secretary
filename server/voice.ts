@@ -5,7 +5,8 @@ import { join } from 'node:path';
 const folder = join(homedir(), '.secretary', 'asr');
 const settingsFile = join(homedir(), '.secretary', 'voice-model');
 const models = {
-  gigaam: { files: ['gigaam_v3_e2e_rnnt_tokens.txt', 'gigaam_v3_e2e_rnnt_encoder_int8.onnx', 'gigaam_v3_e2e_rnnt_decoder.onnx', 'gigaam_v3_e2e_rnnt_joint.onnx'], args: ['--model-type=gigaam'] },
+  // GigaAM v3 RNNT is a NeMo transducer. Unknown types trigger a second encoder load in sherpa-onnx.
+  gigaam: { files: ['gigaam_v3_e2e_rnnt_tokens.txt', 'gigaam_v3_e2e_rnnt_encoder_int8.onnx', 'gigaam_v3_e2e_rnnt_decoder.onnx', 'gigaam_v3_e2e_rnnt_joint.onnx'], args: ['--model-type=nemo_transducer'] },
   parakeet: { files: ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'], args: [] },
 };
 type VoiceModel = keyof typeof models;

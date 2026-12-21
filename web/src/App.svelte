@@ -100,7 +100,14 @@
   }
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
-  function recordStart() { if (current?.secretary && connected) command({type:'speechWarm'}); }
+  let smartTurn = true;
+  async function recordStart() {
+    if (current?.secretary && connected) {
+      smartTurn = true;
+      const result = await command({type:'speechWarm'});
+      smartTurn = result?.smartTurn !== false;
+    }
+  }
   async function loadVideoInterval() {
     try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
@@ -581,7 +588,7 @@
   }
   $: if (voiceMode && !current?.secretary) voiceMode = false;
   $: voiceProps = {
-    voiceMessages, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
+    voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
     speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
     onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),

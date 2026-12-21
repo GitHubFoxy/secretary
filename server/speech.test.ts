@@ -28,3 +28,30 @@ test('озвучивает только текст агента по предл�
   await Bun.sleep(0);
   expect(spoken).not.toContain('Не озвучивать.');
 });
+
+test('ACP озвучивает законченное предложение до финала, без повтора и утечки черновиков', async () => {
+  const spoken: string[] = [];
+  const speech = new Speech(() => {}, async text => { spoken.push(text); });
+  const chunk = (text: string) => speech.event({method:'session/update', params:{update:{
+    sessionUpdate:'agent_message_chunk', content:{type:'text', text}
+  }}});
+  speech.start();
+  chunk('Первое предложение.');
+  await Bun.sleep(0);
+  expect(spoken).toEqual([]);
+  chunk(' Второе');
+  await Bun.sleep(0);
+  expect(spoken).toEqual(['Первое предложение.']);
+  chunk(' предложение.');
+  speech.event({type:'opencode_result', text:'Первое предложение. Второе предложение.'});
+  speech.end(false);
+  await Bun.sleep(0);
+  expect(spoken).toEqual(['Первое предложение.', 'Второе предложение.']);
+  for (const text of ['NO_REPLY. Секрет', 'Ссылка https://example.com. Дальше', '```js\nкод. Секрет']) {
+    speech.start();
+    chunk(text);
+    await Bun.sleep(0);
+    speech.stop();
+  }
+  expect(spoken).toHaveLength(2);
+});

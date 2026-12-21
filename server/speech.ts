@@ -86,12 +86,27 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
 export class Speech {
   private controller?: AbortController;
   private queue = Promise.resolve();
+  private prefix = '';
+  private spoken = '';
   constructor(private publish: (message: object) => void, private speak = synthesize) {}
-  stop() { this.controller?.abort(); this.controller = undefined; }
+  stop() { this.controller?.abort(); this.controller = undefined; this.prefix = this.spoken = ''; }
   start() { this.stop(); this.controller = new AbortController(); this.queue = Promise.resolve(); }
   event(event: any) {
     if (!this.controller) return;
-    const text = speechAnswer(event);
+    let text = speechAnswer(event);
+    const update = event?.method === 'session/update' && event.params?.update;
+    if (update?.sessionUpdate === 'agent_message_chunk') {
+      if (this.spoken || this.prefix.length >= 512 || typeof update.content?.text !== 'string') return;
+      this.prefix += update.content.text.slice(0, 512 - this.prefix.length);
+      // Only a plain first sentence with a confirmed boundary. Leave Markdown,
+      // partial words and punctuation at the chunk boundary to the final pass.
+      const first = this.prefix.match(/^([\p{L}\p{N} ,—–-]+[.!?…]+)(?=\s+\p{L})/u)?.[1];
+      if (!first || !visibleAnswer(first)) return;
+      text = this.spoken = first;
+    } else if (this.spoken && (event.type === 'opencode_result' || event.type === 'agy_result')) {
+      if (text.startsWith(this.spoken)) text = text.slice(this.spoken.length);
+      this.spoken = '';
+    }
     if (!visibleAnswer(text)) return;
     const signal = this.controller.signal;
     const sentences = splitSentences(speechText(text));

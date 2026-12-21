@@ -30,7 +30,7 @@ import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, s
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
 import { transcribe, voiceModel, setVoiceModel } from './voice';
-import { turnComplete } from './smart-turn';
+import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
 const camera = cameraRequests(secretaryFolder);
@@ -121,7 +121,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     console.log('Voice Call ms', JSON.stringify(Object.fromEntries(keys.map(key => [key, cmd.values[key]]))));
   },
   sendQueued: cmd => { sessions.get(cmd.id).sendQueued(cmd.messageId); },
-  speechWarm: (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); },
+  speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },

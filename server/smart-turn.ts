@@ -30,9 +30,14 @@ function start() {
   return child;
 }
 
+export async function hasSmartTurn() {
+  return await Bun.file(join(folder, 'smart-turn-venv/bin/python')).exists()
+    && await Bun.file(join(folder, 'smart-turn-v3.2-cpu.onnx')).exists();
+}
+
 export async function turnComplete(wav: Uint8Array): Promise<boolean> {
   try {
-    if (!await Bun.file(join(folder, 'smart-turn-venv/bin/python')).exists() || !await Bun.file(join(folder, 'smart-turn-v3.2-cpu.onnx')).exists()) return true;
+    if (!await hasSmartTurn()) return true;
     const child = process ?? start();
     const id = ++nextId;
     return await new Promise(resolve => {
