@@ -23,12 +23,17 @@
   let catalog = $state([]), model = $state(''), voice = $state('');
   let phase = $state(''), latency = $state(null);
   let live, microphone;
-  let voiceModel = $state('');
-  const streamingAsr = $derived(!!streamAsr && voiceModel === 'realtime');
-  $effect(() => {
-    if (!connected || model || !listening || streamingAsr === !!live) return;
-    untrack(() => { finish(false); listen(); });
-  });
+  let streamingAsr = $state('');
+  function selectAsr(option) {
+    const next = streamAsr && (option?.streaming ?? option?.id === 'realtime') ? option.id : '';
+    if (next === streamingAsr) return;
+    streamingAsr = next;
+    // Loading the catalog must not discard an utterance already being recorded.
+    if (connected && !model && listening && recording?.startSeconds == null) {
+      finish(false);
+      listen();
+    }
+  }
   const selected = $derived(catalog.find(item => item.id === model));
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
 
@@ -388,7 +393,7 @@
             <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
           {/if}
         {/if}
-        {#if !model && session}{#key session.harness}<CallModel onasr={id => voiceModel = id} {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
+        {#if !model && session}{#key session.harness}<CallModel onasr={selectAsr} {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
         <div class="mt-1 justify-center flex flex-wrap gap-2">
           {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
           <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>

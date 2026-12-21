@@ -16,7 +16,7 @@
       const data = await response.json();
       if (!fields.every(({key}) => Array.isArray(data[key]?.options))) throw new Error();
       stack = data;
-      onasr?.(data.asr.options.find(option => option.id === data.asr.selected && option.available)?.id);
+      onasr?.(data.asr.options.find(option => option.id === data.asr.selected && option.available));
     } catch {
       error = 'Не удалось загрузить настройки речи.';
     } finally { pending = false; }
@@ -32,7 +32,7 @@
       const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
       if (response.status !== 204) throw new Error();
       stack[key].selected = id;
-      if (key === 'asr') onasr?.(id);
+      if (key === 'asr') onasr?.(stack.asr.options.find(option => option.id === id));
     } catch {
       error = 'Смена настройки не подтверждена.';
     } finally { pending = false; }
