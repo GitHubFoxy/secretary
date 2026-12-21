@@ -12,6 +12,7 @@
   import { createUpdateChecker } from './updates.js';
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
+  import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import { activityStatus } from './activity-status.js';
   import Notes from './components/Notes.svelte';
@@ -273,6 +274,16 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
+  let workingSheet, messageList, returnToChat, reportState = new Map();
+  $: working = sessions.filter(s => !s.secretary && s.status === 'running');
+  function openWorkingThread(id) {
+    if (selected === id) return;
+    if (current?.secretary && historyLoaded) {
+      returnToChat = {id:selected, history, historyHasMore, reportState, position:messageList?.readingPosition()};
+    }
+    select(id);
+  }
+
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
     sessionUnavailable = false;
@@ -284,7 +295,21 @@
       selected = id;
       drafts.select(id);
     }
-    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false; loadHistory(id);
+    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    if (returnToChat?.id === id) {
+      const saved = returnToChat;
+      returnToChat = null;
+      reportState = saved.reportState;
+      history = saved.history;
+      historyVersion++;
+      historyHasMore = saved.historyHasMore;
+      historyLoaded = true;
+      if (saved.position != null) tick().then(() => { if (selected === id) messageList?.restorePosition(saved.position); });
+      loadHistory(id, false, true);
+    } else {
+      reportState = new Map();
+      loadHistory(id);
+    }
   }
   let sessionsReceived = false;
   function restoreSessionFromUrl() {
@@ -581,9 +606,11 @@
   />
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+    <WorkingSheet bind:this={workingSheet} {working} {sessions} onselect={openWorkingThread} />
     <TopBar
       {title}
-      status={current?.status}
+      working={working.length}
+      onworking={() => workingSheet.open()}
       {connected}
       onmenu={() => (drawerOpen = true)}
       oncall={openVoiceMode}
@@ -647,7 +674,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList bind:this={messageList} {reportState} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
