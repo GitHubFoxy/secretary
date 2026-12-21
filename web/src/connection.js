@@ -1,4 +1,4 @@
-export function createConnection({url, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
+export function createConnection({url, canRequest = () => true, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
   let socket, timer, stopped = false, attempts = 0;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map();
@@ -45,7 +45,7 @@ export function createConnection({url, onAttempt, onOpen, onClose, onMessage, We
     connect, disconnect,
     get pending() { return waiting.size > 0; },
     request(command, timeout = 0) {
-      if (!socket || socket.readyState !== 1) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
+      if (!socket || socket.readyState !== 1 || !canRequest()) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();
       if (waiting.has(requestId)) return Promise.reject(new Error('Запрос с таким id уже выполняется'));
       return new Promise((resolve, reject) => {
