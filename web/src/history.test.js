@@ -100,3 +100,10 @@ test('обновления ответа с одним cursor заменяют т
   expect(receiveMessage([first], last)).toEqual([last]);
   expect(mergeHistory([first], [last], 2).messages).toEqual([last]);
 });
+
+test('пустая карточка без cursor не попадает в историю, ссылка приложения сохраняется', () => {
+  const empty = {kind:'agent', text:'', preview:{}};
+  expect(receiveMessage([], empty)).toEqual([]);
+  const app = {...empty, cursor:1, preview:{id:'app', url:'/app'}};
+  expect(receiveMessage([], app)).toEqual([app]);
+});

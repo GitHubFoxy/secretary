@@ -44,3 +44,10 @@ test('ответ: очередь ушла в историю — индикато
   expect(shouldShowActivity({ sessionStatus: 'running', live: true, pendingCount: 0 })).toBe(false);
   expect(shouldShowActivity({ sessionStatus: 'idle', live: false, pendingCount: 0 })).toBe(false);
 });
+
+test('после ошибки запуска можно повторить даже срочную отправку, но не активную', () => {
+  const interrupted = {urgent:true, sessionStatus:'interrupted', firstSeen:1};
+  expect(shouldShowSendNow(interrupted)).toBe(true);
+  expect(shouldShowSendNow({...interrupted, delivering:true})).toBe(false);
+  expect(shouldShowSendNow({...interrupted, urgent:false, delivering:true})).toBe(false);
+});

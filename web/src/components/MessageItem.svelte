@@ -161,8 +161,10 @@
           <button class="btn-ghost min-h-10 text-sm" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
         </div>
       {/if}
-      {#if m.kind === 'queued' && m.sendNow}<button class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-neutral-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected} onclick={() => onsendQueued(m.id)}><Icon name="send" class="size-3.5" />Отправить сейчас</button>{/if}
+      {#if m.kind === 'queued' && m.sendNow}<button class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-neutral-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected} onclick={() => onsendQueued(m.id)}><Icon name="send" class="size-3.5" />{m.retry ? 'Повторить отправку' : 'Отправить сейчас'}</button>{/if}
     </div>
+  {:else if m.kind === 'agent_preview'}
+    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
     <div class="flex justify-start">
       <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>

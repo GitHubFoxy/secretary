@@ -174,6 +174,7 @@
     const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
     if (next !== queueFirstSeen) queueFirstSeen = next;
   }
+  let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
   const delivery = createDelivery({supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
@@ -197,7 +198,7 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { connected = false; messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
@@ -288,7 +289,7 @@
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
       clearHistoryRetry(); historyRetryAttempt = 0;
-      history = []; setQueue([]); message = '';
+      history = []; setQueue([]); agentPreview = ''; message = '';
       selected = id;
       drafts.select(id);
     }
@@ -323,7 +324,16 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
-    if (msg.type === 'hello') { optimisticMessages = msg.optimisticMessages === 1; messageReceipts = msg.messageReceipts === 1; return; }
+    if (msg.type === 'hello') {
+      optimisticMessages = msg.optimisticMessages === 1;
+      messageReceipts = msg.messageReceipts === 1;
+      supportsPreview = msg.agentPreview === 1;
+      return;
+    }
+    if (msg.type === 'agent_preview') {
+      if (supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
+      return;
+    }
     if (camera.receive(msg)) return;
     if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
       try {
@@ -510,17 +520,23 @@
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(history), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: showActivity = connected && !agentPreview && !interruptStates[selected]?.pending;
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(history), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running' && showActivity);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: queueHere = queue.map(item => ({
-    kind:'queued', clientMessageId:item.clientMessageId, id:item.id, text:item.text,
-    images:[...(item.images ?? []), ...(item.files ?? [])], urgent:item.urgent,
-    sendNow:!item.delivering && shouldShowSendNow({
-      urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status,
-    }),
-    caption:!connected ? 'Нет связи' : queuedCaption(item.urgent || item.delivering),
-    key:`${selected}:queue:${item.id}`,
-  }));
+  $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
+  $: queueHere = queue.map(item => {
+    const retry = current?.status === 'interrupted' && !item.delivering;
+    let caption = queuedCaption(item.urgent || item.delivering);
+    if (retry) caption = failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена';
+    return {
+      kind:'queued', clientMessageId:item.clientMessageId, id:item.id, text:item.text,
+      images:[...(item.images ?? []), ...(item.files ?? [])], urgent:item.urgent,
+      sendNow:shouldShowSendNow({
+        urgent:item.urgent, delivering:item.delivering, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status,
+      }),
+      retry, caption:connected ? caption : 'Нет связи', key:`${selected}:queue:${item.id}`,
+    };
+  });
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
   $: for (const item of preparing) {
@@ -533,8 +549,9 @@
   $: pendingHere = pendingRows.filter(item => !item.error).length;
   $: messages = [
     ...groupedHistory,
+    ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
-    ...(connected && !interruptStates[selected]?.pending && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
+    ...(showActivity && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
   ];
   const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
