@@ -23,6 +23,14 @@
   function openHtml(file) { htmlFile = file; }
   const fileUrl = file => `/files/${file.id}/${encodeURIComponent(file.name)}`;
 
+  function deliveryCaption(item, online) {
+    if (item.error) return item.error;
+    if (item.cancellable) return 'Ожидает отправки…';
+    if (!online) return 'Нет связи';
+    if (item.acknowledged) return 'Принято сервером';
+    return item.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…';
+  }
+
   function shown(images) {
     const photos = images.filter(image => image.file && isImage(image.type));
     const explicit = images.some(image => image.originalId);
@@ -86,9 +94,11 @@
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
-      {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? m.error : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
+      {#if m.kind === 'preparing'}
+        <span class="text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{deliveryCaption(m, connected)}</span>
+      {/if}
       {#if m.kind === 'queued'}<span class="text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
-      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">Не отправлено: сессия остановлена</span>{/if}
+      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">Отправка отменена</span>{/if}
       {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}
@@ -140,8 +150,11 @@
           {/if}
         </div>
       {/if}
+      {#if m.kind === 'preparing' && m.cancellable}
+        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
+      {/if}
       {#if m.kind === 'preparing' && m.error}
-        <button class="btn-ghost text-xs" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>
+        {#if m.canRetry}<button class="btn-ghost text-xs" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}
         {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>Вернуть в поле ввода</button>{/if}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
       {/if}
