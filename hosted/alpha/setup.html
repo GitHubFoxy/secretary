@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>Вход в Secretary</title>
+  <style>
+    :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#0a0a0a;color:#fafafa}
+    *{box-sizing:border-box}
+    body{margin:0;min-height:100svh;display:grid;place-items:center;padding:24px 18px}
+    main{width:min(100%,420px);min-width:0}
+    header{display:flex;align-items:center;gap:10px;font-weight:650;font-size:19px;margin-bottom:24px}
+    svg{background:#292039;color:#ccb7ff;padding:8px;border-radius:12px}
+    small{font-size:12px;font-weight:500;letter-spacing:.04em;border:1px solid #494052;border-radius:20px;padding:2px 9px;color:#cebdfa}
+    section{background:#161616;border-radius:22px;border:1px solid #2e2e2e;padding:clamp(20px,5vw,30px)}
+    h1{font-size:25px;line-height:1.25;letter-spacing:-.03em;margin:0 0 10px}
+    p{color:#b4b4bb;font-size:15px;margin:0}
+    form{margin-top:24px}
+    label{display:block;font-size:14px;font-weight:550;margin-bottom:8px}
+    input,button{width:100%;min-height:50px;border-radius:13px;font:inherit;padding:12px 14px}
+    input{border:1px solid #525252;background:#0c0c0c;color:#fff}
+    input::placeholder{color:#929297}
+    input[aria-invalid=true]{border-color:#f39595}
+    :focus-visible{outline:2px solid #bba2ff;outline-offset:3px}
+    button{margin-top:16px;border:0;cursor:pointer;background:#eeeaff;color:#1b142c;font-weight:600}
+    button:disabled{opacity:.6;cursor:wait}
+    button:hover:enabled{background:white}
+    #hosted-error{color:#ffabab;font-size:14px;margin-top:12px}
+    #hosted-status:not(:empty){margin-top:12px;color:#d7caff}
+    :empty:is(p){display:none}
+    footer{margin:16px 10px 0;color:#a3a3a3;font-size:13px;text-align:center}
+    @media(max-height:540px){body{place-items:start center;padding-block:12px}header{margin-bottom:10px}}
+    footer a{display:inline-flex;align-items:center;min-height:44px;color:#cbbaff;text-decoration:underline;text-underline-offset:4px}
+    footer a:hover{color:white}
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H8l-4 3Z"/><path d="M8 9h8m-8 4h5"/></svg>
+    Secretary <small>Alpha</small>
+  </header>
+  <section>
+    <h1>Вход по приглашению</h1>
+    <p id="hint">Введите одноразовый код. Для чата в браузере не нужно настраивать API.</p>
+    <form hidden novalidate>
+      <label for="hosted-code">Код приглашения</label>
+      <input id="hosted-code" type="password" placeholder="Вставьте код" autocomplete="one-time-code" spellcheck="false" autocapitalize="off" aria-describedby="hint hosted-error" required>
+      <p role="alert" id="hosted-error"></p>
+      <button id="hosted-claim">Войти в чат</button>
+    </form>
+    <p role="status" id="hosted-status">Проверяем подключение…</p>
+    <button hidden id="hosted-retry">Проверить ещё раз</button>
+  </section>
+  <footer>Нет кода или нужна помощь?<br><a href="https://t.me/beruseruko" target="_blank" rel="noopener noreferrer">Написать в Telegram</a></footer>
+</main>
+<script type="module">
+  import {hostedStatus, waitForHosted} from '/onboarding.js?v=hosted-status-4';
+  const form = document.querySelector('form');
+  const field = document.querySelector('input');
+  const submit = document.querySelector('#hosted-claim');
+  const retry = document.querySelector('#hosted-retry');
+  const status = document.querySelector('#hosted-status');
+  const error = document.querySelector('#hosted-error');
+  const hint = document.querySelector('#hint');
+  const marker = 'secretary-hosted-accepted';
+  function invalid(message) {
+    status.textContent = '';
+    error.textContent = message;
+    field.setAttribute('aria-invalid','true');
+    field.focus();
+    field.select();
+  }
+  function reconnect() {
+    form.hidden = true;
+    retry.hidden = false;
+    status.textContent = 'Не удалось проверить подключение. Проверьте сеть и повторите попытку.';
+  }
+  async function check() {
+    retry.hidden = true;
+    status.textContent = 'Проверяем подключение…';
+    try {
+      let state = await hostedStatus();
+      if (state === 'provisioning') {
+        status.textContent = 'Готовим ваш чат…';
+        state = await waitForHosted();
+      }
+      if (state === 'ready') {
+        try { localStorage.setItem(marker,'1'); } catch {}
+        location.replace('/hosted/chat?login');
+        return;
+      }
+      if (state !== 'unauthenticated') {
+        status.textContent = state === 'expired' ? 'Срок доступа истёк. Попросите организатора продлить доступ.' : 'Чат пока недоступен. Сообщите организатору тестирования.';
+        retry.hidden = false;
+        return;
+      }
+      try {
+        if (localStorage.getItem(marker)) hint.textContent = 'В этом браузере вход не сохранился. Для возврата в свой чат запросите новый код для прежнего аккаунта.';
+      } catch {}
+      status.textContent = '';
+      form.hidden = false;
+    } catch { reconnect(); }
+  }
+  field.oninput = () => {
+    error.textContent = '';
+    field.removeAttribute('aria-invalid');
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const code = field.value.trim();
+    if (!code) return invalid('Вставьте код из приглашения.');
+    submit.disabled = true;
+    field.readOnly = true;
+    error.textContent = '';
+    status.textContent = 'Открываем чат…';
+    try {
+      const response = await fetch('/hosted/claim', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({code}),signal:AbortSignal.timeout(20000)
+      });
+      field.readOnly = false;
+      if (response.status === 429) return invalid('Слишком много попыток. Подождите минуту и попробуйте снова.');
+      if ([401,403].includes(response.status)) return invalid('Код неверный, уже использован или истёк. Проверьте его или запросите новый.');
+      if (!response.ok) return reconnect();
+      field.value = '';
+      form.hidden = true;
+      await check();
+    } catch { reconnect(); }
+    finally { submit.disabled = false; field.readOnly = false; }
+  };
+  retry.onclick = check;
+  check();
+</script>
+</body>
+</html>
