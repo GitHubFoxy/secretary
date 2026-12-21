@@ -84,7 +84,7 @@
     voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
+    appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true; voiceKey++;
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
@@ -139,7 +139,7 @@
     try { assistantStatus = (await host.requestAssistantRole()).held ? 'Готово: удерживайте Power' : 'Выберите Secretary помощником в настройках'; }
     catch { assistantStatus = 'Обновите приложение'; }
   }
-  let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
+  let machineOpen = false, drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
   const attachmentDrafts = new Map();
   let composer, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
@@ -155,7 +155,7 @@
         return new File([await response.blob()], file.name, {type:file.type});
       }));
       if (selected !== secretary.id) select(secretary.id);
-      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
+      appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
       await tick();
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
@@ -198,7 +198,7 @@
     if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
-    if (overlay || notesBusy || notesOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
+    if (overlay || notesBusy || notesOpen || machineOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
         appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
@@ -387,6 +387,7 @@
       attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); message = '';
+      machineOpen = false;
       selected = id;
       drafts.select(id);
     }
@@ -431,7 +432,7 @@
   function openSecretary() {
     workingSheet?.close();
     returnToChat = null;
-    downloadsOpen = appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    downloadsOpen = appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -681,8 +682,10 @@
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
+  $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
   $: node = nodes.find(n => n.id === current?.node_id);
+  $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
@@ -766,7 +769,8 @@
     <TopBar
       {title}
       status={remote ? (ready && current.status === 'running' ? 'Работает' : '') : ''}
-      machine={remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : ''}
+      {machine}
+      onmachine={machineVisible ? () => machineOpen = true : undefined}
       {ready}
       working={working.length}
       onworking={() => workingSheet.open()}
@@ -778,17 +782,10 @@
       onsettings={openSettings}
     />
 
-    {#if remote || (current && !current.secretary && nodes.length)}
-      <div class="break-words bg-neutral-900 px-4 py-2 text-xs text-neutral-300">
-        <details class="group">
-          <summary class="flex min-w-0 cursor-pointer items-center gap-2">
-            <span class="shrink-0 text-neutral-400">{remote ? 'Папка' : 'Host'}</span>
-            <code class="min-w-0 flex-1 truncate group-open:hidden" dir="rtl"><bdi>{current.folder}</bdi></code>
-            <span class="text-neutral-400 group-open:hidden">⌄</span>
-            <span class="hidden text-neutral-400 group-open:inline">Скрыть путь</span>
-          </summary>
-          <code class="block max-h-24 select-text overflow-auto break-all py-1">{current.folder}</code>
-        </details>
+    {#if machineVisible}
+      <Modal open={machineOpen} title="Машина и папка" onclose={() => machineOpen = false}>
+        <p class="break-words text-sm font-medium">{machine || 'Host · ' + (connected ? 'В сети' : 'Нет связи')}{remote && !connected ? ' · Нет связи с Host' : ''}</p>
+        <code class="my-3 block select-text whitespace-pre-wrap break-all rounded-lg bg-neutral-950 p-3 text-sm">{current.folder}</code>
         {#if lostAccess}
           <p class="mt-1 text-amber-300">Этот тред доступен только для чтения. Задания из очереди не будут запущены.</p>
         {:else if remote && connected && nodesReady && !node}
@@ -798,7 +795,7 @@
         {:else if remote && connected && nodesReady && !ready}
           <p class="mt-1 text-amber-300">{current.harness} недоступен. Задания в очереди запустятся автоматически, когда агент станет доступен.</p>
         {/if}
-      </div>
+      </Modal>
     {/if}
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
