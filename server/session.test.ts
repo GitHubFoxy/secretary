@@ -54,6 +54,33 @@ test('событие ответа публикуется только после
   expect(published.filter(e => e.type === 'secretary_reply')).toHaveLength(1);
 });
 
+for (const completed of [true, false]) {
+  test(`срочное сообщение после result: ${completed ? 'готовый ответ приходит один раз' : 'черновик не приходит'}`, async () => {
+    const { db, sessions, calls, published } = setup();
+    const secretary = sessions.get(1);
+    secretary.send('вопрос');
+    calls[0].start();
+    calls[0].options.onEvent({ type: 'result', result: 'первый' });
+    const first = chatPage(db, 1).messages.at(-1)!.cursor;
+    secretary.send('срочно', undefined, true);
+    expect(calls[0].options.interrupt.aborted).toBe(true);
+    calls[0].end(completed);
+    await tick();
+
+    expect(calls[1].text).toBe('срочно');
+    calls[1].start();
+    calls[1].answer('второй');
+    await tick();
+    const second = chatPage(db, 1).messages.at(-1)!.cursor;
+    const expected = [{ cursor: second, text: 'второй' }];
+    if (completed) expected.unshift({ cursor: first, text: 'первый' });
+    expect(replies(db, 0).items).toEqual(expected);
+    expect(published.filter(e => e.type === 'secretary_reply')).toEqual(
+      expected.map(reply => ({ type: 'secretary_reply', ...reply })),
+    );
+  });
+}
+
 test('выбранное сообщение из очереди прерывает ход, остальные сохраняют порядок', async () => {
   const { db, calls, create } = setup();
   const s = await create();
