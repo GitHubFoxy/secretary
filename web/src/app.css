@@ -151,9 +151,3 @@
 @keyframes speaking {
   50% { height: 16px; }
 }
-
-/* Only same-origin document navigations can opt in. WebView may skip this. */
-@media (prefers-reduced-motion: no-preference) {
-  @view-transition { navigation: auto; }
-  ::view-transition-group(root) { animation-duration: 160ms; }
-}
