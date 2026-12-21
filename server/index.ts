@@ -30,7 +30,7 @@ import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Sessions } from './sessions';
-import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine } from './speech';
+import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine, setTtsVoice } from './speech';
 import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
@@ -319,6 +319,10 @@ function handleRequest(request: Request, server: any) {
       if (request.method === 'GET') return voiceModel().then(model => Response.json({model}), error => new Response(String(error), {status: 500}));
       if (request.method === 'PUT') return request.text().then(setVoiceModel).then(() => new Response(null, {status: 204}), error => new Response(String(error), {status: 400}));
       return new Response(null, {status: 405});
+    }
+    if (url.pathname === '/settings/tts-voice') {
+      if (request.method !== 'PUT') return new Response(null, {status:405});
+      return request.text().then(setTtsVoice).then(() => new Response(null, {status:204}), error => new Response(String(error), {status:400}));
     }
     if (url.pathname === '/settings/tts') {
       if (request.method === 'GET') return ttsEngine().then(engine => Response.json({engine}), error => new Response(String(error), {status:500}));
