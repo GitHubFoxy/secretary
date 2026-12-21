@@ -41,3 +41,21 @@ test('restarting within a call fences in-flight events before the new handshake 
   expect(second.streamId).toMatch(/^[0-9a-f-]{36}$/);
   expect(second.streamId).not.toBe(first.streamId);
 });
+
+test('подтверждение и отмена старой реплики не уходят в новый поток', async () => {
+  const call = {id:1, callId:'a', ready:Promise.resolve(true)};
+  const commands = [];
+  const rt = realtimeTransport(async command => { commands.push(command); }, () => call);
+  const old = () => {};
+  await rt.start('model', 'voice', old);
+  await rt.commit('first');
+  await rt.start('model', 'voice', () => {});
+  await rt.commit('second');
+  const {streamId} = commands.at(-1);
+  commands.length = 0;
+  await rt.played('first');
+  await rt.cancel(30, 'first');
+  await rt.stop(old);
+  await rt.played('second');
+  expect(commands).toEqual([{type:'realtimePlayed', id:1, callId:'a', streamId, turnId:'second'}]);
+});

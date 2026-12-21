@@ -11,11 +11,19 @@ function encode(samples) {
 
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
+  let turnId, finished;
   let first, echoUntil = 0;
   const output = playback(context, () => {
     echoUntil = context.currentTime + 0.2;
+    confirm();
     state();
   });
+
+  function confirm() {
+    if (!finished || output.playing || closed) return;
+    finished = false;
+    api.played(turnId);
+  }
 
   function state() {
     update({phase:output.playing ? 'Озвучиваю' : pending ? 'Готовлю ответ' : ''});
@@ -23,12 +31,12 @@ export function realtimeCall(api, context, update, fail) {
 
   function cancel() {
     if (!pending && !output.playing) return;
-    pending = false;
+    pending = finished = false;
     const heard = output.heard;
     output.stop();
     state();
     echoUntil = context.currentTime + 0.2;
-    api.cancel(Math.round(heard * 1000));
+    api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
   }
 
   function play(data) {
@@ -49,16 +57,18 @@ export function realtimeCall(api, context, update, fail) {
     state();
   }
 
-  function event({kind, audio, message}) {
+  function event({kind, audio, message, turnId:id}) {
     if (closed) return;
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
-    if (!pending) return;
+    if (!pending || (id !== undefined && id !== turnId)) return;
     if (kind === 'audio') {
       try { play(audio); }
-      catch { fail('Не удалось воспроизвести ответ'); }
+      catch { cancel(); fail('Не удалось воспроизвести ответ'); }
     }
     if (kind === 'done') {
       pending = false;
+      finished = id === turnId && !first;
+      confirm();
       state();
     }
   }
@@ -73,7 +83,8 @@ export function realtimeCall(api, context, update, fail) {
       ended = lastVoice;
       committed = performance.now();
       state();
-      api.commit();
+      turnId = crypto.randomUUID();
+      api.commit(turnId);
     },
   });
 
@@ -86,9 +97,10 @@ export function realtimeCall(api, context, update, fail) {
     get streaming() { return input.streaming; },
     resetInput:input.resetInput,
     stop() {
+      if (closed) return;
       closed = true;
-      output.stop();
-      api.stop();
+      cancel();
+      api.stop(event);
     },
   };
 }

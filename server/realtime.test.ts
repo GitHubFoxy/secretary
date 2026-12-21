@@ -222,3 +222,66 @@ test('catalog closes an unresponsive socket before the client timeout', async ()
   expect(ws.readyState).toBe(3);
   db.close();
 });
+
+for (const action of ['cancel', 'played', 'disconnect', 'early']) {
+  test(`playback confirmation with early input transcript: ${action}`, async () => {
+    const {rt, calls, cmd, send, sent, receive, db} = fixture();
+    const ready = rt.start(cmd, send);
+    receive('session.updated');
+    await ready;
+    const stream = rt.stream(cmd, send);
+    const turnId = crypto.randomUUID();
+    stream.audio(audio);
+    stream.commit(turnId);
+    receive('input_audio_buffer.committed', {item_id:'u'});
+    receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Вопрос'});
+    receive('response.created', {response:{id:'r'}});
+    receive('response.output_audio.delta', {response_id:'r', item_id:'a', delta:audio});
+    receive('response.output_audio_transcript.done', {response_id:'r', transcript:'Секретный хвост'});
+    if (action === 'early') stream.cancel(40, turnId);
+    receive('response.done', {response:{id:'r', status:'completed'}});
+    const history = () => calls.transcript(cmd).messages.map(m => m.text);
+    if (action !== 'early') expect(history()).toEqual(['Вопрос']);
+    stream.played(crypto.randomUUID());
+    stream.cancel(10, crypto.randomUUID());
+    if (action === 'cancel') stream.cancel(40, turnId);
+    if (action !== 'disconnect') stream.played(turnId);
+    if (action === 'cancel' || action === 'early') {
+      expect(sent.at(-1)).toEqual({type:'conversation.item.truncate', item_id:'a', content_index:0, audio_end_ms:40});
+      expect(sent.some(e => e.type === 'response.cancel')).toBe(action === 'early');
+    }
+    rt.close(send);
+    expect(history()).toEqual(['Вопрос', action === 'played' ? 'Секретный хвост' : '[Ответ воспроизведён не полностью]']);
+    db.close();
+  });
+}
+
+test('late ASR preserves confirmed turns and stale acknowledgements cannot finish the next turn', async () => {
+  const {rt, calls, cmd, send, sent, receive, db} = fixture();
+  const ready = rt.start(cmd, send);
+  receive('session.updated');
+  await ready;
+  const stream = rt.stream(cmd, send);
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  for (const id of [first, second]) {
+    stream.audio(audio);
+    if (id === second) expect(() => stream.commit(first)).toThrow();
+    stream.commit(id);
+    receive('input_audio_buffer.committed', {item_id:id});
+    receive('response.created', {response:{id}});
+    receive('response.output_audio.delta', {response_id:id, item_id:'a'+id, delta:audio});
+    receive('response.output_audio_transcript.done', {response_id:id, transcript:id});
+    stream.played(id);
+    receive('response.done', {response:{id, status:'completed'}});
+    stream.played(first);
+    stream.cancel(0, first);
+  }
+  for (const item_id of [second, first])
+    receive('conversation.item.input_audio_transcription.completed', {item_id, transcript:'Вопрос'});
+  expect(sent.some(e => e.type === 'conversation.item.truncate')).toBeFalse();
+  expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', first, 'Вопрос']);
+  stream.cancel(0, second);
+  rt.close(send);
+  expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', first, 'Вопрос', '[Ответ воспроизведён не полностью]']);
+  db.close();
+});
