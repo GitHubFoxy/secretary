@@ -1,0 +1,90 @@
+[
+  {
+    "file": "0.wav",
+    "text": "До встречи час. Отчёт займёт сорок минут, прогулка тридцать. Сколько минут не хватает?",
+    "startMs": 0,
+    "endMs": 4875,
+    "rate": 22050,
+    "sha256": "5f067bae129479e21073d89dded477a55c72cdccc86d0ba2c980ad60adde29dd"
+  },
+  {
+    "file": "1.wav",
+    "text": "Перенеси встречу на среду. Нет, на пятницу в три часа дня. Ничего не меняй, только повтори день и время.",
+    "startMs": 0,
+    "endMs": 5850,
+    "rate": 22050,
+    "sha256": "e66349824cc85605353347b6b20a490f9354be3453efbe6c07f8df0760c18841"
+  },
+  {
+    "file": "2.wav",
+    "text": "Запусти в фоне тестовый поиск двух парков в Казани.",
+    "startMs": 0,
+    "endMs": 2765,
+    "rate": 22050,
+    "sha256": "8198270ceb53cb92acf45647f0a5a955f4e58bf14775305203d63b80a09512e7"
+  },
+  {
+    "file": "3.wav",
+    "text": "Пока ищешь, сколько будет семь плюс пять?",
+    "startMs": 35,
+    "endMs": 1835,
+    "rate": 22050,
+    "sha256": "13b65a4c0dd8cc23215d11d97eedf52aa6545d90c3bff56905e7843a2b929f39"
+  },
+  {
+    "file": "4.wav",
+    "text": "Подожди.",
+    "startMs": 35,
+    "endMs": 560,
+    "rate": 22050,
+    "sha256": "fca47af749c6571aa69b6b342fd7e84f93f712a1dc4d106acea3eb7dc8616dee"
+  },
+  {
+    "file": "5.wav",
+    "text": "Ищи только парки у воды.",
+    "startMs": 40,
+    "endMs": 1435,
+    "rate": 22050,
+    "sha256": "bcd84e2da64439e5dbba9e217dc7be8e6cd32cbe9e692ec6e4438d20c5c53dee"
+  },
+  {
+    "file": "6.wav",
+    "text": "Отмени поиск.",
+    "startMs": 10,
+    "endMs": 775,
+    "rate": 22050,
+    "sha256": "07eef2ec212c1fcb992785570c767187be935fee8d64be3801c93e96757608d5"
+  },
+  {
+    "file": "7.wav",
+    "text": "Что с поиском?",
+    "startMs": 0,
+    "endMs": 715,
+    "rate": 22050,
+    "sha256": "231ff29f8c559c727878b889dd26458943674be59a26bce13e06a86fe4a31353"
+  },
+  {
+    "file": "8.wav",
+    "text": "Стоп.",
+    "startMs": 5,
+    "endMs": 255,
+    "rate": 22050,
+    "sha256": "ec1e0de9a04a3fbfa767386f2b846ca719f7ddcf58d4d84bc112957e9dfc7eda"
+  },
+  {
+    "file": "9.wav",
+    "text": "Угу.",
+    "startMs": 30,
+    "endMs": 200,
+    "rate": 22050,
+    "sha256": "ba4d568a79f2759e71cf1e9ffe490c0282f95e187e3ecceb2adeb08119046d07"
+  },
+  {
+    "file": "10.wav",
+    "text": "Не отправляй.",
+    "startMs": 0,
+    "endMs": 735,
+    "rate": 22050,
+    "sha256": "1a38b2f0015fd2075589aec10dc6859fd5a65375a7be8ac8e460af7da92ac22c"
+  }
+]
