@@ -79,8 +79,8 @@
   });
 
   function startCall() {
-    if (activeCall || !connected || !current?.secretary) return;
-    const callId = crypto.randomUUID(), id = selected;
+    if (activeCall || !connected || !callSession) return;
+    const callId = crypto.randomUUID(), id = callSession.id;
     const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
       if (activeCall?.callId === callId) {
         error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
@@ -88,7 +88,8 @@
       }
       return false;
     });
-    activeCall = {id, callId, ready, started:performance.now(), controller:new AbortController()};
+    voiceOpenedAt = performance.now();
+    activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
   }
   function finishCall() {
     if (!activeCall) return;
@@ -108,12 +109,14 @@
   }
   function callProfile() {
     setCallView('ball');
+    if (profileOpen) return;
     if (overlay) openProfile();
     else drawerOpen = true;
   }
   function endVoiceMode() {
     voiceMode = false;
     finishCall();
+    if (overlay && profileOpen && instructionsDirty) return;
     if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
@@ -122,7 +125,6 @@
     setCallView('full');
     if (voiceMode) return;
     speechError = '';
-    voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
@@ -145,7 +147,7 @@
   function micPress() { speech.unlock(); stopSpeech(); }
   let smartTurn = true;
   async function recordStart() {
-    if (current?.secretary && connected) {
+    if (callSession && connected) {
       smartTurn = true;
       const result = await command({type:'speechWarm'});
       smartTurn = result?.smartTurn !== false;
@@ -715,13 +717,13 @@
     // configure публикует sessions до reply.
     if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
   }
-  $: if (voiceMode && (!overlay || current) && !current?.secretary) voiceMode = false;
+  $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
-    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:selected,
-    running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
-    speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
+    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
+    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
+    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
-    onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
+    onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
@@ -777,14 +779,14 @@
     {/await}
   {/if}
 {/if}
-{#if overlay && !voiceMode}
+{#if overlay && !voiceMode && !profileOpen}
   <div class="fixed inset-x-0 bottom-0 rounded-t-3xl bg-neutral-900 p-6 text-white">
     <p role="alert">{error || 'Звонок завершён'}</p>
     <button class="btn" onclick={endVoiceMode}>Закрыть</button>
   </div>
 {/if}
-{#if !overlay || (voiceMode && callView === 'ball')}
-<div class="contents" inert={voiceMode && callView !== 'ball'}>
+{#if !overlay || voiceMode || profileOpen}
+<div class={overlay && voiceMode && callView !== 'ball' ? 'hidden' : 'contents'} inert={voiceMode && callView !== 'ball'}>
 {#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
@@ -801,7 +803,7 @@
     {ownerName}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => { profileOpen = false; if (overlay) setCallView("full"); }}
+    onback={() => { profileOpen = false; if (overlay) { if (voiceMode) setCallView("full"); else endVoiceMode(); } }}
     onownerchange={name => (ownerName = name)}
     onsaveVideoInterval={saveVideoInterval}
     onrequestAssistant={requestAssistant}
@@ -834,7 +836,7 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if voiceMode}
+      {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
       {:else if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
     </Modal>

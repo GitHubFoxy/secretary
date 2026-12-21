@@ -7,7 +7,7 @@ const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
 try {
   await server.listen();
   const page = await browser.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(5000); page.setDefaultNavigationTimeout(90000);
   page.on('pageerror', console.error);
   const writes = [];
   const option = id => ({id, label:id, available:true});

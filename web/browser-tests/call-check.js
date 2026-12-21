@@ -33,14 +33,15 @@ async function check(sheet, width) {
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
-  const writes = [];
+  const writes = [], calls = [];
   let requests = 0, socket, settings, photo, engine = 'piper';
   const send = message => socket.send(JSON.stringify(message));
-  const publish = () => send({type:'sessions', sessions:[session]});
+  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio'}]});
   await page.routeWebSocket('**/*', ws => {
     socket = ws;
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
+      if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -56,6 +57,7 @@ async function check(sheet, width) {
     const path = url.pathname;
     if (path === '/' || path.startsWith('/assets/') || path === '/build-version.json')
       return route.fulfill({path:join(process.argv[2], path === '/' ? 'index.html' : path)});
+    if (path.startsWith('/settings/agents/')) return route.fulfill({json:{text:'',system:''}});
     if (path === '/settings/specialist-model') return route.fulfill({body:'null'});
     if (path === '/voice/options') return route.fulfill({json:{
       asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
@@ -127,6 +129,16 @@ async function check(sheet, width) {
     send({type:'speech_error', message:'private-script'});
     await visible('Озвучка недоступна. Ответ можно прочитать в чате.');
     await expand.click();
+    await button('Открыть профиль').click();
+    await page.getByText('Secretary Agent', {exact:true}).first().click();
+    const draft = page.getByRole('textbox',{name:/Инструкции/});
+    await draft.fill('Черновик без сохранения');
+    await button('Открыть панель Secretary').click();
+    await button('Свернуть в шар · демо').click();
+    assert.equal(await draft.inputValue(), 'Черновик без сохранения');
+    await draft.fill('');
+    await button('Открыть панель Secretary').click();
+    await expand.click();
     await exit.click();
     if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
     else await page.waitForFunction(() => window.overlayClosed);
@@ -139,7 +151,10 @@ async function check(sheet, width) {
     assert.equal(await face.evaluate(el => el.getAnimations({subtree:true}).length), 0);
     await page.emulateMedia({reducedMotion:'no-preference'});
     await button('Свернуть в шар · демо').click();
+    await button('Список сессий').click();
+    await page.getByText('Studio',{exact:true}).click();
     await button('Открыть панель Secretary').click();
+    assert.deepEqual(calls.map(c=>c.type), ['callStart']);
     await expand.click();
     await panel.click();
     await expand.click();
@@ -160,6 +175,7 @@ async function check(sheet, width) {
     await button('Снимок').click();
     await visible('Снимок отправлен');
     assert.equal(photo.images[0].type, 'image/jpeg');
+    assert.equal(photo.id, 1);
     assert(photo.images[0].data.length > 0);
     const demo = button('Видео (демо)');
     await demo.click();
@@ -235,9 +251,13 @@ async function check(sheet, width) {
     await stopped();
     await button('Позвонить').click();
     await button('Выключить микрофон').waitFor();
+    await page.waitForFunction(() => document.querySelector('time')?.textContent >= '00:02');
+    const before = calls.at(-1).callId;
     await socket.close();
     await stopped();
     await button('Включить микрофон').waitFor();
+    assert.notEqual(calls.at(-1).callId, before);
+    assert.equal(await call.locator('time').textContent(), '00:00');
   }
   if (!sheet || width !== 320) await stopped();
   assert(!(await page.locator('body').innerText()).includes('private-script'));
