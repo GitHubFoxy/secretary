@@ -22,7 +22,7 @@ function fixture(settings = env) {
     expect(url.searchParams.get('model')).toBe('gpt-realtime');
     return ws;
   });
-  const cmd = {id:1, callId:crypto.randomUUID(), model:'gpt-realtime', voice:'marin'};
+  const cmd = {id:1, callId:crypto.randomUUID(), streamId:crypto.randomUUID(), model:'gpt-realtime', voice:'marin'};
   calls.start(cmd, send);
   return {db, calls, events, send, sent, ws, receive, rt, cmd};
 }
@@ -36,6 +36,7 @@ test('explicit opt-in and connection ownership', () => {
   expect(rt.models(cmd).models[0].voices).toContain(cmd.voice);
   expect(() => rt.models({id:2})).toThrow();
   expect(() => rt.start(cmd, () => {})).toThrow();
+  expect(() => rt.start({...cmd, streamId:'bad'}, send)).toThrow();
   expect(() => rt.start({...cmd, model:'other'}, send)).toThrow();
   expect(() => rt.start({...cmd, voice:'other'}, send)).toThrow();
   db.close();
@@ -74,7 +75,7 @@ test('GA handshake, manual PCM turns and late transcription in call history', as
   receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Алло'});
   expect(calls.transcript(cmd).messages).toEqual([{role:'user', text:'Алло'}, {role:'assistant', text:'Привет!'}]);
   expect(events.map(e => e.kind)).toEqual(['ready','thinking','audio','done']);
-  expect(events[2]).toEqual({type:'realtime', callId:cmd.callId, kind:'audio', audio});
+  expect(events[2]).toEqual({type:'realtime', callId:cmd.callId, streamId:cmd.streamId, kind:'audio', audio});
   stream.cancel(50);
   expect(sent.at(-1)).toEqual({type:'conversation.item.truncate', item_id:'a', content_index:0, audio_end_ms:50});
   rt.close(send);
@@ -132,3 +133,42 @@ test('bounded bursts, exclusive stream and call replacement', async () => {
   expect(() => rt.stream(cmd, send)).toThrow();
   db.close();
 });
+
+test('stale stream commands cannot address another stream on the same socket and call', async () => {
+  const {rt, cmd, send, receive, db} = fixture();
+  const ack = rt.start(cmd, send);
+  receive('session.updated');
+  await ack;
+  expect(() => rt.stream({...cmd, streamId:crypto.randomUUID()}, send).close()).toThrow();
+  rt.stream(cmd, send).audio(audio);
+  rt.close(send);
+  db.close();
+});
+
+for (const {playedMs, trailing, expected} of [
+  {playedMs:0, trailing:false, expected:['Вопрос']},
+  {playedMs:50, trailing:false, expected:['Вопрос']},
+  {playedMs:100, trailing:false, expected:['Вопрос','Ответ']},
+  {playedMs:100, trailing:true, expected:['Вопрос']},
+]) {
+  test(`late transcript after cancel at ${playedMs} ms, trailing audio: ${trailing}`, async () => {
+    const {rt, calls, cmd, send, receive, db} = fixture();
+    const ack = rt.start(cmd, send);
+    receive('session.updated');
+    await ack;
+    const stream = rt.stream(cmd, send);
+    stream.audio(audio);
+    stream.commit();
+    receive('input_audio_buffer.committed', {item_id:'u'});
+    receive('response.created', {response:{id:'r'}});
+    receive('response.output_audio.delta', {response_id:'r', item_id:'a', delta:audio});
+    stream.cancel(playedMs);
+    if (trailing) receive('response.output_audio.delta', {response_id:'r', item_id:'a', delta:audio});
+    receive('response.output_audio_transcript.done', {response_id:'r', transcript:'Ответ'});
+    receive('response.done', {response:{id:'r', status:'completed'}});
+    receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Вопрос'});
+    rt.close(send);
+    expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(expected);
+    db.close();
+  });
+}
