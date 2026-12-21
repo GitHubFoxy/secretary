@@ -3,7 +3,7 @@
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { wavFromRecording } from '../voice.js';
-  import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
+  import { VAD, hasVoice, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
     variant = 'sheet', mini = false, ontoggle, session, onchangeModel, speechError = false,
@@ -17,7 +17,7 @@
   let cameraRequest = 0;
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
 
-  let generation = 0;
+  let captureController = new AbortController();
   $effect(() => {
     if (!connected) {
       untrack(() => { finish(false); stopCamera(); });
@@ -59,21 +59,31 @@
 
   async function listen(press = performance.now(), first = false) {
     if (disposed || listening || starting || !connected) return;
-    const request = generation;
+    const {signal} = captureController;
     timing = {press};
     starting = true;
     hint = '';
     if (first) onstart?.();
     let media;
-    try { media = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}}); }
+    try {
+      const devices = navigator.mediaDevices;
+      const audio = {echoCancellation:true, noiseSuppression:true, autoGainControl:true};
+      if (devices.getSupportedConstraints?.().voiceIsolation) audio.voiceIsolation = true;
+      try { media = await devices.getUserMedia({audio}); }
+      catch (error) {
+        if (signal.aborted || !audio.voiceIsolation || !['OverconstrainedError', 'TypeError', 'NotSupportedError'].includes(error.name)) throw error;
+        delete audio.voiceIsolation;
+        media = await devices.getUserMedia({audio});
+      }
+    }
     catch (error) {
-      if (request !== generation) return;
+      if (signal.aborted) return;
       starting = false;
       hint = error.name === 'NotAllowedError' ? 'Разрешите доступ к микрофону в настройках сайта или приложения и включите его снова.' : 'Микрофон недоступен. Проверьте устройство и повторите попытку.';
       return;
     }
-    if (disposed || request !== generation) { media.getTracks().forEach(track => track.stop()); return; }
-    try { startRecorder(media, request); }
+    if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
+    try { startRecorder(media, signal); }
     catch {
       media.getTracks().forEach(track => track.stop());
       finish(false);
@@ -81,7 +91,7 @@
     }
   }
 
-  function startRecorder(media, request) {
+  function startRecorder(media, signal) {
     const chunks = [], started = Date.now(), recorder = new MediaRecorder(media), active = {recorder, media, send:false, timing};
     recording = active;
     recorder.onerror = media.getAudioTracks()[0].onended = () => {
@@ -97,7 +107,10 @@
     recorder.onstop = () => {
       media.getTracks().forEach(track => track.stop());
       const seconds = (Date.now() - started) / 1000;
-      if (active.send && request === generation && connected && !disposed) { lastKey = crypto.randomUUID(); onvoice({id:sessionId, key:lastKey, seconds, timing:active.timing, immediate:active.interrupted === true, wav:wavFromRecording(chunks)}); }
+      if (!active.send || signal.aborted || !connected || disposed) return;
+      lastKey = crypto.randomUUID();
+      const wav = wavFromRecording(chunks, {trim:false, lastSeconds:seconds - active.startSeconds});
+      onvoice({id:sessionId, key:lastKey, seconds, timing:active.timing, immediate:active.interrupted === true, wav, signal});
     };
     recorder.start();
     starting = false; listening = true; timing.listening = performance.now();
@@ -116,9 +129,9 @@
           active.snapshot = () => { clearTimeout(timeout); resolve(); };
           recorder.requestData();
         });
-        const wav = await wavFromRecording(chunks.slice(), {trim:false, lastSeconds:8});
+        const wav = await wavFromRecording(chunks.slice(), {trim:false, lastSeconds:Math.min(8, (Date.now() - started) / 1000 - active.startSeconds)});
         if (recording !== active || active.lastLoud !== lastLoud) return;
-        const complete = await isTurnComplete(wav);
+        const complete = await isTurnComplete(wav, fetch, signal);
         if (recording !== active || active.lastLoud !== lastLoud) return;
         if (complete !== false) finish(true, true);
         else active.incomplete = true;
@@ -131,8 +144,12 @@
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
       level += (Math.min(1, rms * 4) - level) * 0.3;
-      vad = voiceActivity(vad, rms, speaking && !active.interrupted);
-      if (rms > Math.max(VAD.floor, vad.noise * VAD.noiseFactor)) active.lastLoud = performance.now();
+      const voiced = rms >= VAD.floor && hasVoice(samples, audio.sampleRate);
+      vad = voiceActivity(vad, rms, speaking && !active.interrupted, voiced);
+      if (vad.speech && active.startSeconds == null) {
+        active.startSeconds = Math.max(0, (Date.now() - started - vad.continuous - 400) / 1000);
+      }
+      if (!vad.silence) active.lastLoud = performance.now();
       if (vad.interrupt) { active.interrupted = true; onstopspeech?.(); }
       if (vad.end && !active.checking) {
         if (!smartTurn || (active.incomplete && vad.silence >= 2000)) finish(true, true);
@@ -144,7 +161,10 @@
   }
 
   function finish(send, restart = false) {
-    if (!restart) generation++;
+    if (!restart) {
+      captureController.abort();
+      captureController = new AbortController();
+    }
     starting = false; listening = false;
     level = 0;
     audio?.close(); audio = null;
