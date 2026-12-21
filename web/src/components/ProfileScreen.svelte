@@ -1,6 +1,7 @@
 <script>
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
   import { Capacitor } from '@capacitor/core';
+  import CallSettings from './CallSettings.svelte';
   import Icon from './Icon.svelte';
   import SchedulesScreen from './SchedulesScreen.svelte';
   import AgentView from './AgentView.svelte';
@@ -12,8 +13,10 @@
   import { harnessInfo, modelLabel } from '../agents.js';
 
   let {
-    ttsEngine = '',
-    voiceModel = '',
+    callSession,
+    realtime,
+    onchangeModel,
+    callActive = false,
     videoInterval = '1',
     voiceStatus = '',
     assistantStatus = '',
@@ -24,8 +27,6 @@
     onback,
     onownerchange,
     request,
-    onsaveTtsEngine,
-    onsaveVoiceModel,
     onsaveVideoInterval,
     onrequestAssistant,
     onresetHost,
@@ -86,14 +87,6 @@
   </button>
 {/snippet}
 
-{#snippet choice(label, value, onchange, options)}
-  <label class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm text-neutral-100"><span class="whitespace-nowrap">{label}</span>
-    <select class="min-w-0 cursor-pointer bg-transparent py-1 text-right text-sm text-neutral-400 focus:outline-none disabled:opacity-40" {value} disabled={!value} {onchange}>
-      {#each options as [optionValue, text, disabled]}<option class="bg-neutral-900 text-neutral-100" value={optionValue} {disabled}>{text}</option>{/each}
-    </select>
-  </label>
-{/snippet}
-
 {#if screen === 'schedules'}
   <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
 {:else if screen === 'agent-view'}
@@ -152,13 +145,20 @@
       </section>
 
       <section class="flex flex-col gap-2">
-        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Голос</h2>
-        <div class="divide-y divide-neutral-800/80 rounded-xl border border-neutral-800 bg-neutral-900/50">
-          {@render choice('Режим', 'radio', () => {}, [['radio', 'Рация'], ['live', 'Живой разговор · скоро', true]])}
-          {@render choice('Голос ответов', ttsEngine, onsaveTtsEngine, [['inworld', 'Inworld · облако'], ['piper', 'Piper · на Host']])}
-          {@render choice('Распознавание', voiceModel, onsaveVoiceModel, [['gigaam', 'GigaAM · русский'], ['parakeet', 'Parakeet · английский']])}
-          {@render choice('Кадры видео', videoInterval, onsaveVideoInterval, [['1', '1 в секунду'], ['2', '1 в 2 секунды']])}
-        </div>
+        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Звонки</h2>
+        {#if callSession}
+          <CallSettings session={callSession} {realtime} {onchangeModel} {callActive} />
+        {:else}
+          <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>
+        {/if}
+        <label class="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-sm">
+          Кадры видео
+          <select class="bg-neutral-900 py-1 text-right text-neutral-400 disabled:opacity-40"
+            value={videoInterval} disabled={!videoInterval || callActive} onchange={onsaveVideoInterval}>
+            <option value="1">1 в секунду</option>
+            <option value="2">1 в 2 секунды</option>
+          </select>
+        </label>
         {#if voiceStatus}<p role="alert" class="text-sm text-red-400">{voiceStatus}</p>{/if}
       </section>
 

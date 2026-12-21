@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import { activeAsr, loadVoiceOptions } from '../call-voice.js';
   import { ordered } from './call-order.js';
   let {connected, onasr, visible, children, routeBusy, direct, saving = $bindable(false)} = $props();
   const fields = [
@@ -12,16 +13,13 @@
     pending = true;
     error = '';
     try {
-      const response = await fetch('/voice/options', {signal:AbortSignal.timeout(15000)});
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (!fields.every(({key}) => Array.isArray(data[key]?.options))) throw new Error();
+      const data = await loadVoiceOptions();
       if (ttsOnly) {
         stack.tts = data.tts;
         return;
       }
       stack = data;
-      onasr?.(data.asr.options.find(option => option.id === data.asr.selected && option.available));
+      onasr?.(activeAsr(data));
     } catch {
       error = 'Не удалось загрузить настройки речи.';
     } finally { pending = false; }
@@ -32,6 +30,7 @@
     const id = select.value;
     const group = key === 'voice' ? stack.tts : stack[key];
     select.value = key === 'voice' ? group.voice : group.selected;
+    if (!connected || pending) return;
     saving = pending = true;
     error = '';
     try {
@@ -44,7 +43,7 @@
       }
       if (key === 'voice') group.voice = id;
       else group.selected = id;
-      if (key === 'asr') onasr?.(stack.asr.options.find(option => option.id === id));
+      if (key === 'asr') onasr?.(activeAsr(stack));
     } catch {
       error = 'Смена настройки не подтверждена.';
     } finally { saving = pending = false; }
