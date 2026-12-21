@@ -40,7 +40,7 @@
     if (!onseen || !visible || !connected || !historyLoaded || historyLoading || !scroller) return;
     void messages;
     // IntersectionObserver sees through fullscreen attachments inside a message.
-    const covered = () => scroller.querySelector('[aria-modal="true"]');
+    const covered = () => scroller.querySelector('[aria-modal="true"], dialog:modal');
     const observer = new IntersectionObserver(entries => {
       if (covered()) return;
       for (const {target, intersectionRect} of entries) {
@@ -61,7 +61,7 @@
       if (blocked) observer.disconnect();
       else observeRows();
     });
-    dialogs.observe(scroller, {childList:true, subtree:true});
+    dialogs.observe(scroller, {childList:true, subtree:true, attributeFilter:['open']});
     return () => { dialogs.disconnect(); observer.disconnect(); };
   });
 

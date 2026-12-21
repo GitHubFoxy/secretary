@@ -27,12 +27,20 @@ async function check(browser, width, origin) {
     const asset = path.join(dist,url.pathname === '/' ? 'index.html' : url.pathname);
     return fs.existsSync(asset) ? route.fulfill({path:asset}) : route.fulfill({json:{}});
   });
+  let socket, confirmSeen;
+  const seen = [];
+  const newReplySeen = new Promise(resolve => confirmSeen = resolve);
   await page.routeWebSocket('**/*', ws => {
+    socket = ws;
     ws.onMessage(data => {
-      const {type,requestId} = JSON.parse(data);
+      const {type,requestId,cursor} = JSON.parse(data);
+      if (type === 'replySeen') {
+        seen.push(cursor);
+        if (cursor === 4) confirmSeen();
+      }
       ws.send(JSON.stringify({type:'reply',requestId,...(type === 'read' ? {messages,queue:[],hasMore:false} : {text:''})}));
     });
-    ws.send(JSON.stringify({type:'hello'}));
+    ws.send(JSON.stringify({type:'hello',replyHost:'test',replyCursor:3}));
     ws.send(JSON.stringify({type:'sessions',sessions:[{id:1,secretary:true,harness:'codex',status:'idle'}]}));
   });
   const click = el => touch ? el.tap() : el.click();
@@ -47,6 +55,10 @@ async function check(browser, width, origin) {
   await click(preview);
   const dialog = page.getByRole('dialog',{name:'Просмотр изображения'});
   await dialog.waitFor();
+  socket.send(JSON.stringify({type:'message',sessionId:1,message:{kind:'agent',cursor:4,text:'Новый ответ'}}));
+  const reply = page.locator('[data-reply="4"]');
+  await reply.waitFor();
+  await reply.evaluate(row => row.scrollIntoView({block:'center'}));
   const link = dialog.getByText('Скачать оригинал');
   assert.equal(await link.count(),0);
   await click(dialog.getByRole('button',{name:'Действия с изображением'}));
@@ -56,7 +68,10 @@ async function check(browser, width, origin) {
   const [download] = await Promise.all([page.waitForEvent('download'),click(link)]);
   assert.equal(download.suggestedFilename(),'full.png');
   assert.deepEqual(fs.readFileSync(await download.path()),png);
+  assert.equal(seen.includes(4),false);
   await click(dialog.getByRole('button',{name:'Закрыть'}));
+  await Promise.race([newReplySeen, page.waitForTimeout(4000)]);
+  assert.ok(seen.includes(4));
   if (touch) {
     const cdp = await page.context().newCDPSession(page);
     const box = await preview.boundingBox();
