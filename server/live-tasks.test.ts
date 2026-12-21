@@ -390,14 +390,35 @@ test.each(['schedule','worker','worker-schedule'])('ответ Specialist не �
 test('отмена во время проверки модели не позволяет создать запоздалый Worker', async () => {
   const gate = Promise.withResolvers<void>();
   let block = false;
-  const {db,live,sessions,calls,folder} = setup(undefined, async () => { if (block) await gate.promise; });
+  const entered = Promise.withResolvers<void>();
+  const {db,live,sessions,calls,folder} = setup(undefined, async () => {
+    if (block) { entered.resolve(); await gate.promise; }
+  });
   const {task} = await live.run('start',0,'проверка','a');
   block = true;
-  const pending = sessions.create({folder,harness:'claude',model:'opus',reasoning:null,parentId:task});
+  const pending = sessions.create({folder,harness:'claude',model:'opus',reasoning:'high',parentId:task});
+  await entered.promise;
+  calls[0].options.onEvent({type:'result',result:'Принято'});
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  expect(sessions.get(task).info.status).toBe('idle');
   await live.run('cancel',task,'','c');
   gate.resolve();
   await expect(pending).rejects.toThrow('Поручение отменено');
   expect(sessions.children(task)).toHaveLength(0);
+  calls[1].finish(true);
+  await Bun.sleep(0);
+  db.close();
+});
+
+test('запоздалое поручение не запускает существующего Worker после отмены дерева', async () => {
+  const {db,live,sessions,calls,folder} = setup();
+  const {task} = await live.run('start',0,'проверка','a');
+  const worker = await sessions.create({folder,harness:'claude',model:'opus',reasoning:null,parentId:task});
+  await live.run('cancel',task,'','c');
+  expect(()=>worker.send('запоздалая задача')).toThrow('Поручение отменено');
+  expect(worker.queue.length).toBe(0);
+  expect(calls).toHaveLength(1);
   calls[0].finish(false);
   await Bun.sleep(0);
   db.close();

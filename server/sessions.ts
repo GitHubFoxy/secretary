@@ -172,6 +172,20 @@ export class Sessions {
     for (const child of this.children(session.id)) this.stop(child.id);
   }
 
+  private creating = new Set<{parentId:number}>();
+
+  // Cover both model validation and MCP worktree preparation before a child row exists.
+  reserveChild(parentId: number) {
+    this.get(parentId).requireAccess();
+    const entry = {parentId};
+    this.creating.add(entry);
+    return { [Symbol.dispose]: () => { this.creating.delete(entry); } };
+  }
+
+  creatingChild(parentId: number) {
+    return [...this.creating].some(entry => entry.parentId === parentId);
+  }
+
   async create(settings: NewSession) {
     let nodeId: string | null, folder: string;
     try {
@@ -180,8 +194,9 @@ export class Sessions {
       nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
       if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
         throw new Error('Worker должен работать на машине своего Specialist');
+      using reservation = parent ? this.reserveChild(parent.id) : null;
       await this.check(settings, nodeId);
-      if (parent && this.schedules.cancelled(parent.id)) throw new Error('Поручение отменено');
+      if (parent) this.get(parent.id).requireAccess();
       if (nodeId !== null) this.requireNode(nodeId);
       if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
       folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
@@ -273,7 +288,7 @@ export class Sessions {
       }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
-    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false);
+    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
