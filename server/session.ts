@@ -381,6 +381,10 @@ export class Session {
   private finish(turn: ActiveTurn, completed: boolean, failure?: string) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
     if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
+    if (!completed && turn.delivery === 'accepted' && this.runningSince !== undefined &&
+        (turn.interrupt.signal.aborted || turn.stop.signal.aborted)) {
+      this.emit({type:'steps_interrupted', since:this.runningSince});
+    }
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
     this.turn = undefined;

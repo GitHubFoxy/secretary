@@ -654,7 +654,7 @@
     ? resumedProgress.through : 0;
   $: visibleHistory = resumeThrough ? history.filter(item =>
     item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
-    !['step', 'writing', 'thinking'].includes(item.kind)) : history;
+    !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
   $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.

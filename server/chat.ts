@@ -1,5 +1,5 @@
 import { reportPattern } from './report';
-import { publicTool } from './tool-label.js';
+import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -12,7 +12,9 @@ export type ChatMessage =
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
   | { kind: 'error'; text: string }
-  | { kind: 'step'; tool: string }
+  | { kind: 'step'; tool: string; calls: Call[]; time?: number }
+  | { kind: 'stepResult'; calls: Call[]; time?: number }
+  | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
   | { kind: 'report'; text: string; report: { id: number; harness: string; folder: string } }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
@@ -156,7 +158,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
 }
 
-export function chatMessage(event: any, time = ''): ChatMessage | null {
+export function chatMessage(event: any, time = '', sessionId?: number): ChatMessage | null {
   if (event?.internalAnswer) return null;
   if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
   if (usageLimit(event)) return null;
@@ -180,21 +182,20 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
     if (kind === 'secret') return { kind, id: event.id, name: event.name, reason: event.reason };
     return { kind, id: event.id, command: event.command, reason: event.reason };
   }
-  if (event?.type === 'assistant' && Array.isArray(event.message?.content)) {
-    const blocks = event.message.content;
-    const tool = blocks.find((b: any) => b.type === 'tool_use');
-    if (tool) return { kind: 'step', tool: publicTool(tool.name) };
-    if (blocks.some((b: any) => b.type === 'text')) return { kind: 'writing' };
+  if (event?.type === 'steps_interrupted' && Number.isSafeInteger(event.since)) return {kind:'stepEnd', since:event.since};
+  const step = toolEvent(event);
+  if (step) {
+    // The same MCP method delegates to different roles depending on its caller.
+    if (sessionId !== undefined) for (const call of step.calls) {
+      if (call.action === 'assign') call.action = sessionId === 1 ? 'delegate' : 'worker';
+    }
+    const timestamp = Date.parse(time);
+    return Number.isFinite(timestamp) ? {...step, time:timestamp} : step;
   }
-  const item = event?.params?.item;
-  if (event?.method === 'item/started' && item?.type === 'agentMessage') return { kind: 'writing' };
-  if (event?.method === 'item/started') {
-    const tool = item?.type === 'commandExecution' ? 'Bash' : item?.type === 'fileChange' ? 'Edit' : item?.type === 'mcpToolCall' ? item.tool : null;
-    if (tool) return { kind: 'step', tool: publicTool(tool) };
-  }
-  const update = event?.params?.update;
-  if (update?.sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
-  if (update?.sessionUpdate === 'tool_call') return { kind: 'step', tool: publicTool(update.name ?? update.kind) };
+  if (event?.type === 'assistant' && Array.isArray(event.message?.content) &&
+      event.message.content.some((b: any) => b.type === 'text')) return { kind: 'writing' };
+  if (event?.method === 'item/started' && event.params?.item?.type === 'agentMessage') return { kind: 'writing' };
+  if (event?.params?.update?.sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
   if (event?.type === 'result' && event.terminal_reason === 'aborted_streaming') return null;
   if (event?.type === 'result' && event.is_error) {
     if (event.result === 'Not logged in · Please run /login') return { kind: 'error', text: 'Claude Code не вошёл в подписку. На Host выполните: claude auth login' };
@@ -234,7 +235,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
     const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
     for (const row of rows) {
       cursor = row.rowid;
-      const message = chatMessage(JSON.parse(row.json), row.time);
+      const message = chatMessage(JSON.parse(row.json), row.time, sessionId);
       if (message) yield {...message, cursor};
     }
     if (rows.length < 200) return;

@@ -1234,3 +1234,18 @@ test.each(['claude', 'codex'])('смена режима и перезапуск 
     next.db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('прерванный вызов оставляет в истории границу остановленного хода', async () => {
+  const {db, calls, create} = setup();
+  const s = await create();
+  s.send('test');
+  calls[0].start();
+  const since = s.runningSince;
+  calls[0].options.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'sensitive',name:'Read'}]}});
+  s.interrupt();
+  calls[0].end(false);
+  await tick();
+  const page = chatPage(db, s.id).messages;
+  expect(page.at(-1)).toMatchObject({kind:'stepEnd', since});
+  expect(JSON.stringify(page)).not.toContain('sensitive');
+});

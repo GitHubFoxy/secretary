@@ -78,8 +78,8 @@ async function run(browser, touch) {
   };
   const settle = () => page.evaluate(() => new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  const title = 'Шаги завершены · 1';
-  const pair = 'Шаги завершены · 2';
+  const title = 'Ход завершён · 1';
+  const pair = 'Ход завершён · 2';
   async function inspect(label, expected) {
     await settle();
     const texts = (await rows.allInnerTexts()).map(s => s.trim().replace(/^[▸▾]\s*/, ''));
@@ -105,7 +105,7 @@ async function run(browser, touch) {
   status('running');
   push(step('delegate'));
   const live = await inspect('Делегирование');
-  check(live.length === 2 && /Отправка сообщения агенту/.test(live[1]), 'Название делегирования', live);
+  check(live.length === 2 && /В работе · 1/.test(live[1]), 'Активная группа', live);
   await shot('live');
   push({kind:'writing'});
   await inspect('Подготовка ответа', ['Задача', title, 'Готовлю ответ…']);
@@ -125,7 +125,7 @@ async function run(browser, touch) {
     const opened = await inspect('Раскрытие');
     check(/Отправка сообщения агенту/.test(opened[1]) && await group.getAttribute('aria-expanded') === 'true',
       'Нет названия делегирования', opened);
-    const names = opened[1].replace(pair, '').split('\n').map(s => s.trim()).filter(Boolean);
+    const names = opened[1].match(/Отправка сообщения агенту/g) ?? [];
     check(names.length === 2 && names[0] === names[1], 'Одинаковые названия для разных summary', names);
     await shot('expanded');
     await click(group);
@@ -201,9 +201,9 @@ async function run(browser, touch) {
     await inspect('Включение посреди хода не оживляет старый инструмент', restored);
     push(step('new'));
     const active = await inspect('Новый шаг после включения');
-    check(active.length === restored.length + 1 && active.at(-1).includes('В работе · Отправка сообщения агенту'), 'Текущий шаг', active);
+    check(active.length === restored.length + 1 && active.at(-1).includes('В работе · 1'), 'Текущий шаг', active);
     status('idle');
-    await inspect('Новый шаг завершён', [...restored, 'Шаги завершены · 3']);
+    await inspect('Новый шаг завершён', [...restored, 'Ход завершён · 3']);
   }
   await page.close();
   console.log(mode, 'сценарий завершён');

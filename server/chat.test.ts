@@ -79,13 +79,13 @@ test('прерывание хода не создаёт сообщение в ч
 });
 
 test('Claude: вызов инструмента становится шагом', () => {
-  expect(chatMessage({type:'assistant', message:{content:[{type:'tool_use', name:'Bash', input:{command:'bun test'}}]}})).toEqual({kind:'step', tool:'Bash'});
+  expect(chatMessage({type:'assistant', message:{content:[{type:'tool_use', name:'Bash', input:{command:'bun test'}}]}})).toMatchObject({kind:'step', tool:'Bash'});
 });
 test('Claude: скрытое рассуждение не передаётся в чат', () => {
   expect(chatMessage({type:'assistant', message:{content:[{type:'thinking', thinking:'Проверю тесты'}]}})).toBeNull();
 });
 test('Codex: команда становится шагом', () => {
-  expect(chatMessage({method:'item/started', params:{item:{type:'commandExecution', command:'bun test'}}})).toEqual({kind:'step', tool:'Bash'});
+  expect(chatMessage({method:'item/started', params:{item:{type:'commandExecution', command:'bun test'}}})).toMatchObject({kind:'step', tool:'Bash'});
 });
 test('Codex: скрытое рассуждение не передаётся в чат', () => {
   expect(chatMessage({method:'item/completed', params:{item:{type:'reasoning', summary:['Первое', 'Второе']}}})).toBeNull();
@@ -138,10 +138,10 @@ test('OpenCode: чанки и вызовы инструментов станов
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'прив' } }))).toEqual({ kind: 'writing' });
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'проверю тесты' } }))).toBeNull();
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'shell', kind: 'execute', title: 'shell', status: 'pending', rawInput: { command: 'bun test' } })))
-    .toEqual({ kind: 'step', tool: 'shell' });
+    .toMatchObject({ kind: 'step', tool: 'shell' });
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read', kind: 'read', title: 'read', status: 'pending', rawInput: { path: 'note.txt' } })))
-    .toEqual({ kind: 'step', tool: 'read' });
-  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }))).toBeNull();
+    .toMatchObject({ kind: 'step', tool: 'read' });
+  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }))).toMatchObject({kind:'stepResult', calls:[{status:'ok'}]});
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'usage_update', used: 1, size: 2 }))).toBeNull();
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [] }))).toBeNull();
 });
@@ -179,7 +179,7 @@ test('OpenCode: квота provider.quota — это лимит со време�
 test('OpenCode: обновления дочерних сессий показываются как обычные шаги', () => {
   const child = { 'opencode/child-session': { id: 'ses_child', parentID: 'ses_1', depth: 1, title: 'Explore' } };
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'ses_child:call_1', name: 'read', kind: 'read', title: 'Explore the codebase: src/app.ts', status: 'pending', rawInput: { path: 'src/app.ts' }, _meta: child })))
-    .toEqual({ kind: 'step', tool: 'read' });
+    .toMatchObject({ kind: 'step', tool: 'read' });
 });
 
 test('agent_preview сохраняет формат временной ссылки и показывает данные приложения', () => {
@@ -193,7 +193,7 @@ test('agent_preview сохраняет формат временной ссыл�
 
 test('один блок Claude с рассуждением и вызовом оставляет только безопасный шаг', () => {
   const content = [{type:'thinking', thinking:'приватно'}, {type:'tool_use', name:'mcp__secretary__send', input:{name:'приватно'}}];
-  expect(chatMessage({type:'assistant', message:{content}})).toEqual({kind:'step', tool:'mcp__secretary__send'});
+  expect(chatMessage({type:'assistant', message:{content}})).toMatchObject({kind:'step', tool:'mcp__secretary__send'});
   expect(chatMessage(opencodeUpdate({sessionUpdate:'tool_call', name:'privateName', rawInput:{command:'private'}})))
-    .toEqual({kind:'step', tool:'tool'});
+    .toMatchObject({kind:'step', tool:'tool'});
 });

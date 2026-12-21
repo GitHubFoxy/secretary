@@ -8,7 +8,7 @@ const answer = {kind:'agent', cursor:5, text:'готово'};
 test('делегирование, ответ и отчёт не оставляют активную группу', () => {
   for (const end of [answer, {kind:'report'}, {kind:'cancelled'}, {kind:'error'}]) {
     const items = groupSteps([thought, step, end], true, true);
-    expect(items[0].steps).toEqual(['Отправка сообщения агенту']);
+    expect(items[0].steps[0].label).toBe("Отправка сообщения агенту");
     expect(items[0].live).toBeFalsy();
     expect(items[1]).toBe(end);
     expect(JSON.stringify(items)).not.toContain('secret');
@@ -54,4 +54,40 @@ test('старый кэш и новые события не сохраняют �
     answer,
   ]);
   expect(cacheHistory(cleaned)).toEqual(cleaned);
+});
+
+const a = '0123456789abcdef', b = '0123456789abcdee';
+const start = {kind:'step', cursor:10, key:'x', time:1740000000000, tool:'Bash',
+  calls:[{tool:'Bash', id:a, action:'service'}, {tool:'Bash', id:b, action:'queue'}]};
+const result = {kind:'stepResult', cursor:12, calls:[{id:b, status:'failed', exitCode:1, durationMs:42}]};
+
+test('parallel calls match by ID even with reversed results and history restore', () => {
+  const events = [start, result, {kind:'stepResult', cursor:13, calls:[{id:a, status:'ok'}]}];
+  for (const list of [events, cacheHistory(events)]) {
+    const [journal] = groupSteps(list, true, false);
+    expect(journal.steps).toMatchObject([
+      {tool:'Bash', label:'Проверка службы', time:start.time, status:'ok'},
+      {tool:'Bash', label:'Проверка состояния очереди', status:'failed', durationMs:42, exitCode:1},
+    ]);
+    expect(journal.failed).toBe(true);
+    expect(journal.live).toBeFalsy();
+    expect(groupSteps(list,false,true)).toEqual([]);
+  }
+  expect(groupSteps([result],true,true)).toEqual([]);
+  expect(groupSteps([start,answer,result],true,false)[0].steps[1].status).toBe('failed');
+});
+
+test('missing outcomes and interruption never imply success', () => {
+  const end = {kind:'stepEnd', since:8, cursor:13};
+  expect(groupSteps([start,result],true,false)[0].steps[0].status).toBe('unknown');
+  const [journal] = groupSteps([start,result,end],true,false);
+  expect(journal.cancelled).toBe(true);
+  expect(journal.steps.map(r=>r.status)).toEqual(['cancelled','failed']);
+  expect(groupSteps([start,result,{...end,since:11}],true,false)[0].cancelled).toBeFalsy();
+});
+
+test('cache accepts only known actions, public tools and fixed outcome fields', () => {
+  const raw = {id:'PRIVATE', tool:'PRIVATE', action:'PRIVATE', status:'PRIVATE', exitCode:'PRIVATE', summary:'PRIVATE', output:'PRIVATE'};
+  const list = [start,result].map(item=>({...item,time:'PRIVATE',text:'PRIVATE',calls:[raw]}));
+  for (const clean of [cacheHistory(list), groupSteps(list,true,false)]) expect(JSON.stringify(clean)).not.toContain('PRIVATE');
 });

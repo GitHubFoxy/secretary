@@ -1,4 +1,5 @@
 <script>
+  import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
   import Markdown from './Markdown.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
@@ -17,7 +18,7 @@
   const isVideo = type => type.startsWith('video/');
   // Картинку открываем внутри приложения: ссылка target="_blank" в Android-оболочке уводит в окно, откуда нет пути назад.
   let viewed = $state(null);
-  let stepsOpen = $state(false);
+
   let htmlFile = $state(null);
   const isHtml = file => /\.html$/i.test(file.name);
   function openHtml(file) { htmlFile = file; }
@@ -43,15 +44,7 @@
     <ApprovalCard message={m} {connected} {ondecide} />  {:else if m.kind === 'activity'}
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
   {:else if m.kind === 'steps'}
-    <div class="max-w-[85%] text-sm text-neutral-400">
-      <button type="button" class="rounded-xl border border-neutral-800 px-3 py-2 hover:text-neutral-200" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>
-        <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
-        {m.live ? 'В работе · ' + m.steps.at(-1) : 'Шаги завершены'} · {m.steps.length}
-      </button>
-      {#if stepsOpen}
-        <ol class="mt-1 list-decimal space-y-1 pl-7">{#each m.steps as label}<li>{label}</li>{/each}</ol>
-      {/if}
-    </div>
+    <StepJournal message={m} />
   {:else if m.kind === 'compaction'}
     <div class="flex items-center gap-2 text-xs text-neutral-400" role="note" aria-label="Контекст сжат">
       <div class="h-px flex-1 bg-neutral-800"></div>
