@@ -118,7 +118,7 @@ export class Realtime {
 
 type Turn = {turnId?:string; played?:boolean; completed?:boolean;
   inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
-  outputBytes:number; cancelled:boolean; unplayedAudio:boolean; done:boolean};
+  outputBytes:number; cancelled:boolean; done:boolean};
 
 function awaitingPlayback(turn: Turn) {
   return !!turn.turnId && turn.outputBytes > 0 && !turn.played && !turn.cancelled;
@@ -208,7 +208,7 @@ class Stream {
     }
     this.commits++;
     this.buffered = 0;
-    this.current = {turnId, outputBytes:0, cancelled:false, unplayedAudio:false, done:false};
+    this.current = {turnId, outputBytes:0, cancelled:false, done:false};
     this.turns.push(this.current);
     this.write({type:'input_audio_buffer.commit'});
     this.write({type:'response.create'});
@@ -227,7 +227,6 @@ class Stream {
     const turn = this.current;
     if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.cancelled = true;
-    turn.unplayedAudio = !turn.outputBytes || !playedMs || playedMs < Math.round(turn.outputBytes * 1000 / bytesPerSecond);
     if (!turn.done && turn.responseId) this.write({type:'response.cancel', response_id:turn.responseId});
     if (turn.itemId) this.truncate(turn, playedMs);
     this.flush();
@@ -249,10 +248,12 @@ class Stream {
       }
       if (!final && !turn.done) return;
       if (!final && awaitingPlayback(turn)) return;
-      // A transcript has no word timings. Only a complete audio turn confirms its text.
-      let result = turn.unplayedAudio ? undefined : turn.assistant;
-      if (turn.turnId && (!turn.played || !turn.completed || !turn.outputBytes))
-        result = turn.outputBytes || turn.assistant ? '[Ответ воспроизведён не полностью]' : undefined;
+      let result = turn.completed && !turn.cancelled ? turn.assistant : undefined;
+      if (turn.outputBytes) {
+        // Legacy clients report a truncate position but cannot confirm playback.
+        if (!turn.turnId) result = '[Воспроизведение не подтверждено]';
+        else if (!turn.played || !turn.completed) result = '[Ответ воспроизведён не полностью]';
+      }
       if (result) this.emit({type:'result', callId:this.callId, result});
       this.turns.shift();
     }
@@ -299,12 +300,11 @@ class Stream {
         turn.itemId = e.item_id;
         if (turn.cancelled) this.truncate(turn, 0);
       }
-      if (turn.cancelled) {
-        turn.unplayedAudio = true;
-        return;
-      }
       turn.outputBytes += pcmBytes(e.delta);
+      if (turn.cancelled) return;
       this.event('audio', {turnId:turn.turnId, audio:e.delta});
+    } else if (e.type === 'response.output_text.done') {
+      turn.assistant = e.text.trim();
     } else if (e.type === 'response.output_audio_transcript.done') {
       turn.assistant = e.transcript.trim();
     } else if (e.type === 'response.done') {
