@@ -16,7 +16,8 @@ const done = 'Ход завершён · 4';
 const task = 'Проверь службу и очередь, передай задачу агенту';
 const user = text => ({ kind: 'user', text, images: [] });
 
-async function run(browser, touch) {
+async function run(browser, touch, scenario) {
+  const experimentalMode = scenario === 'experimental';
   const mode = touch ? 'touch' : 'desktop';
   const page = await browser.newPage({
     serviceWorkers: 'block', timezoneId: 'UTC', locale: 'ru-RU', hasTouch: touch, isMobile: touch,
@@ -26,7 +27,7 @@ async function run(browser, touch) {
   function check(ok, label, actual = '') {
     if (!ok) {
       process.exitCode = 1;
-      console.error(mode, label, actual);
+      console.error(mode, scenario, label, actual);
     }
   }
   page.on('pageerror', e => check(false, 'Ошибка UI', e.stack));
@@ -71,6 +72,7 @@ async function run(browser, touch) {
         status('interrupted');
       } else send(reply);
     });
+    send({ type: 'hello', experimentalMode });
     status(sessions[0].status);
   });
 
@@ -163,9 +165,71 @@ async function run(browser, touch) {
     await click(group);
   }
 
+  async function checkSummary() {
+    const text = 'Проверяю состояние очереди';
+    const summary = { kind: 'progress', source: 'codex', text };
+    const journal = experimentalMode ? [] : [done];
+    async function verify(label, visible, titles = journal) {
+      await inspect(label, titles);
+      const messages = await rows.allInnerTexts();
+      check(messages.every(message => message.trim()), label + ' — пустой блок', messages);
+      const count = messages.join('\n').split(text).length - 1;
+      check(count === Number(visible), label + ' — число сводок', count);
+      if (visible) {
+        const item = rows.filter({ hasText: text }).first();
+        check(await item.isVisible(), label + ' — сводка не видна');
+        if (await item.isVisible()) await item.scrollIntoViewIfNeeded();
+      }
+      if (!titles.length) {
+        check(!/Ход завершён|В работе ·|Проверка службы|Отправка сообщения агенту/.test(messages.join(' ')),
+          label + ' — виден журнал', messages);
+      }
+    }
+    await verify('Активные инструменты', false, experimentalMode ? [] : [active]);
+    result(3, 'ok');
+    push({ kind: 'agent', text: 'Задача передана.' });
+    status('idle');
+    push(user('Проверь очередь ещё раз'));
+    status('running');
+    push({ kind: 'thinking', text: 'PRIVATE_THOUGHT' });
+    await verify('Старое thinking', false);
+    push(summary);
+    await verify('Публичная сводка', true);
+    await shot('summary-' + scenario);
+    push({ kind: 'agent', progress: true, text });
+    await verify('Дубль в сообщении агента', true);
+    await page.reload();
+    await rows.getByText(task).waitFor();
+    await verify('Сводка из истории', true);
+
+    const toggle = await settings();
+    check(await toggle.isChecked(), 'Показ сводки включён по умолчанию');
+    await click(toggle);
+    await click(button('Назад'));
+    await verify('Скрытие сводки', false, []);
+    const extra = 'Сверяю число задач';
+    push({ ...summary, text: extra });
+    await verify('Новая сводка при выключенном показе', false, []);
+    check(!await rows.getByText(extra).count(), 'Видна новая сводка при выключенном показе');
+    await page.reload();
+    await rows.getByText(task).waitFor();
+    await verify('Сводка скрыта после перезагрузки', false, []);
+    check(!await rows.getByText(extra).count(), 'Видна новая сводка после перезагрузки');
+    const off = await settings();
+    check(!await off.isChecked(), 'Показ сводки остался выключен');
+    await click(off);
+    await click(button('Назад'));
+    await verify('Возврат сводки', true);
+  }
+
   await page.goto(origin);
   await rows.getByText(task).waitFor();
   start(10);
+  if (scenario !== 'journal') {
+    await checkSummary();
+    await page.close();
+    return;
+  }
   await expand('active', [active], 10, /в работе|выполня|идёт|ожидан/i);
   result(3, 'ok');
   push({ kind: 'agent', text: 'Задача передана. Службу нужно проверить повторно.' });
@@ -213,7 +277,11 @@ async function run(browser, touch) {
   statSync(join(build, 'index.html'));
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' });
   try {
-    for (const touch of [false, true]) await run(browser, touch);
+    for (const touch of [false, true]) {
+      for (const scenario of ['normal', 'experimental', 'journal']) {
+        await run(browser, touch, scenario);
+      }
+    }
   } finally {
     await browser.close();
   }
