@@ -20,6 +20,12 @@ function configuration(env: Record<string, string | undefined>) {
   return {url, key, model};
 }
 
+function serviceError(error: {code?:string; type?:string} | undefined, fallback:string) {
+  return error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded'
+    ? 'Достигнут лимит голосовой модели. Повторной отправки не будет.'
+    : fallback;
+}
+
 function pcmBytes(audio: string) {
   if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
   const bytes = Buffer.from(audio, 'base64');
@@ -262,7 +268,7 @@ class Stream {
   private receive(e: any) {
     if (e.type === 'error') {
       if (e.error?.code === 'response_cancel_not_active' && this.current?.cancelled) return;
-      return this.close('Ошибка сервиса Realtime');
+      return this.close(serviceError(e.error, 'Ошибка сервиса Realtime'));
     }
     if (e.type === 'session.updated' && !this.ready) {
       this.ready = true;
@@ -311,7 +317,7 @@ class Stream {
       turn.done = true;
       turn.completed = e.response.status === 'completed';
       this.flush();
-      if (e.response.status === 'failed') return this.close('Не удалось получить ответ Realtime');
+      if (e.response.status === 'failed') return this.close(serviceError(e.response.status_details?.error, 'Не удалось получить ответ Realtime'));
       this.event('done', {turnId:turn.turnId});
     }
   }

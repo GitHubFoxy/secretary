@@ -320,3 +320,28 @@ test('completed text without PCM needs no playback confirmation in either protoc
   rt.close(send);
   db.close();
 });
+
+test('rate limit ends the stream without retry, success or provider details', async () => {
+  for (const failedResponse of [false, true]) {
+    const {rt, cmd, send, sent, events, ws, receive, db, connections} = fixture();
+    const ready = rt.start(cmd, send);
+    ws.onopen!(new Event('open'));
+    receive('session.updated');
+    await ready;
+    const stream = rt.stream(cmd, send);
+    stream.audio(audio);
+    stream.commit();
+    receive('response.created', {response:{id:'r'}});
+    const error = {code:'rate_limit_exceeded', message:'private'};
+    if (failedResponse) receive('response.done', {response:{id:'r', status:'failed', status_details:{error}}});
+    else receive('error', {error});
+    receive('response.done', {response:{id:'r', status:'completed'}});
+    expect(events.map(e => e.kind)).toEqual(['ready','thinking','error']);
+    expect(events.at(-1).message).toContain('лимит');
+    expect(JSON.stringify(events)).not.toContain('private');
+    expect(connections()).toBe(1);
+    expect(sent.filter(e => e.type === 'response.create')).toHaveLength(1);
+    expect(() => rt.stream(cmd, send)).toThrow();
+    db.close();
+  }
+});
