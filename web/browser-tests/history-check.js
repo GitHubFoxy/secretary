@@ -65,6 +65,7 @@ await send("Emulation.setDeviceMetricsOverride", {
 });
 
 // --- Открытие: сразу окно ~30+ (две страницы), кнопок нет ---
+await send("Page.enable");
 const offlineHint = await send("Page.addScriptToEvaluateOnNewDocument", {
   source: "Object.defineProperty(navigator, 'onLine', {value:false})",
 });

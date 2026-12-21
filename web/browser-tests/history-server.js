@@ -37,6 +37,7 @@ Bun.serve({
   websocket: {
     open(w) {
       clients.add(w);
+      w.send(JSON.stringify({ type: "hello" }));
       w.send(JSON.stringify({ type: "sessions", sessions }));
     },
     close(w) {
