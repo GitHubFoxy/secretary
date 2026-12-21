@@ -5,10 +5,12 @@ const server = process.env.HISTORY_TEST_SERVER || "http://127.0.0.1:5198";
 const tabs = await (await fetch(cdp + "/json")).json(),
   ws = new WebSocket(tabs.find((t) => t.type === "page").webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
+const pageErrors = [];
 let n = 0,
   p = new Map();
 ws.onmessage = (e) => {
   let m = JSON.parse(e.data);
+  if (m.method === "Runtime.exceptionThrown") pageErrors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   if (p.has(m.id)) {
     p.get(m.id)(m);
     p.delete(m.id);
@@ -20,6 +22,7 @@ const send = (method, params = {}) =>
     p.set(id, r);
     ws.send(JSON.stringify({ id, method, params }));
   });
+await send("Runtime.enable");
 const ev = async (expression) => {
   let r = await send("Runtime.evaluate", {
     expression,
@@ -197,7 +200,7 @@ console.log("PASS reconnect without duplicates");
 await reset("ok");
 await until(`document.body.innerText.includes('synthetic 60')`, "switch setup");
 await ev(
-  `window.testErrors=[]; window.addEventListener('error', e => window.testErrors.push(String(e.error || e.message))); window.addEventListener('unhandledrejection', e => window.testErrors.push(String(e.reason)))`,
+  `window.testErrors=[]; window.addEventListener('error', e => window.testErrors.push(String(e.error?.stack || e.message))); window.addEventListener('unhandledrejection', e => window.testErrors.push(String(e.reason?.stack || e.reason)))`,
 );
 await mode("hold");
 await scrollTop();
@@ -350,4 +353,107 @@ await Bun.sleep(600);
 if (await ev(`!!document.querySelector('[data-reply="7"]')`)) failures.push("stale host cursor opened");
 if (failures.length) throw Error(failures.join(', '));
 console.log("PASS late layout, dialog and stale notification");
+
+// Две базы по одному адресу имеют одинаковый максимальный курсор 60.
+const cards = async (params = {}) =>
+  (await fetch(server + "/cards?" + new URLSearchParams(params))).json();
+const offline = async () => {
+  await cards({offline: 1});
+  await until(`document.querySelector('[aria-label="Нет связи с Host"]')`, "socket closed");
+};
+const reconnect = async (host, unread, extra = {}) => {
+  await cards(host ? {offline: 0, host, ...extra, unread: JSON.stringify(unread)} : {offline: 0});
+  await ev("window.dispatchEvent(new Event('online'))");
+};
+const mockCards = target => ev(`(() => {
+  const tab = ${target};
+  tab.cards = [];
+  tab.Notification = class {
+    static permission = 'granted';
+    constructor(title, {body, tag}) {
+      this.body = body;
+      this.tag = tag;
+      tab.cards.push(this);
+    }
+    close() { this.closed = true; this.onclose?.(); }
+  };
+})()`);
+const seed = host => ev(`localStorage.setItem('browser-notifications:${host}',
+  JSON.stringify({version:'', through:6, ids:[]}))`);
+const run = crypto.randomUUID();
+const first = run + "-a", second = run + "-b", shared = run + "-c";
+await send("Page.navigate", {url: server + "/?session=2"});
+await until(`document.body.innerText.includes('other session')`, "Specialist before notification");
+await mockCards("window");
+await ev("localStorage.setItem('browser-notifications','true')");
+await seed(first);
+await offline();
+await reconnect(first, [7, 45, 50]);
+await until(`cards.length === 3 && cards.every(c => !c.closed)`, "three unread cards");
+await offline();
+await ev("cards[0].onclick()");
+await until(`cards[0].closed && ${sessionInUrl(2)}`, "offline click waits for hello");
+// Другой клиент прочёл 45, пока эта вкладка не могла получить replySeen.
+await cards({seen: 45});
+await reconnect();
+await until(`cards[1].closed && !cards[2].closed`, "replay closes only the missed read card");
+await until(`(() => {
+  const row = document.querySelector('[data-reply="7"]');
+  if (row?.textContent.trim() !== '${first} 7') return false;
+  const rect = row.getBoundingClientRect();
+  return rect.top >= document.querySelector('header').getBoundingClientRect().bottom &&
+    rect.bottom <= document.querySelector('#message').getBoundingClientRect().top;
+})()`, "offline click opens reply 7 on third page after reconnect");
+await until(`localStorage.getItem('last-chat')?.includes('${first} 60')`, "old history is cached");
+if (await ev("cards.length !== 3 || cards[2].closed"))
+  throw Error("unread card lost or duplicated during replay");
+await offline();
+await ev("cards[2].onclick()");
+await reconnect(second, []);
+await until(`document.body.innerText.includes('${second} 60') &&
+  localStorage.getItem('last-chat')?.includes('${second} 60')`, "replacement history loaded");
+if (await ev(`document.body.innerText.includes('${first}') ||
+    localStorage.getItem('last-chat').includes('${first}') ||
+    document.querySelector('[data-reply="7"]') !== null`))
+  throw Error("old history survived database replacement");
+console.log("PASS old DOM and cache cleared");
+
+// Обе вкладки открывают Specialist, чтобы видимый ответ не считался прочитанным.
+await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
+await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await until(sessionInUrl(2), "Specialist before stale click");
+await send("Runtime.evaluate", {expression: "window.peer = window.open(location.href); void 0", userGesture: true});
+await until(`peer?.document.body?.innerText.includes('other session')`, "second tab ready");
+await mockCards("peer");
+await seed(shared);
+const disconnectBoth = async () => {
+  await offline();
+  await until(`peer.document.querySelector('[aria-label="Нет связи с Host"]')`, "both tabs offline");
+};
+await disconnectBoth();
+const ids = Array.from({length: 12}, (_, i) => i + 7);
+await reconnect(shared, ids, {race:1});
+await ev("peer.dispatchEvent(new peer.Event('online'))");
+const shown = `[...cards, ...peer.cards].filter(c => c.tag.startsWith('secretary-reply:${shared}:'))`;
+await until(`${shown}.length >= 12`, "two tabs replay two pages");
+await Bun.sleep(1600);
+const tags = await ev(`${shown}.map(c => c.tag).sort()`);
+const expected = ids.map(id => `secretary-reply:${shared}:${id}`).sort();
+if (JSON.stringify(tags) !== JSON.stringify(expected)) throw Error(JSON.stringify(tags));
+const pages = await cards();
+if (pages.filter(after => after === 6).length !== 2 || pages.filter(after => after === 16).length !== 2)
+  throw Error("unexpected replay pages " + JSON.stringify(pages));
+console.log("PASS 12 distinct cards across two tabs", pages);
+await disconnectBoth();
+await ev(`${shown}.find(c => c.body === '${shared} 7').onclick()`);
+await reconnect(run + "-d", [7]);
+await ev("peer.dispatchEvent(new peer.Event('online'))");
+await until(`document.querySelector('[aria-label="Связь с Host установлена"]') &&
+  peer.document.querySelector('[aria-label="Связь с Host установлена"]') &&
+  ${shown}.every(c => c.closed)`, "old cards closed after database replacement");
+if (!await ev(`${sessionInUrl(2)} && peer.location.search === '?session=2'`))
+  throw Error("offline click opened another database's reply");
+console.log("PASS stale offline click ignored");
+await ev("peer.close()");
 ws.close();
+if (pageErrors.length) throw Error(pageErrors.join("\n"));

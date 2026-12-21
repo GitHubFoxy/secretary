@@ -12,6 +12,7 @@
   import { createUpdateChecker } from './updates.js';
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
+  import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import { activityStatus } from './activity-status.js';
   import Notes from './components/Notes.svelte';
@@ -275,12 +276,23 @@
         historyVersion++;
         historyRetryAttempt = 0;
       } else {
-        const lastCursor = history.at(-1)?.cursor;
+        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
         const page = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
-        const merged = mergeHistory(history, page.messages, lastCursor);
-        history = merged.messages; setQueue(page.queue);
-        if (!merged.overlap) { historyHasMore = page.hasMore; historyVersion++; }
+        // While reading an older row, bridge the gap left by a full page of new messages.
+        let batch = page;
+        const pages = [page.messages];
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        history = merged.messages; setQueue(batch.queue);
+        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
@@ -308,6 +320,16 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
+  let workingSheet, sheetOpen = false, messageList, returnToChat, resumeCursor, reportState = new Map();
+  $: working = sessions.filter(s => !s.secretary && s.status === 'running');
+  function openWorkingThread(id) {
+    if (selected === id) return;
+    if (current?.secretary && historyLoaded) {
+      returnToChat = {id:selected, history, historyHasMore, reportState, position:messageList?.readingPosition()};
+    }
+    select(id);
+  }
+
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
     sessionUnavailable = false;
@@ -323,7 +345,23 @@
       selected = id;
       drafts.select(id);
     }
-    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false; loadHistory(id);
+    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    resumeCursor = undefined;
+    if (returnToChat?.id === id) {
+      const saved = returnToChat;
+      returnToChat = null;
+      reportState = saved.reportState;
+      history = saved.history;
+      if (saved.position) resumeCursor = history.at(-1)?.cursor;
+      historyVersion++;
+      historyHasMore = saved.historyHasMore;
+      historyLoaded = true;
+      if (saved.position != null) tick().then(() => { if (selected === id) messageList?.restorePosition(saved.position); });
+      loadHistory(id, false, true);
+    } else {
+      reportState = new Map();
+      loadHistory(id);
+    }
   }
   let sessionsReceived = false;
   function restoreSessionFromUrl() {
@@ -346,6 +384,8 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
+    workingSheet?.close();
+    returnToChat = null;
     downloadsOpen = appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
@@ -361,6 +401,8 @@
       if (historyHost !== msg.replyHost) {
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
+        returnToChat = null;
+        resumeCursor = undefined;
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -579,7 +621,7 @@
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
-  $: readingSecretary = current?.secretary && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
+  $: readingSecretary = current?.secretary && !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -646,9 +688,11 @@
   />
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+    <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
     <TopBar
       {title}
-      status={current?.status}
+      working={working.length}
+      onworking={() => workingSheet.open()}
       {connected}
       onmenu={() => (drawerOpen = true)}
       oncall={openVoiceMode}
@@ -712,7 +756,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+        <MessageList bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
           ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
