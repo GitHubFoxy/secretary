@@ -68,3 +68,16 @@ end_to_POST включает VAD и WAV, ASR_HTTP включает сеть, WS_
 - Фиксируем доступные и фактически включённые [AEC и подавление шума](https://docs.livekit.io/transport/media/noise-cancellation). Синтетический поток браузера не подтверждает качество акустического эхоподавления физического телефона.
 
 Для каждой схемы считаем пропуски на «стоп» и «стоп, подожди», ложные остановки на кашле, дыхании, «угу», голосе другого человека, фоне и эхе. Ложная краткая пауза и окончательная потеря ответа — разные исходы. Для пауз внутри реплики проверяем преждевременную отправку. Указываем знаменатели по каждому классу, медиану и диапазон времени до тишины для успешных перебиваний, задержку возобновления и долю невосстановленных ответов. Голос другого человека нельзя надёжно отделить от владельца одним порогом громкости.
+
+## Облачные маршруты для сравнения на русском
+
+Идентификаторы сверены по документации 21 декабря 2026 года. Таблица задаёт план испытаний. Наличие модели в документации не подтверждает доступ на стенде.
+
+| Маршрут | Модели и протокол |
+| --- | --- |
+| Прямое аудио, первый тест | [gemini-live-1](https://ai.google.dev/gemini-api/docs/models/gemini-live-1) через BidiGenerateContent, вход и выход AUDIO. Проверить прерывание и сброс уже полученного звука |
+| Каскад A | [scribe_v3_live](https://elevenlabs.io/docs/product/speech-synthesis/models) → [gemini-3.5-flash-lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite) → [eleven_v4_turbo](https://elevenlabs.io/docs/overview/capabilities/text-to-speech/eleven-v4) |
+| Каскад Б | [flux-general-multi](https://developers.deepgram.com/docs/flux/language-prompting) с подсказкой ru → та же LLM → [sonic-3.6](https://docs.cartesia.ai/build-with-cartesia/tts-models/latest) |
+| Контроль | [SpeechKit v3 streaming](https://yandex.cloud/ru/docs/speechkit/stt/models) general, ru-RU → та же LLM → [SpeechKit TTS](https://yandex.cloud/en/docs/speechkit/tts/voices) |
+
+Для отделения вклада синтеза повторить A с Sonic на тех же текстовых фрагментах. Записать версию модели, голос, условия определения конца фразы, ошибки и объём тарифицируемых данных. Показатели поставщиков и сторонних тестов не включать в выборку Secretary.
