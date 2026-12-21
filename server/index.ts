@@ -11,12 +11,9 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage, isCallTurn } from './chat';
-import { claudeTurn } from './claude';
-import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
-import { opencodeTurn } from './opencode';
-import { agyTurn } from './agy';
+import { adapters } from './adapters';
+import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
-import type { Turn } from './harness';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -56,10 +53,9 @@ let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
 const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
-const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
-const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
+const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
 const nodesEvent = () => ({type:'nodes', nodes:sessions.nodes, revoked:nodes.revoked()});
 const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
