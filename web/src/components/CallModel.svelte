@@ -1,4 +1,5 @@
 <script module>
+  import { nativeOnly } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
   const catalogs = new Map();
   function models(harness) {
@@ -75,7 +76,7 @@
       </div>
       <p class="my-2 text-xs text-neutral-400">Автопрофили недоступны. Устойчивость звонков и запас квот не подтверждены.</p>
       <div class="grid grid-cols-2 rounded-xl bg-black/40 p-1">
-        <button aria-pressed={!model} disabled={locked || !model} onclick={() => onchoose('', '')}>Каскад</button>
+        <button aria-pressed={!model} disabled={nativeOnly || locked || !model} onclick={() => onchoose('', '')}>Каскад</button>
         <button aria-pressed={!!model} disabled={locked || !!model || !catalog.length}
           onclick={() => onchoose(catalog[0].id, catalog[0].voices[0])}>Прямой голос</button>
       </div>

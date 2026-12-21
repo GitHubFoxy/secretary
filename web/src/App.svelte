@@ -817,7 +817,7 @@
     realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
     running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
     speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };

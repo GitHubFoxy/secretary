@@ -150,3 +150,14 @@ test('замена отчёта после просмотра требует н�
   expect(sent[0].content).toContain('Второй');
   bridge.close();
 });
+
+test('короткое перебивание не создаёт поручение, отмену или ответ провайдеру', () => {
+  const {bridge,say,delegate,events,runs,sent}=fixture();
+  say('Стоп!');
+  delegate('interrupt');
+  expect([events,runs,sent]).toEqual([[],[],[]]);
+  say('Что в отчёте об отмене заказа?');
+  delegate('read');
+  expect(events.at(-1).action).toBe('report');
+  bridge.close();
+});

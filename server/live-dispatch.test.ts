@@ -99,7 +99,8 @@ test('GPT-Live → подтверждение владельца → насто�
     const again=propose('job1','Проверь календарь');
     await stream.decision(again);
     expect(tasks.list()).toHaveLength(2);
-    const cancel=propose('cancel','Отмени задачу');
+    const cancel=propose('cancel','Отмени задачу по составлению отчёта');
+    expect(cancel.action).toBe('cancel');
     await stream.decision({...cancel,action:'cancel',task:b.id});
     expect(turns[1].options.stop.aborted).toBe(true);
     expect(turns[0].options.stop.aborted).toBe(false);
@@ -122,7 +123,11 @@ test('GPT-Live → подтверждение владельца → насто�
     expect(comments()).toHaveLength(before);
     expect(client.at(-1).preview).toContain('Свободно в пятницу');
     await stream.decision(client.at(-1));
-    expect(comments().at(-1).content).toContain('Свободно в пятницу');
+    const payload = JSON.parse(comments().at(-1).content);
+    expect(payload.action).toBe('report');
+    expect(payload.data).toContain('Свободно в пятницу');
+    expect(payload.data).not.toContain('Первый ответ');
+    expect(payload.data).not.toContain('Продолжаем разговор');
     expect(comments()).toHaveLength(before+1);
     await stream.decision({...propose('status','Какой результат?'),action:'status',task:a.id});
     await stream.decision(client.at(-1));

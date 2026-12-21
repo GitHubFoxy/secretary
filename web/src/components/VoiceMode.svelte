@@ -2,7 +2,7 @@
   import { realtimeCall, rate } from '../realtime-call.js';
   import { streamRecognition } from '../stream-recognition.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
-  import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
+  import { nativeOnly, savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
   import { activeAsr, loadVoiceOptions } from '../call-voice.js';
   import CallSurface from './CallSurface.svelte';
   import CallFace from './CallFace.svelte';
@@ -161,7 +161,7 @@
       untrack(() => { finish(false); stopCamera(); });
     } else if (!autostarted && (!model || checked)) {
       autostarted = true;
-      untrack(() => { onstart?.(); if (!unavailable) listen(openedAt); });
+      untrack(() => { onstart?.(model); if (!unavailable) listen(openedAt); });
     }
   });
   // Don't leave a camera capturing out of sight, even while permission is pending.
@@ -400,7 +400,9 @@
       {#if issue}<p role="alert" class="text-amber-200">{issue}</p>{/if}
       {#if connected && unavailable && checked}
         <p role="alert">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
-        <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
+        {#if !nativeOnly}
+          <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
+        {/if}
       {/if}
       {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
       {#if model && latency}<p>До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>{/if}
