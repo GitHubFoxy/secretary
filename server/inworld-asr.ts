@@ -38,7 +38,7 @@ export function openInworld() {
   ws.onopen = () => {
     if (closed) return;
     send({transcribeConfig:{
-      modelId:'inworld/inworld-stt-1', language:'ru',
+      modelId:'inworld/inworld-stt-1.5', language:'ru',
       audioEncoding:'LINEAR16', sampleRateHertz:24000, numberOfChannels:1,
     }});
     if (closed) return;
@@ -52,6 +52,11 @@ export function openInworld() {
     try {
       const frame = JSON.parse(String(data));
       if (frame.error || !frame.result || frame.result.error) return stop();
+      // closeStream ends with a usage frame. The WebSocket may stay open.
+      if (frame.result.usage && result) {
+        if (!interim) result.resolve(finals.join(' '));
+        return stop();
+      }
       const text = frame.result.transcription;
       if (!text) return;
       if (typeof text.transcript !== 'string') return stop();
@@ -59,11 +64,7 @@ export function openInworld() {
       if (text.isFinal === true && text.transcript.trim()) finals.push(text.transcript.trim());
     } catch { stop(); }
   };
-  ws.onclose = ({code}) => {
-    // A final ends one turn. Only normal shutdown after closeStream drains all turns.
-    if (code === 1000 && !interim) result?.resolve(finals.join(' '));
-    stop();
-  };
+  ws.onclose = stop;
 
   function finish(timeout: number) {
     clearTimeout(timer);
@@ -93,12 +94,29 @@ export function openInworld() {
     async probe() {
       await ready.promise;
       if (closed) throw new Error('Поток распознавания прерван');
+      // An empty stream receives no acknowledgement. Use synthetic silence only.
+      this.audio(Buffer.alloc(12000).toString('base64'));
       await finish(5000);
     },
   };
 }
 
-export async function inworldAvailable() {
+// Do not send billable silence every time a client reopens the model selector.
+let probe: Promise<boolean> | undefined;
+let expires = 0;
+export function inworldAvailable() {
+  if (process.env.SECRETARY_INWORLD_ASR !== '1') return Promise.resolve(false);
+  if (!probe || performance.now() >= expires) {
+    expires = performance.now() + 60_000;
+    probe = checkInworld().then(ok => {
+      if (!ok) expires = 0;
+      return ok;
+    });
+  }
+  return probe;
+}
+
+async function checkInworld() {
   try {
     const stream = openInworld();
     if (!stream) return false;

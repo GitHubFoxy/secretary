@@ -27,9 +27,10 @@ test('Inworld opt-in, availability and streaming on an isolated Host', async () 
           if (failure === 'config') this.emit({error:{message:'fixture'}});
           if (frame.closeStream) {
             if (failure === 'wait') return;
+            if (failure === 'disconnect' || !this.frames.some(f => f.audioChunk)) return this.onclose({code:1006});
             if (this.frames.length > 2 && failure !== 'interim') this.text(' мир! ', true);
             this.emit({result:{usage:{}}});
-            this.onclose({code:failure === 'disconnect' ? 1006 : 1000});
+            // Real upstream sends usage but leaves the socket open.
           }
         }
         close() { this.readyState = 3; }
@@ -67,8 +68,9 @@ test('Inworld opt-in, availability and streaming on an isolated Host', async () 
       active.text('Привет,',true);
       active.text('ми',false);
       assert.deepEqual(await send('commit'),{text:'Привет, мир!'});
+      assert.equal(active.readyState,3);
       assert.deepEqual(active.frames,[
-        {transcribeConfig:{modelId:'inworld/inworld-stt-1',language:'ru',audioEncoding:'LINEAR16',sampleRateHertz:24000,numberOfChannels:1}},
+        {transcribeConfig:{modelId:'inworld/inworld-stt-1.5',language:'ru',audioEncoding:'LINEAR16',sampleRateHertz:24000,numberOfChannels:1}},
         {audioChunk:{content:'AQI='}}, {audioChunk:{content:'AwQ='}}, {closeStream:{}}
       ]);
       await send('start');
