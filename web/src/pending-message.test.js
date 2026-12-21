@@ -1,45 +1,24 @@
 import { test, expect } from 'bun:test';
-import { SEND_NOW_DELAY_MS, queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
+import { splitQueue, queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
 
-test('отправка: готовится — общий индикатор скрыт, кнопка не нужна', () => {
-  // Сообщение только отправлено (preparing/sending), очереди от сервера ещё нет.
+test('обычное сообщение при ходе честно показывает, что ждёт конца ответа', () => {
+  expect(queuedCaption(false)).toBe('После текущего ответа');
+});
+
+test('срочное сообщение идёт сразу и не получает дублирующую кнопку', () => {
+  expect(queuedCaption(true)).toBe('Отправляется…');
+  expect(shouldShowSendNow({urgent:true})).toBe(false);
+});
+
+test('кнопка «Отправить сейчас» доступна сразу, без таймера, но не для отправляемого сообщения', () => {
+  expect(shouldShowSendNow({urgent:false})).toBe(true);
+  expect(shouldShowSendNow({urgent:false, delivering:true})).toBe(false);
+  expect(queuedCaption(false, true)).toBe('Отправляется…');
+});
+
+test('общий индикатор хода не дублирует ожидающее сообщение', () => {
   expect(shouldShowActivity({ sessionStatus: 'running', live: false, pendingCount: 1 })).toBe(false);
   expect(shouldShowActivity({ sessionStatus: 'idle', live: false, pendingCount: 1 })).toBe(false);
-});
-
-test('очередь: свежая — тихо, без кнопки и без дублирующего индикатора', () => {
-  const now = 1_000_000;
-  const seen = trackQueueSeen(new Map(), [{ id: 7 }], now);
-  expect(seen.get(7)).toBe(now);
-  expect(queuedCaption(false)).toBe('В очереди…');
-  expect(queuedCaption(true)).toBe('Отправляется…');
-  expect(shouldShowSendNow({ urgent: false, firstSeen: seen.get(7), now, sessionStatus: 'running' })).toBe(false);
-  expect(shouldShowSendNow({ urgent: true, firstSeen: seen.get(7), now, sessionStatus: 'running' })).toBe(false);
-});
-
-test('очередь: долгое ожидание — fallback-кнопка появляется, механика очереди цела', () => {
-  const firstSeen = 1_000_000;
-  const late = firstSeen + SEND_NOW_DELAY_MS;
-  // Штатный путь: свежая очередь при идущем ходе — кнопки нет.
-  expect(shouldShowSendNow({ urgent: false, firstSeen, now: firstSeen + 1000, sessionStatus: 'running' })).toBe(false);
-  // Зависла: та же очередь через порог — кнопка есть (повтор через sendQueued preserved).
-  expect(shouldShowSendNow({ urgent: false, firstSeen, now: late, sessionStatus: 'running' })).toBe(true);
-  // Срочное не продвигаем даже при ожидании: оно и так следующее после прерывания.
-  expect(shouldShowSendNow({ urgent: true, firstSeen, now: late + 60_000, sessionStatus: 'running' })).toBe(false);
-});
-
-test('очередь: сессия упала — кнопка сразу, без ожидания порога', () => {
-  const firstSeen = 2_000_000;
-  expect(shouldShowSendNow({ urgent: false, firstSeen, now: firstSeen + 500, sessionStatus: 'interrupted' })).toBe(true);
-  expect(shouldShowSendNow({ urgent: false, firstSeen, now: firstSeen + 500, sessionStatus: 'stopped' })).toBe(true);
-  expect(shouldShowSendNow({ urgent: false, firstSeen, now: firstSeen + 500, sessionStatus: 'idle' })).toBe(false);
-});
-
-test('ответ: очередь ушла в историю — индикатор снова можно, кнопки нет', () => {
-  let seen = trackQueueSeen(new Map(), [{ id: 7 }], 1_000_000);
-  seen = trackQueueSeen(seen, [], 1_001_000);
-  expect(seen.has(7)).toBe(false);
-  // История получила user-сообщение, pending пуст: обычный индикатор хода разрешён.
   expect(shouldShowActivity({ sessionStatus: 'running', live: false, pendingCount: 0 })).toBe(true);
   expect(shouldShowActivity({ sessionStatus: 'running', live: true, pendingCount: 0 })).toBe(false);
   expect(shouldShowActivity({ sessionStatus: 'idle', live: false, pendingCount: 0 })).toBe(false);
@@ -50,4 +29,30 @@ test('после ошибки запуска можно повторить да�
   expect(shouldShowSendNow(interrupted)).toBe(true);
   expect(shouldShowSendNow({...interrupted, delivering:true})).toBe(false);
   expect(shouldShowSendNow({...interrupted, urgent:false, delivering:true})).toBe(false);
+});
+
+test('обычное ожидающее сообщение можно отправить сразу', () => {
+  expect(shouldShowSendNow({urgent:false, delivering:false})).toBe(true);
+});
+
+test('отчёт остаётся в чате, одинаковые сообщения сохраняют порядок Host и отдельные ID', () => {
+  const {reports, waiting} = splitQueue([
+    {id:8, text:'Повтор', urgent:true},
+    {id:2, text:'[report #4 codex /tmp/demo] Готово'},
+    {id:5, text:'Повтор', files:[{name:'план.pdf'}]},
+  ], 'running');
+  expect(reports).toMatchObject([{kind:'report', text:'Готово', report:{id:4}}]);
+  expect(waiting.map(item => [item.id, item.sendNow])).toEqual([[8,false], [5,true]]);
+  expect(waiting[1].images[0].name).toBe('план.pdf');
+});
+
+test('после сбоя панель отличает неудачную отправку от приостановленной', () => {
+  const {waiting} = splitQueue([
+    {id:1, urgent:true, clientMessageId:'a'},
+    {id:2, clientMessageId:'b'},
+    {id:3, delivering:true},
+  ], 'interrupted', new Set(['a']));
+  expect(waiting[0]).toMatchObject({retry:true, sendNow:true, caption:'Не удалось отправить'});
+  expect(waiting[1]).toMatchObject({retry:true, caption:'Отправка приостановлена'});
+  expect(waiting[2]).toMatchObject({retry:false, sendNow:false});
 });

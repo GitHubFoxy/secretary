@@ -41,11 +41,18 @@ type ToolContext = {
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], voice = false, nodeId: string | null = null) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, voice = false, nodeId: string | null = null) {
   const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
   return [
+    ...(isSecretary && replies ? [[
+      'reply_to_user', 'Отправить ответ владельцу в основной чат.', { text: { type: 'string' } }, ['text'],
+      async ({ sessions, callerId }: ToolContext, args: any) => {
+        if (callerId !== SECRETARY_ID) throw new Error('Допустимо только поле text');
+        return sessions.get(SECRETARY_ID).replyToUser(args.text, Object.keys(args).some(key => key !== 'text'));
+      },
+    ]] : []),
     ['schedule_add', 'Создать расписание: cron из пяти полей или at (ISO 8601 с часовым поясом). Cron использует часовой пояс Host.', { message: { type: 'string' }, session_id: { type: 'number' }, cron: { type: 'string' }, at: { type: 'string' } }, ['message'],
       async ({ sessions, callerId, allowed }: ToolContext, args: any) => {
         const target = args.session_id ?? callerId;
@@ -318,8 +325,8 @@ function schemas(tools: ReturnType<typeof toolDefinitions>) {
   return tools.map(({call, ...schema}) => schema);
 }
 
-export function toolsFor(isSecretary: boolean, harnesses: string[]) {
-  return schemas(toolDefinitions(isSecretary, harnesses));
+export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
+  return schemas(toolDefinitions(isSecretary, harnesses, replies));
 }
 
 export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
@@ -382,8 +389,10 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const nodeId = caller.node_id;
       const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
-      const harnesses = nodeId === null ? sessions.harnesses : sessions.nodes.find(n => n.id === nodeId)?.harnesses ?? [];
-      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, restricted || !!source, nodeId);
+      const nodes = sessions.nodes;
+      const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
+        : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
+      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId);
       if (msg.method === 'tools/list') return ok({ tools: schemas(tools) });
       if (msg.method === 'tools/call') {
         try {

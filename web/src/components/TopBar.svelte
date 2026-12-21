@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  let { title, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  let { title, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
 </script>
 
 <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
@@ -17,6 +17,9 @@
         <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
       {:else}
         <span class="truncate text-amber-400">{reconnecting ? 'Переподключение…' : 'Нет связи'}</span>
+      {/if}
+      {#if working && onworking}
+        <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-haspopup="dialog" onclick={onworking}>{working} working...<Icon name="chevron" class="size-3.5" /></button>
       {/if}
     </p>
   </div>

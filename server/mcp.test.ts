@@ -21,12 +21,15 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
     end: resolve,
   }));
+  const events: object[] = [];
+  const delivered: {cursor?: number; text?: string}[] = [];
   const db = openDatabase(':memory:');
   const sessions = new Sessions(db, {
     nodes: {list: () => machines, turn: () => turn},
     turns: { claude: turn, codex: turn, agy: turn },
     checkModel: async () => {},
-    onEvent(_, event) { emit?.(event); },
+    publish: event => events.push(event),
+    onEvent(_, event) { emit?.(event); if (event.type === 'secretary_reply') delivered.push(event); },
     onChange() {},
   });
   sessions.load(root);
@@ -43,7 +46,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${(sessions as any).tokens.get(callerId)}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions.get(callerId).replyToken ?? (sessions as any).tokens.get(callerId)}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
@@ -54,7 +57,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     const content = res.body.result.content[0].text;
     return { isError: !!res.body.result.isError, data: res.body.result.isError ? content : JSON.parse(content) };
   };
-  return { db, server, sessions, calls, rpc, callTool };
+  return { db, events, delivered, server, sessions, calls, rpc, callTool };
 }
 
 const servers: ReturnType<typeof serveMcp>[] = [];
@@ -803,6 +806,35 @@ test('голосовой ход разрешает только call_task даж
   expect((await p.callTool(1, 'list')).isError).toBe(false);
 });
 
+test('экспериментальный чат и звонок не наследуют инструменты и токены друг друга', async () => {
+  await using p = await phone();
+  p.sessions.setExperimentalMode(true);
+  const names = async () => (await p.rpc(1, 'tools/list')).body.result.tools.map((t:any) => t.name);
+  p.parent.send('текст');
+  const chat = p.calls[0];
+  chat.start();
+  expect(await names()).toContain('reply_to_user');
+  chat.answer('ответ');
+  await flush();
+
+  const voice = p.say();
+  voice.start();
+  expect(p.sessions.authorizeMcp(1, 'Bearer ' + chat.options.mcpToken)).toBe(false);
+  expect(await names()).toEqual(['call_task']);
+  expect(voice.options.systemPrompt).not.toContain('reply_to_user');
+  expect((await p.callTool(1, 'reply_to_user', {text:'скрытый ответ'})).isError).toBe(true);
+  voice.answer('ок');
+  await flush();
+
+  p.parent.send('ещё');
+  const next = p.calls.at(-1)!;
+  next.start();
+  expect(p.sessions.authorizeMcp(1, 'Bearer ' + voice.options.mcpToken)).toBe(false);
+  expect(await names()).toContain('reply_to_user');
+  next.answer('готово');
+  await flush();
+});
+
 test('MCP повторно проверяет токен и источник после чтения тела запроса', async () => {
   await using p = await phone();
   const first = p.say();
@@ -851,4 +883,75 @@ test('срочное текстовое сообщение возвращает 
   await flush();
   p.calls[1].start();
   expect((await p.callTool(1, 'list')).isError).toBe(false);
+});
+
+test('reply_to_user привязан к принятому ходу Secretary, история и уведомление не дублируются', async () => {
+  const { server, sessions, calls, rpc, callTool, db, delivered } = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  expect(sessions.experimentalMode).toBe(false);
+  expect(() => sessions.setExperimentalMode('true')).toThrow();
+  sessions.setExperimentalMode(true);
+  main.send('вопрос');
+  const token = calls[0].options.mcpToken;
+  const reply = (text: string) => callTool(1, 'reply_to_user', { text });
+  expect((await reply('рано')).isError).toBe(true);
+  calls[0].start();
+  expect((await rpc(1, 'tools/list')).body.result.tools.some((t: any) => t.name === 'reply_to_user')).toBe(true);
+  for (const text of [' ', ' NO_REPLY', '[report #2 claude /tmp] текст']) expect((await reply(text)).isError).toBe(true);
+  expect((await callTool(1, 'reply_to_user', { text: 'нет', id: 2 })).isError).toBe(true);
+  const child = await sessions.create({folder:'/tmp', parentId:1, harness:'claude', model:'m', reasoning:null});
+  expect((await callTool(child.id, 'reply_to_user', {text:'нет'})).isError).toBe(true);
+  expect((await reply(' **ответ** ')).isError).toBe(false);
+  expect(delivered).toEqual([{type:'secretary_reply', text:'ответ', cursor:expect.any(Number)}]);
+  await reply('**ответ**');
+  calls[0].answer('внутренний финал');
+  await Bun.sleep(0);
+  expect((await reply('поздно')).isError).toBe(true);
+  sessions.setExperimentalMode(false);
+  const agents = () => sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text);
+  expect(agents()).toEqual(['**ответ**']);
+  expect(delivered).toHaveLength(1);
+  sessions.setExperimentalMode(true);
+  main.send('ещё');
+  calls[1].start();
+  expect(sessions.authorizeMcp(1, 'Bearer ' + token)).toBe(false);
+  const failWrite = "CREATE TRIGGER fail BEFORE INSERT ON events WHEN json_extract(NEW.json,'$.type')='owner_reply' BEGIN SELECT RAISE(FAIL,'disk'); END";
+  db.run(failWrite);
+  expect((await reply('ответ')).isError).toBe(true);
+  db.run('DROP TRIGGER fail');
+  calls[1].answer('запасной ответ');
+  await Bun.sleep(0);
+  expect(agents()).toEqual(['**ответ**', 'запасной ответ']);
+  expect(delivered).toHaveLength(2);
+
+  main.send('ещё раз');
+  calls[2].start();
+  expect((await reply('проверяю')).isError).toBe(false);
+  db.run(failWrite);
+  expect((await reply('не потерять')).isError).toBe(true);
+  db.run('DROP TRIGGER fail');
+  calls[2].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(agents().slice(-2)).toEqual(['проверяю', 'не потерять']);
+  expect(delivered).toHaveLength(4);
+  expect(new Set(delivered.map(e => e.cursor)).size).toBe(4);
+  expect(delivered.every(e => Number.isSafeInteger(e.cursor))).toBe(true);
+});
+
+test('после успешной отправки финал восстанавливает только отклонённую часть ответа', async () => {
+  const { server, sessions, calls, callTool, delivered } = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(true);
+  for (const [i, final] of ['часть 2', 'внутренний финал'].entries()) {
+    sessions.get(1).send('вопрос');
+    calls[i].start();
+    await callTool(1, 'reply_to_user', { text: 'часть 1' });
+    expect((await callTool(1, 'reply_to_user', { text: 'часть 2', extra: true })).isError).toBe(true);
+    calls[i].answer(final);
+    await Bun.sleep(0);
+  }
+  expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 2', 'часть 1']);
+  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
+    .toEqual(['часть 1', 'часть 2', 'часть 1']);
 });

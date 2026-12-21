@@ -79,16 +79,16 @@ test('прерывание хода не создаёт сообщение в ч
 });
 
 test('Claude: вызов инструмента становится шагом', () => {
-  expect(chatMessage({type:'assistant', message:{content:[{type:'tool_use', name:'Bash', input:{command:'bun test'}}]}})).toEqual({kind:'step', tool:'Bash', summary:'bun test'});
+  expect(chatMessage({type:'assistant', message:{content:[{type:'tool_use', name:'Bash', input:{command:'bun test'}}]}})).toMatchObject({kind:'step', tool:'Bash'});
 });
-test('Claude: рассуждение становится сообщением thinking', () => {
-  expect(chatMessage({type:'assistant', message:{content:[{type:'thinking', thinking:'Проверю тесты'}]}})).toEqual({kind:'thinking', text:'Проверю тесты'});
+test('Claude: скрытое рассуждение не передаётся в чат', () => {
+  expect(chatMessage({type:'assistant', message:{content:[{type:'thinking', thinking:'Проверю тесты'}]}})).toBeNull();
 });
 test('Codex: команда становится шагом', () => {
-  expect(chatMessage({method:'item/started', params:{item:{type:'commandExecution', command:'bun test'}}})).toEqual({kind:'step', tool:'Bash', summary:'bun test'});
+  expect(chatMessage({method:'item/started', params:{item:{type:'commandExecution', command:'bun test'}}})).toMatchObject({kind:'step', tool:'Bash'});
 });
-test('Codex: рассуждение становится сообщением thinking', () => {
-  expect(chatMessage({method:'item/completed', params:{item:{type:'reasoning', summary:['Первое', 'Второе']}}})).toEqual({kind:'thinking', text:'Первое\nВторое'});
+test('Codex: скрытое рассуждение не передаётся в чат', () => {
+  expect(chatMessage({method:'item/completed', params:{item:{type:'reasoning', summary:['Первое', 'Второе']}}})).toBeNull();
 });
 
 test('начало ответа передаётся без текста', () => {
@@ -136,12 +136,12 @@ test('OpenCode и Agy: итог хода становится ответом, о
 
 test('OpenCode: чанки и вызовы инструментов становятся сообщениями чата', () => {
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'прив' } }))).toEqual({ kind: 'writing' });
-  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'проверю тесты' } }))).toEqual({ kind: 'thinking', text: 'проверю тесты' });
+  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'проверю тесты' } }))).toBeNull();
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'shell', kind: 'execute', title: 'shell', status: 'pending', rawInput: { command: 'bun test' } })))
-    .toEqual({ kind: 'step', tool: 'shell', summary: 'bun test' });
+    .toMatchObject({ kind: 'step', tool: 'shell' });
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'c2', name: 'read', kind: 'read', title: 'read', status: 'pending', rawInput: { path: 'note.txt' } })))
-    .toEqual({ kind: 'step', tool: 'read', summary: 'note.txt' });
-  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }))).toBeNull();
+    .toMatchObject({ kind: 'step', tool: 'read' });
+  expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' }))).toMatchObject({kind:'stepResult', calls:[{status:'ok'}]});
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'usage_update', used: 1, size: 2 }))).toBeNull();
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [] }))).toBeNull();
 });
@@ -179,7 +179,7 @@ test('OpenCode: квота provider.quota — это лимит со време�
 test('OpenCode: обновления дочерних сессий показываются как обычные шаги', () => {
   const child = { 'opencode/child-session': { id: 'ses_child', parentID: 'ses_1', depth: 1, title: 'Explore' } };
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'tool_call', toolCallId: 'ses_child:call_1', name: 'read', kind: 'read', title: 'Explore the codebase: src/app.ts', status: 'pending', rawInput: { path: 'src/app.ts' }, _meta: child })))
-    .toEqual({ kind: 'step', tool: 'read', summary: 'src/app.ts' });
+    .toMatchObject({ kind: 'step', tool: 'read' });
 });
 
 test('текстовый поток ACP не создаёт карточек приложения', () => {
@@ -193,4 +193,61 @@ test('agent_preview сохраняет формат временной ссыл�
     expect(chatMessage({ type: 'agent_preview', ...preview, path: '/private' }))
       .toStrictEqual({ kind: 'agent', text: '', preview });
   }
+});
+
+test('один блок Claude с рассуждением и вызовом оставляет только безопасный шаг', () => {
+  const content = [{type:'thinking', thinking:'приватно'}, {type:'tool_use', name:'mcp__secretary__send', input:{name:'приватно'}}];
+  expect(chatMessage({type:'assistant', message:{content}})).toMatchObject({kind:'step', tool:'mcp__secretary__send'});
+  expect(chatMessage(opencodeUpdate({sessionUpdate:'tool_call', name:'privateName', rawInput:{command:'private'}})))
+    .toMatchObject({kind:'step', tool:'tool'});
+});
+
+test('live projection and historical replay use the same safe call keys, role and timestamps', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+  const time = '2026-01-02T03:04:05.000Z';
+  const base = {type:'mcpToolCall', server:'secretary', tool:'send', id:'PRIVATE_CALL', arguments:{message:'PRIVATE_TEXT', id:55}};
+  const events = [
+    {method:'item/started',params:{item:{...base,status:'inProgress'}}},
+    {method:'item/completed',params:{item:{...base,status:'completed',durationMs:37,result:{content:[{type:'text',text:'PRIVATE_RESULT'}]}}}},
+  ];
+  for (const id of [1,2]) {
+    const live = events.map(event => chatMessage(event, time, id));
+    for (const event of events) db.query('INSERT INTO events VALUES (?,?,?)').run(id, JSON.stringify(event), time);
+    const history = chatPage(db,id).messages.map(({cursor,...message})=>message);
+    expect(history).toEqual(live);
+    expect(JSON.stringify(live)).not.toContain('PRIVATE');
+    expect(live[0]).toMatchObject({kind:'step',time:Date.parse(time),calls:[{action:id===1?'delegate':'worker'}]});
+    expect(live[1]).toMatchObject({kind:'stepResult',calls:[{status:'ok'}]});
+    if (live[0]?.kind !== 'step' || live[1]?.kind !== 'stepResult') throw Error('missing call');
+    expect(live[0].calls[0].id).toMatch(/^[a-f0-9]{16}$/);
+    expect(live[1].calls[0].id).toBe(live[0].calls[0].id);
+  }
+  db.close();
+});
+
+test('Codex public summary is distinct from hidden reasoning and internal replies', () => {
+  const item = {type:'reasoning',summary:['**Проверяю состояние очереди**\nPRIVATE'],content:['PRIVATE']};
+  const event = {method:'item/completed',params:{item}};
+  expect(chatMessage(event)).toEqual({kind:'progress',source:'codex',text:'Проверяю состояние очереди'});
+  for (const summary of [[],[' '],['PRIVATE'],['Проверяю данные PRIVATE'],['/private/path']]) {
+    expect(chatMessage({...event,params:{item:{...item,summary}}})).toBeNull();
+  }
+  for (const method of ['item/reasoning/textDelta','item/reasoning/summaryTextDelta']) {
+    expect(chatMessage({method,params:{delta:'PRIVATE'}})).toBeNull();
+  }
+  const update = {method:'item/completed',params:{item:{type:'agentMessage',phase:'commentary',text:'Проверяю очередь'}}};
+  expect(chatMessage(update)).toEqual({kind:'agent',progress:true,text:'Проверяю очередь'});
+  expect(chatMessage({...update,internalAnswer:true})).toBeNull();
+});
+
+test('Claude and both ACP adapters expose writing and one result, never thought chunks', () => {
+  for (const resultType of ['opencode_result','agy_result']) {
+    const update = (sessionUpdate:string) => ({method:'session/update',params:{update:{sessionUpdate,content:{type:'text',text:'PRIVATE'}}}});
+    expect(chatMessage(update('agent_thought_chunk'))).toBeNull();
+    expect(chatMessage(update('agent_message_chunk'))).toEqual({kind:'writing'});
+    expect(chatMessage({type:resultType,stopReason:'end_turn',text:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
+  }
+  expect(chatMessage({type:'assistant',message:{content:[{type:'thinking',thinking:'PRIVATE'},{type:'text',text:'PRIVATE'}]}})).toEqual({kind:'writing'});
+  expect(chatMessage({type:'result',result:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
 });

@@ -85,7 +85,10 @@ test('Inworld opt-in, availability and streaming on an isolated Host', async () 
         await pending;
       }
       delete process.env.SECRETARY_INWORLD_ASR;
-      await hidden();
+      const offline = await voiceOptions();
+      assert.equal(offline.selected, id);
+      assert.equal(offline.options.find(o => o.id === id).available, false);
+      await assert.rejects(setVoiceModel(id));
       await assert.rejects(send('start'));
     `], {cwd:import.meta.dir, env:{HOME:home}, stderr:'pipe'});
     expect(await new Response(child.stderr).text()).toBe('');

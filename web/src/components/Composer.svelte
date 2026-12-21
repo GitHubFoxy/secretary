@@ -1,17 +1,19 @@
 <script>
-  import { onDestroy, onMount, tick } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { clipboardImages } from '../clipboard-images.js';
   import { receiveImeImage } from '../ime-image.js';
   import { filterCommands, slashToken } from '../slash-commands.js';
   import AttachmentPopover from './AttachmentPopover.svelte';
+  import ImageEditor from './ImageEditor.svelte';
   import AttachmentStrip from './AttachmentStrip.svelte';
   import VideoRecorderOverlay from './VideoRecorderOverlay.svelte';
   import { duration, wavFromRecording } from '../voice.js';
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // onsubmit(immediate): true — прервать идущий ход и отправить сразу (правая кнопка и Enter на ПК), false — добавить в очередь (левая кнопка во время хода).
-  let { remote = false, recordingActive = $bindable(false), value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
   let atMatch = $derived(!remote && /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
@@ -55,11 +57,16 @@
     cursor = position;
   }
   let imageError = $state(''), attachOpen = $state(false);
-  let area = $state();
+  let area = $state(), editing = $state.raw(null);
+  $effect(() => {
+    if (!editing) return;
+    oneditor(true);
+    return () => oneditor(false);
+  });
   // Как в Telegram: на сенсорном экране нажатие переключает голос и видео, удержание записывает;
   // мышью удерживать неудобно, поэтому щелчок сразу начинает запись с замком.
   let recordingMode = $state('voice'), recording = $state.raw(null), hint = $state(''), voiceError = $state(''), now = $state(0);
-  let row, press = $state(null), recorder, chunks, stream, audio, camera, canvas, capture, frames, facing = $state('user');
+  let row, recorder, chunks, stream, audio, camera, canvas, capture, frames, facing = $state('user');
   let preview = $state(), bars = $state([4, 4, 4, 4, 4]);
   const isPhoto = image => !image.file && !image.video;
   let photos = $derived(images.filter(isPhoto));
@@ -75,7 +82,26 @@
     onmicpress?.();
     start(true, true);
   }
-  onDestroy(() => stop(false));
+  let press = $state.raw(null), pending = $state(0);
+  export function busyForUpdate() {
+    return !!(press || finishing || comment || recording || pending || attachOpen || editing || menuOpen);
+  }
+
+  async function track(task) {
+    pending++;
+    try { return await task; }
+    finally { pending--; }
+  }
+
+  $effect(() => {
+    void sessionId;
+    return () => {
+      editing = null;
+      clearTimeout(press?.timer);
+      press = null;
+      stop(false);
+    };
+  });
   $effect(() => {
     if (!recording) return;
     const timer = setInterval(() => { now = Date.now(); if (recording?.mode === 'video' && now - recording.started >= 60000) stop(true); }, 250);
@@ -86,8 +112,8 @@
     if (disabled || recording) return;
     onmicpress?.();
     row.setPointerCapture(e.pointerId);
-    if (e.pointerType === 'mouse') { start(true); return; }
-    press = {x:e.clientX, y:e.clientY, timer:setTimeout(() => { press.timer = null; start(false); }, 250)};
+    if (e.pointerType === 'mouse') { track(start(true)); return; }
+    press = {x:e.clientX, y:e.clientY, timer:setTimeout(() => { press.timer = null; track(start(false)); }, 250)};
   }
   function move(e) {
     if (!press || !recording || recording.locked) return;
@@ -113,7 +139,12 @@
     now = Date.now();
     let media;
     try { media = await navigator.mediaDevices.getUserMedia({audio:true, video:mode === 'video' ? {facingMode:'user'} : false}); }
-    catch (error) { recording = null; voiceError = `Не удалось начать запись: ${error.message}`; return; }
+    catch (error) {
+      if (recording?.token !== token) return;
+      recording = null;
+      voiceError = `Не удалось начать запись: ${error.message}`;
+      return;
+    }
     // Пока ждали разрешения, запись могли отменить или отпустить палец.
     if (recording?.token !== token) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media; chunks = [];
@@ -206,14 +237,14 @@
         comment = {id:current.id, seconds, blob:new Blob(parts, {type:active.mimeType})};
         return;
       }
-      if (send && seconds >= 0.5) {
+      if (send && seconds >= 0.5 && current.id === sessionId) {
         if (current.mode === 'video') {
           const file = new File(parts, 'video.' + (active.mimeType.split(/[/;]/)[1] || 'webm'), {type:active.mimeType}), length = Math.min(60, seconds);
           const ready = Promise.all(captured.filter(frame => frame.time < length).map(async frame => ({...await frame.data, video:{seconds:length, time:frame.time, note:true}})))
             .then(frames => { if (!frames.length) throw new Error('Не удалось получить кадры видео'); return finishVideo(file, frames, length, Number(videoInterval)); })
             .catch(error => ({error:error.message}));
-          onvideo({id:current.id, url:URL.createObjectURL(file), video:{seconds:length, time:0, note:true}, ready});
-        } else onvoice({id:current.id, key:crypto.randomUUID(), seconds, wav:wavFromRecording(parts)});
+          return onvideo({id:current.id, url:URL.createObjectURL(file), video:{seconds:length, time:0, note:true}, ready});
+        } else return onvoice({id:current.id, key:crypto.randomUUID(), seconds, wav:wavFromRecording(parts)});
       }
     };
     active.stop();
@@ -239,16 +270,26 @@
     if (images.length + selected.length > 4) { imageError = 'Можно прикрепить не более 4 файлов'; return; }
     if ([...images, ...selected].filter(item => item.video || item.type?.startsWith('video/')).length > 1) { imageError = 'Можно прикрепить одно видео'; return; }
     if (selected.some(file => file.size > 100 * 1024 * 1024)) { imageError = 'Файл превышает 100 МБ'; return; }
-    const added = selected.map(file => {
-      if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
-      const video = file.type.startsWith('video/'), interval = Number(videoInterval);
-      const prepare = async () => {
-        try { return video ? await prepareVideo(file, interval) : {frames:[await prepareImage(file)], file}; }
-        catch (error) { return {error:error.message}; }
-      };
-      return startPreparation({name:file.name, url:URL.createObjectURL(file), video, prepare});
-    });
-    images = [...images, ...added];
+    images = [...images, ...selected.map(attachment)];
+  }
+  function attachment(file) {
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
+    const video = file.type.startsWith('video/'), interval = Number(videoInterval);
+    const prepare = async () => {
+      try { return video ? await prepareVideo(file, interval) : {frames:[await prepareImage(file)], file}; }
+      catch (error) { return {error:error.message}; }
+    };
+    return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
+  }
+  function saveEdit(file) {
+    const original = editing;
+    editing = null;
+    if (!original || !images.some(item => item.ready === original.ready)) return;
+    if (file.size > 100 * 1024 * 1024) { imageError = 'После разметки файл превышает 100 МБ. Сохранён исходник.'; return; }
+    const replacement = attachment(file);
+    images = images.map(item => item.ready === original.ready ? replacement : item);
+    URL.revokeObjectURL(original.url);
+    imageError = '';
   }
   function startPreparation(image) {
     const ready = image.prepare();
@@ -272,12 +313,12 @@
     const ime = window.SecretaryIme;
     if (!ime) return;
     ime.onmessage = ({data}) => {
-      receiveImeImage(data, {
+      track(receiveImeImage(data, {
         fetchFile: id => fetch(`/.secretary-ime/${encodeURIComponent(id)}`, {cache:'no-store'}),
         isFocused: expected => String(sessionId) === expected && document.activeElement === area && !disabled,
         add: file => add([file]),
         done: id => ime.postMessage(JSON.stringify({action:'done', id})),
-      }).catch(error => { imageError = error.message; });
+      })).catch(error => { imageError = error.message; });
     };
     return () => { ime.onmessage = null; ime.postMessage(JSON.stringify({action:'blur'})); };
   });
@@ -296,7 +337,7 @@
     : !failed && !!(value.trim() || images.length)));
   function submit() {
     if (!canSubmit || recording) return;
-    if (!comment) return onsubmit(running);
+    if (!comment) return track(onsubmit(running));
     const sent = {id:comment.id, key:crypto.randomUUID(), seconds:comment.seconds,
       wav:wavFromRecording([comment.blob]), images:photos, text:value};
     onvoice(sent);
@@ -321,8 +362,11 @@
   }
 </script>
 
+{#if editing}
+  <ImageEditor source={editing.source} onsave={saveEdit} oncancel={() => editing = null} />
+{/if}
 {#if recording?.mode === 'video'}
-  <VideoRecorderOverlay bind:preview {facing} locked={recording.locked} progress={(now - recording.started) / 60000} onflip={flipCamera} />
+  <VideoRecorderOverlay bind:preview {facing} locked={recording.locked} progress={(now - recording.started) / 60000} onflip={() => track(flipCamera())} />
 {/if}
 <form class="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2" onsubmit={e => { e.preventDefault(); submit(); }}>
   {#if voiceError}<p role="alert" class="mx-auto max-w-3xl text-sm text-red-400">{voiceError}</p>{/if}
@@ -337,7 +381,7 @@
     </div>
   {/if}
   {#if !remote}
-  <AttachmentStrip {images} onremove={remove} onretry={retry} />
+  <AttachmentStrip {images} onremove={remove} onretry={retry} onedit={image => editing = image} />
   {#if comment && !recording}
     <div class="mx-auto mb-2 max-w-3xl rounded-xl bg-neutral-900 p-2 text-sm">
       <audio controls src={playback} aria-label="Голосовой комментарий" class="h-10 w-full"></audio>
@@ -384,14 +428,14 @@
       placeholder="Напишите сообщение"
       class="max-h-40 min-h-10 min-w-0 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
     ></textarea>
-    {#if running && !value.trim() && !images.length}
+    {#if running && !canSend}
       <button
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-red-700 text-white transition-colors hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 disabled:cursor-not-allowed disabled:opacity-30"
         disabled={stopDisabled}
         aria-label="Остановить текущий ход"
         title="Остановить текущий ход"
-        onclick={oninterrupt}
+        onclick={() => track(oninterrupt())}
       ><Icon name="stop" class="size-5" /></button>
     {/if}
     {#if running && !comment && !finishing && (value.trim() || images.length)}
@@ -401,7 +445,7 @@
         disabled={!canSubmit}
         aria-label="Добавить в очередь"
         title="Отправить после текущего хода"
-        onclick={() => onsubmit(false)}
+        onclick={() => track(onsubmit(false))}
       >
         <Icon name="queue" class="size-5" />
       </button>
@@ -411,7 +455,7 @@
     {:else if !comment && !finishing && !value.trim() && !images.length}
     <button type="button" disabled={disabled || calling} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={recordingMode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
     {/if}
-    {#if value.trim() || images.length}
+    {#if canSend}
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
       disabled={!canSubmit}

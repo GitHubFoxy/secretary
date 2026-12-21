@@ -3,7 +3,7 @@
   import ImageViewer from './ImageViewer.svelte';
   import { fileSize } from '../file-size.js';
 
-  let { images, onremove, onretry } = $props();
+  let { images, onremove, onretry, onedit } = $props();
   let viewed = $state(null);
 </script>
 
@@ -26,6 +26,7 @@
           <button type="button" class="block size-24" aria-label={'Открыть ' + image.name} onclick={() => viewed = image}>
             <img class="size-full object-cover" src={image.url} alt={image.name} />
           </button>
+          <button type="button" class="absolute left-0 top-0 rounded bg-black/80 p-2 text-xs" aria-label="Разметить изображение" onclick={() => onedit(image)}>Правка</button>
         {/if}
         {#if image.processing}
           <span role="status" class="pointer-events-none absolute inset-x-0 bottom-0 bg-black/75 py-1 text-center text-xs">Обработка…</span>

@@ -1,3 +1,4 @@
+import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
 import { LiveBridge, liveStart, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
@@ -53,7 +54,7 @@ export class Realtime {
   private active?: Stream;
   private availability?: {result:Promise<boolean>; expires:number};
 
-  constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = process.env,
+  constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat) {
     this.config = configuration(env);

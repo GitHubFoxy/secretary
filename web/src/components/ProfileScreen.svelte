@@ -18,6 +18,9 @@
     realtime,
     onchangeModel,
     callActive = false,
+    showProgress, onchangeprogress,
+    ttsEngine = '',
+    voiceModel = '',
     videoInterval = '1',
     voiceStatus = '',
     assistantStatus = '',
@@ -27,7 +30,11 @@
     dirty = $bindable(false),
     onback,
     onownerchange,
+    experimentalMode,
+    onexperimentalchange,
     request,
+    onsaveTtsEngine,
+    onsaveVoiceModel,
     onsaveVideoInterval,
     onrequestAssistant,
     onresetHost,
@@ -89,6 +96,14 @@
   </button>
 {/snippet}
 
+{#snippet choice(label, value, onchange, options)}
+  <label class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm text-neutral-100"><span class="whitespace-nowrap">{label}</span>
+    <select class="min-w-0 cursor-pointer bg-transparent py-1 text-right text-sm text-neutral-400 focus:outline-none disabled:opacity-40" {value} disabled={!value || callActive} {onchange}>
+      {#each options as [optionValue, text, disabled]}<option class="bg-neutral-900 text-neutral-100" value={optionValue} {disabled}>{text}</option>{/each}
+    </select>
+  </label>
+{/snippet}
+
 {#if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
 {:else if screen === 'schedules'}
@@ -124,6 +139,15 @@
             <button class="btn shrink-0" disabled={!editedOwner.trim() || ownerSaving || editedOwner.trim() === ownerName}>Сохранить</button>
           </div>
         </form>
+        <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
+          <span>Экспериментальный режим
+            <span class="mt-1 block text-xs text-neutral-400">Скрывает Thinking в чате Secretary. Новый способ доставки ответов и уведомлений действует со следующего хода.</span>
+          </span>
+          <input type="checkbox" checked={experimentalMode} disabled={!connected} onclick={event => {
+            event.preventDefault();
+            onexperimentalchange(!experimentalMode);
+          }} />
+        </label>
       </section>
 
       <section class="flex flex-col gap-2">
@@ -152,6 +176,8 @@
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Звонки</h2>
         {#if secretary}
+          {@render choice('Голос ответов', ttsEngine, onsaveTtsEngine, [['inworld', 'Inworld · облако'], ['piper', 'Piper · на Host']])}
+          {@render choice('Распознавание', voiceModel, onsaveVoiceModel, [['gigaam', 'GigaAM · русский'], ['parakeet', 'Parakeet · английский']])}
           <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
         {:else}
           <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>
@@ -170,6 +196,11 @@
         <section class="flex flex-col gap-2">
           <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Это устройство</h2>
           <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50 text-sm">
+            <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">
+              Показывать ход работы
+              <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
+                class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
+            </label>
             {#if Capacitor.isNativePlatform()}
             <button type="button" class="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left text-neutral-100 hover:bg-neutral-800/60" onclick={onrequestAssistant}>
               Открывать Secretary по Power

@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
+  import { createReplyNotifications } from './browser-notifications.js';
   import { createStreamAsr } from './stream-asr.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
@@ -11,12 +11,14 @@
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
-  import { createUpdateChecker } from './updates.js';
-  import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
+  import { createUpdateChecker, prepareUpdate, takeUpdate, switchDocument } from './updates.js';
+  import QueuePanel from './components/QueuePanel.svelte';
+  import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import { machineLabel } from './nodes.js';
+  import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
-  import { activityStatus } from './activity-status.js';
+  import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -48,7 +50,7 @@
     if (!cacheChat) localStorage.removeItem('last-chat');
     else {
       const snapshot = JSON.parse(localStorage.getItem('last-chat'));
-      if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = snapshot;
+      if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = {...snapshot, history:cacheHistory(snapshot.history)};
     }
   } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
@@ -56,6 +58,16 @@
   const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
+  let requestedHost = launchParams.get('replyHost');
+  const requestedReply = Number(launchParams.get('reply'));
+  let replyTarget = openSecretaryOnLaunch && Number.isSafeInteger(requestedReply) && requestedReply > 0 ? requestedReply : null;
+  if (replyTarget) {
+    cached = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('reply');
+    url.searchParams.delete('replyHost');
+    window.history.replaceState(null, '', url);
+  }
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
   const sessionFromUrl = () => new URLSearchParams(location.search).get('session');
   const initialSession = useSessionUrl ? sessionFromUrl() : null;
@@ -165,13 +177,35 @@
   } else if (initialSession !== null && initialSession !== String(cached?.selected)) {
     cached = null;
   }
+  const resumed = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
-  let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
+  let historyHost = cached?.replyHost;
+  let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
+  let voiceModel = '', ttsEngine = '';
+  async function loadTtsEngine() {
+    try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
+    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
+  }
+  async function saveTtsEngine(event) {
+    const value = event.target.value;
+    try { const response = await fetch('/settings/tts', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); ttsEngine = value; voiceStatus = ''; }
+    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = ttsEngine; }
+  }
+  async function loadVoiceModel() {
+    try { const response = await fetch('/settings/voice'); if (!response.ok) throw new Error(await response.text()); voiceModel = (await response.json()).model; voiceStatus = ''; }
+    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
+  }
+  async function saveVoiceModel(event) {
+    const value = event.target.value;
+    try { const response = await fetch('/settings/voice', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); voiceModel = value; voiceStatus = ''; }
+    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = voiceModel; }
+  }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
@@ -199,7 +233,8 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
-  let composer, recordingActive = false, shared = [], shareBusy = false;
+  const attachmentDrafts = new Map();
+  let composer, recordingActive = false, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
     catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
@@ -225,8 +260,9 @@
     } catch (err) { error = `Не удалось получить общий контент: ${err.message}`; shared = []; }
     finally { shareBusy = false; }
   }
-  $: secretaryForShare = sessions.find(s => s.secretary);
-  $: if (shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
+  $: secretarySession = sessions.find(s => s.secretary);
+  // Share.pending survives navigation. Only the receiving document may acknowledge it.
+  $: if (!switching && shared.length && secretarySession && !shareBusy) applyShared(shared[0], secretarySession);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
   const pendingResetStorage = 'secretary:codex-reset-attempt';
@@ -236,6 +272,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let experimentalMode = false;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
@@ -244,33 +281,55 @@
   }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
-  // nowMs тикает для порога долгого ожидания, queueFirstSeen помнит первое появление каждого id.
-  // Все присвоения очереди идут через setQueue, чтобы штампы не расползались по коду.
-  let nowMs = Date.now(), queueFirstSeen = new Map();
-  function setQueue(items) {
-    queue = Array.isArray(items) ? items : [];
-    const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
-    if (next !== queueFirstSeen) queueFirstSeen = next;
-  }
+  function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
   const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
-  let updateAvailable = false;
+  let lastInteraction = performance.now();
+  function updateBlocked() {
+    if (!connected || connection.pending || !sessionsReceived || !current || sessionUnavailable || !historyLoaded ||
+        historyLoading || historyLoadingOlder || historyRetryTimer || !messageList || replyTarget) return true;
+    if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
+        drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
+        Object.values(interruptStates).some(state => state?.pending)) return true;
+    if (overlay || notesBusy || notesOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
+        appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
+    return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
+      document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
+      window.getSelection()?.type === 'Range' ||
+      document.querySelector('iframe, dialog[open], [aria-modal="true"], input[type=password], button:active') ||
+      [...document.querySelectorAll('audio,video')].some(media => !media.paused);
+  }
+  function updateSnapshot() {
+    const position = messageList.readingPosition();
+    return {
+      selected, sessions, replyHost:historyHost, queue, draft:message, position,
+      history:cacheHistory(position ? history : history.slice(-30)),
+      hasMore:historyHasMore || (!position && history.length > 30),
+      reports:[...reportState],
+      back:returnToChat && {...returnToChat, history:cacheHistory(returnToChat.history), reportState:[...returnToChat.reportState]},
+    };
+  }
   const updates = createUpdateChecker({
-    onAvailable: value => updateAvailable = value,
+    storage: () => sessionStorage,
+    isBusy: updateBlocked,
+    snapshot: updateSnapshot,
+    prepare: prepareUpdate,
     currentVersion: __SECRETARY_BUILD_ID__,
     fetchVersion: async () => {
-      const response = await fetch('/build-version.json', {cache:'no-store'});
+      const response = await fetch('/build-version.json', {cache:'no-store', signal:AbortSignal.timeout(10000)});
       if (response.status === 401) { localStorage.removeItem('last-chat'); location.assign('/?login'); }
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(voiceMode || overlay || speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
-    reload: () => {
-      const url = new URL(useSessionUrl ? location.href : '/', location.origin);
-      url.searchParams.set('update', '');
-      location.replace(url);
+    replace: version => {
+      const url = new URL(location.href);
+      url.searchParams.set('update', version);
+      switchDocument(window, url, locked => {
+        switching = locked;
+        document.getElementById('app').inert = locked;
+      });
     },
   });
   let reconnecting = false, attemptTimer;
@@ -280,12 +339,23 @@
     onClose: () => {
       clearTimeout(attemptTimer);
       reconnecting = false;
+      replies.disconnect(); sessionsReceived = false;
       delivery.setReady(false);
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
+  const replies = createReplyNotifications({
+    request: value => connection.request(value, 15000),
+    native: Capacitor.isNativePlatform(),
+    open: cursor => {
+      window.focus();
+      replyTarget = cursor ?? null;
+      openSecretary();
+    },
+  });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
+  const sendQueued = id => command({type:'sendQueued', id:selected, messageId:id});
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   function clearHistoryRetry() { if (historyRetryTimer) { clearTimeout(historyRetryTimer); historyRetryTimer = null; } }
   function scheduleHistoryRetry(id, older, sync) {
@@ -317,27 +387,51 @@
         const first = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
         setQueue(first.queue);
-        const messages = first.messages;
-        history = mergeHistory(history, messages, undefined).messages;
+        let messages = first.messages;
         let hasMore = first.hasMore;
         if (needsInitialTopup(messages, hasMore, HISTORY_INITIAL_LIMIT) && messages.length) {
           const second = await connection.request({type:'read', id, before: messages[0].cursor}, 15000);
           if (token !== historyToken || selected !== id) return;
-          history = mergeOlder(history, second.messages);
+          messages = mergeOlder(messages, second.messages);
           setQueue(second.queue ?? queue);
           hasMore = second.hasMore;
+        }
+        // Keep a continuous conversation between the clicked reply and the newest page.
+        while (replyTarget && hasMore && messages[0]?.cursor > replyTarget) {
+          const before = messages[0].cursor;
+          const page = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!(page.messages[0]?.cursor < before)) break;
+          messages = mergeOlder(messages, page.messages);
+          hasMore = page.hasMore;
+        }
+        history = mergeHistory(history, messages, undefined).messages;
+        if (replyTarget && !history.some(m => m.cursor === replyTarget)) {
+          replyTarget = null;
+          error = 'Ответ из уведомления недоступен';
         }
         historyHasMore = hasMore;
         historyLoaded = true;
         historyVersion++;
         historyRetryAttempt = 0;
       } else {
-        const lastCursor = history.at(-1)?.cursor;
+        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
         const page = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
-        const merged = mergeHistory(history, page.messages, lastCursor);
-        history = merged.messages; setQueue(page.queue);
-        if (!merged.overlap) { historyHasMore = page.hasMore; historyVersion++; }
+        // While reading an older row, bridge the gap left by a full page of new messages.
+        let batch = page;
+        const pages = [page.messages];
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        history = merged.messages; setQueue(batch.queue);
+        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
@@ -358,26 +452,63 @@
   let draftBusy = false;
   const drafts = createDrafts({onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
+  function sessionHref(id) {
+    const url = new URL(location.href);
+    for (const key of ['overlay', 'secretary', 'reply', 'replyHost']) url.searchParams.delete(key);
+    if (id == null || sessions.find(s => s.id === id)?.secretary) url.searchParams.delete('session');
+    else url.searchParams.set('session', id);
+    return url.href;
+  }
   function setSessionUrl(id, method) {
     if (!useSessionUrl) return;
-    const isSecretary = sessions.find(s => s.id === id)?.secretary;
-    const url = new URL(location.href);
-    if (isSecretary) url.searchParams.delete('session');
-    else url.searchParams.set('session', id);
-    if (url.href !== location.href) window.history[method](null, '', url);
+    const href = sessionHref(id);
+    if (href !== location.href) window.history[method](null, '', href);
   }
+  let workingSheet, sheetOpen = false, editorOpen = false, messageList;
+  let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
+  let resumeCursor = resumed?.position ? history.at(-1)?.cursor : undefined;
+  let reportState = new Map(resumed?.reports);
+  $: working = sessions.filter(s => !s.secretary && s.status === 'running');
+  function openWorkingThread(id) {
+    if (selected === id) return;
+    if (current?.secretary && historyLoaded) {
+      returnToChat = {id:selected, history, historyHasMore, reportState, position:messageList?.readingPosition()};
+    }
+    select(id);
+  }
+
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
     sessionUnavailable = false;
+    if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      if (selected !== null && images.length) attachmentDrafts.set(selected, images);
+      images = attachmentDrafts.get(id) ?? [];
+      attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); agentPreview = ''; message = '';
       selected = id;
       drafts.select(id);
     }
-    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false; loadHistory(id);
+    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    resumeCursor = undefined;
+    if (returnToChat?.id === id) {
+      const saved = returnToChat;
+      returnToChat = null;
+      reportState = saved.reportState;
+      history = saved.history;
+      if (saved.position) resumeCursor = history.at(-1)?.cursor;
+      historyVersion++;
+      historyHasMore = saved.historyHasMore;
+      historyLoaded = true;
+      if (saved.position != null) tick().then(() => { if (selected === id) messageList?.restorePosition(saved.position); });
+      loadHistory(id, false, true);
+    } else {
+      reportState = new Map();
+      loadHistory(id);
+    }
   }
   let sessionsReceived = false;
   function restoreSessionFromUrl() {
@@ -400,7 +531,9 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = notesOpen = limitsOpen = false;
+    workingSheet?.close();
+    returnToChat = null;
+    downloadsOpen = appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = notesOpen = limitsOpen = false;
     if (voiceMode) setCallView('ball');
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
@@ -424,10 +557,32 @@
       return realtime.event(msg);
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
+    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
       if (connected) return;
       clearTimeout(attemptTimer);
       reconnecting = false;
+      experimentalMode = msg.experimentalMode === true;
+      if (historyHost !== msg.replyHost) {
+        // Cursors are local to a database. Never merge cached rows into another Host.
+        if (historyHost !== undefined) replyTarget = null;
+        returnToChat = null;
+        resumeCursor = undefined;
+        if (resumed && historyHost === resumed.replyHost) {
+          message = '';
+          reportState = new Map();
+        }
+        historyHost = msg.replyHost;
+        history = [];
+        historyLoaded = historyHasMore = false;
+        historyVersion++;
+        setQueue([]);
+        try { localStorage.removeItem('last-chat'); } catch {}
+      }
+      if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
+      requestedHost = null;
+      replies.receive(msg);
       connected = true;
       optimisticMessages = msg.optimisticMessages === 1;
       messageReceipts = msg.messageReceipts === 1;
@@ -443,12 +598,6 @@
       return;
     }
     if (camera.receive(msg)) return;
-    if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
-      try {
-        const notification = new Notification('Secretary', {body:msg.text.slice(0, 200), tag:'secretary-reply'});
-        notification.onclick = () => { notification.close(); window.focus(); openSecretary(); };
-      } catch {}
-    }
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
@@ -512,6 +661,8 @@
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
+    if (preparing.find(item => item.id === id)?.transcribe &&
+        !confirm('Вернуть вложения и подпись в поле ввода? Голосовая запись удалится. Чтобы сохранить её, нажмите «Отмена», затем «Повторить».')) return;
     const item = delivery.restore(id);
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
@@ -685,7 +836,7 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -753,45 +904,28 @@
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
-  function groupSteps(items, running) {
-    const grouped = [];
-    for (const item of items) {
-      if (item.kind === 'writing') continue;
-      if (item.kind !== 'step' && item.kind !== 'thinking') { grouped.push(item); continue; }
-      let group = grouped[grouped.length - 1];
-      if (group?.kind !== 'steps') {
-        group = {kind:'steps', key:item.key, steps:[], thinking:''};
-        grouped.push(group);
-      }
-      if (item.kind === 'step') group.steps.push(item);
-      else if (item.kind === 'thinking') group.thinking = item.text;
+  let showProgress = progressEnabled();
+  let resumedProgress;
+  function changeProgress(value) {
+    // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
+    if (value && current?.status === 'running') {
+      resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
-    // Only the last group of a running turn is live; finished turns show what the agent did, not «thinks».
-    const last = grouped.at(-1);
-    if (last?.kind === 'steps' && running) grouped[grouped.length - 1] = {...last, live:true, activity:activityStatus('running', history)};
-    return grouped;
+    showProgress = value;
+    if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
+  $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
+  $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
+    ? resumedProgress.through : 0;
+  $: visibleHistory = resumeThrough ? history.filter(item =>
+    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+    !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
+  $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
-  // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
   $: showActivity = connected && !agentPreview && !interruptStates[selected]?.pending;
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(history), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), current?.status === 'running' && showActivity);
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(visibleHistory), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), showProgress, runningHere && showActivity, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
-  $: queueHere = queue.filter(item => !item.callId).map(item => {
-    const retry = current?.status === 'interrupted' && !item.delivering;
-    let caption = queuedCaption(item.urgent || item.delivering);
-    if (retry) caption = failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена';
-    return {
-      kind:'queued', clientMessageId:item.clientMessageId, id:item.id, text:item.text,
-      images:[...(item.images ?? []), ...(item.files ?? [])], urgent:item.urgent,
-      canCancel:remote && !readOnly && !item.delivering,
-      sendNow:(!remote || ready) && shouldShowSendNow({
-        urgent:item.urgent, delivering:item.delivering, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status,
-      }),
-      retry, caption, key:`${selected}:queue:${item.id}`,
-    };
-  });
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
   $: for (const item of voiceMessages) {
@@ -801,18 +935,22 @@
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
   }
-  $: pendingRows = deliveryRows(accepted, queueHere, preparingHere).map(item => ({
+  $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
+  $: pending = splitQueue(queue.filter(item => !item.callId && !accepted.has(item.clientMessageId)), current?.status, failedIds);
+  $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
-  $: pendingHere = pendingRows.filter(item => !item.error).length;
+  $: pendingHere = pending.waiting.length + preparingHere.length;
   $: messages = [
-    ...groupedHistory,
+
+    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
+    ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
-    ...(showActivity && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
+    ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
   $: if (cacheChat && historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: remote = current?.node_id != null;
@@ -839,6 +977,8 @@
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
+  $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
+    !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -847,7 +987,10 @@
   onMount(() => {
     loadVideoInterval();
     loadOwner();
-    // A local Host can stay reachable even when the browser reports offline.
+    if (resumed?.position) messageList?.restorePosition(resumed.position);
+    const interaction = () => { lastInteraction = performance.now(); };
+    const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
+    for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
     connection.connect();
     window.addEventListener('pagehide', finishCall);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
@@ -857,8 +1000,6 @@
     }
     const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
-    // Тихий тик для порога fallback-кнопки зависшей очереди.
-    const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
       if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
@@ -879,7 +1020,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -911,12 +1052,19 @@
   <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     onchangeModel={changeCallModel} callActive={voiceMode}
+    {ttsEngine}
+    {voiceModel}
+    onsaveTtsEngine={saveTtsEngine}
+    onsaveVoiceModel={saveVoiceModel}
+    {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
     {sessions}
     {ownerName}
+    {experimentalMode}
+    onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
     onback={() => { profileOpen = false; drawerOpen = profileMachines; if (overlay) { if (voiceMode) setCallView("full"); else endVoiceMode(); } }}
@@ -932,7 +1080,8 @@
       {#if recordingActive}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Завершите запись сообщения перед закрытием.</p>
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
-    <TopBar
+    <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
+    <TopBar working={working.length} onworking={() => workingSheet.open()}
       {title}
       machine={remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : ''}
       {ready}
@@ -1012,19 +1161,14 @@
       </div>
     </Modal>
 
-    {#if updateAvailable}
-      <div class="flex items-center justify-between gap-2 px-3 py-1 text-xs text-neutral-300">
-        <span>Доступно обновление. Сохраните изменения перед перезагрузкой.</span>
-        <button class="btn-ghost" onclick={() => { if (confirm('Перезагрузить приложение? Несохранённые сообщения и заметки могут быть потеряны.')) updates.apply(); }}>Обновить</button>
-      </div>
-    {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
+        <MessageList onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -1039,14 +1183,19 @@
               <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
             </div>
           {:else}
-          <Composer {remote} bind:recordingActive calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          {#if pending.waiting.length}
+            {#key selected}
+              <QueuePanel items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+            {/key}
+          {/if}
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>
     </div>
 
 
-    <SessionDrawer {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}
 </div>

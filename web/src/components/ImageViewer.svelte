@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { src, alt, onclose } = $props();
+  let { src, alt, onclose, actions, context, begin, cancel, end } = $props();
   let dialog, photo = $state(), stage;
   let scale = $state(1), x = $state(0), y = $state(0), failed = $state(false);
   const pointers = new Map();
@@ -36,13 +36,14 @@
 </script>
 
 <svelte:window onresize={() => zoom(scale)} />
-<dialog bind:this={dialog} aria-label={alt} {onclose}
+<dialog bind:this={dialog} aria-label={actions ? "Просмотр изображения" : alt} {onclose}
   class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none overflow-hidden bg-neutral-950 p-0 text-white open:flex open:flex-col">
   <header class="flex items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
     <span class="flex-1 truncate text-sm">{alt}</span>
+    {@render actions?.()}
     <button type="button" aria-label="Закрыть" onclick={() => dialog.close()}><Icon name="close" /></button>
   </header>
-  <div bind:this={stage} role="presentation" class="flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden"
+  <div bind:this={stage} role="presentation" oncontextmenu={context} ontouchstart={begin} ontouchmove={cancel} ontouchend={end} ontouchcancel={cancel} class="flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden"
     onpointerdown={e => { if (!failed) { stage.setPointerCapture(e.pointerId); pointers.set(e.pointerId, e); } }}
     onpointermove={move} onlostpointercapture={e => pointers.delete(e.pointerId)}
     ondblclick={() => zoom(scale === 1 ? 2 : 1)}

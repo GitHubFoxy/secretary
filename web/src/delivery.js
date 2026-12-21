@@ -61,6 +61,10 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   async function prepareAttachments(sent, progress) {
     sent.images = sent.images.map(image => image.error && image.prepare
       ? {...image, error:'', processing:true, ready:image.prepare()} : image);
+    if (sent.transcribe) {
+      sent.text = await sent.transcribe();
+      delete sent.transcribe;
+    }
     const results = await Promise.all(sent.images.map(image => image.ready));
     sent.images = sent.images.map((image, index) => ({...image, processing:false, error:results[index].error}));
     const failed = results.find(result => result.error);

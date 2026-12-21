@@ -43,6 +43,7 @@ export function createConnection({url, onAttempt, onOpen, onClose, onMessage, We
   }
   return {
     connect, disconnect,
+    get pending() { return waiting.size > 0; },
     request(command, timeout = 0) {
       if (!socket || socket.readyState !== 1) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();

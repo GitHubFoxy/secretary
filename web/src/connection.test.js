@@ -39,6 +39,7 @@ test('ответ сопоставляется с запросом, осталь�
   const c = createConnection({url:'ws://test', WebSocketImpl:FakeSocket, schedule:() => 0, cancel:() => {}, onOpen:()=>{}, onClose:()=>{}, onMessage:m => other.push(m)});
   c.connect(); sockets[0].readyState = 1; sockets[0].onopen();
   const ok = c.request({type:'read', requestId:'a'}), bad = c.request({type:'send', requestId:'b'}), lost = c.request({type:'stop', requestId:'c'});
+  expect(c.pending).toBe(true);
   const deliver = m => sockets[0].onmessage({data:JSON.stringify(m)});
   deliver({type:'reply', requestId:'a', value:1}); deliver({type:'error', requestId:'b', message:'нельзя'}); deliver({type:'sessions', sessions:[]});
   expect(await ok).toMatchObject({value:1});
@@ -46,6 +47,7 @@ test('ответ сопоставляется с запросом, осталь�
   expect(other).toEqual([{type:'sessions', sessions:[]}]);
   sockets[0].close();
   await expect(lost).rejects.toMatchObject({disconnected:true});
+  expect(c.pending).toBe(false);
 });
 
 test('тайм-аут чтения отклоняет запрос и игнорирует поздний ответ', async () => {

@@ -24,7 +24,7 @@ test('voice options reflect installed engines and persist only available choices
       const wav = Buffer.alloc(44);
       wav.write('RIFF'); wav.write('WAVE',8);
       console.log(JSON.stringify([await transcribe(wav), await voiceOptions(), await ttsOptions(), failures.map(f => f.status)]));
-    `], {cwd:import.meta.dir, env:{...process.env, HOME:home}, stdout:'pipe', stderr:'inherit'});
+    `], {cwd:import.meta.dir, env:{PATH:process.env.PATH, HOME:home}, stdout:'pipe', stderr:'inherit'});
     const output = await new Response(child.stdout).text();
     expect(await child.exited).toBe(0);
     const [text, asr, tts, failures] = JSON.parse(output);
@@ -97,4 +97,19 @@ test('голос сохраняется для движка, не меняетс
     `], {cwd:import.meta.dir, env:{HOME:home, HTTPS_PROXY:'http://127.0.0.1:1'}, stderr:'inherit'});
     expect(await child.exited).toBe(0);
   } finally { await rm(home,{recursive:true,force:true}); }
+});
+
+test('ключи голоса доступны Host, но не наследуются CLI и MCP', async () => {
+  const child = Bun.spawn([process.execPath, '-e', `
+    import { voiceEnv } from './voice-env';
+    import { prepareMcp } from './external-mcp';
+    import { strict as assert } from 'node:assert';
+    const { env } = await prepareMcp(undefined, undefined);
+    for (const key of ['SECRETARY_OPENAI_ASR_KEY','SECRETARY_REALTIME_KEY','SECRETARY_REALTIME_ENDPOINT']) {
+      assert.equal(voiceEnv[key], 'fixture');
+      assert.equal(env[key], undefined);
+      assert.equal(process.env[key], undefined);
+    }
+  `], {cwd:import.meta.dir, env:{SECRETARY_OPENAI_ASR_KEY:'fixture', SECRETARY_REALTIME_KEY:'fixture', SECRETARY_REALTIME_ENDPOINT:'fixture'}, stderr:'inherit'});
+  expect(await child.exited).toBe(0);
 });

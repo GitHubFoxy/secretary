@@ -1,46 +1,40 @@
-// Тихое состояние отправки: сообщение сразу видно как своё, статус — на нём самом.
-// Отдельной плашки очереди нет, дублирующего «Пишет ответ…» рядом с ожидающим — тоже.
-// Кнопка «Отправить сейчас» — только fallback при реальной проблеме, не в штатном пути.
+import { reportPattern } from '../../server/report.js';
 
-// Через столько очередь считается зависшей: только тогда показываем fallback-кнопку.
-export const SEND_NOW_DELAY_MS = 30000;
-
-// Первая встреча с каждым пунктом очереди: тихий штамп для fallback-таймера.
-// Чистая функция ради тестов: входящий Map не трогаем, при изменениях возвращаем новый.
-export function trackQueueSeen(previous, queue, nowMs) {
-  const prev = previous instanceof Map ? previous : new Map();
-  const ids = new Set((Array.isArray(queue) ? queue : []).map(item => item?.id));
-  let changed = false;
-  const next = new Map(prev);
-  for (const id of ids) {
-    if (id === undefined || next.has(id)) continue;
-    next.set(id, nowMs);
-    changed = true;
+// Host queues incoming worker reports alongside outgoing messages.
+export function splitQueue(items, status, failedIds = new Set()) {
+  const reports = [], waiting = [];
+  for (const item of items) {
+    const report = reportPattern.exec(item.text);
+    const key = 'pending:' + item.id;
+    if (report) {
+      reports.push({
+        key, kind:'report', text:report[4],
+        report:{id:Number(report[1]), harness:report[2], folder:report[3]},
+        queueId:shouldShowSendNow(item) ? item.id : null,
+      });
+      continue;
+    }
+    const retry = status === 'interrupted' && !item.delivering;
+    waiting.push({
+      retry, delivering:item.delivering,
+      key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
+      sendNow:shouldShowSendNow({...item, sessionStatus:status}),
+      caption:retry ? (failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена')
+        : item.urgent || item.delivering || status === 'running'
+        ? queuedCaption(item.urgent, item.delivering)
+        : 'Ожидает отправки',
+    });
   }
-  for (const id of [...next.keys()]) {
-    if (!ids.has(id)) { next.delete(id); changed = true; }
-  }
-  return changed ? next : prev;
+  return { reports, waiting };
 }
 
-// Подпись очереди на самом сообщении, тихо: срочное прерывает ход, обычное ждёт.
-export function queuedCaption(urgent) {
-  return urgent ? 'Отправляется…' : 'В очереди…';
+export function queuedCaption(urgent, delivering = false) {
+  return urgent || delivering ? 'Отправляется…' : 'После текущего ответа';
 }
 
-// Fallback-кнопка «Отправить сейчас»: только реальная проблема, не штатный путь.
-// Штатно (ход идёт, очередь свежая) — false. Показываем, когда:
-// - очередь зависла дольше SEND_NOW_DELAY_MS, либо
-// - сессия уже не работает (stopped/interrupted), а сообщение всё ещё в очереди.
-// После сбоя запуска даже срочное сообщение остаётся в очереди до явного повтора.
-export function shouldShowSendNow({ urgent, delivering, firstSeen, now, sessionStatus, delayMs = SEND_NOW_DELAY_MS } = {}) {
-  if (delivering) return false;
-  if (sessionStatus === 'interrupted') return true;
-  if (urgent) return false;
-  if (!Number.isFinite(firstSeen)) return false;
-  const current = Number.isFinite(now) ? now : firstSeen;
-  if (sessionStatus === 'stopped') return true;
-  return current - firstSeen >= delayMs;
+// Срочные и уже отправляемые не дублируем: они и так идут следующими.
+export function shouldShowSendNow({ urgent, delivering, sessionStatus } = {}) {
+  return (!urgent || sessionStatus === 'interrupted') && !delivering;
 }
 
 // Общий индикатор «Пишет ответ…/Думает…» не дублируем рядом с ожидающим сообщением:

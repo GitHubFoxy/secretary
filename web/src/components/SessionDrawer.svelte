@@ -1,12 +1,18 @@
 <script>
   import { prefersReducedMotion } from 'svelte/motion';
-  import { machineLabel } from '../nodes.js';
+  import { machineInfo } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+
+  function follow(event, id) {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onselect(id);
+  }
 
   let hiddenOpen = $state(false);
   let offset = $state(0), dragging = $state(false);
@@ -76,25 +82,30 @@
   {@const active = selected === s.id}
   {@const unfolded = expanded.has(s.id) || workers.some(w => w.id === selected)}
   <div class="group flex items-center rounded-lg transition-colors {active ? 'bg-neutral-900 ring-1 ring-neutral-800' : 'hover:bg-neutral-900/70'}">
-    <button class="min-w-0 flex-1 cursor-pointer rounded-lg text-left {worker ? 'px-2.5 py-1.5' : 'px-3 py-2'}" onclick={() => onselect(s.id)}>
+    <a href={sessionHref(s.id)} class="min-w-0 flex-1 cursor-pointer rounded-lg text-left {worker ? 'px-2.5 py-1.5' : 'px-3 py-2'}" onclick={e => follow(e, s.id)}>
       <span class="flex min-w-0 items-center gap-2">
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
       </span>
-      {#if s.node_id != null || nodes.length}
-        <span class="block truncate pl-3.5 text-xs text-neutral-400">{machineLabel(s.node_id, nodes, connected, revoked)}</span>
+      {#if active || s.node_id != null || nodes.length}
+        <span class="flex items-baseline gap-1 whitespace-nowrap pl-3.5 text-xs text-neutral-400">
+          {#if s.node_id != null || nodes.length}
+            {@const {name, label} = machineInfo(s.node_id, nodes, connected, revoked)}
+            <span class="max-w-[55%] shrink-0 truncate" title={label}>
+              <span aria-hidden="true">{name}</span>
+              <span class="sr-only">{label}</span>
+            </span>
+            <span aria-hidden="true">·</span>
+          {/if}
+          <span class="truncate font-mono text-[11px]" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
+        </span>
       {/if}
       {#if active}
         <span class="mt-0.5 block truncate pl-3.5 text-xs text-neutral-500">{statusText[s.status] ?? s.status} · {modelLabel(s.model)}{#if s.reasoning}{' · '}{s.reasoning}{/if}</span>
-      {/if}
-      {#if active || s.node_id != null || (nodes.length && !s.secretary)}
-        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-400" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
-      {/if}
-      {#if active}
         {#if s.branch}<span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.branch}</span>{/if}
       {/if}
-    </button>
-    <!-- Вне кнопки чата: так иконка стоит по центру строки, на одном уровне с кнопками справа, сколько бы строк ни было. -->
+    </a>
+    <!-- Вне ссылки чата: так иконка стоит по центру строки, на одном уровне с кнопками справа, сколько бы строк ни было. -->
     <Icon name={s.harness} class="mx-1.5 size-3.5 shrink-0 {harnessInfo(s.harness).accent}" />
     {#if workers.length}
       <button class="flex h-8 min-w-12 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg border border-neutral-800 px-2 text-xs text-neutral-400 transition-colors hover:border-neutral-600 hover:text-neutral-100" aria-expanded={unfolded} aria-label={`${unfolded ? 'Свернуть' : 'Показать'} Workers: ${workers.length}`} onclick={() => toggle(s.id)}>
@@ -123,10 +134,10 @@
   <div style:bottom="var(--voice-preview-bottom, 0px)" class="fixed inset-y-0 left-0 z-20 w-80 max-w-[85vw]" transition:fly={{ x: -320, duration: prefersReducedMotion.current ? 0 : 150 }}>
   <aside class="flex h-full flex-col border-r border-neutral-900 bg-neutral-950" style:transform="translateX({offset}px)" style:transition={dragging ? 'none' : 'transform 150ms ease-out'} style:touch-action="pan-y" ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
     <div class="flex items-center justify-between border-b border-neutral-900 px-4 py-3">
-      <button class="min-w-0 cursor-pointer text-left" aria-label="Открыть основной чат" onclick={() => onselect(secretaryId)}>
+      <a href={sessionHref(secretaryId)} class="min-w-0 cursor-pointer text-left" aria-label="Открыть основной чат" onclick={e => follow(e, secretaryId)}>
         <span class="block truncate text-sm font-semibold text-neutral-100">Secretary</span>
         {#if secretary}{@render agentLine(secretary)}{/if}
-      </button>
+      </a>
       <button class="icon-btn" aria-label="Закрыть" onclick={onclose}>
         <Icon name="close" />
       </button>

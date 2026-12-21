@@ -8,7 +8,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
@@ -26,6 +26,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
+  publish?: (event: { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -41,9 +42,27 @@ export class Sessions {
   get voiceMcp() { return this.restricted; }
   private tokens = new Map<number, string>();
 
+  get experimentalMode() {
+    return !!this.db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
+  }
+
+  setExperimentalMode(enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
+    this.db.query("INSERT OR REPLACE INTO owner_settings VALUES ('experimentalMode', ?)").run(Number(enabled));
+    this.options.publish?.({ type: 'experimentalMode', enabled });
+  }
+
+  replySeen(cursor: number) {
+    if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
+    const pending = this.get(SECRETARY_ID).pendingReply;
+    if (pending?.cursor === cursor) pending.seen = true;
+    else if (!this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ?').run(cursor).changes)
+      throw new Error('Ответ не найден');
+  }
+
   authorizeMcp(id: number, authorization: string | null) {
-    const token = this.tokens.get(id);
     const session = this.all.get(id);
+    const token = session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
@@ -140,7 +159,7 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
@@ -237,7 +256,7 @@ export class Sessions {
     const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     let token = newToken();
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, r => this.resolveTurn(r), (r, voice, restrictTools) => {
+    const session = new Session(this.db, row, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
       if (r.id === SECRETARY_ID && restrictTools !== undefined && (restrictTools || this.restricted)) {
         this.restricted = restrictTools;
@@ -245,13 +264,21 @@ export class Sessions {
         token = newToken();
         this.tokens.set(r.id, token);
       }
-      if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: voice ? SECRETARY_PROMPT + '\n\n' + CALL_PROMPT : SECRETARY_PROMPT };
+      if (r.id === SECRETARY_ID) {
+        const experimentalMode = !restrictTools && !voice && this.experimentalMode;
+        const systemPrompt = voice ? SECRETARY_PROMPT + '\n\n' + CALL_PROMPT
+          : experimentalMode && !compact ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT;
+        return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt };
+      }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false);
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
+      if (session.id === SECRETARY_ID && event.type === 'owner_reply') {
+        this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
+      }
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }, source) => {
@@ -263,10 +290,14 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = (answer, source) => {
+    session.onComplete = (answer, source, reply) => {
       if (this.callTasks.report(session, source, answer)) return;
       const info = session.info;
-      if (info.id === SECRETARY_ID && visibleAnswer(answer)) this.options.onEvent(session, {type:'secretary_reply', text:markdownText(answer)});
+      if (reply) {
+        const { cursor, seen } = reply;
+        this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
+        if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+      }
       if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));
     };
     return session;

@@ -1,3 +1,7 @@
+import { SECRETARY_ID } from './session-id';
+import { publicHeading } from './public-progress.js';
+import { reportPattern } from './report';
+import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -6,13 +10,15 @@ import type { FileAttachment } from './files';
 export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
-  | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
+  | { kind: 'progress'; source:'codex'; text:string }
+  | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
   | { kind: 'error'; text: string; clientMessageIds?: string[] }
-  | { kind: 'step'; tool: string; summary: string }
-  | { kind: 'thinking'; text: string }
+  | { kind: 'step'; tool: string; calls: Call[]; time?: number }
+  | { kind: 'stepResult'; calls: Call[]; time?: number }
+  | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
   | { kind: 'report'; text: string; report: { id: number; harness: string; folder: string } }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
@@ -21,13 +27,13 @@ export type ChatMessage =
 export type AgentSettings = { harness: string; model: string; reasoning: string | null };
 
 type Child = { id: number; harness: string; folder: string };
-const reportPattern = /^\[report #(\d+) (\S+) ([^\]\n]+)\] ([\s\S]*)$/;
 
 export function reportText(child: Child, answer: string) {
   return `[report #${child.id} ${child.harness} ${child.folder}] ${answer}`;
 }
 
 export function agentAnswer(event: any): string | null {
+  if (event?.type === 'owner_reply') return event.text;
   if (event?.type === 'result' && typeof event.result === 'string') return event.result;
   if (event?.type === 'opencode_result' && typeof event.text === 'string') return event.text;
   if (event?.type === 'agy_result' && typeof event.text === 'string') return event.text;
@@ -39,8 +45,24 @@ export function visibleAnswer(text: string | null | undefined): text is string {
   return !!text && !text.startsWith('NO_REPLY');
 }
 
+export function ownerReplyText(input: unknown) {
+  const text = typeof input === 'string' ? input.trim() : '';
+  return visibleAnswer(text) && !reportPattern.test(text) ? text : '';
+}
+
+// A completed tool subtask or Codex commentary is not the final answer to the owner.
+export function classifyAnswer(event: any) {
+  const text = agentAnswer(event);
+  if (text === null) return null;
+  const phase = event.params?.item?.phase;
+  const kind = chatMessage(event)?.kind;
+  const final = kind === 'agent' && !event.parent_tool_use_id && (!phase || phase === 'final_answer')
+    ? ownerReplyText(text) : '';
+  return { text, final, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
+}
 
 export function speechAnswer(event: any) {
+  if (event?.type === 'owner_reply') return event.text;
   return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
     : event?.type === 'assistant'
     ? (event.message?.content || []).filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')
@@ -141,10 +163,12 @@ export function friendlyErrorMessage(raw: unknown): string {
 }
 
 export function isCallTurn(event: any, message: ChatMessage) {
-  return event.callId && ['user', 'agent', 'writing', 'thinking', 'step'].includes(message.kind);
+  return event.callId && ['user', 'agent', 'writing', 'progress', 'step', 'stepResult', 'stepEnd'].includes(message.kind);
 }
 
-export function chatMessage(event: any, time = ''): ChatMessage | null {
+export function chatMessage(event: any, time = '', sessionId?: number): ChatMessage | null {
+  if (event?.internalAnswer) return null;
+  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
   if ((event?.type === 'opencode_result' || event?.type === 'agy_result') && event.stopReason !== 'end_turn') return null;
@@ -166,36 +190,31 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
     if (kind === 'secret') return { kind, id: event.id, name: event.name, reason: event.reason };
     return { kind, id: event.id, command: event.command, reason: event.reason };
   }
-  if (event?.type === 'assistant' && Array.isArray(event.message?.content)) {
-    const block = event.message.content.find((b: any) => b.type === 'tool_use' || b.type === 'thinking' || b.type === 'text');
-    if (block?.type === 'text') return { kind: 'writing' };
-    if (block?.type === 'thinking' && typeof block.thinking === 'string') return { kind: 'thinking', text: block.thinking.slice(0, 2000) };
-    if (block?.type === 'tool_use') {
-      const input = block.input || {};
-      const value = block.name === 'Bash' ? input.command
-        : ['Read', 'Edit', 'Write'].includes(block.name) ? input.file_path
-        : ['Grep', 'Glob'].includes(block.name) ? input.pattern
-        : block.name === 'mcp__secretary__send' ? `→ ${input.name ?? '#' + input.id}` : '';
-      return { kind: 'step', tool: block.name, summary: String(value ?? '').slice(0, 120) };
+  // Never consume reasoning content, raw text deltas or partial summary fragments.
+  if (event?.method === 'item/completed' && event.params?.item?.type === 'reasoning') {
+    const summary = event.params.item.summary;
+    const text = Array.isArray(summary) ? summary.map(publicHeading).find(Boolean) : undefined;
+    return text ? {kind:'progress', source:'codex', text} : null;
+  }
+  if (event?.method === 'item/completed' && event.params?.item?.type === 'agentMessage' &&
+      event.params.item.phase === 'commentary') {
+    const text = ownerReplyText(event.params.item.text);
+    return text ? {kind:'agent', text, progress:true} : null;
+  }
+  if (event?.type === 'steps_interrupted' && Number.isSafeInteger(event.since)) return {kind:'stepEnd', since:event.since};
+  const step = toolEvent(event);
+  if (step) {
+    // The same MCP method delegates to different roles depending on its caller.
+    if (sessionId !== undefined) for (const call of step.calls) {
+      if (call.action === 'assign') call.action = sessionId === SECRETARY_ID ? 'delegate' : 'worker';
     }
+    const timestamp = Date.parse(time);
+    return Number.isFinite(timestamp) ? {...step, time:timestamp} : step;
   }
-  const item = event?.params?.item;
-  if (event?.method === 'item/started' && item?.type === 'agentMessage') return { kind: 'writing' };
-  if (event?.method === 'item/started') {
-    const tool = item?.type === 'commandExecution' ? 'Bash' : item?.type === 'fileChange' ? 'Edit' : item?.type === 'mcpToolCall' ? item.tool : null;
-    const summary = item?.type === 'commandExecution' ? item.command : item?.type === 'fileChange' ? item.changes?.[0]?.path : '';
-    if (tool) return { kind: 'step', tool, summary: String(summary ?? '').slice(0, 120) };
-  }
-  if (event?.method === 'item/completed' && item?.type === 'reasoning' && Array.isArray(item.summary))
-    return { kind: 'thinking', text: item.summary.join('\n').slice(0, 2000) };
-  const sessionUpdate = event?.params?.update?.sessionUpdate;
-  const content = event?.params?.update?.content;
-  if (sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
-  if (sessionUpdate === 'agent_thought_chunk' && typeof content?.text === 'string') return { kind: 'thinking', text: content.text.slice(0, 2000) };
-  if (sessionUpdate === 'tool_call') {
-    const raw = event.params.update.rawInput ?? {};
-    return { kind: 'step', tool: String(event.params.update.name ?? event.params.update.kind ?? 'tool'), summary: String(raw.command ?? raw.path ?? raw.file ?? '').slice(0, 120) };
-  }
+  if (event?.type === 'assistant' && Array.isArray(event.message?.content) &&
+      event.message.content.some((b: any) => b.type === 'text')) return { kind: 'writing' };
+  if (event?.method === 'item/started' && event.params?.item?.type === 'agentMessage') return { kind: 'writing' };
+  if (event?.params?.update?.sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
   if (event?.type === 'result' && event.terminal_reason === 'aborted_streaming') return null;
   if (event?.type === 'result' && event.is_error) {
     if (event.result === 'Not logged in · Please run /login') return { kind: 'error', text: 'Claude Code не вошёл в подписку. На Host выполните: claude auth login' };
@@ -244,7 +263,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
         yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};
         continue;
       }
-      const message = chatMessage(event, row.time);
+      const message = chatMessage(event, row.time, sessionId);
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
       yield {...message, cursor};

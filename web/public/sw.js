@@ -1,39 +1,77 @@
 const cacheName = 'secretary-shell';
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const assetPath = /^\/assets\/[\w.-]+-[\w-]{8}\.(js|css)$/;
 
-async function updateShell() {
-  const response = await fetch('/', {cache:'no-store'});
+async function download(path, types) {
+  const response = await fetch(path, {cache:'no-store', redirect:'error'});
+  const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  if (response.status !== 200 || response.redirected || !types.includes(type)) throw new Error('Unexpected response');
+  return response;
+}
+
+async function verify(response, expected) {
+  const bytes = await response.clone().arrayBuffer();
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  const hex = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+  if (hex !== expected) throw new Error('Build integrity mismatch');
+}
+
+async function updateShell(requested) {
+  const manifest = await download('/build-version.json', ['application/json']);
+  const {version, assets, htmlSha256} = await manifest.json();
+  if (!uuid.test(version) || (requested !== undefined && requested !== version) || !Array.isArray(assets) || !assets.length)
+    throw new Error('Unexpected build');
+
+  const response = await download('/', ['text/html']);
+  await verify(response, htmlSha256);
   const html = await response.clone().text();
-  if (!response.ok || !html.includes('id="app"')) throw new Error('Shell unavailable');
-  const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map(match => match[1]);
-  const files = await Promise.all(assets.map(async url => {
-    const file = await fetch(url, {cache:'no-store'});
-    if (!file.ok) throw new Error('Asset unavailable');
-    return [url, file];
+  const paths = new Set(assets.map(asset => asset.path));
+  if (!html.includes('id="app"') || !html.includes(`<meta name="secretary-build" content="${version}">`) ||
+      paths.size !== assets.length || assets.some(({path}) => typeof path !== 'string' || !assetPath.test(path)))
+    throw new Error('Invalid shell');
+  for (const [, path] of html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)) {
+    if (!paths.has(path)) throw new Error('Missing asset');
+  }
+
+  const files = await Promise.all(assets.map(async ({path, sha256}) => {
+    const file = await download(path, path.endsWith('.css') ? ['text/css'] : ['text/javascript', 'application/javascript']);
+    await verify(file, sha256);
+    return [path, file];
   }));
   const cache = await caches.open(cacheName);
-  await Promise.all(files.map(([url, file]) => cache.put(url, file)));
+  await Promise.all(files.map(([path, file]) => cache.put(path, file)));
+  // Another tab can publish a newer shell before the requesting tab navigates.
+  await cache.put('/?update=' + version, response.clone());
   await cache.put('/', response);
 }
 
 self.addEventListener('install', event => event.waitUntil(updateShell().then(() => self.skipWaiting())));
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+self.addEventListener('message', event => {
+  const port = event.ports[0];
+  if (event.data?.type !== 'prepareUpdate' || !port) return;
+  const {version} = event.data;
+  if (typeof version !== 'string' || !uuid.test(version)) return port.postMessage({ready:false});
+  event.waitUntil(updateShell(version).then(
+    () => port.postMessage({ready:true, version}),
+    () => port.postMessage({ready:false}),
+  ));
+});
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
   // The Host serves these documents directly. Never replace them with the chat shell.
   if (event.request.mode === 'navigate' && !url.searchParams.has('login') && !url.pathname.startsWith('/files/') && !url.pathname.startsWith('/movie-picker/')) {
     event.respondWith(caches.open(cacheName).then(async cache => {
-      if (url.searchParams.has('update')) await updateShell().catch(() => {});
-      // Hosted alpha must check the current device session before opening a chat.
-      try { return await fetch(event.request); } catch { return (await cache.match('/')) || Response.error(); }
+      const update = url.searchParams.get('update');
+      if (update === '') await updateShell().catch(() => {});
+      if (self.location.search === '?hosted') return fetch(event.request);
+      if (uuid.test(update)) return (await cache.match('/?update=' + update)) || (await cache.match('/')) || Response.error();
+      return (await cache.match('/')) || fetch(event.request);
     }));
-  } else if (url.pathname.startsWith('/assets/')) {
+  } else if (assetPath.test(url.pathname) && !url.search) {
     event.respondWith(caches.open(cacheName).then(async cache => {
-      const cached = await cache.match(event.request);
-      if (cached) return cached;
-      const response = await fetch(event.request);
-      if (response.ok) await cache.put(event.request, response.clone());
-      return response;
+      return (await cache.match(event.request)) || fetch(event.request);
     }));
   }
 });

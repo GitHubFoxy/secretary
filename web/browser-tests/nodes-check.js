@@ -105,7 +105,7 @@ for (const mobile of [false, true]) {
     assert.equal(local.folder, '/host/local');
     assert(await button('Прикрепить').isEnabled());
     await activate(button('Список сессий'));
-    await button(/Remote.*Laptop/).waitFor();
+    await page.getByRole('link', {name:/Remote.*Laptop/}).waitFor();
     await activate(page.getByTitle('Настройки', {exact:true}));
     await activate(button('Машины'));
     await page.getByLabel('Название машины').fill('Desk');

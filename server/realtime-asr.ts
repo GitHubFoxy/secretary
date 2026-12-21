@@ -1,7 +1,8 @@
+import { voiceEnv } from './voice-env';
 export const realtimeModel = 'realtime';
 
 export function realtimeKey() {
-  return process.env.SECRETARY_OPENAI_ASR_KEY?.trim();
+  return voiceEnv.SECRETARY_OPENAI_ASR_KEY?.trim();
 }
 
 // One transcription session per utterance. The browser's VAD owns the boundary.
