@@ -19,10 +19,10 @@
         {#each items as item, i (item.key)}
           {@const full = expanded === item.key}
           <li class="flex items-start gap-2 py-1 pl-3 pr-2">
-            <span class="pt-3 text-xs tabular-nums text-neutral-400">{i + 1}</span>
+            <span class="pt-3 text-xs tabular-nums text-neutral-400">{i + 1}.</span>
             <div class="min-w-0 flex-1">
-              <button type="button" class="block min-h-11 w-full text-left hover:text-white" aria-expanded={full} onclick={() => expanded = full ? null : item.key}>
-                <span class="block [overflow-wrap:anywhere] {full ? 'whitespace-pre-wrap' : 'line-clamp-2'}">{item.text || 'Вложение'}</span>
+              <button type="button" class="block min-h-11 w-full text-left hover:text-white" title={full ? 'Свернуть сообщение' : 'Показать полностью'} aria-expanded={full} onclick={() => expanded = full ? null : item.key}>
+                <span class="[overflow-wrap:anywhere] {full ? 'block whitespace-pre-wrap' : 'line-clamp-2'}">{item.text || 'Вложение'}</span>
                 {#if item.images.length}
                   <span class="block break-all text-xs text-neutral-400">{full ? item.images.map(file => file.name || 'Медиа').join(' · ') : 'Вложений: ' + item.images.length}</span>
                 {/if}
