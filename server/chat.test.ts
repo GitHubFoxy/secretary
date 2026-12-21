@@ -197,3 +197,27 @@ test('один блок Claude с рассуждением и вызовом о�
   expect(chatMessage(opencodeUpdate({sessionUpdate:'tool_call', name:'privateName', rawInput:{command:'private'}})))
     .toMatchObject({kind:'step', tool:'tool'});
 });
+
+test('live projection and historical replay use the same safe call keys, role and timestamps', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+  const time = '2026-01-02T03:04:05.000Z';
+  const base = {type:'mcpToolCall', server:'secretary', tool:'send', id:'PRIVATE_CALL', arguments:{message:'PRIVATE_TEXT', id:55}};
+  const events = [
+    {method:'item/started',params:{item:{...base,status:'inProgress'}}},
+    {method:'item/completed',params:{item:{...base,status:'completed',durationMs:37,result:{content:[{type:'text',text:'PRIVATE_RESULT'}]}}}},
+  ];
+  for (const id of [1,2]) {
+    const live = events.map(event => chatMessage(event, time, id));
+    for (const event of events) db.query('INSERT INTO events VALUES (?,?,?)').run(id, JSON.stringify(event), time);
+    const history = chatPage(db,id).messages.map(({cursor,...message})=>message);
+    expect(history).toEqual(live);
+    expect(JSON.stringify(live)).not.toContain('PRIVATE');
+    expect(live[0]).toMatchObject({kind:'step',time:Date.parse(time),calls:[{action:id===1?'delegate':'worker'}]});
+    expect(live[1]).toMatchObject({kind:'stepResult',calls:[{status:'ok'}]});
+    if (live[0]?.kind !== 'step' || live[1]?.kind !== 'stepResult') throw Error('missing call');
+    expect(live[0].calls[0].id).toMatch(/^[a-f0-9]{16}$/);
+    expect(live[1].calls[0].id).toBe(live[0].calls[0].id);
+  }
+  db.close();
+});
