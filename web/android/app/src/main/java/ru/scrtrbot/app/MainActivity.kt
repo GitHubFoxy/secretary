@@ -44,6 +44,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(HostPlugin::class.java)
         registerPlugin(SharePlugin::class.java)
         registerPlugin(DownloadsPlugin::class.java)
+        registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
