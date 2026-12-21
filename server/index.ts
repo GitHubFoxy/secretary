@@ -2,6 +2,7 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
+import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
@@ -43,6 +44,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const calls = new VoiceCalls(db, publish);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
 let speechOwner: ((message: object) => void) | undefined;
@@ -67,7 +69,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const message = chatMessage(event, time);
-    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor} });
+    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
     else if (event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
@@ -110,10 +112,17 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const session = sessions.get(cmd.id);
     return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined), queue: session.queue.list()};
   },
+  callStart: (cmd, send) => calls.start(cmd, send),
+  callEnd: (cmd, send) => calls.end(cmd, send),
+  callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (cmd.callId !== undefined) {
+      if (cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
+      calls.requireActive(cmd, send);
+    }
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files, cmd.clientMessageId);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files, cmd.clientMessageId, cmd.callId);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -147,7 +156,11 @@ const server = Bun.serve({
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
-    close(socket) { camera.remove(socket.data as (message: object) => void); },
+    close(socket) {
+      const send = socket.data as (message: object) => void;
+      camera.remove(send);
+      calls.close(send);
+    },
     async message(socket, message) {
       let cmd: any;
       try {

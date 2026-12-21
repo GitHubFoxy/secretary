@@ -4,6 +4,7 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
+  | { kind: 'call'; callId: string; durationMs: number }
   | { kind: 'user' | 'cancelled' | 'uncertain'; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -212,7 +213,7 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
-    const report = !event.clientMessageId && reportPattern.exec(text);
+    const report = !event.callId && !event.clientMessageId && reportPattern.exec(text);
     if (report) return { kind: 'report', text: report[4], report: { id: Number(report[1]), harness: report[2], folder: report[3] } };
     return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
@@ -222,23 +223,31 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   return null;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER) {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' = 'transcript') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   while (true) {
     const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
     for (const row of rows) {
       cursor = row.rowid;
-      const message = chatMessage(JSON.parse(row.json), row.time);
-      if (message) yield {...message, cursor};
+      const event = JSON.parse(row.json);
+      if (view === 'chat' && event.type === 'call_start') {
+        const call = db.query('SELECT duration_ms FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null};
+        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms ?? 0, cursor};
+        continue;
+      }
+      const message = chatMessage(event, row.time);
+      if (!message) continue;
+      if (view === 'chat' && event.callId && ['user', 'agent', 'writing', 'thinking', 'step'].includes(message.kind)) continue;
+      yield {...message, cursor};
     }
     if (rows.length < 200) return;
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, before?: number) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before)) {
+  for (const message of messagesBefore(db, sessionId, before, view)) {
     messages.push(message);
     if (messages.length >= limit) break;
   }
@@ -266,10 +275,10 @@ export function chatTranscript(db: Database, sessionId: number) {
 }
 
 export function chatHistory(db: Database, sessionId: number, limit: number) {
-  return recentMessages(db, sessionId, limit).map(({cursor, ...message}) => message);
+  return recentMessages(db, sessionId, limit, 'transcript').map(({cursor, ...message}) => message);
 }
 
 export function chatPage(db: Database, sessionId: number, before?: number) {
-  const messages = recentMessages(db, sessionId, 21, before);
+  const messages = recentMessages(db, sessionId, 21, 'chat', before);
   return {messages: messages.slice(-20), hasMore: messages.length > 20};
 }
