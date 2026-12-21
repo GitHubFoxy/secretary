@@ -37,7 +37,15 @@
   const share = registerPlugin('Share');
 
   let cached;
-  try { cached = JSON.parse(localStorage.getItem('last-chat')); } catch {}
+  // One hosted origin can serve different accounts in the same browser.
+  const cacheChat = import.meta.env.VITE_HOSTED !== '1';
+  try {
+    if (!cacheChat) localStorage.removeItem('last-chat');
+    else {
+      const snapshot = JSON.parse(localStorage.getItem('last-chat'));
+      if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = snapshot;
+    }
+  } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
@@ -513,7 +521,7 @@
   ];
   const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
-  $: if (historyLoaded && selected !== null) {
+  $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
