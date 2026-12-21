@@ -118,3 +118,15 @@ test('#369 390-barge: короткие потери тона суммарно о
   expect(replay('++x+++xxx++x+x++').interrupt).toBe(true);
   expect(replay('++x+++xxx++x+xx++').interrupt).toBe(false);
 });
+
+test('шумный импульс с периодической составляющей не подтверждает сам себя как речь', () => {
+  let seed = 6, state = initialVoiceActivity();
+  for (let i = 0; i < 7; i++) {
+    const burst = Float32Array.from({length:600}, (_, j) => {
+      seed = seed * 16807 % 2147483647;
+      return 0.1 * Math.sin(j * Math.PI / 60) + 0.2 * (seed / 2147483647 - 0.5);
+    });
+    state = microphoneFrame(state, burst, 24000, true);
+  }
+  expect(state.interrupted).toBe(false);
+});

@@ -102,3 +102,21 @@ test('короткое перебивание сохраняет шумный с
   await t.pending.promise;
   expect(t.result[0].immediate).toBe(true);
 });
+
+test('тихое начало перед громким слогом целиком попадает в поток ASR при озвучке', async () => {
+  const events = [];
+  const t = turn({speaking:() => true, pause:value => events.push(value), interrupt:() => events.push('stop')});
+  await t.call.start();
+  const quiet = Float32Array.from({length:600}, (_, i) => 0.015 * Math.sin(i * Math.PI / 60));
+  for (let i = 0; i < 40; i++) t.call.frame(new Float32Array(600));
+  const prefix = quiet.map(x => x / 2);
+  for (let i = 0; i < 12; i++) t.call.frame(prefix);
+  expect(events).toEqual([]);
+  for (let i = 0; i < 2; i++) t.call.frame(quiet.map(x => x * 3));
+  for (let i = 0; i < 8; i++) t.call.frame(quiet);
+  expect(events).toEqual([true, 'stop']);
+  const first = new Int16Array(prefix.map(x => Math.round(x * 32768)));
+  const pcm = String.fromCharCode(...new Uint8Array(first.buffer));
+  expect(t.packets.slice(-22, -10)).toEqual(Array(12).fill(pcm));
+  t.call.stop();
+});

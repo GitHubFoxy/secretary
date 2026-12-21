@@ -103,7 +103,7 @@ export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
     if (!vad.silence) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
-      if (preroll.length > (400 + VAD.speech) / VAD.window) preroll.shift();
+      if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
       if (!vad.interrupt && vad.speech < VAD.speech) return;
       begin(echo, preroll.length * VAD.window);
       streaming = true;

@@ -1,4 +1,4 @@
-export const VAD = { window:25, speech:300, interrupt:250, silence:800, floor:0.004, noiseFactor:2, echoFloor:0.024, noiseRate:0.02 };
+export const VAD = { preroll:700, window:25, speech:300, interrupt:250, silence:800, floor:0.004, noiseFactor:2, echoFloor:0.024, noiseRate:0.02 };
 
 // Ищем повторение звуковой волны в диапазоне основного тона речи.
 // Для оценки достаточно примерно 8 кГц даже на входе 48 кГц.
@@ -30,15 +30,16 @@ export function microphoneFrame(state, samples, rate, speaking, pause) {
   const rms = Math.sqrt(energy / samples.length);
   const voiced = rms >= VAD.floor && hasVoice(samples, rate, state.onset ? 0.5 : undefined);
   // A noisy consonant can precede a very short voiced segment.
-  const hiss = !voiced && rms > Math.max(VAD.floor, state.noise * VAD.noiseFactor)
-    && difference > 0.6 * energy;
-  const next = voiceActivity(state, rms, speaking, voiced, hiss);
+  const noisy = difference > 0.6 * energy;
+  const hiss = noisy && !voiced && rms > Math.max(VAD.floor, state.noise * VAD.noiseFactor);
+  const next = voiceActivity(state, rms, speaking, voiced && !noisy, hiss);
   if (!next.interrupted && next.candidate !== state.candidate) pause?.(next.candidate);
   return {...next, rms};
 }
 
 export function voiceActivity(state, rms, speaking, voiced = true, hiss = false) {
-  const threshold = Math.max(speaking ? VAD.echoFloor : VAD.floor, state.noise * VAD.noiseFactor);
+  // Require a peak above residual echo to start, then retain quieter syllables.
+  const threshold = Math.max(speaking && !state.voicedMs ? VAD.echoFloor : VAD.floor, state.noise * VAD.noiseFactor);
   const active = voiced && rms > threshold;
   const rate = rms < state.noise ? 0.25 : VAD.noiseRate;
   const noise = active || speaking ? state.noise : state.noise + (rms - state.noise) * rate;

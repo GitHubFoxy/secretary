@@ -16,6 +16,48 @@ try {
     return route.fulfill({path:new URL('../src' + pathname, import.meta.url).pathname});
   });
   await page.goto('https://mock.invalid/');
+  await page.evaluate(async () => {
+    const {playback} = await import('/speech.js');
+    const {initialVoiceActivity, microphoneFrame} = await import('/voice-vad.js');
+    const context = new OfflineAudioContext(1, 24000, 24000);
+    const output = playback(context, () => {});
+    const original = Float32Array.from({length:18000}, (_, i) => (i + 1) / 32768);
+    function enqueue(offset) {
+      const buffer = context.createBuffer(1, 6000, 24000);
+      buffer.copyToChannel(original.subarray(offset, offset + 6000), 0);
+      output.add(buffer);
+    }
+    enqueue(0);
+    enqueue(6000);
+    let vad = initialVoiceActivity(), seed = 42;
+    const pauses = [];
+    // Synthetic noisy voiced burst followed by silence, a false interruption.
+    const steps = Array.from({length:10}, (_, i) => context.suspend((i + 1) * 0.025));
+    const rendering = context.startRendering();
+    for (const [i, step] of steps.entries()) {
+      await step;
+      const frame = new Float32Array(600);
+      if (i < 7) {
+        for (let j = 0; j < frame.length; j++) {
+          seed = seed * 16807 % 2147483647;
+          frame[j] = 0.1 * Math.sin(j * Math.PI / 60) + 0.1 * (seed / 2147483647 - 0.5);
+        }
+      }
+      vad = microphoneFrame(vad, frame, 24000, output.playing, paused => {
+        output.pause(paused);
+        pauses.push(Math.round(context.currentTime * 24000));
+        if (paused) enqueue(12000);
+      });
+      await context.resume();
+    }
+    const samples = (await rendering).getChannelData(0);
+    if (vad.interrupted || pauses.length !== 2) throw Error('Expected one reversible pause');
+    const [start, end] = pauses;
+    for (let i = 0; i < samples.length; i++) {
+      const index = i < start ? i : i < end ? -1 : i - (end - start);
+      if (samples[i] !== (original[index] ?? 0)) throw Error('PCM mismatch at sample ' + i);
+    }
+  });
   for (const run of ['1','2','3']) {
     const dir = join(process.argv[2], run);
     const trace = await readFile(join(dir, 'trace.txt'), 'utf8');
