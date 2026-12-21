@@ -133,7 +133,7 @@ export class Sessions {
     const child = this.all.get(report.child_id);
     if (!parent || !child || parent.revoked || child.revoked) return commit();
     const source = child.info, target = parent.info;
-    if (source.parent_id !== parent.id || source.hidden || target.hidden || target.orphaned_worker) return commit();
+    if (source.parent_id !== parent.id || target.orphaned_worker) return commit();
     if (loading) parent.queue.add(report.text, [], false, false, undefined, [], false, commit);
     else parent.enqueueScheduled(report.text, commit);
   }

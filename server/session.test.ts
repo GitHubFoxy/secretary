@@ -1628,7 +1628,7 @@ test('при публикации ошибки принятого хода уж�
   expect(restored[0]).not.toContain('private details');
 });
 
-test.each(['child','parent','internal','commentary'])('скрытый результат не будит родителя после сбоя (%s)', async kind => {
+test.each(['internal','commentary'])('скрытый результат не будит родителя после сбоя (%s)', async kind => {
   const {db, create, calls} = setup();
   const parent = await create();
   const child = await create({parentId:parent.id});
@@ -1639,8 +1639,6 @@ test.each(['child','parent','internal','commentary'])('скрытый резул
     emit(codexMessage('проверяю','commentary'));
     emit({method:'turn/completed', params:{turn:{status:'completed'}}});
   } else emit({type:'result', result:'готово', internalAnswer:kind === 'internal'});
-  if (kind === 'child') child.setHidden(true);
-  if (kind === 'parent') parent.setHidden(true);
   const next = setup(db);
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
@@ -1696,4 +1694,17 @@ test('stop после сбоя доставки отчёта не пробужд
   const next = setup(db);
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
+});
+
+test.each(['child', 'parent'])('видимость треда не влияет на доставку отчёта после сбоя (%s)', async kind => {
+  const {db, create, calls} = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'готово'});
+  (kind === 'child' ? child : parent).setHidden(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
 });
