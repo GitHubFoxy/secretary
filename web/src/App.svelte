@@ -163,6 +163,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let experimentalMode = false;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
@@ -393,8 +394,10 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
+    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
+      experimentalMode = msg.experimentalMode === true;
       if (historyHost !== msg.replyHost) {
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
@@ -606,7 +609,7 @@
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
   $: messages = [
-    ...groupedHistory,
+    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...queueHere,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
     ...(shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
@@ -662,6 +665,7 @@
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen
+    {connected}
     request={value => connection.request(value)}
     {ttsEngine}
     {voiceModel}
@@ -670,6 +674,8 @@
     {assistantStatus}
     {sessions}
     {ownerName}
+    {experimentalMode}
+    onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
     onback={() => (profileOpen = false)}

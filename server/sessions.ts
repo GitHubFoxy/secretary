@@ -7,7 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { EXPERIMENTAL_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
@@ -20,6 +20,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
+  publish?: (event: { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -30,6 +31,16 @@ export class Sessions {
   private folder = '';
   private tokens = new Map<number, string>();
 
+  get experimentalMode() {
+    return !!this.db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
+  }
+
+  setExperimentalMode(enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
+    this.db.query("INSERT OR REPLACE INTO owner_settings VALUES ('experimentalMode', ?)").run(Number(enabled));
+    this.options.publish?.({ type: 'experimentalMode', enabled });
+  }
+
   replySeen(cursor: number) {
     if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
     const pending = this.get(SECRETARY_ID).pendingReply;
@@ -39,8 +50,8 @@ export class Sessions {
   }
 
   authorizeMcp(id: number, authorization: string | null) {
-    const token = this.tokens.get(id);
     const session = this.all.get(id);
+    const token = session?.replyToken ?? this.tokens.get(id);
     if (!session || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
@@ -147,14 +158,20 @@ export class Sessions {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, this.options.turns, r => {
-      if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
+    const session = new Session(this.db, row, this.options.turns, (r, compact) => {
+      if (r.id === SECRETARY_ID) {
+        const experimentalMode = this.experimentalMode;
+        return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt: experimentalMode && !compact ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT };
+      }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     });
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
+      if (session.id === SECRETARY_ID && event.type === 'owner_reply') {
+        this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
+      }
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }) => {

@@ -9,7 +9,7 @@ import type { Role } from './external-mcp';
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
-  secretary?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
+  secretary?: boolean; experimentalMode?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
   // Aborted when the owner wants the turn to end. Before dispatch the adapter returns without sending;
   // after it, the adapter asks the harness to stop and kills it if it doesn't within the deadline.
   interrupt: AbortSignal;
