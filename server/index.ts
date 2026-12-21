@@ -28,8 +28,8 @@ import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Sessions } from './sessions';
-import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
-import { transcribe, voiceModel, setVoiceModel } from './voice';
+import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine } from './speech';
+import { transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
@@ -265,6 +265,10 @@ function handleRequest(request: Request, server: any) {
       if (request.method === 'GET') return Bun.file(videoIntervalFile).exists().then(exists => exists ? Bun.file(videoIntervalFile).text() : '1').then(interval => Response.json({interval}));
       if (request.method === 'PUT') return request.text().then(value => { if (!['1', '2'].includes(value)) throw new Error('Недопустимая частота кадров'); return Bun.write(videoIntervalFile, value); }).then(() => new Response(null, {status:204}), error => new Response(String(error), {status:400}));
       return new Response(null, {status:405});
+    }
+    if (url.pathname === '/voice/options' && request.method === 'GET') {
+      return Promise.all([voiceOptions(), ttsOptions()]).then(([asr, tts]) =>
+        Response.json({asr, tts}, {headers:{'Cache-Control':'no-store'}}));
     }
     if (url.pathname === '/settings/voice') {
       if (request.method === 'GET') return voiceModel().then(model => Response.json({model}), error => new Response(String(error), {status: 500}));

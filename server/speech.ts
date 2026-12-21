@@ -1,3 +1,4 @@
+import { access, constants } from 'node:fs/promises';
 import { speechAnswer, visibleAnswer } from './chat';
 import { Agent, request } from 'node:https';
 import { join } from 'node:path';
@@ -16,8 +17,26 @@ export async function ttsEngine(): Promise<Engine> {
   if (value !== 'inworld' && value !== 'piper') throw new Error('Неизвестный движок синтеза речи');
   return value;
 }
+async function available(engine: Engine) {
+  try {
+    if (engine === 'inworld') return !!(await Bun.file(keyFile).text()).trim();
+    await access(join(piperFolder, 'piper/piper'), constants.X_OK);
+    await access(join(piperFolder, 'ru_RU-dmitri-medium.onnx'), constants.R_OK);
+    await access(join(piperFolder, 'ru_RU-dmitri-medium.onnx.json'), constants.R_OK);
+    return true;
+  } catch { return false; }
+}
+
+export async function ttsOptions() {
+  return {selected: await ttsEngine(), options: [
+    {id:'piper', label:'Piper · Дмитрий', available: await available('piper')},
+    {id:'inworld', label:'Inworld · Тимофей', available: await available('inworld')},
+  ]};
+}
+
 export async function setTtsEngine(value: string) {
   if (value !== 'inworld' && value !== 'piper') throw new Error('Неизвестный движок синтеза речи');
+  if (!await available(value)) throw new Error('Голос недоступен');
   await Bun.write(settingsFile, value);
 }
 

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, constants, mkdtemp, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,8 +19,24 @@ export async function voiceModel(): Promise<VoiceModel> {
   return value as VoiceModel;
 }
 
+async function installed(name: VoiceModel) {
+  try {
+    await access(join(folder, 'sherpa-onnx-offline'), constants.X_OK);
+    await Promise.all(models[name].files.map(file => access(join(folder, name, file), constants.R_OK)));
+    return true;
+  } catch { return false; }
+}
+
+export async function voiceOptions() {
+  const options = await Promise.all((Object.keys(models) as VoiceModel[]).map(async id => ({
+    id, label: id === 'gigaam' ? 'GigaAM v3' : 'Parakeet', available: await installed(id),
+  })));
+  return {selected: await voiceModel(), options};
+}
+
 export async function setVoiceModel(value: string) {
   if (!Object.hasOwn(models, value)) throw new Error('Неизвестная модель распознавания речи');
+  if (!await installed(value as VoiceModel)) throw new Error('Модель распознавания недоступна');
   await Bun.write(settingsFile, value);
 }
 let previous = Promise.resolve();
@@ -40,7 +56,7 @@ async function recognize(wav: Uint8Array): Promise<string> {
     const name = await voiceModel();
     const model = models[name];
     const paths = model.files.map(file => join(folder, name, file));
-    if (!(await Promise.all([join(folder, 'sherpa-onnx-offline'), ...paths].map(path => Bun.file(path).exists()))).every(Boolean)) throw new Error(`Модель ${name} не установлена. Запустите bash ~/.secretary/current/scripts/install-voice.sh`);
+    if (!await installed(name)) throw new Error(`Модель ${name} не установлена. Запустите bash ~/.secretary/current/scripts/install-voice.sh`);
     const process = Bun.spawn([join(folder, 'sherpa-onnx-offline'), ...paths.map((path, i) => `--${['tokens', 'encoder', 'decoder', 'joiner'][i]}=${path}`), ...model.args, `--num-threads=${Math.min(4, availableParallelism())}`, '--debug=false', file], { stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, status] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited]);
     if (status !== 0) throw new Error(stderr.trim() || 'Ошибка sherpa-onnx');
