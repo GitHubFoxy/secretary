@@ -226,6 +226,23 @@ async function scenario(browser, width) {
     await panel.waitFor({ state: 'hidden' });
     await incomingCard.waitFor();
     await shot('report-only');
+    stage = 'Отправка ожидающего отчёта';
+    emit({ type: 'sessions', sessions: sessions.map(s => ({ ...s, status: 'interrupted' })) });
+    const [[retry]] = await Promise.all([
+      once(commands, 'send', { signal: AbortSignal.timeout(5000) }),
+      press(send(incomingCard)),
+    ]);
+    assert.deepEqual([retry.type, retry.id, retry.messageId], ['sendQueued', 1, incoming.id]);
+    queue({ ...incoming, urgent: true });
+    await send(incomingCard).waitFor({ state: 'detached' });
+    queue({ ...pending(74, '[report #2 codex /tmp] Отчёт в доставке'), delivering: true });
+    const inFlight = history.filter({ hasText: 'Отчёт в доставке' });
+    await inFlight.waitFor();
+    assert.equal(await send(inFlight).count(), 0);
+    queue();
+    message({ kind: 'report', report: specialist, text: 'Повторный отчёт' });
+    await history.filter({ hasText: 'Повторный отчёт' }).waitFor();
+    assert.equal(await send(history).count(), 0);
     assert.equal(await delivered.count(), 1);
     assert.deepEqual(errors, []);
     console.log(width, 'OK');
