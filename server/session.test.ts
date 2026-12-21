@@ -1,3 +1,4 @@
+import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -960,6 +961,25 @@ test('при рестарте срочная задача запускается
   const legacy = setup(db);
   legacy.sessions.resumePending();
   expect(legacy.calls).toHaveLength(0);
+});
+
+test('CALL_PROMPT получает только голосовой ход Secretary с callId, в историю попадает исходный текст', async () => {
+  const { sessions, calls, create } = setup();
+  const secretary = sessions.get(1);
+  const specialist = await create({parentId:1});
+  const callId = crypto.randomUUID();
+  secretary.send('вопрос', [], false, true, () => {}, [], undefined, callId);
+  expect(calls[0].text).toBe(CALL_PROMPT + '\n\nвопрос');
+  calls[0].start();
+  expect(history(secretary)).toEqual(['user вопрос']);
+  calls[0].answer('ответ'); await tick();
+  secretary.send('голосовое', [], false, true);
+  expect(calls[1].text).toBe('голосовое');
+  calls[1].start(); calls[1].answer('ответ'); await tick();
+  secretary.send('текст', [], false, false, undefined, [], undefined, callId);
+  expect(calls[2].text).toBe('текст');
+  specialist.send('задача', [], false, true, () => {}, [], undefined, callId);
+  expect(calls[3].text).toBe('задача');
 });
 
 test('звонки разделены по ходу, поздние ответы и обычные голосовые не смешиваются', async () => {
