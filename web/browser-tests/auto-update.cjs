@@ -62,6 +62,7 @@ async function host(page) {
   const drafts = new Map();
   const state = { pending: null };
   await page.routeWebSocket('**/*', ws => {
+    state.socket = ws;
     ws.onMessage(data => {
       const { type, id, requestId, text } = JSON.parse(data);
       const reply = body => ws.send(JSON.stringify({ type: 'reply', requestId, ...body }));
@@ -88,9 +89,62 @@ async function until(condition, message, timeout = 12000) {
   }
 }
 
-async function scenario(browser, touch, failure) {
+async function watchUpdates(page, errors) {
+  page.on('dialog', async dialog => {
+    errors.push(dialog.type() + ': ' + dialog.message());
+    await dialog.dismiss();
+  });
+  await page.exposeFunction('reportUpdateNotice', text => errors.push(text));
+  await page.addInitScript(() => {
+    const notice = /обновл|обнови|нов[а-я]+\s+верси|перезагруз|new version|update available|reload/i;
+    const seen = new Set();
+    function inspect(text) {
+      const match = text?.match(notice);
+      if (!match || seen.has(match[0])) return;
+      seen.add(match[0]);
+      window.reportUpdateNotice(text.slice(Math.max(0, match.index - 20), match.index + 100));
+    }
+    const observer = new MutationObserver(records => {
+      inspect(document.body?.innerText);
+      for (const record of records) {
+        inspect(record.oldValue);
+        if (record.type === 'attributes') inspect(record.target.getAttribute(record.attributeName));
+        for (const node of record.addedNodes) {
+          if (node.nodeType === Node.TEXT_NODE) inspect(node.data);
+          if (node instanceof HTMLElement && !node.matches('script, style, head, template')) {
+            inspect(node.innerText);
+            inspect(node.getAttribute('aria-label'));
+          }
+        }
+      }
+    });
+    observer.observe(document, {
+      subtree: true, childList: true, characterDataOldValue: true,
+      attributeOldValue: true, attributeFilter: ['aria-label', 'title'],
+    });
+  });
+}
+
+async function reconnect(page, ws, output) {
+  const header = page.locator('header');
+  const online = header.getByRole('status', {name: 'Связь с Host установлена'});
+  const offline = header.getByRole('status', {name: 'Нет связи с Host'});
+  await online.waitFor();
+  const first = ws.socket;
+  await first.close({code: 1001, reason: 'offline'});
+  await offline.waitFor();
+  assert.match(await offline.innerText(), /Нет связи/);
+  await page.screenshot({path: output('-offline.png')});
+  await online.waitFor();
+  assert.notEqual(ws.socket, first);
+  assert.doesNotMatch(await header.innerText(), /Нет связи/);
+  await page.screenshot({path: output('-online.png')});
+}
+
+async function scenario(browser, touch, mode) {
+  const failure = mode === 'retry';
   const viewport = touch ? {width: 360, height: 740} : {width: 1280, height: 800};
-  const name = (touch ? 'touch' : 'desktop') + (failure ? '-retry' : '-draft');
+  const name = (touch ? 'touch' : 'desktop') + '-' + mode;
   const output = suffix => path.join(shots, name + suffix);
   const context = await browser.newContext({
     viewport, hasTouch: touch, isMobile: touch, recordVideo: { dir: shots, size: viewport },
@@ -124,9 +178,17 @@ async function scenario(browser, touch, failure) {
   try {
     state.server.listen(0, '127.0.0.1');
     await once(state.server, 'listening');
+    await watchUpdates(page, errors);
     const ws = await host(page);
     await page.goto('http://localhost:' + state.server.address().port);
     await page.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+    if (mode === 'ws') {
+      await reconnect(page, ws, output);
+      assert.equal(documents.length, 1);
+      assert.deepEqual(errors, []);
+      console.log(name, 'Связь восстановлена');
+      return;
+    }
     await press(page.getByRole('button', { name: 'Список сессий' }));
     await press(page.getByText('Архитектор', { exact: true }));
     await anchor.waitFor();
@@ -186,6 +248,9 @@ async function scenario(browser, touch, failure) {
     assert(Math.abs(before - after) <= 2, name + ' — якорь ' + before + ' → ' + after);
     assert.deepEqual(errors, []);
     console.log(name, { interval, before, after, failures: state.failures });
+  } catch (error) {
+    if (errors.length) console.error(name, errors);
+    throw error;
   } finally {
     state.server.close();
     state.server.closeAllConnections();
@@ -200,7 +265,7 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
     args: ['--host-resolver-rules=MAP localhost 127.0.0.1, MAP * ~NOTFOUND']});
   try {
-    const tests = [false, true].flatMap(touch => [false, true].map(failure => scenario(browser, touch, failure)));
+    const tests = [false, true].flatMap(touch => ['draft', 'retry', 'ws'].map(mode => scenario(browser, touch, mode)));
     const results = await Promise.allSettled(tests);
     for (const result of results) if (result.status === 'rejected') {
       console.error(result.reason);
