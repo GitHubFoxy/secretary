@@ -918,3 +918,50 @@ test('обрыв Codex не раскрывает черновики, прерв�
   }
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Отправлено', cursor:expect.any(Number)}]);
 });
+
+test('смена режима во время ответа не разделяет историю и журнал уведомлений', async () => {
+  const { db, calls, sessions, published } = setup();
+  const main = sessions.get(1);
+  expect(sessions.experimentalMode).toBe(false);
+  for (let i = 0; i < 16; i++) {
+    const experimental = i % 2 === 1;
+    main.send('ещё');
+    const call = calls[i];
+    call.start();
+    expect(call.options.experimentalMode).toBe(experimental);
+    sessions.setExperimentalMode(!experimental);
+    if (experimental) {
+      main.replyToUser('Ответ');
+      main.replyToUser('Ответ');
+    } else {
+      expect(() => main.replyToUser('Лишний')).toThrow();
+    }
+    call.answer('Ответ');
+    await tick();
+  }
+  const last = chatPage(db, 1).messages;
+  const history = [...chatPage(db, 1, last[0].cursor).messages, ...last].filter(m => m.kind === 'agent').map(({cursor, text}) => ({cursor, text}));
+  expect(history).toHaveLength(16);
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(history.map(item => ({type:'secretary_reply', ...item})));
+  const first = replies(db, 0);
+  expect([...first.items, ...replies(db, first.through).items]).toEqual(history);
+  for (const {cursor} of history) sessions.replySeen(cursor);
+  expect(replies(db, 0).items).toEqual([]);
+});
+
+test('ошибка журнала откатывает ответ MCP, повтор после восстановления сохраняет одну копию', async () => {
+  const { db, calls, sessions } = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  main.send('вопрос');
+  calls[0].start();
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(() => main.replyToUser('Ответ')).toThrow('disk');
+  expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toEqual([]);
+  db.exec('DROP TRIGGER broken');
+  main.replyToUser('Ответ');
+  calls[0].answer('NO_REPLY');
+  await tick();
+  expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
+  expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ'}]);
+});
