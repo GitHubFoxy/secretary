@@ -32,7 +32,7 @@ async function check(browser, mobile, scenario) {
   }
   function sessions(status) {
     send({type:'sessions', sessions:[
-      {id:1, secretary:true, name:'Secretary', status, harness:'codex'},
+      {id:1, secretary:true, name:'Secretary', status, runningSince:6, harness:'codex'},
       {id:2, name:'Календарь', status:'idle', harness:'codex'},
     ]});
   }
@@ -55,18 +55,19 @@ async function check(browser, mobile, scenario) {
   await page.goto('http://localhost:38971/');
   const press = locator => mobile ? locator.tap() : locator.click();
   const menu = page.getByRole('button', {name:'Список сессий'});
-  const steps = page.getByText('Рассуждения и шаги', {exact:true});
+  const steps = page.getByRole('button', {name:/Шаги завершены/});
   const thinking = page.getByText('Сверяю интервалы', {exact:true});
-  const details = page.getByRole('button', {name:/Read: calendar/});
-  const live = page.getByText('Проверяю перенос', {exact:true});
+  const details = page.getByText('Read: calendar', {exact:true});
+  const live = page.getByRole('button', {name:/В работе · Чтение файла/});
 
   async function checkChat(hidden, running = false) {
     await page.getByText(answer, {exact:true}).waitFor();
     await page.getByText('В календаре две встречи.').waitFor();
     assert(await page.getByRole('button', {name:'Принять'}).isEnabled());
-    for (const item of [steps, thinking, details]) {
-      await item.first().waitFor({state:hidden ? 'detached' : 'visible'});
+    for (const item of [thinking, details, page.getByText('Проверяю перенос')]) {
+      assert.equal(await item.count(), 0);
     }
+    await steps.first().waitFor({state:hidden ? 'detached' : 'visible'});
     await live.waitFor({state:running && !hidden ? 'visible' : 'detached'});
     assert.deepEqual(errors, []);
   }
@@ -89,8 +90,8 @@ async function check(browser, mobile, scenario) {
 
   await checkChat(false);
   if (scenario === 'скрытие открытых шагов') {
-    await press(details);
-    await page.getByRole('listitem').filter({hasText:'Read: calendar'}).waitFor();
+    await press(steps.first());
+    await page.getByRole('listitem').filter({hasText:'Чтение файла'}).waitFor();
     setMode(true);
     await checkChat(true);
     return;
@@ -99,7 +100,7 @@ async function check(browser, mobile, scenario) {
   for (const running of [false, true]) {
     if (running) {
       sessions('running');
-      for (const item of [{kind:'user', text:'А если перенести встречу?'}, {kind:'thinking', text:'Проверяю перенос'}]) {
+      for (const item of [{kind:'user', text:'А если перенести встречу?'}, {kind:'thinking', text:'Проверяю перенос'}, {kind:'step', tool:'Read'}]) {
         const message = {...item, cursor:messages.length + 1};
         messages.push(message);
         send({type:'message', sessionId:1, message});
@@ -127,7 +128,7 @@ async function check(browser, mobile, scenario) {
   enabled = false;
   await steps.nth(1).waitFor();
   assert.equal(connections, 3);
-  await thinking.waitFor();
+  assert.equal(await thinking.count(), 0);
   setMode(true);
   await steps.first().waitFor({state:'detached'});
   await press(menu);
