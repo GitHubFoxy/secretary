@@ -60,3 +60,17 @@ test('остальные события пропускаются', () => {
   expect(codex({ type: 'agentMessage' })).toBeNull();
   expect(acp({ sessionUpdate: 'agent_message_chunk' })).toBeNull();
 });
+
+test('MCP Secretary сохраняет пространство имён, ошибка без имени связывается по ID', () => {
+  const item = { type: 'mcpToolCall', id: 'm' };
+  const tool = 'mcp__secretary__send';
+  expect(codex({ ...item, server: 'secretary', tool: 'send' }, 'item/started'))
+    .toEqual({ kind: 'step', tool, calls: [{ tool, id: id('codex:m') }] });
+  for (const error of [{ result: { isError: true } }, { isError: true }]) {
+    expect(codex({ ...item, status: 'completed', ...error }))
+      .toEqual({ kind: 'stepResult', calls: [{ id: id('codex:m'), status: 'failed' }] });
+  }
+  expect(acp({ sessionUpdate: 'tool_call_update', toolCallId: 'm', status: 'completed',
+    rawOutput: { isError: true, content: 'secret' } }))
+    .toEqual({ kind: 'stepResult', calls: [{ id: id('acp:m'), status: 'failed' }] });
+});

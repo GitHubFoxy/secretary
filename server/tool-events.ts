@@ -22,7 +22,7 @@ function call(adapter: 'claude' | 'codex' | 'acp', id: unknown, name?: unknown, 
     result.tool = publicTool(name);
     if (input != null) {
       const action = toolAction(result.tool, input);
-      if (action) result.action = action;
+      if (action !== undefined) result.action = action;
     }
   }
   return result;
@@ -33,7 +33,8 @@ function finish(result: Call, source: any) {
   if (Number.isSafeInteger(exitCode)) result.exitCode = exitCode;
   if (Number.isFinite(durationMs) && durationMs >= 0) result.durationMs = durationMs;
   if (status === 'cancelled' || status === 'canceled' || status === 'declined') result.status = 'cancelled';
-  else if (status === 'failed' || source.error || source.result?.isError === true ||
+  else if (status === 'failed' || source.error || source.isError === true ||
+           source.result?.isError === true || source.rawOutput?.isError === true ||
            (result.exitCode !== undefined && result.exitCode !== 0)) result.status = 'failed';
   else if (status === 'completed' || result.exitCode === 0) result.status = 'ok';
 }
@@ -57,23 +58,24 @@ export function toolEvent(event: any): ToolEvent | null {
   }
 
   if (event?.method === 'item/started' || event?.method === 'item/completed') {
+    const start = event.method === 'item/started';
     const item = event.params?.item;
     let result: Call;
     switch (item?.type) {
       case 'commandExecution':
-        result = call('codex', item.id, 'Bash', typeof item.command === 'string' ? { command: item.command } : undefined);
+        result = call('codex', item.id, 'Bash', typeof item.command === 'string' ? item : undefined);
         break;
       case 'fileChange':
         result = call('codex', item.id, 'Edit', item.changes);
         break;
       case 'mcpToolCall':
         result = call('codex', item.id, typeof item.server === 'string' && item.server && typeof item.tool === 'string'
-          ? `mcp__${item.server}__${item.tool}` : item.tool ?? 'tool', item.arguments);
+          ? `mcp__${item.server}__${item.tool}` : item.tool ?? (start ? 'tool' : undefined), item.arguments);
         break;
       default:
         return null;
     }
-    if (event.method === 'item/started') return { kind: 'step', tool: result.tool!, calls: [result] };
+    if (start) return { kind: 'step', tool: result.tool!, calls: [result] };
     finish(result, item);
     return { kind: 'stepResult', calls: [result] };
   }
