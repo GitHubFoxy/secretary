@@ -34,6 +34,16 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
     private val files = ConcurrentHashMap<String, Pair<File, String>>()
     private var session = ""
 
+    // Capacitor falls back to this API even on modern WebView if listener registration fails.
+    // The fallback exposes plugin calls to every frame, including HTML attachments.
+    var legacyBridge = false
+        private set
+
+    override fun addJavascriptInterface(obj: Any, name: String) {
+        if (name == "androidBridge") legacyBridge = true
+        super.addJavascriptInterface(obj, name)
+    }
+
     fun enableImages(host: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         origin = Uri.parse(host)
