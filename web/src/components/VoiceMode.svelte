@@ -1,4 +1,6 @@
 <script>
+  import { realtimeCall, rate } from '../realtime-call.js';
+  import worklet from '../realtime-worklet.js?url&no-inline';
   import CallModel from './CallModel.svelte';
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
@@ -6,7 +8,7 @@
   import { VAD, hasVoice, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    mini = false, ontoggle, session, onchangeModel, speechError = false,
+    realtime, mini = false, ontoggle, session, onchangeModel, speechError = false,
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onscreenshot, onstopspeech, onclose, onopenapp,
@@ -16,6 +18,90 @@
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
+
+  let catalog = $state([]), model = $state(''), voice = $state('');
+  let phase = $state(''), latency = $state(null);
+  let live, microphone;
+  const selected = $derived(catalog.find(item => item.id === model));
+  const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
+
+  $effect(() => {
+    const api = realtime;
+    if (!connected || !api) return;
+    let stale = false;
+    async function refresh() {
+      let list;
+      try { list = (await api.models()).filter(item => item.id && item.voices?.length); }
+      catch { list = []; }
+      if (stale || disposed) return;
+      catalog = list;
+      if (model && !selected?.voices.includes(voice)) {
+        finish(false);
+        model = voice = '';
+        hint = 'Модель или голос недоступны. Выбран каскад. Включите микрофон.';
+      }
+    }
+    refresh();
+    return () => { stale = true; };
+  });
+
+  function choose(id, nextVoice) {
+    const resume = listening || starting;
+    finish(false);
+    onstopspeech?.();
+    model = id;
+    voice = nextVoice ?? selected?.voices[0] ?? '';
+    hint = '';
+    latency = null;
+    if (resume) listen();
+  }
+
+  function toggleMic() {
+    if (!live || starting || live.streaming) {
+      if (listening || starting) finish(false);
+      else listen();
+      return;
+    }
+    listening = !listening;
+    microphone.getAudioTracks()[0].enabled = listening;
+    live.resetInput();
+    level = 0;
+  }
+
+  async function startNative(media, signal) {
+    microphone = media;
+    function fail(message) {
+      if (signal.aborted) return;
+      finish(false);
+      hint = message;
+    }
+    media.getAudioTracks()[0].onended = () => fail('Микрофон отключён');
+    let context;
+    try { context = audio = new AudioContext({sampleRate:rate}); }
+    catch { return fail('Устройство не поддерживает звук 24 кГц'); }
+    const call = live = realtimeCall(realtime, context, change => {
+      if ('phase' in change) phase = change.phase;
+      if (change.latency) latency = change.latency;
+      if ('rms' in change) level += (Math.min(1, change.rms * 4) - level) * 0.3;
+    }, fail);
+    try {
+      await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
+      if (signal.aborted) return;
+      const node = new AudioWorkletNode(context, 'microphone', {
+        channelCount:1, channelCountMode:'explicit', numberOfOutputs:0,
+        processorOptions:{size:rate * VAD.window / 1000},
+      });
+      node.onprocessorerror = () => fail('Запись прервалась');
+      node.port.onmessage = ({data}) => {
+        if (!listening || signal.aborted) return;
+        try { call.frame(data); }
+        catch { fail('Не удалось передать звук'); }
+      };
+      context.createMediaStreamSource(media).connect(node);
+      starting = false;
+      listening = true;
+    } catch { fail('Не удалось подключить нативный режим'); }
+  }
 
   let captureController = new AbortController();
   $effect(() => {
@@ -83,6 +169,7 @@
       return;
     }
     if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
+    if (model) return startNative(media, signal);
     try { startRecorder(media, signal); }
     catch {
       media.getTracks().forEach(track => track.stop());
@@ -167,6 +254,11 @@
     }
     starting = false; listening = false;
     level = 0;
+    microphone?.getTracks().forEach(track => track.stop());
+    microphone = null;
+    live?.stop();
+    live = null;
+    phase = '';
     audio?.close(); audio = null;
     if (recording) {
       if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); }
@@ -192,8 +284,16 @@
   function chat() { shutdown(); if (onopenapp) onopenapp(); else onclose?.(); }
 
   const questionError = $derived(voiceMessages.find(item => item.key === lastKey)?.error);
-  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || questionError || (speechError ? 'Озвучка недоступна. Прочитайте ответ в чате.' : ''));
-  const status = $derived(!connected ? (autostarted ? 'Нет связи' : 'Подключаюсь…') : speaking ? 'Озвучиваю' : processing ? 'Распознаю речь' : running ? 'Готовлю ответ' : starting ? 'Запрашиваю доступ' : listening ? 'Слушаю' : 'Микрофон выключен');
+  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || (model ? '' : questionError || (speechError ? 'Озвучка недоступна. Прочитайте ответ в чате.' : '')));
+  const micStatus = $derived(listening ? 'Слушаю' : 'Микрофон выключен');
+  const status = $derived.by(() => {
+    if (!connected) return autostarted ? 'Нет связи' : 'Подключаюсь…';
+    if (model) return phase || (starting ? 'Подключаюсь…' : micStatus);
+    if (speaking) return 'Озвучиваю';
+    if (processing) return 'Распознаю речь';
+    if (running) return 'Готовлю ответ';
+    return starting ? 'Запрашиваю доступ' : micStatus;
+  });
   const micLabel = $derived(starting ? 'Отменить включение' : listening ? 'Выключить микрофон' : 'Включить микрофон');
 
 </script>
@@ -209,11 +309,11 @@
 {#snippet controls()}
   <button class="icon-btn {mini ? 'size-11 rounded-full' : 'h-14 w-40 content-center gap-1 rounded-2xl'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
     aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected}
-    onclick={() => listening || starting ? finish(false) : listen()}>
+    onclick={toggleMic}>
     <Icon name="microphone" />
     {#if !mini}<span class="text-xs">{micLabel}</span>{/if}
   </button>
-  {#if speaking}<button class="icon-btn size-11 bg-white/10" aria-label="Остановить озвучку" onclick={onstopspeech}><Icon name="stop" /></button>{/if}
+  {#if model ? phase : speaking}<button class="icon-btn size-11 bg-white/10" aria-label="Остановить озвучку" onclick={() => model ? live.cancel() : onstopspeech?.()}><Icon name="stop" /></button>{/if}
   <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} bg-red-600 text-white" aria-label="Завершить звонок" title="Завершить звонок" onclick={close}><Icon name="phone" class="size-5 rotate-[135deg]" /></button>
 {/snippet}
 
@@ -239,13 +339,33 @@
     </header>
     <div class="min-h-0 flex-1 overflow-y-auto px-3">
       <div class="mx-auto flex min-h-full max-w-lg flex-col justify-center py-1">
-        <div class="mx-auto mb-2 grid size-[clamp(3rem,15dvh,8rem)] place-items-center rounded-full border border-white/15 {listening || speaking ? 'signal bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
-          {#if speaking}{@render speakingWave()}{:else if listening}{@render wave('bg-teal-200')}{:else}<Icon name="phone" />{/if}
+        <div class="mx-auto mb-2 grid size-[clamp(3rem,15dvh,8rem)] place-items-center rounded-full border border-white/15 {listening || talking ? 'signal bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
+          {#if talking}{@render speakingWave()}{:else if listening}{@render wave('bg-teal-200')}{:else}<Icon name="phone" />{/if}
         </div>
         <h2 role="status" class="text-2xl font-medium">{status}</h2>
         <p class="mb-3 text-xs text-neutral-300">{listening ? 'Микрофон включён · Отправлю после паузы' : starting ? 'Разрешите доступ к микрофону' : connected ? 'Запись остановлена' : ''}</p>
         {#if issue}<p role="alert" class="mb-3 text-sm text-amber-200">{issue}</p>{/if}
-        {#if session}{#key session.harness}<CallModel {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
+        {#if catalog.length}
+          <div class="mb-2 flex flex-wrap justify-center gap-1 text-sm">
+            <select aria-label="Режим разговора" disabled={!connected} value={model ? 'native' : 'cascade'}
+              onchange={e => choose(e.currentTarget.value === 'native' ? catalog[0].id : '')}>
+              <option value="cascade">Каскад</option>
+              <option value="native">Нативный</option>
+            </select>
+            {#if selected}
+              <select aria-label="Нативная модель" disabled={!connected} value={model} onchange={e => choose(e.currentTarget.value)}>
+                {#each catalog as item}<option value={item.id}>{item.name}</option>{/each}
+              </select>
+              <select aria-label="Голос" disabled={!connected} value={voice} onchange={e => choose(model, e.currentTarget.value)}>
+                {#each selected.voices as name}<option value={name}>{name}</option>{/each}
+              </select>
+            {/if}
+          </div>
+          {#if model && latency}
+            <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
+          {/if}
+        {/if}
+        {#if !model && session}{#key session.harness}<CallModel {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
         <div class="mt-1 justify-center flex flex-wrap gap-2">
           {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
           <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
@@ -263,6 +383,7 @@
 </div>
 
 <style>
+  select { max-width: 100%; background: #262626; border-radius: .6rem; padding: .6rem; }
   button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   @media (prefers-reduced-motion: no-preference) {
     .mic-level { filter: brightness(calc(.6 + var(--level) * .8)); }
