@@ -21,11 +21,20 @@
   import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
   let {session, connected, busy, onasr, onchangeModel, catalog = [], model = '', voice = '', onchoose, routeBusy = false} = $props();
-  let open = $state(false), saving = $state(false), notice = $state('');
+  let open = $state(false), voiceSaving = $state(false), saving = $state(false), notice = $state('');
   const selected = $derived(catalog.find(item => item.id === model));
-  const locked = $derived(!connected || routeBusy || saving || !onchoose);
+  const locked = $derived(!connected || routeBusy || saving || voiceSaving || !onchoose);
   const title = $derived(model ? selected?.name ?? 'Модель недоступна' : session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model));
   const current = item => item.id === session.model || !!item.aliases?.includes(session.model);
+
+  function selectDirect(select, changeModel) {
+    const next = select.value;
+    select.value = changeModel ? model : voice;
+    if (locked) return;
+    if (!changeModel) return onchoose(model, next);
+    const item = catalog.find(m => m.id === next);
+    if (item) onchoose(item.id, item.voices[0]);
+  }
 
   async function choose(item, select, previous) {
     select.value = previous;
@@ -71,14 +80,14 @@
         <p class="py-2 text-xs text-neutral-300">Прямой голос поддерживает разговор без доступа к файлам и поручениям Secretary.</p>
         <label>Модель
           <select disabled={locked || !catalog.length} value={model}
-            onchange={e => { const item = catalog.find(m => m.id === e.currentTarget.value); onchoose(item.id, item.voices[0]); }}>
+            onchange={e => selectDirect(e.currentTarget, true)}>
             {#if !selected}<option disabled value={model}>Недоступна</option>{/if}
             {#each catalog as item}<option value={item.id}>{item.name}</option>{/each}
           </select>
         </label>
         {#if selected}
           <label>Голос
-            <select disabled={locked} value={voice} onchange={e => onchoose(model, e.currentTarget.value)}>
+            <select disabled={locked} value={voice} onchange={e => selectDirect(e.currentTarget, false)}>
               {#if !selected.voices.includes(voice)}<option disabled value={voice}>Недоступен</option>{/if}
               {#each selected.voices as name}<option value={name}>{name}</option>{/each}
             </select>
@@ -87,13 +96,13 @@
       {/if}
     </div>
   {/if}
-  <CallVoice {onasr} {connected} {routeBusy} visible={open && !model}>
+  <CallVoice bind:saving={voiceSaving} {onasr} {connected} {routeBusy} visible={open && !model}>
     {#await models(session.harness)}
       <p role="status">Загружаю модели…</p>
     {:then list}
       {@const active = list.find(current)}
       <label>Модель
-        <select disabled={!connected || saving || busy} value={active?.id ?? ''}
+        <select disabled={!connected || saving || voiceSaving || busy} value={active?.id ?? ''}
           onchange={e => choose(list.find(m => m.id === e.currentTarget.value), e.currentTarget, active?.id ?? '')}>
           {#if !active}<option disabled value="">Недоступна</option>{/if}
           {#each list as item}

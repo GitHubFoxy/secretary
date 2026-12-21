@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { ordered } from './call-order.js';
-  let {connected, onasr, visible, children, routeBusy} = $props();
+  let {connected, onasr, visible, children, routeBusy, saving = $bindable(false)} = $props();
   const fields = [
     {key:'asr', label:'Распознавание', path:'/settings/voice'},
     {key:'tts', label:'Озвучка', path:'/settings/tts'},
@@ -32,7 +32,7 @@
     const id = select.value;
     const group = key === 'voice' ? stack.tts : stack[key];
     select.value = key === 'voice' ? group.voice : group.selected;
-    pending = true;
+    saving = pending = true;
     error = '';
     try {
       const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
@@ -47,10 +47,15 @@
       if (key === 'asr') onasr?.(stack.asr.options.find(option => option.id === id));
     } catch {
       error = 'Смена настройки не подтверждена.';
-    } finally { pending = false; }
+    } finally { saving = pending = false; }
   }
 </script>
 
+{#if !visible && saving}
+  <p role="status" class="px-3 py-2">Сохраняю настройки речи…</p>
+{:else if !visible && error}
+  <p role="alert" class="px-3 py-2 text-amber-200">{error}</p>
+{/if}
 {#if visible}
   <div class="divide-y divide-white/10 px-3 pb-1">
     {#each fields as item}
