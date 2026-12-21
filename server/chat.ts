@@ -39,13 +39,8 @@ export function visibleAnswer(text: string | null | undefined): text is string {
   return !!text && !text.startsWith('NO_REPLY');
 }
 
-export function isCallSummary(answer: string, report: string) {
-  const raw = reportPattern.exec(report)?.[4];
-  return visibleAnswer(answer.trim()) && !answer.includes('[report #') && answer.trim() !== raw?.trim();
-}
 
 export function speechAnswer(event: any) {
-  if (event?.type === 'call_summary') return event.text;
   return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
     : event?.type === 'assistant'
     ? (event.message?.content || []).filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')

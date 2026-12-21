@@ -63,7 +63,7 @@ test('запоздалый фрагмент синтеза не попадает
     late = () => send('старый звук', 24000);
   });
   speech.start();
-  speech.event({type:'call_summary', text:'Итог.'});
+  speech.event({type:'opencode_result', text:'Итог.'});
   await Bun.sleep(0);
   speech.start();
   late();
