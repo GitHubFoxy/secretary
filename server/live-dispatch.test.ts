@@ -39,7 +39,11 @@ test('GPT-Live → подтверждение владельца → насто�
     SECRETARY_REALTIME_MODEL:model,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/live/sessions',SECRETARY_REALTIME_KEY:'test',
   },url=>{
     expect(url.search).toBe('');
-    return ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(JSON.parse(s)),close(){}} as unknown as WebSocket;
+    return ws = {readyState:1,bufferedAmount:0,send(s:string){
+      const event = JSON.parse(s);
+      provider.push(event);
+      if (event.type === 'session.close') queueMicrotask(() => receive('session.closed'));
+    },close(){ ws.onclose?.(new CloseEvent('close')); }} as unknown as WebSocket;
   },tasks,new LiveChat(sessions, db));
   function receive(type:string,fields={}) {
     ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type,...fields})}));
@@ -47,11 +51,14 @@ test('GPT-Live → подтверждение владельца → насто�
   async function connect(){
     const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'default'};
     calls.start(cmd,owner);
-    const started=rt.start(cmd,owner);
+    await rt.start(cmd,owner);
+    expect(client.at(-1).kind).toBe('ready');
+    const speech = Buffer.alloc(4800);
+    for (let i=0; i<2400; i++) speech.writeInt16LE(Math.round(4000*Math.sin(i/15)),2*i);
+    rt.stream(cmd,owner).audio(speech.toString('base64'));
     ws.onopen!(new Event('open'));
     expect(provider.at(-1)).toMatchObject({type:'session.start',session:{model,store:false,delegation:{type:'client'}}});
     receive('session.started');
-    await started;
     return rt.stream(cmd,owner);
   }
   function propose(id:string,text:string){
