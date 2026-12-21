@@ -133,10 +133,15 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
         }
         if (remote && args.worktree) throw new Error('worktree недоступен на Node');
         if (args.worktree === true && (isSecretary || args.id !== undefined || args.folder !== undefined)) throw new Error('worktree доступен только для нового Worker без folder');
+        function status(session: ReturnType<Sessions['get']>) {
+          const id = nodeOf(session.info);
+          if (id && !sessions.nodes?.some(n => n.id === id && n.online)) return 'queued';
+          return session.info.status;
+        }
         if (args.id !== undefined) {
           const target = resolveTarget(callerId, isSecretary, args.id);
           target.send(args.message, undefined, args.immediate === true);
-          return { id: target.id, status: target.info.status };
+          return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
         const caller = sessions.get(callerId).info;
@@ -175,7 +180,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
           }
           throw error;
         }
-        return { id: child.id, status: 'running', ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
+        return { id: child.id, status: status(child), ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
       },
     ],
     [
