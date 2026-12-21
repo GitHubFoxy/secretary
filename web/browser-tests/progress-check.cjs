@@ -41,7 +41,7 @@ async function run(browser, touch) {
   let socket;
   const send = data => socket.send(JSON.stringify(data));
   function status(value) {
-    if (value === 'running') sessions[0].runningSince = history.length;
+    if (value === 'running' && sessions[0].status !== 'running') sessions[0].runningSince = history.length;
     sessions[0].status = value;
     send({ type: 'sessions', sessions });
   }
@@ -188,7 +188,6 @@ async function run(browser, touch) {
     await inspect('Скрытие текущего шага и истории', hidden);
     push(step('disabled'));
     await inspect('Новый шаг при выключенной настройке', hidden);
-    status('idle');
     await shot('off');
     await page.reload();
     await rows.getByText('Задача').waitFor();
@@ -198,14 +197,13 @@ async function run(browser, touch) {
     await click(off);
     check(await storage() === '1' && await off.isChecked(), 'Включение');
     await click(button('Назад'));
-    const restored = [...stopped, 'Повтор', title, /Ошибка теста/, pair];
-    await inspect('Видны только завершённые группы', restored);
-    status('running');
+    const restored = [...stopped, 'Повтор', title, /Ошибка теста/];
+    await inspect('Включение посреди хода не оживляет старый инструмент', restored);
     push(step('new'));
     const active = await inspect('Новый шаг после включения');
     check(active.length === restored.length + 1 && active.at(-1).includes('В работе · Отправка сообщения агенту'), 'Текущий шаг', active);
     status('idle');
-    await inspect('Новый шаг завершён', [...restored, title]);
+    await inspect('Новый шаг завершён', [...restored, 'Шаги завершены · 3']);
   }
   await page.close();
   console.log(mode, 'сценарий завершён');

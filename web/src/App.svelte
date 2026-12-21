@@ -490,16 +490,26 @@
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
   let showProgress = progressEnabled();
+  let resumedProgress;
   function changeProgress(value) {
+    // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
+    if (value && current?.status === 'running') {
+      resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
+    }
     showProgress = value;
     if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
-  $: progressText = showProgress && runningHere ? activityStatus(history, current?.runningSince) : '';
+  $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
+    ? resumedProgress.through : 0;
+  $: visibleHistory = resumeThrough ? history.filter(item =>
+    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+    !['step', 'writing', 'thinking'].includes(item.kind)) : history;
+  $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(visibleHistory, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
