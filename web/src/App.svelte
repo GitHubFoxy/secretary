@@ -114,6 +114,7 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
+  const attachmentDrafts = new Map();
   let composer, shared = [], shareBusy = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
@@ -179,7 +180,7 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || attachmentDrafts.size || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => {
       const url = new URL(useSessionUrl ? location.href : '/', location.origin);
       url.searchParams.set('update', '');
@@ -279,6 +280,9 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      if (selected !== null && images.length) attachmentDrafts.set(selected, images);
+      images = attachmentDrafts.get(id) ?? [];
+      attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); message = '';
       selected = id;
@@ -548,7 +552,7 @@
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    const update = () => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); };
+    const update = () => queueMicrotask(() => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);

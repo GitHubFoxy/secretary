@@ -5,15 +5,21 @@ const path = require('node:path');
 
 async function check(browser, mobile) {
   const page = await browser.newPage({
+    serviceWorkers: "block",
     viewport: mobile ? {width:390, height:844} : {width:1440, height:900},
     hasTouch: mobile, isMobile: mobile,
   });
   page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
   let remote, attempts = 0;
+  const otherSent = Promise.withResolvers();
   const drafts = new Map(), sent = [];
   const voiceSent = Promise.withResolvers();
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/voice' && new URL(page.url()).searchParams.get('session') === '2')
+      return route.fulfill({json:{text:'Запись второго чата'}});
     if (url.pathname === '/voice') return route.fulfill(++attempts === 1 ? {status:503,body:'Повторите распознавание'} : {json:{text:'Мой комментарий'}});
     if (url.pathname === '/files') return route.fulfill({json:{id:'photo'}});
     if (url.pathname !== '/' && !url.pathname.startsWith('/assets/') && url.pathname !== '/build-version.json') return route.fulfill({json:{}});
@@ -28,7 +34,8 @@ async function check(browser, mobile) {
     socket.onMessage(data => {
       const c = JSON.parse(data);
       if (c.type === 'draftSave') drafts.set(c.id, c.text);
-      if (c.type === 'send') sent.push(c);
+      if (c.type === 'send' && c.id === 2) otherSent.resolve(c);
+      else if (c.type === 'send') sent.push(c);
       if (c.type === 'send' && attempts) voiceSent.resolve();
       socket.send(JSON.stringify({type:'reply', requestId:c.requestId, text:drafts.get(c.id) || '', messages:[], queue:[], hasMore:false}));
     });
@@ -84,8 +91,49 @@ async function check(browser, mobile) {
     return ctx.getImageData(150,75,1,1).data[0];
   });
   assert(red > 220);
-  await mic.click();
   const finish = button('Отправить голосовое сообщение');
+  const switchChat = async id => {
+    await page.evaluate(id => {
+      history.pushState(null, '', '?session=' + id);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, id);
+    await page.getByRole('heading', {name:id === 2 ? 'Other' : 'History'}).waitFor();
+  };
+  await switchChat(2);
+  await mic.click();
+  await finish.waitFor();
+  await page.waitForTimeout(1000);
+  await finish.click();
+  const other = await Promise.race([otherSent.promise, new Promise((_, reject) => setTimeout(() => reject(Error('Нет голоса второго чата')), 5000).unref())]);
+  assert.equal(other.images?.length ?? 0, 0, 'Фото первого чата попало во второй');
+  assert.match(other.text, /Запись второго чата/);
+  await switchChat(1);
+  await thumbnail.waitFor();
+  await page.evaluate(() => {
+    const devices = navigator.mediaDevices, get = devices.getUserMedia.bind(devices);
+    devices.getUserMedia = () => new Promise((_, reject) => {
+      window.rejectOld = () => reject(Error('Старое разрешение'));
+      devices.getUserMedia = async options => {
+        devices.getUserMedia = get;
+        const stream = await get(options);
+        window.newTrack = stream.getAudioTracks()[0];
+        return stream;
+      };
+    });
+  });
+  await mic.click();
+  await page.waitForFunction(() => !!window.rejectOld);
+  await switchChat(2);
+  await mic.click();
+  await page.waitForFunction(() => window.newTrack?.readyState === 'live');
+  await page.evaluate(() => window.rejectOld());
+  await button('Удалить запись').click();
+  await page.waitForFunction(() => window.newTrack.readyState === 'ended');
+  assert.deepEqual(errors, []);
+  await switchChat(1);
+  await thumbnail.waitFor();
+  await page.waitForFunction(() => document.querySelector('#message')?.value === 'Моя подпись');
+  await mic.click();
   await finish.waitFor();
   await page.waitForTimeout(1000);
   remote.send(JSON.stringify({type:'draftChanged',sessionId:1,from:'second',text:'Другой черновик'}));
@@ -104,6 +152,7 @@ async function check(browser, mobile) {
   assert.equal(sent.length, 1);
   assert.equal(sent[0].images.length, 1);
   assert.match(sent[0].text, /Моя подпись\n\nМой комментарий/);
+  assert.deepEqual(errors, []);
   await page.close();
 }
 

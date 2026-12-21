@@ -113,7 +113,12 @@
     now = Date.now();
     let media;
     try { media = await navigator.mediaDevices.getUserMedia({audio:true, video:mode === 'video' ? {facingMode:'user'} : false}); }
-    catch (error) { recording = null; voiceError = `Не удалось начать запись: ${error.message}`; return; }
+    catch (error) {
+      if (recording?.token !== token) return;
+      recording = null;
+      voiceError = `Не удалось начать запись: ${error.message}`;
+      return;
+    }
     // Пока ждали разрешения, запись могли отменить или отпустить палец.
     if (recording?.token !== token) { media.getTracks().forEach(track => track.stop()); return; }
     stream = media; chunks = [];
