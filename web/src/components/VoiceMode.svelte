@@ -12,7 +12,7 @@
   import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    realtime, streamAsr, view, onview, onprofile, speechError = '',
+    delegated, realtime, streamAsr, view, onview, onprofile, speechError = '',
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onpausespeech, onstopspeech, onclose,
@@ -392,6 +392,9 @@
   {#snippet details()}
     <div class="text-center text-xs text-neutral-300">
       <span role="status">{status}</span>
+      {#if delegated}
+        <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
+      {/if}
       {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
       {#if pendingAsr}<p>Новое распознавание — со следующей фразы</p>{/if}
       {#if issue}<p role="alert" class="text-amber-200">{issue}</p>{/if}

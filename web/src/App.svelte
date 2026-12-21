@@ -113,6 +113,7 @@
     streamAsr.stop();
     proposal = null;
     chatAction = null;
+    delegated = null;
     chatPending.length = 0;
     seenProposals.clear();
     realtime.stop();
@@ -524,20 +525,27 @@
     }
   }
 
-  let chatAction = null;
+  let chatAction = null, delegated = null;
   const chatPending = [];
   function cancelChatAction() {
     chatAction = chatPending.shift() ?? null;
   }
 
-  async function sendChatAction(target, text) {
+  async function sendChatAction(target, text, delegate) {
     const action = chatAction;
-    if (!action || action.sending || !target || !text) return;
+    if (!action || action.sending || (!delegate && !target) || !text) return;
     chatAction.sending = true;
     const key = crypto.randomUUID();
     const cancelled = () => action !== chatAction || activeCall !== action.call || !voiceMode || !connected ||
       !chatTargets(sessions).some(s => s.id === target.id && s.node_id === target.node_id && s.folder === target.folder);
     try {
+      if (delegate) {
+        const {id,callId} = action.call;
+        const result = await connection.request({type:'callDelegate',id,callId,key:action.key,text},30000);
+        if (activeCall === action.call) delegated = result.task;
+        if (chatAction === action) cancelChatAction();
+        return;
+      }
       const sent = await delivery.submit(target.id, key, () => ({text, immediate:false}), undefined, {live:true, cancelled});
       if (action !== chatAction) return;
       if (sent) cancelChatAction();
@@ -800,6 +808,7 @@
   }
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
+    delegated:sessions.find(s => s.id === delegated),
     realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
     running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
     speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,

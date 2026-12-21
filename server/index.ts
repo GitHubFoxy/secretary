@@ -97,7 +97,8 @@ function stopRecognition(send: Client) {
   recognition.get(send)?.asr.stop();
   recognition.delete(send);
 }
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), process.env, undefined, new LiveTasks(sessions, db), new LiveChat(sessions, db));
+const liveTasks = new LiveTasks(sessions, db);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), process.env, undefined, liveTasks, new LiveChat(sessions, db));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   mcpList: () => ({ servers: externalMcp.list() }),
@@ -148,6 +149,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callStart: (cmd, send) => { calls.start(cmd, send);
     if (recognition.get(send)?.callId !== cmd.callId) stopRecognition(send);
     realtime.close(send, cmd.callId); },
+  callDelegate: (cmd, send) => {
+    calls.requireActive(cmd, send);
+    if (typeof cmd.key !== 'string' || !/^[a-f0-9-]{36}$/.test(cmd.key) || typeof cmd.text !== 'string' || cmd.text.length > 4000)
+      throw new Error('Проверьте поручение');
+    return liveTasks.run('start', 0, cmd.text.trim(), 'confirmed:' + cmd.key);
+  },
   callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
