@@ -47,9 +47,16 @@ function shortReply(frames) {
     frames.slice(2).some(frame => frame.active && frame.rms > frames[1].rms * 1.4);
 }
 
+function playbackFloor(state) {
+  if (!state.voicedMs) return VAD.echoFloor;
+  // A single peak must not turn a quiet gap between loud syllables into speech.
+  if (state.transition) return VAD.floor;
+  if (state.onset) return VAD.echoFloor * 0.75;
+  return state.loud ? VAD.echoFloor : VAD.floor;
+}
+
 export function voiceActivity(state, rms, speaking, voiced = true, hiss = false) {
-  // Require a peak above residual echo to start, then retain quieter syllables.
-  const threshold = Math.max(speaking && !state.voicedMs ? VAD.echoFloor : VAD.floor, state.noise * VAD.noiseFactor);
+  const threshold = Math.max(speaking ? playbackFloor(state) : VAD.floor, state.noise * VAD.noiseFactor);
   const active = voiced && rms > threshold;
   const rate = rms < state.noise ? 0.25 : VAD.noiseRate;
   const noise = active || speaking ? state.noise : state.noise + (rms - state.noise) * rate;
@@ -60,7 +67,10 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const gap = state.gap + (active ? 0 : VAD.window);
   const keep = speaking && rms > threshold && state.voicedMs > 0 && gap <= 150;
   const voicedMs = keep ? state.voicedMs + (active ? VAD.window : 0) : speaking ? continuous : 0;
-  // Allow a short voiced segment next to a fricative in either order.
+  // Retain quiet syllables after a transition between voice and a fricative.
+  const peak = rms >= 2 * VAD.echoFloor;
+  const loud = voicedMs > 0 && (state.loud || peak);
+  const transition = voicedMs > 0 && (state.transition || (state.voicedMs > 0 && hiss) || (state.onset > 0 && peak));
   const onset = !speaking ? 0 : hiss ? 200 : Math.max(0, state.onset - VAD.window);
   const recentVoice = !speaking ? 0 : continuous >= 125 ? 125 : Math.max(0, state.recentVoice - VAD.window);
   const vowels = onset && !hiss ? state.vowels + (active ? VAD.window : 0) : 0;
@@ -73,8 +83,8 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const syllable = speaking || interrupted || state.accepted || rms <= threshold
     ? [] : [...state.syllable.slice(-5), {rms, active}];
   const accepted = state.accepted || speech >= VAD.speech || shortReply(syllable);
-  return {noise, speech, accepted, syllable, continuous, silence, speaking, voicedMs, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
+  return {noise, speech, accepted, syllable, continuous, silence, speaking, voicedMs, loud, transition, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
     end:(interrupted || accepted) && silence >= VAD.silence};
 }
 
-export const initialVoiceActivity = () => ({accepted:false, syllable:[], noise:VAD.floor / VAD.noiseFactor, voicedMs:0, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
+export const initialVoiceActivity = () => ({accepted:false, syllable:[], noise:VAD.floor / VAD.noiseFactor, voicedMs:0, loud:false, transition:false, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
