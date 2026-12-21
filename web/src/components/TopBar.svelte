@@ -21,9 +21,9 @@
         {#if !connected}Нет связи{/if}
       </span>
       {/if}
-      {#if status}<span class="hidden sm:inline">{status}</span>{/if}
+      {#if status}<span class="shrink-0">{status}</span>{/if}
       {#if working && onworking}
-        <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-haspopup="dialog" onclick={onworking}>{working} working...<Icon name="chevron" class="size-3.5" /></button>
+        <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-label="{working} working..." aria-haspopup="dialog" onclick={onworking}>{working}{#if machine}<span class="hidden sm:inline">working...</span>{:else} working...{/if}<Icon name="chevron" class="size-3.5" /></button>
       {:else if !machine}
         <p role="status" class="text-xs text-neutral-500">idle</p>
       {/if}
