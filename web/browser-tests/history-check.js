@@ -226,7 +226,7 @@ await ev(
   `window.oldScroller=document.querySelector('.overscroll-contain'); document.querySelector('[aria-label="Список сессий"]').click()`,
 );
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`,
 );
 await until(
   `document.body.innerText.includes('other session') && !window.oldScroller.isConnected`,
@@ -245,7 +245,7 @@ console.log("PASS delayed reply after unmount");
 
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('History')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('History')).click()`,
 );
 await until(
   `document.body.innerText.includes('synthetic 60')`,
@@ -266,7 +266,7 @@ await until(
 );
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`,
 );
 await until(
   `document.body.innerText.includes('other session')`,
@@ -311,7 +311,7 @@ await until(
 );
 // Back/forward must retain ordinary Session URLs and restore the corresponding chat.
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
-await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await ev(`[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`);
 await until(
   `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
   "selecting another Session keeps its URL",
@@ -434,7 +434,7 @@ console.log("PASS old DOM and cache cleared");
 
 // Обе вкладки открывают Specialist, чтобы видимый ответ не считался прочитанным.
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
-await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await ev(`[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`);
 await until(sessionInUrl(2), "Specialist before stale click");
 await send("Runtime.evaluate", {expression: "window.peer = window.open(location.href); void 0", userGesture: true});
 await until(`peer?.document.body?.innerText.includes('other session')`, "second tab ready");
