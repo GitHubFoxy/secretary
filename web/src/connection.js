@@ -1,4 +1,4 @@
-export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
+export function createConnection({url, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
   let socket, timer, stopped = false, attempts = 0;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map();
@@ -10,7 +10,8 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
     if (stopped || socket && socket.readyState < 2) return;
     clearTimer();
     const current = socket = new WebSocketImpl(url);
-    current.onopen = () => { if (socket !== current || stopped) return; attempts = 0; onOpen(); };
+    onAttempt?.();
+    current.onopen = () => { if (socket !== current || stopped) return; attempts = 0; onOpen?.(); };
     current.onmessage = event => {
       if (socket !== current || stopped) return;
       const message = JSON.parse(event.data);

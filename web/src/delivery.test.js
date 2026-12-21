@@ -183,3 +183,67 @@ test('подготовка фото для голосового коммента
   expect(changes).toEqual([]);
   expect(requests).toEqual([]);
 });
+
+test('до hello очередь ждёт, отмена исключает загрузку, голос сохраняет порядок', async () => {
+  const commands = [];
+  let rows;
+  const delivery = createDelivery({ready:false, onChange:items => rows = items,
+    request:async command => commands.push(command), fetch:() => { throw Error('upload'); }});
+  const id = crypto.randomUUID();
+  const first = delivery.send({sessionId:1, id, text:'текст', images:[]});
+  const cancelled = delivery.send({sessionId:1, id:'file', images:[{ready:Promise.resolve({frames:[], file:{name:'x'}})}]});
+  const voice = delivery.submit(1, 'voice', () => ({text:'голос'}));
+  await Bun.sleep(0);
+  expect(commands).toEqual([]);
+  expect(deliveryCaption(rows[0], false)).toContain('на устройстве');
+  delivery.discard('file');
+  expect(rows).toHaveLength(1);
+  delivery.setReady(true);
+  delivery.setReady(true);
+  await Promise.all([first, cancelled, voice]);
+  expect(commands.map(c => c.clientMessageId)).toEqual([id, 'voice']);
+});
+
+test('после обрыва защищённая команда ждёт нового hello и сохраняет UUID', async () => {
+  const commands = [], lost = Promise.withResolvers();
+  const delivery = createDelivery({supportsReceipts:() => true, onChange:() => {},
+    request:async command => {
+      commands.push(command);
+      if (commands.length === 1) {
+        delivery.setReady(false);
+        lost.resolve();
+        throw Object.assign(Error(), {disconnected:true});
+      }
+    }});
+  const send = delivery.send({id:crypto.randomUUID(), sessionId:1, images:[], text:'раз'});
+  await lost.promise;
+  await Bun.sleep(0);
+  expect(commands).toHaveLength(1);
+  delivery.setReady(true);
+  await send;
+  expect(commands).toEqual([commands[0], commands[0]]);
+});
+
+test('после потери ACK новый hello без receipts запрещает автоматический повтор', async () => {
+  let receipts = true, count = 0, row;
+  const lost = Promise.withResolvers();
+  const delivery = createDelivery({
+    supportsReceipts:() => receipts,
+    onChange:items => { row = items[0]; },
+    request:async () => {
+      count++;
+      delivery.setReady(false);
+      lost.resolve();
+      throw Object.assign(Error(), {disconnected:true});
+    },
+  });
+  const result = delivery.send({sessionId:1, id:crypto.randomUUID(), text:'раз', images:[]});
+  await lost.promise;
+  await Bun.sleep(0);
+  receipts = false;
+  delivery.setReady(true);
+  await result;
+  expect(count).toBe(1);
+  expect(row.uncertain).toBe(true);
+  expect(deliveryCaption(row, false)).toContain('Проверьте историю');
+});

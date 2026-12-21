@@ -213,7 +213,7 @@
   }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
-  const delivery = createDelivery({supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let updateAvailable = false;
   const updates = createUpdateChecker({
@@ -232,12 +232,15 @@
       location.replace(url);
     },
   });
+  let reconnecting = false, attemptTimer;
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; if (voiceMode || overlay) startCall();
-      for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
-      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
+    onClose: () => {
+      clearTimeout(attemptTimer);
+      reconnecting = false;
+      delivery.setReady(false);
+      connected = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
@@ -299,7 +302,7 @@
       }
     } catch (err) {
       if (token !== historyToken || selected !== id) return;
-      // Офлайн/разрыв: молча ждём переподключения (onOpen позовёт sync-загрузку), лишних повторов нет.
+      // Офлайн/разрыв: молча ждём переподключения (после hello обновим историю), лишних повторов нет.
       if (err.disconnected) return;
       scheduleHistoryRetry(id, older, sync);
     }
@@ -365,9 +368,17 @@
     if (msg.type === 'realtime') return realtime.event(msg);
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') {
+      if (connected) return;
+      clearTimeout(attemptTimer);
+      reconnecting = false;
+      connected = true;
       optimisticMessages = msg.optimisticMessages === 1;
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
+      delivery.setReady(true);
+      if (voiceMode || overlay) startCall();
+      for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
+      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
       return;
     }
     if (msg.type === 'agent_preview') {
@@ -414,8 +425,9 @@
     if (msg.type === 'error') error = msg.message;
   }
   async function submit(immediate = false, video = null) {
-    if (!connected || (!video && !message.trim() && !images.length)) return;
+    if (selected === null || (!video && !message.trim() && !images.length)) return;
     if (!video && message.trim() === '/compact') {
+      if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
       if (images.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
       if (current?.status === 'running') { error = 'Сессия работает'; return; }
       const id = selected;
@@ -453,7 +465,6 @@
     if (item.checkCall) return checkCallReceipt(item);
     const call = item.speech ? activeCall : null;
     if (item.speech && !call) return;
-    const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
     const update = changes => {
       voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, ...changes} : v);
     };
@@ -467,6 +478,7 @@
     }
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
+        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
         let transcript = item.transcript;
         if (!transcript) {
@@ -495,7 +507,12 @@
           }
         }
         return {text, callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
-      }, () => { signal.throwIfAborted(); return true; });
+      }, () => {
+        item.signal?.throwIfAborted();
+        call?.controller.signal.throwIfAborted();
+        update({dispatching:true});
+        return true;
+      }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
       if (!delivered) return;
       if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
       else update({acknowledged:true});
@@ -648,7 +665,7 @@
       sendNow:shouldShowSendNow({
         urgent:item.urgent, delivering:item.delivering, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status,
       }),
-      retry, caption:connected ? caption : 'Нет связи', key:`${selected}:queue:${item.id}`,
+      retry, caption, key:`${selected}:queue:${item.id}`,
     };
   });
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
@@ -700,13 +717,13 @@
   onMount(() => {
     loadVideoInterval();
     loadOwner();
-    connection.connect();
+    if (navigator.onLine) connection.connect();
     window.addEventListener('pagehide', finishCall);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
+    const reconnect = () => { if (navigator.onLine && document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     // Тихий тик для порога fallback-кнопки зависшей очереди.
     const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
@@ -731,7 +748,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('offline', connection.disconnect); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('offline', connection.disconnect); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -772,7 +789,7 @@
     <TopBar
       {title}
       status={current?.status}
-      {connected}
+      {connected} {reconnecting}
       onmenu={() => (drawerOpen = true)}
       oncall={sessions.some(s => s.secretary) ? openVoiceMode : null} calling={voiceMode}
       {notesCount}
@@ -844,7 +861,7 @@
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
           {/if}
-          <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
         </div>
       </div>
     </div>
