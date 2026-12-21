@@ -51,8 +51,8 @@ const retryDelays = [2000, 10000];
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
-  private cancelRetry() {
-    if (this.retry) this.queue.retrying([]);
+  private cancelRetry(publish = true) {
+    if (publish && this.retry) this.queue.retrying([]);
     clearTimeout(this.retry);
     this.retry = undefined;
   }
@@ -95,6 +95,10 @@ export class Session {
     private nodeAvailable: () => boolean = () => true,
     private cancelled: () => boolean = () => false,
   ) {
+    // A legacy interrupted queue has no receipt proving why launch stopped.
+    if (row.node_id === null && row.status === 'interrupted') {
+      db.query('UPDATE pending_messages SET launch_failures = -2 WHERE session_id = ? AND launch_failures IS NULL').run(row.id);
+    }
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
 
@@ -314,7 +318,7 @@ export class Session {
       for (const session of tree) {
         session.clearCheckpoint();
         const turn = session.turn;
-        if (turn) session.saveReport(turn, '');
+        this.db.query('DELETE FROM pending_reports WHERE child_id = ? OR parent_id = ?').run(session.id, session.id);
         session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
@@ -325,11 +329,14 @@ export class Session {
       }
     })();
     for (const session of tree) {
-      session.cancelRetry();
+      session.cancelRetry(false);
       session.stopped = true;
     }
-    for (const apply of afterCommit) apply();
-    for (const signal of signals) signal.abort();
+    try {
+      for (const apply of afterCommit) apply();
+    } finally {
+      for (const signal of signals) signal.abort();
+    }
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
@@ -428,7 +435,7 @@ export class Session {
     // A schedule, a new message or completion of a different turn cannot renew a spent budget.
     const eligible = batch.filter(item => {
       const failures = this.queue.launchFailures(item) ?? 0;
-      return failures <= retryDelays.length && (failures >= 0 || !item.urgent || resuming);
+      return failures !== -2 && failures <= retryDelays.length && (failures >= 0 || !item.urgent || resuming);
     });
     // Never combine a one-shot recovery instruction with a new owner turn.
     const items = eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);

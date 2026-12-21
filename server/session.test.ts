@@ -2335,3 +2335,55 @@ test.each(['child','parent','internal','commentary'])('скрытый резул
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
 });
+
+test('stop дерева во время повтора продолжения останавливает все процессы', async () => {
+  const first = setup();
+  const root = await first.create({ parentId: 1 });
+  const active = await first.create({ parentId: root.id });
+  const paused = await first.create({ parentId: root.id });
+  paused.send('продолжить');
+  first.calls[0].start();
+  const { sessions, calls } = setup(first.db);
+  sessions.resumePending();
+  calls[0].fail(new Error('CLI_MISSING'));
+  await tick();
+  expect(sessions.get(paused.id).queue.list()[0].retrying).toBe(true);
+  sessions.get(root.id).send('родитель');
+  sessions.get(active.id).send('работа');
+  expect(calls).toHaveLength(3);
+  sessions.stop(root.id);
+  expect(calls.slice(1).every(call => call.options.stop.aborted)).toBe(true);
+  expect(sessions.get(paused.id).queue.list()).toEqual([]);
+});
+
+test('новая реплика не разрешает запуск старой прерванной очереди без счётчика', async () => {
+  const first = setup();
+  const child = await first.create();
+  child.queue.add('старое', [], false);
+  first.db.run("UPDATE sessions SET status='interrupted' WHERE id=?", [child.id]);
+  first.db.run('UPDATE pending_messages SET launch_failures=NULL');
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  const restored = next.sessions.get(child.id);
+  restored.send('новое');
+  expect(next.calls).toHaveLength(0);
+  restored.sendQueued(restored.queue.list()[0].id);
+  expect(next.calls[0].text).toBe('старое');
+});
+
+test('stop после сбоя доставки отчёта не пробуждает родителя при рестарте', async () => {
+  const {db, sessions, create, calls} = setup();
+  const parent = await create({parentId:1});
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  db.run("CREATE TRIGGER reject_ack BEFORE DELETE ON pending_reports BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  calls[0].answer('готово');
+  await tick();
+  db.run('DROP TRIGGER reject_ack');
+  expect(db.query('SELECT id FROM pending_reports').all()).toHaveLength(1);
+  sessions.stop(parent.id);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
