@@ -67,9 +67,7 @@
     {#if historyLoading}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
     {:else if messages.length === 0}
-      {#if !connected}
-        <p role="status" class="py-16 text-center text-sm text-neutral-400">Восстанавливаем соединение…</p>
-      {:else if historyLoaded}
+      {#if historyLoaded}
         <section class="mx-auto max-w-sm px-4 pt-[15vh] text-center">
           <div class="mx-auto grid size-12 place-items-center rounded-2xl bg-violet-400/15 text-violet-300">
             <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H8l-4 3Z"/><path d="M8 9h8m-8 4h5"/></svg>

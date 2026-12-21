@@ -89,9 +89,12 @@
         {/if}
         <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
           <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
-          {#if !m.error}<span>· {m.acknowledged ? 'принято' : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
+          {#if !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
         </div>
       </div>
+      {#if !connected && !m.error && !m.dispatching && !m.acknowledged}
+        <button class="btn-ghost text-xs" onclick={() => oncancelVoice(m)}>Отменить отправку</button>
+      {/if}
       {#if m.error}
         <p role="alert" class="max-w-[85%] text-right text-xs text-red-400 [overflow-wrap:anywhere]">{m.error}</p>
         <div class="flex flex-wrap justify-end gap-1">
