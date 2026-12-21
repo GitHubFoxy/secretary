@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  let {connected} = $props();
+  let {connected, onasr} = $props();
   const fields = [
     {key:'asr', label:'Распознавание', path:'/settings/voice'},
     {key:'tts', label:'Озвучка', path:'/settings/tts'},
@@ -16,6 +16,7 @@
       const data = await response.json();
       if (!fields.every(({key}) => Array.isArray(data[key]?.options))) throw new Error();
       stack = data;
+      onasr?.(data.asr.options.find(option => option.id === data.asr.selected && option.available)?.id);
     } catch {
       error = 'Не удалось загрузить настройки речи.';
     } finally { pending = false; }
@@ -31,6 +32,7 @@
       const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
       if (response.status !== 204) throw new Error();
       stack[key].selected = id;
+      if (key === 'asr') onasr?.(id);
     } catch {
       error = 'Смена настройки не подтверждена.';
     } finally { pending = false; }

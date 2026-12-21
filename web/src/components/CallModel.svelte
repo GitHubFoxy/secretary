@@ -19,7 +19,7 @@
 <script>
   import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
-  let {session, connected, busy, onchangeModel} = $props();
+  let {session, connected, busy, onasr, onchangeModel} = $props();
   let open = $state(false), saving = $state(false), notice = $state('');
   const current = model => model.id === session.model || !!model.aliases?.includes(session.model);
 
@@ -65,6 +65,6 @@
       {/await}
     </div>
   {/if}
-  <CallVoice {connected} />
+  <CallVoice {onasr} {connected} />
   <p role="status" class="text-teal-200">{saving ? 'Меняю модель…' : notice}</p>
 </div>

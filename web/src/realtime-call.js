@@ -9,8 +9,7 @@ function encode(samples) {
 }
 
 export function realtimeCall(api, context, update, fail) {
-  let closed = false, pending = false, streaming = false;
-  let vad = initialVoiceActivity(), preroll = [], lastVoice, ended, committed;
+  let closed = false, pending = false, ended, committed;
   let first, until = 0, duration = 0, echoUntil = 0;
   const sources = new Set();
 
@@ -71,18 +70,50 @@ export function realtimeCall(api, context, update, fail) {
     }
   }
 
+  const input = voiceInput(api, {
+    onLevel:rms => update({rms}),
+    speaking:() => sources.size > 0 || context.currentTime < echoUntil,
+    begin:cancel,
+    commit(lastVoice) {
+      pending = first = true;
+      until = duration = 0;
+      ended = lastVoice;
+      committed = performance.now();
+      state();
+      api.commit();
+    },
+  });
+
+  return {
+    start(model, voice) {
+      return api.start(model, voice, event);
+    },
+    frame(samples) { if (!closed) input.frame(samples); },
+    cancel,
+    get streaming() { return input.streaming; },
+    resetInput:input.resetInput,
+    stop() {
+      closed = true;
+      sources.clear();
+      api.stop();
+    },
+  };
+}
+
+export function voiceInput(api, {onLevel, speaking, begin, commit}) {
+  let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
+
   function frame(samples) {
-    if (closed) return;
     const rms = Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
-    update({rms});
-    const echo = !streaming && (sources.size > 0 || context.currentTime < echoUntil);
+    onLevel(rms);
+    const echo = !streaming && speaking();
     vad = voiceActivity(vad, rms, echo, rms >= VAD.floor && hasVoice(samples, rate));
     if (!vad.silence) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
       if (preroll.length > (400 + VAD.speech) / VAD.window) preroll.shift();
       if (!vad.interrupt && vad.speech < VAD.speech) return;
-      cancel();
+      begin(echo, preroll.length * VAD.window);
       streaming = true;
       for (const chunk of preroll) api.audio(encode(chunk));
       preroll = [];
@@ -90,25 +121,12 @@ export function realtimeCall(api, context, update, fail) {
     if (vad.silence < VAD.silence && vad.speech < 60000) return;
     streaming = false;
     vad = initialVoiceActivity();
-    pending = first = true;
-    until = duration = 0;
-    ended = lastVoice;
-    committed = performance.now();
-    state();
-    api.commit();
+    commit(lastVoice);
   }
 
   return {
-    start(model, voice) {
-      return api.start(model, voice, event);
-    },
-    frame, cancel,
+    frame,
     get streaming() { return streaming; },
     resetInput() { preroll = []; vad = initialVoiceActivity(); },
-    stop() {
-      closed = true;
-      sources.clear();
-      api.stop();
-    },
   };
 }

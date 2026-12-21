@@ -1,5 +1,6 @@
 <script>
   import { realtimeCall, rate } from '../realtime-call.js';
+  import { streamRecognition } from '../stream-recognition.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
   import CallModel from './CallModel.svelte';
   import { onDestroy, untrack } from 'svelte';
@@ -8,7 +9,7 @@
   import { VAD, hasVoice, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    realtime, mini = false, ontoggle, session, onchangeModel, speechError = false,
+    realtime, streamAsr, mini = false, ontoggle, session, onchangeModel, speechError = false,
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onscreenshot, onstopspeech, onclose, onopenapp,
@@ -22,6 +23,12 @@
   let catalog = $state([]), model = $state(''), voice = $state('');
   let phase = $state(''), latency = $state(null);
   let live, microphone;
+  let voiceModel = $state('');
+  const streamingAsr = $derived(!!streamAsr && voiceModel === 'realtime');
+  $effect(() => {
+    if (!connected || model || !listening || streamingAsr === !!live) return;
+    untrack(() => { finish(false); listen(); });
+  });
   const selected = $derived(catalog.find(item => item.id === model));
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
 
@@ -57,7 +64,7 @@
   }
 
   function toggleMic() {
-    if (!live || starting || live.streaming) {
+    if (!model || !live || starting || live.streaming) {
       if (listening || starting) finish(false);
       else listen();
       return;
@@ -68,7 +75,7 @@
     level = 0;
   }
 
-  async function startNative(media, signal) {
+  async function startPcm(media, signal) {
     microphone = media;
     function fail(message) {
       if (signal.aborted) return;
@@ -79,12 +86,25 @@
     let context;
     try { context = audio = new AudioContext({sampleRate:rate}); }
     catch { return fail('Устройство не поддерживает звук 24 кГц'); }
-    const call = live = realtimeCall(realtime, context, change => {
-      if ('phase' in change) phase = change.phase;
-      if (change.latency) latency = change.latency;
-      if ('rms' in change) level += (Math.min(1, change.rms * 4) - level) * 0.3;
-    }, fail);
+    const id = sessionId;
+    const active = () => !signal.aborted && connected && !disposed && listening && sessionId === id;
+    function onLevel(rms) { level += (Math.min(1, rms * 4) - level) * 0.3; }
     try {
+      const call = live = model ? realtimeCall(realtime, context, change => {
+        if ('phase' in change) phase = change.phase;
+        if (change.latency) latency = change.latency;
+        if ('rms' in change) onLevel(change.rms);
+      }, fail) : streamRecognition(streamAsr, media, {
+        recognizing:() => { phase = 'Распознаю речь'; level = 0; },
+        active, onLevel, fail, speaking:() => speaking, interrupt:() => onstopspeech?.(),
+        deliver({end, ...item}) {
+          timing.end = end;
+          if (item.transcript) timing.recognized = performance.now();
+          lastKey = crypto.randomUUID();
+          onvoice({id, key:lastKey, timing, signal, ...item});
+          finish(false, true);
+        },
+      });
       await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
       if (signal.aborted) return;
       const node = new AudioWorkletNode(context, 'microphone', {
@@ -100,7 +120,8 @@
       context.createMediaStreamSource(media).connect(node);
       starting = false;
       listening = true;
-    } catch { fail('Не удалось подключить нативный режим'); }
+      timing.listening = performance.now();
+    } catch { fail('Не удалось подключить потоковое аудио'); }
   }
 
   let captureController = new AbortController();
@@ -169,7 +190,9 @@
       return;
     }
     if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
-    if (model) return startNative(media, signal);
+    if (model || streamingAsr) {
+      return startPcm(media, signal);
+    }
     try { startRecorder(media, signal); }
     catch {
       media.getTracks().forEach(track => track.stop());
@@ -290,7 +313,7 @@
     if (!connected) return autostarted ? 'Нет связи' : 'Подключаюсь…';
     if (model) return phase || (starting ? 'Подключаюсь…' : micStatus);
     if (speaking) return 'Озвучиваю';
-    if (processing) return 'Распознаю речь';
+    if (phase || processing) return 'Распознаю речь';
     if (running) return 'Готовлю ответ';
     return starting ? 'Запрашиваю доступ' : micStatus;
   });
@@ -365,7 +388,7 @@
             <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
           {/if}
         {/if}
-        {#if !model && session}{#key session.harness}<CallModel {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
+        {#if !model && session}{#key session.harness}<CallModel onasr={id => voiceModel = id} {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
         <div class="mt-1 justify-center flex flex-wrap gap-2">
           {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
           <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
