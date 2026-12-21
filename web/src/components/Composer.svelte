@@ -58,9 +58,23 @@
   let area = $state();
   // Как в Telegram: на сенсорном экране нажатие переключает голос и видео, удержание записывает;
   // мышью удерживать неудобно, поэтому щелчок сразу начинает запись с замком.
-  let mode = $state('voice'), recording = $state.raw(null), hint = $state(''), voiceError = $state(''), now = $state(0);
+  let recordingMode = $state('voice'), recording = $state.raw(null), hint = $state(''), voiceError = $state(''), now = $state(0);
   let row, press, recorder, chunks, stream, audio, camera, canvas, capture, frames, facing = $state('user');
   let preview = $state(), bars = $state([4, 4, 4, 4, 4]);
+  const isPhoto = image => !image.file && !image.video;
+  let photos = $derived(images.filter(isPhoto));
+  let comment = $state.raw(null), finishing = $state(false), playback = $state('');
+  $effect(() => {
+    if (!comment) return;
+    if (comment.id !== sessionId) { comment = null; return; }
+    const url = URL.createObjectURL(comment.blob);
+    playback = url;
+    return () => URL.revokeObjectURL(url);
+  });
+  function recordComment() {
+    onmicpress?.();
+    start(true, true);
+  }
   onDestroy(() => stop(false));
   $effect(() => {
     if (!recording) return;
@@ -82,15 +96,16 @@
     else recording = {...recording, dx:Math.min(0, dx), dy:Math.min(0, dy), locked:dy < -70};
   }
   function up() {
-    if (press?.timer) { clearTimeout(press.timer); mode = mode === 'voice' ? 'video' : 'voice'; showHint(mode === 'voice' ? 'Удерживайте для записи голоса' : 'Удерживайте для видео'); }
+    if (press?.timer) { clearTimeout(press.timer); recordingMode = recordingMode === 'voice' ? 'video' : 'voice'; showHint(recordingMode === 'voice' ? 'Удерживайте для записи голоса' : 'Удерживайте для видео'); }
     else if (recording && !recording.locked) stop(true);
     press = null;
   }
-  async function start(locked) {
+  async function start(locked, withPhotos = false) {
+    const mode = withPhotos ? 'voice' : recordingMode;
     voiceError = '';
     if (mode === 'voice') onrecordstart?.();
     const token = {};
-    recording = {token, id:sessionId, mode, started:Date.now(), locked, dx:0, dy:0};
+    recording = {token, id:sessionId, mode, withPhotos, started:Date.now(), locked, dx:0, dy:0};
     now = Date.now();
     let media;
     try { media = await navigator.mediaDevices.getUserMedia({audio:true, video:mode === 'video' ? {facingMode:'user'} : false}); }
@@ -126,7 +141,8 @@
       requestAnimationFrame(draw);
       recorder = new MediaRecorder(output);
     } else recorder = new MediaRecorder(media);
-    recorder.ondataavailable = event => chunks.push(event.data);
+    const parts = chunks;
+    recorder.ondataavailable = event => parts.push(event.data);
     recorder.start();
     audio = new AudioContext();
     const analyser = audio.createAnalyser(), samples = new Uint8Array(512);
@@ -176,8 +192,16 @@
     if (!active) { media?.getTracks().forEach(track => track.stop()); videoTrack?.stop(); canvasStream?.getTracks().forEach(track => track.stop()); stream = null; return; }
     stream = null;
     const seconds = ((current.paused || Date.now()) - current.started) / 1000;
+    finishing = send && current.withPhotos;
     active.onstop = () => {
       media.getTracks().forEach(track => track.stop()); videoTrack?.stop(); canvasStream?.getTracks().forEach(track => track.stop());
+      if (current.withPhotos) {
+        finishing = false;
+        if (!send || current.id !== sessionId) return;
+        if (seconds < 0.5) { voiceError = 'Запись слишком короткая. Попробуйте ещё раз.'; return; }
+        comment = {id:current.id, seconds, blob:new Blob(parts, {type:active.mimeType})};
+        return;
+      }
       if (send && seconds >= 0.5) {
         if (current.mode === 'video') {
           const file = new File(parts, 'video.' + (active.mimeType.split(/[/;]/)[1] || 'webm'), {type:active.mimeType}), length = Math.min(60, seconds);
@@ -262,8 +286,18 @@
     if (files.length) { e.preventDefault(); add(files); }
   }
 
+  let canSubmit = $derived(!disabled && !finishing && (comment
+    ? comment.id === sessionId && photos.length > 0 && !photos.some(image => image.error)
+    : !failed && !!(value.trim() || images.length)));
   function submit() {
-    if (!disabled && !failed && (value.trim() || images.length)) onsubmit(running);
+    if (!canSubmit || recording) return;
+    if (!comment) return onsubmit(running);
+    const sent = {id:comment.id, key:crypto.randomUUID(), seconds:comment.seconds,
+      wav:wavFromRecording([comment.blob]), images:photos, text:value};
+    onvoice(sent);
+    comment = null;
+    images = images.filter(image => !sent.images.includes(image));
+    if (value === sent.text) { value = ''; oninput?.(''); }
   }
 
   // На сенсорном экране (основной ввод — палец) Enter переносит строку, отправка — кнопкой.
@@ -298,6 +332,17 @@
     </div>
   {/if}
   <AttachmentStrip {images} onremove={remove} onretry={retry} />
+  {#if comment && !recording}
+    <div class="mx-auto mb-2 max-w-3xl rounded-xl bg-neutral-900 p-2 text-sm">
+      <audio controls src={playback} aria-label="Голосовой комментарий" class="h-10 w-full"></audio>
+      <div class="flex items-center justify-between">
+        <button type="button" class="min-h-11 px-2 text-red-300" onclick={() => comment = null}>Удалить запись</button>
+        <button type="button" class="min-h-11 px-2 text-violet-300" {disabled} onclick={recordComment}>Перезаписать</button>
+      </div>
+      {#if !photos.length}<p role="status">Прикрепите фото для отправки комментария</p>
+      {:else if photos.length !== images.length}<p>С комментарием отправятся только фото и текст</p>{/if}
+    </div>
+  {/if}
   <AttachmentPopover open={attachOpen} onclose={() => (attachOpen = false)} onadd={add} />
   <div bind:this={row} role="group" onpointermove={move} onpointerup={up} onpointercancel={() => { clearTimeout(press?.timer); press = null; if (recording && !recording.locked) stop(false); }} class="relative mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-neutral-800 bg-neutral-900 p-2 shadow-lg shadow-black/40 transition-colors focus-within:border-neutral-600">
     {#if hint}<div class="pointer-events-none absolute -top-10 right-0 rounded-lg bg-neutral-800 px-3 py-1.5 text-xs text-neutral-300">{hint}</div>{/if}
@@ -307,7 +352,7 @@
     {#if recording.mode === 'voice'}
     <button type="button" aria-label={recording.paused ? 'Продолжить запись' : 'Приостановить запись'} title={recording.paused ? 'Продолжить' : 'Пауза'} class="grid size-10 shrink-0 place-items-center rounded-xl text-neutral-300" onclick={togglePause}><Icon name={recording.paused ? 'play' : 'pause'} /></button>
     {/if}
-    <button type="button" aria-label={recording.mode === 'video' ? 'Отправить видеосообщение' : 'Отправить голосовое сообщение'} title="Отправить" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-100 text-neutral-950 hover:opacity-80" onclick={() => stop(true)}><Icon name="send" class="size-5" /></button>
+    <button type="button" aria-label={recording.withPhotos ? 'Завершить запись' : recording.mode === 'video' ? 'Отправить видеосообщение' : 'Отправить голосовое сообщение'} title={recording.withPhotos ? 'Завершить запись' : 'Отправить'} class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-100 text-neutral-950 hover:opacity-80" onclick={() => stop(true)}><Icon name={recording.withPhotos ? 'stop' : 'send'} class="size-5" /></button>
     {:else if recording}
     <div class="flex min-h-10 items-center gap-2 px-2 text-[15px] tabular-nums text-neutral-100"><span class="flex h-[22px] items-center gap-[3px]" aria-hidden="true">{#each bars as height}<span class="w-[3px] rounded-full bg-red-500" style:height="{height}px"></span>{/each}</span>{duration(((recording.paused || now) - recording.started) / 1000)}</div>
     <div class="flex min-h-10 flex-1 items-center justify-center text-sm text-neutral-500" style:transform="translateX({recording.dx}px)" style:opacity={1 + recording.dx / 150}>‹ Влево — отмена</div>
@@ -330,7 +375,7 @@
       onfocus={() => imeFocus('focus')}
       onblur={() => imeFocus('blur')}
       placeholder="Напишите сообщение"
-      class="max-h-40 min-h-10 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
+      class="max-h-40 min-h-10 min-w-0 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
     ></textarea>
     {#if running && !value.trim() && !images.length}
       <button
@@ -342,11 +387,11 @@
         onclick={oninterrupt}
       ><Icon name="stop" class="size-5" /></button>
     {/if}
-    {#if running && (value.trim() || images.length)}
+    {#if running && !comment && !finishing && (value.trim() || images.length)}
       <button
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-        disabled={disabled || failed || (!value.trim() && !images.length)}
+        disabled={!canSubmit}
         aria-label="Добавить в очередь"
         title="Отправить после текущего хода"
         onclick={() => onsubmit(false)}
@@ -354,15 +399,17 @@
         <Icon name="queue" class="size-5" />
       </button>
     {/if}
-    {#if !value.trim() && !images.length}
-    <button type="button" {disabled} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={mode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={mode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={mode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
+    {#if photos.length && !comment && !finishing}
+    <button type="button" {disabled} onclick={recordComment} aria-label="Записать комментарий к фото" title="Записать комментарий к фото" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-200 disabled:opacity-30"><Icon name="microphone" class="size-5" /></button>
+    {:else if !comment && !finishing && !value.trim() && !images.length}
+    <button type="button" {disabled} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={recordingMode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
     {/if}
     {#if value.trim() || images.length}
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-      disabled={disabled || failed || (!value.trim() && !images.length)}
-      aria-label={running ? 'Прервать и отправить' : 'Отправить'}
-      title={running ? 'Прервать текущий ход и отправить сразу' : 'Отправить'}
+      disabled={!canSubmit}
+      aria-label={comment ? 'Отправить фото с комментарием' : running ? 'Прервать и отправить' : 'Отправить'}
+      title={comment ? 'Отправить фото с комментарием' : running ? 'Прервать текущий ход и отправить сразу' : 'Отправить'}
     >
       <Icon name="send" class="size-5" />
     </button>
