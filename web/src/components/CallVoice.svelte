@@ -28,9 +28,8 @@
     pending = true;
     error = '';
     try {
-      const signal = AbortSignal.timeout(15000);
-      const response = await fetch(path, {method:'PUT', body:id, signal});
-      if (!response.ok) throw new Error();
+      const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
+      if (response.status !== 204) throw new Error();
       stack[key].selected = id;
     } catch {
       error = 'Смена настройки не подтверждена.';

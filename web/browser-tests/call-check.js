@@ -58,10 +58,10 @@ async function check(sheet, width) {
       asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
       tts:{selected:'piper', options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
     }});
-    if (['/settings/voice', '/settings/tts'].includes(path) && route.request().method() === 'PUT') {
-      const data = route.request().postData();
-      writes.push([path, data]);
-      return route.fulfill({status:data === 'other' ? 400 : 204});
+    if (['/settings/voice', '/settings/tts'].includes(path)) {
+      const request = route.request();
+      writes.push([request.method(), path, request.postData()]);
+      return route.fulfill({status:request.postData() === 'piper' ? (width === 320 ? 200 : 400) : 204});
     }
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
@@ -144,9 +144,15 @@ async function check(sheet, width) {
     await asr.selectOption('whisper');
     await page.waitForFunction(() => document.querySelector('select').value === 'whisper');
     await tts.selectOption('other');
+    await page.waitForFunction(() => document.querySelectorAll('select')[1].value === 'other');
+    await tts.selectOption('piper');
     await visible('Смена настройки не подтверждена.');
-    assert.equal(await tts.inputValue(), 'piper');
-    assert.deepEqual(writes, [['/settings/voice', 'whisper'], ['/settings/tts', 'other']]);
+    assert.equal(await tts.inputValue(), 'other');
+    assert.deepEqual(writes, [
+      ['PUT', '/settings/voice', 'whisper'],
+      ['PUT', '/settings/tts', 'other'],
+      ['PUT', '/settings/tts', 'piper'],
+    ]);
     await button('Обновить').click();
   }
   if (!sheet) {
