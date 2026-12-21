@@ -236,3 +236,14 @@ test('Codex public summary is distinct from hidden reasoning and internal replie
   expect(chatMessage(update)).toEqual({kind:'agent',progress:true,text:'Проверяю очередь'});
   expect(chatMessage({...update,internalAnswer:true})).toBeNull();
 });
+
+test('Claude and both ACP adapters expose writing and one result, never thought chunks', () => {
+  for (const resultType of ['opencode_result','agy_result']) {
+    const update = (sessionUpdate:string) => ({method:'session/update',params:{update:{sessionUpdate,content:{type:'text',text:'PRIVATE'}}}});
+    expect(chatMessage(update('agent_thought_chunk'))).toBeNull();
+    expect(chatMessage(update('agent_message_chunk'))).toEqual({kind:'writing'});
+    expect(chatMessage({type:resultType,stopReason:'end_turn',text:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
+  }
+  expect(chatMessage({type:'assistant',message:{content:[{type:'thinking',thinking:'PRIVATE'},{type:'text',text:'PRIVATE'}]}})).toEqual({kind:'writing'});
+  expect(chatMessage({type:'result',result:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
+});
