@@ -32,8 +32,16 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
     current.onerror = () => current.close();
   }
   function clearTimer() { if (timer != null) { cancel(timer); timer = null; } }
+  function disconnect() {
+    clearTimer();
+    failWaiting();
+    const current = socket;
+    socket = null;
+    current?.close();
+    if (current && !stopped) onClose();
+  }
   return {
-    connect,
+    connect, disconnect,
     request(command, timeout = 0) {
       if (!socket || socket.readyState !== 1) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();
@@ -49,6 +57,6 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
         }
       });
     },
-    stop() { stopped = true; clearTimer(); failWaiting(); const current = socket; socket = null; current?.close(); },
+    stop() { stopped = true; disconnect(); },
   };
 }

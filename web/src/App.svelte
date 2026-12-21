@@ -561,6 +561,14 @@
     // Тихий тик для порога fallback-кнопки зависшей очереди.
     const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
+    const protectPending = event => {
+      if (preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    window.addEventListener('beforeunload', protectPending);
+    window.addEventListener('offline', connection.disconnect);
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
@@ -573,7 +581,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('offline', connection.disconnect); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 

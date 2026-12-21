@@ -90,3 +90,24 @@ test('синхронный сбой отправки освобождает requ
   await next;
   c.stop();
 });
+
+test('offline rejects pending commands immediately and ignores late socket frames', async () => {
+  const sockets = [], events = [];
+  class Socket {
+    constructor() { this.readyState = 1; sockets.push(this); }
+    send() {}
+    close() {} // Browser may not finish closing until the network returns.
+  }
+  const c = createConnection({url:'ws://example', WebSocketImpl:Socket,
+    onOpen:()=>{}, onClose:()=>events.push('offline'), onMessage:m=>events.push(m.type)});
+  c.connect();
+  const pending = c.request({type:'send'});
+  c.disconnect();
+  await expect(pending).rejects.toMatchObject({disconnected:true});
+  c.connect();
+  sockets[0].onmessage({data:'{"type":"old"}'});
+  sockets[0].onclose();
+  sockets[1].onmessage({data:'{"type":"fresh"}'});
+  expect(events).toEqual(['offline','fresh']);
+  c.stop();
+});
