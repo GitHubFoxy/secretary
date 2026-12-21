@@ -259,8 +259,7 @@
       vad = microphoneFrame(vad, samples, audio.sampleRate, speaking && !active.interrupted, onpausespeech);
       level += (Math.min(1, vad.rms * 4) - level) * 0.3;
       if ((vad.speech || vad.accepted || vad.interrupt) && active.startSeconds == null) {
-        const buffered = vad.interrupt ? VAD.preroll : vad.continuous + 400;
-        active.startSeconds = Math.max(0, (Date.now() - started - buffered) / 1000);
+        active.startSeconds = Math.max(0, (Date.now() - started - VAD.preroll) / 1000);
       }
       if (!vad.silence) active.lastLoud = performance.now();
       if (vad.interrupt) { active.interrupted = true; onstopspeech?.(); }

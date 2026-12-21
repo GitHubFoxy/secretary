@@ -34,20 +34,25 @@ function mock() {
   return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
 
-test('PCM16 LE с прероллом, поток до паузы и один commit', () => {
+test('PCM16 LE сохраняет тихое начало до подтверждения речи после короткой паузы', () => {
   const m = mock();
+  const quiet = speech.map(x => x / 32);
   m.feed(silence, 60);
+  m.feed(quiet, 26);
   m.feed(speech, 11);
+  m.feed(silence, 17);
   expect(m.sent).toHaveLength(0);
   m.feed(speech, 1);
-  expect(m.sent).toHaveLength(28);
-  expect(m.sent[0]).toBe('\0'.repeat(1200));
-  expect(m.sent[16].slice(60, 62)).toBe('\xcd\x0c');
+  const pcm = new Int16Array(quiet.map(x => Math.round(x * 32768)));
+  const prefix = String.fromCharCode(...new Uint8Array(pcm.buffer));
+  expect(m.sent).toHaveLength(55);
+  expect(m.sent.slice(0, 26)).toEqual(Array(26).fill(prefix));
+  expect(m.sent[26].slice(60, 62)).toBe('\xcd\x0c');
   m.feed(silence, 31);
   expect(m.commits).toBe(0);
   m.feed(silence, 60);
   expect(m.commits).toBe(1);
-  expect(m.sent).toHaveLength(60);
+  expect(m.sent).toHaveLength(55 + 32);
 });
 
 test('done оставляет очередь звука, эхо не перебивает, cancel учитывает только прослушанное', () => {
@@ -87,6 +92,26 @@ test('сброс микрофона очищает преролл, после о
   expect(m.sources).toHaveLength(0);
   expect(m.errors).toEqual([]);
   expect(m.sent).toHaveLength(44);
+});
+
+test('после commit и переподключения новый ход не получает старые кадры', () => {
+  const m = mock();
+  m.feed(speech, 12);
+  m.feed(silence, 32);
+  expect(m.commits).toBe(1);
+  const previous = m.sent.length;
+  m.feed(speech, 12);
+  expect(m.sent).toHaveLength(previous + 12);
+  m.feed(silence, 32);
+  expect(m.commits).toBe(2);
+
+  m.feed(speech, 11);
+  m.call.stop();
+  const next = mock();
+  next.feed(speech, 11);
+  expect(next.sent).toHaveLength(0);
+  next.feed(speech, 1);
+  expect(next.sent).toHaveLength(12);
 });
 
 test('ложный кандидат и mute возвращают хвост и новые чанки, старый onended безопасен', () => {
