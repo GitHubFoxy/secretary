@@ -1,4 +1,4 @@
-import {liveTestClock} from './live-test-clock';
+import {liveTestClock} from './test-fixtures/live-test-clock';
 import {expect, test} from 'bun:test';
 import {Realtime} from './realtime';
 import type {VoiceCalls} from './calls';
@@ -341,5 +341,16 @@ scenario('шум без распознанной речи ограничен с�
   ws.start();
   for(let i=0;i<6;i++) { speak(); advance(10000); }
   ws.acknowledge(60);
+  expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
+});
+
+scenario('самостоятельное закрытие провайдером сохраняет итог без встречного session.close',async({rt,speak,sockets,events})=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  ws.receive('session.closed',{usage:{seconds:0}});
+  expect(rt.lastLiveUsageSeconds).toBe(0);
+  expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(0);
+  expect(ws.readyState).toBe(3);
   expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
 });
