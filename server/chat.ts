@@ -1,3 +1,4 @@
+import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';
 import { toolEvent, type Call } from './tool-events';
@@ -200,7 +201,7 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   if (step) {
     // The same MCP method delegates to different roles depending on its caller.
     if (sessionId !== undefined) for (const call of step.calls) {
-      if (call.action === 'assign') call.action = sessionId === 1 ? 'delegate' : 'worker';
+      if (call.action === 'assign') call.action = sessionId === SECRETARY_ID ? 'delegate' : 'worker';
     }
     const timestamp = Date.parse(time);
     return Number.isFinite(timestamp) ? {...step, time:timestamp} : step;

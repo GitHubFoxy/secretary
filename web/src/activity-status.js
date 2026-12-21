@@ -74,7 +74,7 @@ export function groupSteps(items, enabled, running, since = 0) {
     if (item.kind === 'writing' || item.kind === 'thinking') continue;
     if (!['step', 'stepResult', 'stepEnd'].includes(item.kind)) {
       if (item.kind === 'user') pending.clear();
-      if (item.kind === 'cancelled' && group) group.cancelled = true;
+      if (item.kind === 'cancelled') { grouped.push(item); continue; }
       if (item.kind === 'error' && group) group.failed = true;
       grouped.push(item);
       group = undefined;
@@ -119,7 +119,7 @@ export function groupSteps(items, enabled, running, since = 0) {
       if (call.status === 'failed') group.failed = true;
     }
   }
-  const last = items.findLast(item => item.kind !== 'progress' && !(item.kind === 'agent' && item.progress));
+  const last = items.findLast(item => item.kind !== 'cancelled' && item.kind !== 'progress' && !(item.kind === 'agent' && item.progress));
   if (running && group?.current && ['step','stepResult'].includes(last?.kind) &&
       (group.steps.at(-1)?.status === 'unknown' || [...pending.values()].some(match => match.group === group))) {
     group.live = true;
@@ -137,8 +137,8 @@ export function groupSteps(items, enabled, running, since = 0) {
 }
 
 export function activityStatus(history, since = 0) {
-  const item = history.at(-1);
+  const item = history.findLast(item => item.kind !== 'cancelled');
   if (item?.cursor <= since) return 'Выполняю задачу…';
-  if (['agent', 'progress', 'error', 'cancelled', 'uncertain'].includes(item?.kind)) return '';
+  if (['agent', 'progress', 'error', 'uncertain'].includes(item?.kind)) return '';
   return item?.kind === 'writing' ? 'Готовлю ответ…' : 'Выполняю задачу…';
 }

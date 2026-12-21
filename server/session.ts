@@ -1,3 +1,4 @@
+import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
@@ -12,7 +13,7 @@ export type SessionRow = { id: number; node_id: string | null; parent_id: number
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
-export const SECRETARY_ID = 1;
+export { SECRETARY_ID };
 
 // The main Secretary Agent session and sessions inside its folder belong to Secretary itself, not to the owner's list.
 export function isInternal(row: Pick<SessionRow, 'id' | 'folder'>) {

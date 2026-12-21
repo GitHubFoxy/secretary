@@ -6,7 +6,7 @@ const thought = {kind:'thinking', cursor:3, text:'secret'};
 const answer = {kind:'agent', cursor:5, text:'готово'};
 
 test('делегирование, ответ и отчёт не оставляют активную группу', () => {
-  for (const end of [answer, {kind:'report'}, {kind:'cancelled'}, {kind:'error'}]) {
+  for (const end of [answer, {kind:'report'}, {kind:'error'}]) {
     const items = groupSteps([thought, step, end], true, true);
     expect(items[0].steps[0].label).toBe("Отправка сообщения агенту");
     expect(items[0].live).toBeFalsy();
@@ -116,4 +116,14 @@ test('сводка не завершает вызов, отказ одного �
   expect(journal.cancelled).toBeFalsy();
   expect(journal.steps.map(s=>s.status)).toEqual(['cancelled','unknown']);
   expect(cacheHistory([{...summary,text:'test test'}])).toEqual([]);
+});
+
+test('отмена ожидающего сообщения не прерывает работающие инструменты', () => {
+  const events = [start, {kind:'cancelled', byOwner:true, cursor:11, text:'другое сообщение'}];
+  expect(groupSteps(events,true,true)[0].live).toBe(true);
+  events.push({kind:'stepResult', cursor:12, calls:[a,b].map(id=>({id,status:'ok'}))}, answer);
+  const [journal, cancelled] = groupSteps(events,true,false);
+  expect(cancelled.kind).toBe('cancelled');
+  expect(journal.cancelled).toBeFalsy();
+  expect(journal.steps.map(row=>row.status)).toEqual(['ok','ok']);
 });
