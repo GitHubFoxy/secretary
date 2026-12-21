@@ -69,8 +69,8 @@ async function run(browser, touch, scenario) {
       }
       if (type === 'interrupt') {
         send({ ...reply, accepted: true });
-        send({ type: 'interrupt_result', sessionId: id, requestId, outcome: 'ended' });
         push({ kind: 'stepEnd', since: sessions[0].runningSince });
+        send({ type: 'interrupt_result', sessionId: id, requestId, outcome: 'ended' });
         status('interrupted');
       } else send(reply);
     });
