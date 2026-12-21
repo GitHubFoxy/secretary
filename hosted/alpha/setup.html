@@ -56,7 +56,7 @@
   <footer>Нет кода или нужна помощь?<br><a href="https://t.me/beruseruko" target="_blank" rel="noopener noreferrer">Написать в Telegram</a></footer>
 </main>
 <script type="module">
-  import {hostedStatus, waitForHosted} from '/onboarding.js?v=hosted-status-4';
+  import {waitForHosted} from '/onboarding.js?v=hosted-status-4';
   const form = document.querySelector('form');
   const field = document.querySelector('input');
   const submit = document.querySelector('#hosted-claim');
@@ -81,18 +81,20 @@
     retry.hidden = true;
     status.textContent = 'Проверяем подключение…';
     try {
-      let state = await hostedStatus();
-      if (state === 'provisioning') {
-        status.textContent = 'Готовим ваш чат…';
-        state = await waitForHosted();
-      }
+      const signal = AbortSignal.timeout(30000);
+      const state = await waitForHosted(
+        (url, options) => fetch(url, {...options, signal}),
+        current => {
+          if (current === 'provisioning') status.textContent = 'Готовим ваш чат…';
+        }
+      );
       if (state === 'ready') {
         try { localStorage.setItem(marker,'1'); } catch {}
         location.replace('/hosted/chat?login');
         return;
       }
       if (state !== 'unauthenticated') {
-        status.textContent = state === 'expired' ? 'Срок доступа истёк. Попросите организатора продлить доступ.' : 'Чат пока недоступен. Сообщите организатору тестирования.';
+        status.textContent = state === 'expired' ? 'Срок доступа истёк. Напишите нам в Telegram для продления.' : 'Чат пока недоступен. Напишите нам в Telegram.';
         retry.hidden = false;
         return;
       }
