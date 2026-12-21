@@ -41,6 +41,7 @@ async function run(browser, touch) {
   let socket;
   const send = data => socket.send(JSON.stringify(data));
   function status(value) {
+    if (value === 'running') sessions[0].runningSince = history.length;
     sessions[0].status = value;
     send({ type: 'sessions', sessions });
   }
@@ -81,7 +82,7 @@ async function run(browser, touch) {
   const pair = 'Шаги завершены · 2';
   async function inspect(label, expected) {
     await settle();
-    const texts = (await rows.allInnerTexts()).map(s => s.trim());
+    const texts = (await rows.allInnerTexts()).map(s => s.trim().replace(/^[▸▾]\s*/, ''));
     const leaks = (await page.locator('body').innerHTML()).match(/RAW_\w+|PRIVATE_THOUGHT|mcp__secretary__send|NO_REPLY/g);
     check(!leaks, label + ' — утечка', [...new Set(leaks)]);
     if (expected) {
@@ -104,8 +105,10 @@ async function run(browser, touch) {
   status('running');
   push(step('delegate'));
   const live = await inspect('Делегирование');
-  check(live.length === 2 && /делег|поруч|переда|специалист/i.test(live[1]), 'Название делегирования', live);
+  check(live.length === 2 && /Отправка сообщения агенту/.test(live[1]), 'Название делегирования', live);
   await shot('live');
+  push({kind:'writing'});
+  await inspect('Подготовка ответа', ['Задача', title, 'Готовлю ответ…']);
   push(thinking);
   await inspect('Размышление');
   push(step('repeat'));
@@ -120,7 +123,7 @@ async function run(browser, touch) {
     check(await group.getAttribute('aria-expanded') === 'false', 'Группа должна быть свёрнута');
     await click(group);
     const opened = await inspect('Раскрытие');
-    check(/делег|поруч|переда|специалист/i.test(opened[1]) && await group.getAttribute('aria-expanded') === 'true',
+    check(/Отправка сообщения агенту/.test(opened[1]) && await group.getAttribute('aria-expanded') === 'true',
       'Нет названия делегирования', opened);
     const names = opened[1].replace(pair, '').split('\n').map(s => s.trim()).filter(Boolean);
     check(names.length === 2 && names[0] === names[1], 'Одинаковые названия для разных summary', names);
@@ -136,6 +139,8 @@ async function run(browser, touch) {
   status('idle'); // NO_REPLY не передаётся по WS.
   const reports = [...done, /Отчёт А/, title, /Отчёт Б/];
   await inspect('Отчёты и NO_REPLY', reports);
+  const cache = await page.evaluate(() => localStorage.getItem('last-chat'));
+  check(cache && !/RAW_|PRIVATE_THOUGHT/.test(cache), 'Скрытые данные в кеше');
   await shot('reports');
   await menu();
   await click(page.getByRole('navigation').getByText('Тестовый чат', { exact: true }));
@@ -183,6 +188,7 @@ async function run(browser, touch) {
     await inspect('Скрытие текущего шага и истории', hidden);
     push(step('disabled'));
     await inspect('Новый шаг при выключенной настройке', hidden);
+    status('idle');
     await shot('off');
     await page.reload();
     await rows.getByText('Задача').waitFor();
@@ -192,11 +198,14 @@ async function run(browser, touch) {
     await click(off);
     check(await storage() === '1' && await off.isChecked(), 'Включение');
     await click(button('Назад'));
-    await inspect('Старые шаги скрыты', hidden);
+    const restored = [...stopped, 'Повтор', title, /Ошибка теста/, pair];
+    await inspect('Видны только завершённые группы', restored);
+    status('running');
     push(step('new'));
-    await inspect('Новый шаг после включения', [...hidden, /делег|поруч|переда|специалист/i]);
+    const active = await inspect('Новый шаг после включения');
+    check(active.length === restored.length + 1 && active.at(-1).includes('В работе · Отправка сообщения агенту'), 'Текущий шаг', active);
     status('idle');
-    await inspect('Только новый шаг', [...hidden, title]);
+    await inspect('Новый шаг завершён', [...restored, title]);
   }
   await page.close();
   console.log(mode, 'сценарий завершён');

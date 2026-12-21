@@ -537,7 +537,7 @@
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    const update = () => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); };
+    const update = () => queueMicrotask(() => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);

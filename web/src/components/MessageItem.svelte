@@ -46,7 +46,7 @@
     <div class="max-w-[85%] text-sm text-neutral-400">
       <button type="button" class="rounded-xl border border-neutral-800 px-3 py-2 hover:text-neutral-200" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>
         <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
-        {m.live ? 'В работе' : 'Шаги завершены'} · {m.steps.length}
+        {m.live ? 'В работе · ' + m.steps.at(-1) : 'Шаги завершены'} · {m.steps.length}
       </button>
       {#if stepsOpen}
         <ol class="mt-1 list-decimal space-y-1 pl-7">{#each m.steps as label}<li>{label}</li>{/each}</ol>
