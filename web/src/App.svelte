@@ -434,33 +434,56 @@
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
   }
-  // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
+  function discardVoice(item) {
+    delivery.forget(item.key);
+    voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+    for (const image of item.images ?? []) if (image.url) URL.revokeObjectURL(image.url);
+  }
   async function sendVoice(item) {
     const call = item.speech ? activeCall : null;
     if (item.speech && !call) return;
     const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
-    if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
-    else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+    const update = changes => {
+      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, ...changes} : v);
+    };
+    if (item.kind === 'voice') update({error:''});
+    else {
+      if (!call && item.id === selected) {
+        scrollRequest++;
+        if (item.images?.length && item.text) { scheduleDraft(''); drafts.save(item.id); }
+      }
+      voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+    }
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
-      if (call && !await call.ready) throw new Error('Звонок не начался');
-      const wav = await item.wav;
-      if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
-      if (!response.ok) throw new Error(await response.text());
-      const {text} = await response.json();
-      if (!text) throw new Error('Речь не распознана');
-      if (item.timing) item.timing.recognized = performance.now();
-      if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+        if (call && !await call.ready) throw new Error('Звонок не начался');
+        let transcript = item.transcript;
+        if (!transcript) {
+          const wav = await item.wav;
+          if (!wav) throw new Error('Не услышал речь');
+          const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
+          if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
+          transcript = (await response.json()).text;
+          if (!transcript) throw new Error('Речь не распознана');
+          if (item.timing) {
+            item.timing.recognized = performance.now();
+            voiceTimings.set(item.key, item.timing);
+          }
+          if (!call) update({transcript});
+        }
+        const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
+        if (item.images?.length) {
+          return delivery.prepareAttachments({id:item.key, sessionId:item.id, images:item.images, text, immediate:false});
+        }
+        return {text, callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       }, () => { signal.throwIfAborted(); return true; });
       if (!delivered) return;
-      voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+      if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
+      else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
       if (call && (call.controller.signal.aborted || item.signal?.aborted)) {
-        delivery.forget(item.key);
-        voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+        discardVoice(item);
         return;
       }
       let reason = deliveryError(err);
@@ -469,7 +492,7 @@
         else if (item.timing?.recognized) reason = 'Не удалось отправить фразу. Проверьте чат.';
         else reason = 'Не удалось распознать речь. Повторите или напишите в чат.';
       }
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:reason} : v);
+      update({error:reason});
     }
   }
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
@@ -602,6 +625,9 @@
   });
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: for (const item of voiceMessages) {
+    if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
+  }
   $: for (const item of preparing) {
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
@@ -658,7 +684,7 @@
     const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
-      if (preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+      if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -781,7 +807,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">

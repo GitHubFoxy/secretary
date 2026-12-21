@@ -72,8 +72,15 @@
     </div>
   {:else if m.kind === 'voice'}
     <div class="flex flex-col items-end gap-1">
+      {#if m.images?.length}
+        <div class="flex max-w-[85%] flex-wrap justify-end gap-1">
+          {#each m.images as image}
+            {#if image.url && !image.video}<img src={image.url} alt="Фото к голосовому сообщению" class="size-20 rounded-xl object-cover" />{/if}
+          {/each}
+        </div>
+      {/if}
       <div class="flex items-center gap-2 rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 text-sm text-neutral-400 {m.error ? 'border-red-900' : 'border-transparent'}">
-        <Icon name="microphone" class="size-4" />{duration(m.seconds)}{#if !m.error}<span class="animate-pulse">· распознаю…</span>{/if}
+        <Icon name="microphone" class="size-4" />{duration(m.seconds)}{#if !m.error}<span class="motion-safe:animate-pulse">· {m.acknowledged ? 'принято' : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
       </div>
       {#if m.error}
         <p class="max-w-[85%] text-right text-xs text-red-400">
