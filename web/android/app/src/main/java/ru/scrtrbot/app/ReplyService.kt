@@ -25,8 +25,11 @@ import org.json.JSONObject
 class ReplyService : Service() {
     companion object {
         private fun state(context: Context) = context.getSharedPreferences("replies", Context.MODE_PRIVATE)
-        fun currentScope(context: Context) = state(context).getString("scope", null).orEmpty()
+        internal var target: ReplyTarget? = null
+            private set
+        private fun currentScope(context: Context) = state(context).getString("scope", null).orEmpty()
         fun clearReplies(context: Context) {
+            target = null
             state(context).edit().clear().apply()
             val manager = context.getSystemService(NotificationManager::class.java)
             for (card in manager.activeNotifications) {
@@ -72,6 +75,7 @@ class ReplyService : Service() {
 
         private fun disconnect(ws: WebSocket) {
             if (socket !== ws || stopped) return
+            target = null
             socket = null
             ws.cancel()
             retry()
@@ -108,14 +112,30 @@ class ReplyService : Service() {
             val db = message.optString("replyHost")
             val maximum = message.optLong("replyCursor", -1)
             val prefs = state(this@ReplyService)
-            if (prefs.getString("db", null) != db || prefs.getString("address", null) != host) {
+            val saved = ReplyTarget(
+                prefs.getString("address", null).orEmpty(),
+                currentScope(this@ReplyService),
+                prefs.getString("db", null).orEmpty(),
+                prefs.getLong("cursor", -1).takeIf { it >= 0 }
+            )
+            val confirmed = saved.confirm(host, db, maximum)
+            scope = confirmed.scope
+            if (scope != saved.scope) {
                 clearReplies(this@ReplyService)
-                prefs.edit().putString("address", host).putString("db", db)
-                    .putString("scope", UUID.randomUUID().toString()).apply()
+                prefs.edit().putString("address", host).putString("db", db).putString("scope", scope).apply()
             }
-            scope = currentScope(this@ReplyService)
-            if (db.isEmpty() || maximum < 0) return
-            val previous = prefs.getLong("cursor", -1).takeIf { it >= 0 }
+            if (db.isNotEmpty() && maximum >= 0) startQueue(ws, confirmed.resumeFrom, maximum)
+            if (!current(ws)) return
+            target = confirmed
+            MainActivity.resumed?.openReply()
+        }
+
+        private fun startQueue(ws: WebSocket, previous: Long?, maximum: Long) {
+            val prefs = state(this@ReplyService)
+            val manager = getSystemService(NotificationManager::class.java)
+            val cards = manager.activeNotifications.mapNotNullTo(mutableSetOf()) {
+                if (it.id == 2) replyCursor(it.tag, scope) else null
+            }
             queue = ReplyQueue(
                 save = { prefs.edit().putLong("cursor", it).apply() },
                 request = { after ->
@@ -125,8 +145,8 @@ class ReplyService : Service() {
                 },
                 later = { delay, task -> handler.postDelayed({ if (current(ws)) task() }, delay) },
                 show = { notifyReply(scope, it.cursor.toString(), it.text) },
-                cancel = { getSystemService(NotificationManager::class.java).cancel("reply.$scope.$it", 2) }
-            ).also { it.start(previous, maximum) }
+                cancel = { manager.cancel("reply.$scope.$it", 2) }
+            ).also { it.start(previous, maximum, cards) }
         }
 
         private fun JSONObject.reply() = Reply(getLong("cursor"), getString("text").trim())
@@ -172,6 +192,7 @@ class ReplyService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onDestroy() {
+        target = null
         stopped = true
         handler.removeCallbacksAndMessages(null)
         socket?.cancel()

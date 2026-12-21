@@ -87,12 +87,57 @@ class ReplyQueueTest {
         assertEquals(listOf(7L), saved)
     }
 
+    @Test fun rollbackReplacesSavedCursorWithoutRequestingFutureHistory() {
+        val restored = target.confirm(target.address, db, 4)
+        assertNotEquals(target.scope, restored.scope)
+        assertNull(restored.path("reply.a.2"))
+        queue.start(restored.resumeFrom, 4)
+        assertTrue(requests.isEmpty())
+        assertEquals(listOf(4L), saved)
+        queue.live(Reply(5, "new"))
+        flush()
+        assertEquals(listOf(5L), shown)
+    }
+
+    @Test fun reconnectChecksActiveCardsBeforeSavedCursor() {
+        queue.start(target.confirm(target.address, db, 15).resumeFrom, 15, setOf(2L, 4L, 10L))
+        assertEquals(listOf(1L), requests)
+        queue.page(listOf(Reply(2, "still unread")), 6, true)
+        assertEquals(listOf(4L), cancelled)
+        assertEquals(listOf(1L, 6L), requests)
+        queue.page(listOf(Reply(14, "new")), 15, false)
+        flush()
+        assertEquals(listOf(4L, 10L), cancelled)
+        assertEquals(listOf(14L), shown)
+        assertEquals(listOf(14L, 15L), saved)
+    }
+
+    private val db = "e77a848b-4dd7-4a32-836d-39236ee42d13"
+    private val target = ReplyTarget("https://example.org", "a", db, 12)
+
+    @Test fun coldClickWaitsForHello() {
+        val click = ReplyClick()
+        click.action = "reply.a.123"
+        assertNull(click.consume(null))
+        assertEquals("/?secretary&reply=123&replyHost=$db", click.consume(target))
+        assertNull(click.consume(target))
+    }
+
+    @Test fun changedDatabaseAtSameAddressDiscardsPendingClick() {
+        val click = ReplyClick()
+        click.action = "reply.a.123"
+        assertNull(click.consume(null))
+        assertNull(click.consume(target.confirm(target.address, "c440a109-b7d7-4403-a6df-39236ee42d13", 123)))
+        assertNull(click.consume(target))
+    }
+
     @Test fun clickRequiresCurrentScopeAndCanonicalPositiveCursor() {
-        assertEquals("/?secretary&reply=4294967297", replyPath("reply.a.4294967297", "a"))
-        assertEquals("/?secretary", replyPath("reply.a.legacy-123", "a"))
-        assertNull(replyPath("reply.a.1", "b"))
+        assertEquals("/?secretary&reply=4294967297&replyHost=$db", target.path("reply.a.4294967297"))
+        assertEquals("/?secretary", target.path("reply.a.legacy-123"))
+        assertNull(target.path("reply.b.1"))
+        assertNull(ReplyTarget(target.address, "a", "$db&x=1").path("reply.a.1"))
         for (id in listOf("0", "-1", "+1", "01", "1&url=x", "https://example.org", "9223372036854775808")) {
-            assertNull(replyPath("reply.a.$id", "a"))
+            assertNull(target.path("reply.a.$id"))
         }
     }
 }
