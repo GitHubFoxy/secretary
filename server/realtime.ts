@@ -173,7 +173,10 @@ class Stream {
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
     private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
-      e=>this.send({type:'realtime',callId,streamId,...e}),e=>this.emit({...e,callId}),live.chat);
+      e=>{
+        if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
+        this.send({type:'realtime',callId,streamId,...e});
+      },e=>this.emit({...e,callId}),live.chat);
   }
 
   private bridge?: LiveBridge;
@@ -247,7 +250,7 @@ class Stream {
     if (this.live && ws.readyState === 1) {
       try { ws.send(JSON.stringify({type:'session.close'})); } catch { /* disconnected */ }
     }
-    if (this.live && ws.terminate) ws.terminate();
+    if (this.live && ws.readyState === 0 && ws.terminate) ws.terminate();
     else ws.close();
   }
 
