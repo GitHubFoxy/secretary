@@ -145,3 +145,22 @@ test('#369 early/390-stop: затухание гласной после шипе
     expect(microphoneFrame(state, fading, rate, true).interrupt).toBe(true);
   }
 });
+
+test('при озвучке тихий промежуток между громкими слогами не склеивает их в перебивание', () => {
+  for (const [first, dip, last] of [[2, 0.02, 5], [4, 0.009, 4]]) {
+    let state = frames(initialVoiceActivity(), 0.12, first, true);
+    state = frames(state, dip, 3, true);
+    state = frames(state, 0.1, last, true);
+    expect(state.interrupted).toBe(false);
+    expect(state.candidate).toBe(false);
+  }
+});
+
+test('слабый отголосок после шипения и двух пиков не подтверждает короткую команду', () => {
+  let state = voiceActivity(initialVoiceActivity(), 0.01, true, false, true);
+  state = frames(state, 0.035, 2, true);
+  expect(state.candidate).toBe(true);
+  state = frames(state, 0.014, 6, true);
+  expect(state.interrupted).toBe(false);
+  expect(state.candidate).toBe(false);
+});
