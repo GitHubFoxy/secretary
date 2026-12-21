@@ -1,3 +1,4 @@
+import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
 import { Secrets } from './secrets';
 import { Sudo } from './sudo';
@@ -24,6 +25,7 @@ type Options = {
 };
 
 export class Sessions {
+  readonly callTasks = new CallTasks(this, settings => this.insert(settings));
   readonly schedules: Schedules;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
   private all = new Map<number, Session>();
@@ -48,6 +50,10 @@ export class Sessions {
     this.folder = secretaryFolder;
     const emit = (id: number, event: object) => this.get(id).emit(event);
     this.approvals = { skills: new Skills(secretaryFolder, emit), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
+    this.db.transaction(() => {
+      this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
+      this.db.run('DELETE FROM stopping_sessions');
+    })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {
       // Первый запуск: дефолт зависит от доступных harness (на hosted с SECRETARY_HARNESSES=opencode это OpenCode).
@@ -137,9 +143,15 @@ export class Sessions {
 
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
-    const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+    const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
+    let token = newToken();
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, this.options.turns, r => {
+    const session = new Session(this.db, row, this.options.turns, (r, voice) => {
+      if (voice && r.id === SECRETARY_ID) {
+        // A delayed MCP request from a previous turn cannot act on a new utterance.
+        token = newToken();
+        this.tokens.set(r.id, token);
+      }
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
@@ -149,14 +161,16 @@ export class Sessions {
       this.options.onEvent(session, event, cursor);
       if (event.type === 'status') this.options.onChange();
     });
-    session.onUsageLimit = ({ resetsAt }) => {
+    session.onUsageLimit = ({ resetsAt }, source) => {
+      if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = answer => {
+    session.onComplete = (answer, source) => {
+      if (this.callTasks.report(session, source, answer)) return;
       const info = session.info;
       if (info.id === SECRETARY_ID && visibleAnswer(answer)) this.options.onEvent(session, {type:'secretary_reply', text:markdownText(answer)});
       if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));

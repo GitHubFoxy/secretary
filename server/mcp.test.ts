@@ -7,11 +7,13 @@ import type { Turn, TurnOptions } from './harness';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { issueUrl, serveMcp } from './mcp';
 import { instructionsFile, setSpecialistModel } from './persona';
+import { VoiceCalls } from './calls';
+import { Speech } from './speech';
 import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -23,7 +25,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   const sessions = new Sessions(db, {
     turns: { claude: turn, codex: turn, agy: turn },
     checkModel: async () => {},
-    onEvent() {},
+    onEvent(_, event) { emit?.(event); },
     onChange() {},
   });
   sessions.load(root);
@@ -51,7 +53,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     const content = res.body.result.content[0].text;
     return { isError: !!res.body.result.isError, data: res.body.result.isError ? content : JSON.parse(content) };
   };
-  return { server, sessions, calls, rpc, callTool };
+  return { db, server, sessions, calls, rpc, callTool };
 }
 
 const servers: ReturnType<typeof serveMcp>[] = [];
@@ -62,7 +64,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'camera_frame', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'camera_frame', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -412,4 +414,243 @@ test('apps общие для Host, create и open показывают карт�
     expect(cards(specialist)).toEqual([app]);
     expect(cards(1)).toEqual([pinned]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+async function phone() {
+  const root = await mkdtemp(join(tmpdir(), 'call-task-'));
+  const audio: string[] = [];
+  let target: (message: object) => void;
+  const speech = new Speech(message => target(message), async (text, _, send) => send(text, 24000));
+  const env = setup(root, undefined, undefined, event => {
+    if (event.type === 'speech_start') { target = event.speechTarget; speech.start(); }
+    if (event.type === 'speech_event') speech.event(event.event);
+    if (event.type === 'speech_end') speech.end(event.interrupted);
+  });
+  const voice = new VoiceCalls(env.db, () => {});
+  const socket = (msg:any) => { if (msg.type === 'speech_audio') audio.push(msg.data); };
+  const cmd = {id:1, callId:crypto.randomUUID()};
+  const parent = env.sessions.get(1);
+  voice.start(cmd, socket);
+  function say(key = crypto.randomUUID()) {
+    parent.send('просьба', [], false, true, voice.target(cmd, socket), [], key, cmd.callId);
+    return env.calls.at(-1)!;
+  }
+  return {...env, root, audio, cmd, voice, socket, say, parent,
+    task: (args:object) => env.callTool(1, 'call_task', {...args}),
+    async [Symbol.asyncDispose]() {
+      env.server.stop(true);
+      env.db.close();
+      await rm(root, {recursive:true, force:true});
+    },
+  };
+}
+
+const startTask = {action:'start', message:'узнай прогноз'};
+const flush = () => Bun.sleep(0);
+
+test('call_task доступен только принятой реплике, повтор не создаёт второго Specialist, TTS получает только итог Secretary', async () => {
+  await using p = await phone();
+  expect((await p.task(startTask)).isError).toBe(true);
+  const key = crypto.randomUUID();
+  const turn = p.say(key);
+  expect((await p.task(startTask)).isError).toBe(true);
+  turn.start();
+  const [a,b] = await Promise.all([p.task(startTask), p.task(startTask)]);
+  expect(a).toEqual(b);
+  expect(a.data).toEqual({taskId:2, status:'running'});
+  expect(p.calls).toHaveLength(2);
+  const child = p.calls[1];
+  expect(child.options.folder.startsWith(p.root + '/call-')).toBe(true);
+  expect((await p.callTool(2, 'call_task', startTask)).isError).toBe(true);
+  child.start();
+  child.answer('сырые данные');
+  await flush();
+  expect(p.audio).toEqual([]);
+  turn.answer('принято');
+  await flush();
+  const report = p.calls[2];
+  expect(report.text).toContain('сырые данные');
+  report.start();
+  expect((await p.task(startTask)).isError).toBe(true);
+  report.options.onEvent({type:'assistant', message:{content:[{type:'text', text:'черновик'}]}});
+  report.answer('Будет дождь.');
+  await flush();
+  expect(p.audio).toEqual(['Будет дождь.']);
+  p.say(key);
+  expect(p.calls).toHaveLength(3);
+});
+
+test('update заменяет задание, поздний результат и повтор cancel не запускают отчёт', async () => {
+  await using p = await phone();
+  const first = p.say();
+  first.start();
+  const {taskId} = (await p.task(startTask)).data;
+  const child = p.calls[1];
+  child.start();
+  first.answer('ок');
+  await flush();
+  const second = p.say();
+  second.start();
+  expect(p.sessions.authorizeMcp(1, 'Bearer ' + first.options.mcpToken)).toBe(false);
+  expect((await p.task({action:'status', taskId:1})).isError).toBe(true);
+  expect((await p.task({action:'update', taskId, message:'на завтра'})).isError).toBe(false);
+  expect(child.options.stop.aborted).toBe(true);
+  child.answer('устарело');
+  await flush();
+  const latest = p.calls[3];
+  expect(latest.text).toEndWith('на завтра');
+  expect(latest.text).not.toContain('устарело');
+  latest.start();
+  second.answer('ок');
+  await flush();
+  const third = p.say();
+  third.start();
+  expect((await p.task({action:'cancel', taskId})).data.status).toBe('cancelling');
+  latest.answer('поздно');
+  await flush();
+  expect((await p.task({action:'cancel', taskId})).data.status).toBe('cancelled');
+  third.answer('ок');
+  await flush();
+  expect(p.calls).toHaveLength(5);
+});
+
+test('после закрытия отчёт остаётся в чате, тот же сокет в новом звонке не получает звук или доступ', async () => {
+  await using p = await phone();
+  const first = p.say();
+  first.start();
+  const {taskId} = (await p.task(startTask)).data;
+  p.calls[1].start();
+  first.answer('ок');
+  await flush();
+  p.voice.close(p.socket);
+  p.cmd.callId = crypto.randomUUID();
+  p.voice.start(p.cmd, p.socket);
+  const next = p.say();
+  next.start();
+  expect((await p.task({action:'cancel', taskId})).isError).toBe(true);
+  p.calls[1].answer('отчёт');
+  next.answer('ок');
+  await flush();
+  const report = p.calls[3];
+  report.start();
+  expect(p.sessions.chatHistory(1, 1)[0]).toMatchObject({kind:'report', text:'отчёт'});
+  report.answer('итог');
+  await flush();
+  expect(p.audio).toEqual([]);
+});
+
+test('перезапуск при отмене не возобновляет Specialist и не принимает исходную реплику повторно', async () => {
+  await using p = await phone();
+  const key = crypto.randomUUID();
+  const first = p.say(key);
+  first.start();
+  const {taskId} = (await p.task(startTask)).data;
+  p.calls[1].start();
+  p.calls[1].options.onSessionId('existing');
+  first.answer('ок');
+  await flush();
+  p.say().start();
+  expect((await p.task({action:'cancel', taskId})).data.status).toBe('cancelling');
+  const launched: string[] = [];
+  const restored = new Sessions(p.db, {
+    turns:{claude:async (_, text) => { launched.push(text); return false; }},
+    onEvent() {}, onChange() {}, checkModel: async () => {},
+  });
+  const calls = new VoiceCalls(p.db, () => {});
+  restored.load(p.root);
+  restored.resumePending();
+  expect(restored.get(taskId).info.status).toBe('stopped');
+  expect(() => calls.start(p.cmd, p.socket)).toThrow();
+  restored.get(1).send('просьба', [], false, true, undefined, [], key, p.cmd.callId);
+  expect(launched).toEqual([]);
+});
+
+test('закрытие звонка во время проверки модели исключает поздний запуск', async () => {
+  await using p = await phone();
+  p.say().start();
+  const checking = p.sessions.callTasks.run(startTask);
+  p.voice.close(p.socket);
+  await expect(checking).rejects.toThrow('ход завершён');
+  expect(p.sessions.list()).toHaveLength(1);
+});
+
+test('update отзывает уже поставленный в очередь отчёт, закрытие во время пересказа оставляет итог в чате', async () => {
+  await using p = await phone();
+  const first = p.say();
+  first.start();
+  const {taskId} = (await p.task(startTask)).data;
+  p.calls[1].start();
+  first.answer('ок');
+  await flush();
+  const second = p.say();
+  second.start();
+  p.calls[1].answer('устарело');
+  await flush();
+  expect(p.parent.queue.length).toBe(1);
+  expect((await p.task({action:'update', taskId, message:'на завтра'})).isError).toBe(false);
+  expect(p.parent.queue.length).toBe(0);
+  second.answer('ок');
+  p.calls[3].start();
+  p.calls[3].answer('новый результат');
+  await flush();
+  const report = p.calls[4];
+  expect(report.text).toContain('новый результат');
+  expect(report.text).not.toContain('устарело');
+  report.start();
+  p.voice.close(p.socket);
+  p.cmd.callId = crypto.randomUUID();
+  p.voice.start(p.cmd, p.socket);
+  report.answer('Завтра снег.');
+  await flush();
+  expect(p.sessions.chatHistory(1, 1)[0]).toMatchObject({kind:'agent', text:'Завтра снег.'});
+  expect(p.audio).toEqual([]);
+});
+
+test('дословное эхо отчёта, NO_REPLY и прерванный пересказ не озвучиваются', async () => {
+  for (const answer of ['сырой отчёт', 'NO_REPLY', 'прерванный ответ']) {
+    await using p = await phone();
+    const first = p.say();
+    first.start();
+    await p.task(startTask);
+    p.calls[1].start();
+    first.answer('ок');
+    p.calls[1].answer('сырой отчёт');
+    await flush();
+    const report = p.calls[2];
+    report.start();
+    if (answer === 'прерванный ответ') p.parent.interrupt();
+    report.answer(answer);
+    await flush();
+    expect(p.audio).toEqual([]);
+  }
+});
+
+test('для call_task нужны UUID исходной реплики и свой Specialist, обычный чат и прерванный ход исключены', async () => {
+  await using p = await phone();
+  p.parent.send('текст');
+  p.calls[0].start();
+  expect((await p.task(startTask)).isError).toBe(true);
+  p.calls[0].answer('ок');
+  await flush();
+  p.parent.send('без UUID', [], false, true, p.voice.target(p.cmd, p.socket), [], undefined, p.cmd.callId);
+  p.calls[1].start();
+  expect((await p.task(startTask)).isError).toBe(true);
+  p.calls[1].answer('ок');
+  await flush();
+  const foreign = await p.sessions.create({harness:'claude', model:'opus', reasoning:null, folder:p.root, parentId:1});
+  const first = p.say();
+  first.start();
+  for (const action of ['status', 'update', 'cancel']) {
+    expect((await p.task({action, taskId:foreign.id, ...(action === 'update' && {message:'замена'})})).isError).toBe(true);
+  }
+  expect(foreign.info.status).toBe('idle');
+  const {taskId} = (await p.task(startTask)).data;
+  expect((await p.task({action:'status', taskId})).data).toEqual({taskId, status:'running'});
+  expect((await p.task({action:'status', taskId:String(taskId)})).isError).toBe(true);
+  p.parent.interrupt();
+  expect((await p.task({action:'status', taskId})).isError).toBe(true);
+  first.end(false);
+  await flush();
+  p.say().start();
+  expect((await p.task(startTask)).data.taskId).toBeGreaterThan(taskId);
 });

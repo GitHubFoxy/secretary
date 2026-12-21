@@ -131,7 +131,9 @@ export class Speech {
     const sentences = splitSentences(speechText(text));
     for (const sentence of sentences) {
       this.queue = this.queue.then(async () => {
-        if (!signal.aborted) await this.speak(sentence, signal, (data, rate) => this.publish({type:'speech_audio', data, rate}));
+        if (!signal.aborted) await this.speak(sentence, signal, (data, rate) => {
+          if (!signal.aborted) this.publish({type:'speech_audio', data, rate});
+        });
       }).catch(error => { if (!signal.aborted) { this.publish({type:'speech_error', message:String(error)}); this.stop(); } });
     }
   }
