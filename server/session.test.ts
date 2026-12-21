@@ -836,6 +836,9 @@ test('служебные события, прерванные ходы и NO_REP
     await tick();
   }
   const compact = main.compact();
+  expect(main.context.systemPrompt).not.toContain('reply_to_user');
+  expect(calls.at(-1)!.options.systemPrompt).toBe(main.context.systemPrompt);
+  expect(main.context.experimentalMode).toBe(false);
   expect(() => main.replyToUser('служебный')).toThrow();
   calls.at(-1)!.answer('служебный итог сжатия');
   await compact;
@@ -968,7 +971,7 @@ test('ошибка журнала откатывает ответ MCP, повт�
   expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ'}]);
 });
 
-test('смена режима и перезапуск после reply_to_user не создают второй ответ', async () => {
+test.each(['claude', 'codex'])('смена режима и перезапуск после reply_to_user не создают второй ответ (%s)', async harness => {
   const dir = mkdtempSync(join(tmpdir(), 'reply-mode-'));
   const file = join(dir, 'history.sqlite');
   try {
@@ -986,7 +989,11 @@ test('смена режима и перезапуск после reply_to_user �
     next.sessions.resumePending();
     next.calls[0].start();
     expect(next.calls[0].options.experimentalMode).toBe(false);
-    next.calls[0].answer('Готово');
+    if (harness === 'codex') {
+      next.calls[0].options.onEvent(codexMessage('Готово', 'commentary'));
+      next.calls[0].options.onEvent(codexMessage('Готово', 'final_answer'));
+      next.calls[0].end(true);
+    } else next.calls[0].answer('Готово');
     await tick();
     expect(next.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
     expect(replies(next.db, 0).items).toHaveLength(1);

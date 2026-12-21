@@ -158,10 +158,10 @@ export class Sessions {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, this.options.turns, r => {
+    const session = new Session(this.db, row, this.options.turns, (r, compact) => {
       if (r.id === SECRETARY_ID) {
         const experimentalMode = this.experimentalMode;
-        return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt: experimentalMode ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT };
+        return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt: experimentalMode && !compact ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT };
       }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };

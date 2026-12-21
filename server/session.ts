@@ -53,7 +53,7 @@ export class Session {
     private db: Database,
     private row: SessionRow,
     private turns: Record<string, Turn>,
-    private turnContext: (row: SessionRow) => TurnContext = () => ({}),
+    private turnContext: (row: SessionRow, compact: boolean) => TurnContext = () => ({}),
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
@@ -95,7 +95,7 @@ export class Session {
     return { delivered: true };
   }
 
-  get context() { return this.turn?.context ?? this.turnContext(this.info); }
+  get context() { return this.turn?.context ?? this.turnContext(this.info, false); }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   events(limit?: number) {
@@ -265,7 +265,7 @@ export class Session {
       const history = !compact && !this.row.harness_session_id ? chatTranscript(this.db, this.id) : '';
       const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
-      const { experimentalMode, ...context } = this.context;
+      const { experimentalMode, ...context } = this.turnContext(this.info, compact);
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
@@ -301,7 +301,7 @@ export class Session {
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
           if (event.method === 'turn/completed') codexFinal = false;
           const answer = classifyAnswer(event);
-          if (answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.final))) {
+          if (answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()))) {
             if (turn.replies) {
               turn.answer = answer.final;
               codexFinal = answer.codexFinal;
