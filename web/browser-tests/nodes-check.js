@@ -71,7 +71,10 @@ for (const mobile of [false, true]) {
     assert(await button('Claude Code').isDisabled());
     assert(await button('Codex').isEnabled());
     await activate(button('Создать тред'));
+    await activate(button('Машина и папка'));
     await page.getByText(/Задания запустятся автоматически, когда /).waitFor();
+    await activate(page.getByRole('dialog').getByRole('button', {name:'Закрыть'}));
+    await page.getByRole('dialog').waitFor({state:'hidden'});
     const create = commands.find(c => c.type === 'create');
     assert.equal(create.nodeId, machine.id);
     assert.equal(create.folder, '/home/dev/project');

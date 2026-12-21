@@ -48,10 +48,23 @@ export class MessageQueue {
     if (changed) this.publishQueue();
   }
 
+  launchFailures(item: Message) {
+    const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
+    return row.launch_failures;
+  }
+
+  recordFailure(batch: Message[], transient: boolean) {
+    const attempts = Math.max(0, ...batch.map(item => this.launchFailures(item) ?? 0)) + 1;
+    this.db.transaction(() => {
+      for (const item of batch) this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
+    })();
+    return attempts;
+  }
+
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { system = false, callReport = false, commit, clientMessageId, callId }: { callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice) VALUES (?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callReport, callId}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callReport, callId}), voice ? 1 : 0);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
