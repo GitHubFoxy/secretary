@@ -42,9 +42,22 @@ test('выбирает последний отчёт с ID и забывает �
   writeEvent(db, 1, {type:'context_reset'});
   user('сегодня');
   expect(voice.latestReport()).toBe('');
+  expect(voice.publicReport()).toBe('');
   expect(voice.context()).toBe('Владелец: сегодня');
   expect(voice.publicContext()).toBe(voice.context());
   expect(voice.resumeContext()).toBe('');
+});
+
+test('для GPT проверяет последний отчёт целиком и не подменяет его предыдущим', () => {
+  const child = {id:42, harness:'codex', folder:'/private/project'};
+  for (const unsafe of ['файл /tmp/data', 'пароль abc', 'я'.repeat(6100) + ' Bearer xyz']) {
+    user(reportText(child, 'готово'));
+    expect(voice.publicReport()).toBe('Отчёт #42: готово');
+    user(reportText(child, unsafe));
+    expect(voice.publicReport()).toBe('Последний отчёт доступен только в чате.');
+    expect(voice.latestReport()).toContain(unsafe);
+  }
+  expect(voice.publicContext()).toBe('');
 });
 
 test('не раскрывает служебные события, скрытые ответы, чужую историю, пути и секреты', () => {
@@ -117,6 +130,9 @@ test('явный вопрос про последний отчёт не пере
   const agent = {id:3,harness:'claude',folder:'/private'};
   user(reportText(agent,'Отправлено'));
   expect(voice.publicReport()).toBe('Отчёт #3: Отправлено');
+  const pending = [{id:8,text:reportText(agent,'token=example')}];
+  expect(voice.publicReport(pending)).toBe('Последний отчёт доступен только в чате.');
+  expect(voice.latestReport(pending)).toContain('token=example');
   user(reportText(agent,'token=example'));
   expect(voice.publicReport()).toBe('Последний отчёт доступен только в чате.');
   expect(voice.latestReport()).toContain('token=example');
