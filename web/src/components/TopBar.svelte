@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  let { title, status = '', reconnecting = false, connected = false, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  let { title, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
 </script>
 
 <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
@@ -10,7 +10,9 @@
   <div class="min-w-0 flex-1 px-1">
     <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
     <p role="status" class="flex h-4 items-center gap-1.5 whitespace-nowrap text-xs">
-      {#if connected}
+      {#if machine}
+        <span class={ready ? 'text-green-400' : 'text-amber-400'}>{machine}</span>
+      {:else if connected}
         <span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>
         <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
       {:else}

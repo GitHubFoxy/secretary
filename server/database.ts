@@ -50,6 +50,7 @@ export function openDatabase(path: string) {
     db.run('DROP TABLE sessions');
     db.run('ALTER TABLE sessions_new RENAME TO sessions');
   })();
+  addColumn('sessions', 'node_id TEXT');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');

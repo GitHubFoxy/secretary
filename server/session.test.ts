@@ -1,5 +1,6 @@
 import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
+import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +16,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
 
-function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary') {
+function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"]) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
@@ -27,6 +28,7 @@ function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secre
     fail: (error?: Error) => reject(error ?? new Error('spawn failed')),
   }));
   const sessions = new Sessions(db, {
+    nodes: nodes?.(turn),
     turns: { claude: turn, codex: turn, opencode: turn, agy: turn },
     checkModel: async (_, model) => { if (model === 'bad') throw new Error('Unsupported model'); },
     onEvent: (_, event) => published.push(event),
@@ -658,6 +660,278 @@ test('удалённый id Session не адресует новую Session д�
   const next = await after.create();
   expect(next.id).toBeGreaterThan(old.id);
   expect(() => after.sessions.get(old.id)).toThrow('Сессия не найдена');
+});
+
+function machines(db = openDatabase(':memory:')) {
+  const node = { id: 'n', name: 'Mac', home: '/Users/u', platform: 'darwin', online: true, harnesses: ['claude'] };
+  const routes: string[] = [];
+  const env = setup(db, undefined, turn => ({
+    list: () => [node],
+    turn(id, session, harness) {
+      routes.push([id, session, harness].join('/'));
+      return turn;
+    },
+  }));
+  return { ...env, node, routes };
+}
+
+test('Node сохраняет привязку, ждёт связи и получает ход Worker с отчётом родителю', async () => {
+  const { sessions, create, node, routes, calls } = machines();
+  expect(sessions.nodes).toEqual([node]);
+  const parent = await create({ nodeId: 'n' });
+  const worker = await create({ parentId: parent.id, folder: '/Users/u/work' });
+  expect(worker.info.node_id).toBe('n');
+  await expect(create({ parentId: parent.id, nodeId: null })).rejects.toThrow('Worker');
+  node.online = false;
+  worker.send('задача');
+  sessions.resumePending();
+  expect(calls).toHaveLength(0);
+  node.online = true;
+  sessions.resumePending(); sessions.resumePending();
+  expect(routes).toEqual([`n/${worker.id}/claude`]);
+  expect(calls[0].options).toMatchObject({ folder: '/Users/u/work', mcpRole: 'worker' });
+  calls[0].start(); calls[0].answer('готово'); await tick();
+  expect(routes[1]).toBe(`n/${parent.id}/claude`);
+  expect(calls[1].text).toContain('готово');
+});
+
+test('Node отклоняет неверные настройки и вложения до очереди', async () => {
+  const { sessions, create, calls } = machines();
+  await expect(create({ nodeId: 'lost' })).rejects.toThrow();
+  await expect(create({ nodeId: 'n', folder: '~/work' })).rejects.toThrow();
+  const s = await create({ nodeId: 'n' });
+  await expect(sessions.configure(s.id, { harness: 'codex', model: 'm', reasoning: null })).rejects.toThrow();
+  expect(() => s.send('x', [{}])).toThrow(/Node/);
+  expect(() => s.send('x', [], false, false, undefined, [{}])).toThrow(/Node/);
+  expect(s.queue.length).toBe(0);
+  expect(calls).toHaveLength(0);
+});
+
+for (const accepted of [false, true]) for (const restart of [false, true]) {
+  test(`Node не повторяет ход при разрыве, accepted=${accepted}, restart=${restart}`, async () => {
+    const env = machines();
+    const s = await env.create({ nodeId: 'n' });
+    s.send('один');
+    const old = env.calls[0];
+    old.options.onSessionId('remote');
+    if (accepted) old.options.onAccepted();
+    s.send('два');
+    env.node.online = false;
+    if (!restart) { old.fail(); await tick(); }
+    else {
+      const local = setup(env.db);
+      local.sessions.resumePending();
+      expect(local.calls).toHaveLength(0);
+    }
+    const next = restart ? machines(env.db) : env;
+    next.node.online = true;
+    next.sessions.resumePending(); next.sessions.resumePending();
+    const current = next.sessions.get(s.id);
+    expect(history(current)).toEqual([accepted ? 'user один' : 'delivery_uncertain один']);
+    expect(next.calls.map(c => c.text)).toEqual(restart ? ['два'] : ['один', 'два']);
+    expect(next.calls.at(-1)!.options.resumeId).toBe('remote');
+    if (!restart) {
+      old.options.onSessionId('late');
+      old.options.onEvent({type:'result', result:'late'});
+      expect(current.info.harness_session_id).toBe('remote');
+      expect(current.events().some(e => e.result === 'late')).toBe(false);
+    }
+  });
+}
+
+test('Node проверяет доступность harness заново, остановка отменяет очередь и активный ход', async () => {
+  const { sessions, create, calls, node } = machines();
+  const s = await create({ nodeId: 'n' });
+  expect(() => sessions.getLocal(s.id)).toThrow(/Host/);
+  expect(sessions.getLocal(1).id).toBe(1);
+  node.harnesses = [];
+  s.enqueueScheduled('по расписанию', () => {});
+  sessions.resumePending();
+  expect(calls).toHaveLength(0);
+  sessions.stop(s.id);
+  node.harnesses = ['claude'];
+  sessions.resumePending();
+  expect(calls).toHaveLength(0);
+  s.send('первое');
+  s.send('срочное', [], true);
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  node.online = false;
+  calls[0].end(false); await tick();
+  expect(s.info.status).toBe('interrupted');
+  node.online = true;
+  sessions.resumePending();
+  expect(calls[1].text).toBe('срочное');
+  sessions.stop(s.id);
+  expect(calls[1].options.stop.aborted).toBe(true);
+  calls[1].end(false); await tick();
+  expect(history(s)).toEqual(['cancelled по расписанию', 'delivery_uncertain первое', 'delivery_uncertain срочное']);
+  sessions.delete(s.id);
+  sessions.resumePending();
+  expect(calls).toHaveLength(2);
+});
+
+test('сжатие использует ту же Node и обновлённые настройки', async () => {
+  const { sessions, create, calls, node, routes } = machines();
+  const s = await create({ nodeId: 'n' });
+  await sessions.configure(s.id, { harness: 'claude', model: 'new', reasoning: 'high' });
+  s.send('задача');
+  calls[0].start(); calls[0].answer('ответ'); await tick();
+  node.online = false;
+  await expect(s.compact()).rejects.toThrow();
+  node.online = true;
+  const compact = s.compact();
+  expect(calls[1].options).toMatchObject({ compact: true, resumeId: 'thread-1', model: 'new', reasoning: 'high' });
+  expect(routes).toEqual(Array(2).fill(`n/${s.id}/claude`));
+  calls[1].end(true); await compact;
+  expect(s.info.status).toBe('idle');
+});
+
+test('после закрытия SQLite сохраняются Node, квитанция и только неотправленная очередь', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'node-restart-'));
+  const path = join(dir, 'host.sqlite');
+  let db = openDatabase(path);
+  try {
+    const first = machines(db);
+    const s = await first.create({ nodeId: 'n' });
+    const receipt = crypto.randomUUID();
+    s.send('первое', [], false, false, undefined, [], receipt);
+    expect(first.calls).toHaveLength(1);
+    s.send('следующее');
+    db.close();
+    db = openDatabase(path);
+    const second = machines(db);
+    const restored = second.sessions.get(s.id);
+    expect(restored.info.node_id).toBe('n');
+    expect(restored.info.status).toBe('interrupted');
+    expect(history(restored)).toEqual(['delivery_uncertain первое']);
+    restored.send('первое', [], false, false, undefined, [], receipt);
+    second.sessions.resumePending();
+    expect(second.calls.map(c => c.text)).toEqual(['следующее']);
+    expect(restored.queue.length).toBe(1);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Hosted оставляет на Node только разрешённые harness и модели', async () => {
+  const turn: Turn = async () => true;
+  const node = { id:'n', name:'Mac', online:false, home:'/', harnesses:['claude','opencode'] };
+  const sessions = new Sessions(openDatabase(':memory:'), {
+    turns: { opencode:turn }, nodes:{ list:() => [node], turn:() => turn },
+    checkModel: async () => {}, onEvent() {}, onChange() {},
+  });
+  const old = process.env.SECRETARY_OPENCODE_MODELS;
+  try {
+    process.env.SECRETARY_OPENCODE_MODELS = 'allowed';
+    sessions.load('/home/u/.secretary');
+    expect(sessions.nodes[0].harnesses).toEqual(['opencode']);
+    const settings = { nodeId:'n', folder:'/work', harness:'opencode', model:'allowed', reasoning:null };
+    await expect(sessions.create({...settings, harness:'claude'})).rejects.toThrow();
+    await expect(sessions.create({...settings, model:'other'})).rejects.toThrow();
+    const target = await sessions.create(settings);
+    process.env.SECRETARY_OPENCODE_MODELS = 'other';
+    expect(() => sessions.sendToSpecialist(target.id, 'test')).toThrow();
+    expect(target.queue.length).toBe(0);
+  } finally {
+    if (old === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+    else process.env.SECRETARY_OPENCODE_MODELS = old;
+  }
+});
+
+test('threadId выбирает только существующий видимый тред Specialist и сохраняет машину и папку', async () => {
+  const { sessions, node, create, calls, routes } = machines();
+  const local = await create({name:'Project'});
+  const target = await create({name:'Project', nodeId:node.id, folder:'/remote', parentId:1});
+  const worker = await create({parentId:target.id});
+  const internal = await create({folder:'/home/u/.secretary/call-123'});
+  const hidden = await create();
+  sessions.setHidden(hidden.id, true);
+  const removed = await create();
+  sessions.delete(removed.id);
+  const count = sessions.list().length;
+  for (const id of [1, worker.id, hidden.id, internal.id, removed.id, String(target.id), null, undefined]) {
+    expect(() => sessions.sendToSpecialist(id as number, 'wrong')).toThrow();
+  }
+  node.online = false;
+  const options = {clientMessageId:crypto.randomUUID()};
+  for (let i=0; i<2; i++) expect(sessions.sendToSpecialist(target.id, 'go', options)).toEqual({id:target.id, status:'queued'});
+  expect(target.queue.length).toBe(1);
+  expect(calls).toHaveLength(0);
+  expect(sessions.list()).toHaveLength(count);
+  expect(local.queue.length).toBe(0);
+  node.online = true;
+  sessions.resumePending(node.id);
+  expect(routes).toEqual(['n/' + target.id + '/claude']);
+  expect(calls[0].options.folder).toBe('/remote');
+  expect(calls[0].text).toBe('go');
+});
+
+test('cancelQueued отменяет только ожидающее пользовательское сообщение на Node', async () => {
+  const { create, calls, db } = machines();
+  await expect(create({ nodeId: 'n', folder: '' })).rejects.toThrow();
+  const remote = await create({ nodeId: 'n' });
+  remote.send('в пути');
+  remote.send('лишнее');
+  remote.send('следом');
+  const [active, waiting] = remote.queue.list();
+  expect(() => remote.cancelQueued(active.id)).toThrow();
+  remote.cancelQueued(waiting.id);
+  expect(() => remote.cancelQueued(waiting.id)).toThrow();
+  expect(history(remote)).toEqual(['cancelled лишнее']);
+  expect(chatPage(db, remote.id).messages.at(-1)).toMatchObject({kind:'cancelled', byOwner:true});
+  calls[0].start();
+  calls[0].end(true);
+  await tick();
+  expect(calls[1].text).toBe('следом');
+  const local = await create();
+  local.send('один');
+  local.send('два');
+  expect(() => local.cancelQueued(local.queue.list()[1].id)).toThrow();
+  expect(pending(db)).toBe(3);
+});
+
+test('revoke закрывает очередь, гонку создания и расписания, повторное имя не меняет привязку', async () => {
+  const db = openDatabase(':memory:');
+  const nodes = new Nodes(db, () => {});
+  const body = JSON.stringify(nodes.issue('Mac'));
+  const { id } = await (await nodes.pair(new Request('http://localhost/node/pair', {
+    method: 'POST', body, headers: { 'content-length': String(body.length) },
+  }))).json();
+  const { create, sessions } = setup(db, undefined, () => nodes);
+  const socket = { send: () => 1, close() {} };
+  nodes.connect(id, socket);
+  nodes.receive(id, socket, JSON.stringify({ type: 'hello', platform: 'linux', home: '/', harnesses: ['claude'] }));
+  const s = await create({ nodeId: id });
+  s.send('в пути');
+  s.send('ждёт');
+  sessions.schedules.add(s.id, 'задача', '* * * * *', undefined);
+  const race = create({ nodeId: id });
+  const configure = sessions.configure(s.id, { harness: 'claude', model: 'new', reasoning: null });
+  nodes.revoke(id);
+  const results = await Promise.allSettled([race, configure]);
+  expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+  expect(s.info.model).toBe('m');
+  expect(sessions.schedules.list([s.id])[0].next_run).toBeNull();
+  expect(() => s.send('новое')).toThrow();
+  expect(() => sessions.schedules.add(s.id, 'ещё', '* * * * *', undefined)).toThrow();
+  sessions.schedules.tick(Date.now() + 120000);
+  expect(history(s)).toEqual(['delivery_uncertain в пути', 'cancelled ждёт']);
+  expect(pending(db)).toBe(0);
+  nodes.revoke(id);
+  const restored = new Nodes(db, () => {});
+  expect(restored.revoked()).toEqual([{ id, name: 'Mac' }]);
+  db.run("INSERT INTO nodes(id,name,token_hash) VALUES('other','Mac','new')");
+  expect(restored.list()).toMatchObject([{ id: 'other', name: 'Mac', online: false }]);
+  // Crash after persisting revoke but before draining the queue.
+  s.queue.add('старое', [], false);
+  s.queue.add('без подтверждения', [], false);
+  db.run('UPDATE pending_messages SET in_flight = 1 WHERE text = ?', ['без подтверждения']);
+  const after = setup(db, undefined, () => restored).sessions.get(s.id);
+  expect(after.info.node_id).toBe(id);
+  expect(history(after).slice(-2)).toEqual(['delivery_uncertain без подтверждения', 'cancelled старое']);
+  expect(() => after.send('повтор')).toThrow();
+  expect(pending(db)).toBe(0);
 });
 
 test('очередь показывает отправляемое сообщение отдельно от ожидающих и возвращает ожидание после сбоя запуска', async () => {

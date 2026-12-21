@@ -38,7 +38,7 @@ test('обновляет старую базу без потери данных 
     old.close();
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path);
-      expect(db.query('SELECT model, hidden FROM sessions WHERE id = 1').get()).toEqual({ model: 'opus', hidden: 0 });
+      expect(db.query('SELECT model, hidden, node_id FROM sessions WHERE id = 1').get()).toEqual({ model: 'opus', hidden: 0, node_id: null });
       expect(db.query('SELECT * FROM message_receipts').all()).toEqual([{ id: 'old', session_id: 1, digest: 'digest', pending_id: null }]);
       if (i === 0) {
         expect(db.query('SELECT parent_id,harness_session_id FROM sessions WHERE id=42').get()).toEqual({parent_id:1,harness_session_id:'resume'});
