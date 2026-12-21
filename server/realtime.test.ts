@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, test, setSystemTime } from 'bun:test';
 import { VoiceCalls } from './calls';
 import { openDatabase, writeEvent } from './database';
 import { Realtime } from './realtime';
@@ -18,23 +18,25 @@ function fixture(settings = env) {
     close() { this.readyState = 3; },
   } as unknown as WebSocket;
   const receive = (type:string, fields = {}) => ws.onmessage!(new MessageEvent('message', {data:JSON.stringify({type, ...fields})}));
+  let connections = 0;
   const rt = new Realtime(calls, event => writeEvent(db, 1, event), settings, url => {
+    connections++;
     expect(url.searchParams.get('model')).toBe('gpt-realtime');
     return ws;
   });
   const cmd = {id:1, callId:crypto.randomUUID(), streamId:crypto.randomUUID(), model:'gpt-realtime', voice:'marin'};
   calls.start(cmd, send);
-  return {db, calls, events, send, sent, ws, receive, rt, cmd};
+  return {connections:() => connections, db, calls, events, send, sent, ws, receive, rt, cmd};
 }
 
-test('explicit opt-in and connection ownership', () => {
+test('explicit opt-in and connection ownership', async () => {
   const off = fixture({...env, SECRETARY_REALTIME_KEY:''});
-  expect(off.rt.models(off.cmd)).toEqual({models:[]});
+  expect(await off.rt.models(off.cmd)).toEqual({models:[]});
+  expect(off.connections()).toBe(0);
   expect(() => off.rt.start(off.cmd, off.send)).toThrow();
   off.db.close();
   const {rt, cmd, send, db} = fixture();
-  expect(rt.models(cmd).models[0].voices).toContain(cmd.voice);
-  expect(() => rt.models({id:2})).toThrow();
+  await expect(rt.models({id:2})).rejects.toThrow();
   expect(() => rt.start(cmd, () => {})).toThrow();
   expect(() => rt.start({...cmd, streamId:'bad'}, send)).toThrow();
   expect(() => rt.start({...cmd, model:'other'}, send)).toThrow();
@@ -172,3 +174,51 @@ for (const {playedMs, trailing, expected} of [
     db.close();
   });
 }
+
+test('catalog shares a silent handshake and expires both success and denial', async () => {
+  const {rt, cmd, connections, ws, sent, receive, events, db} = fixture();
+  const now = Date.now();
+  try {
+    setSystemTime(now);
+    let settled = false;
+    const first = rt.models(cmd).then(result => { settled = true; return result; });
+    const second = rt.models(cmd);
+    expect(connections()).toBe(1);
+    ws.onopen!(new Event('open'));
+    receive('session.created');
+    await Promise.resolve();
+    expect(settled).toBeFalse();
+    receive('session.updated');
+    const catalog = await first;
+    expect(catalog.models[0].voices).toContain(cmd.voice);
+    expect(await second).toEqual(catalog);
+    expect(await rt.models(cmd)).toEqual(catalog);
+    expect(connections()).toBe(1);
+    expect(ws.readyState).toBe(3);
+    expect(sent.map(e => e.type)).toEqual(['session.update']);
+
+    setSystemTime(now + 31000);
+    const denied = rt.models(cmd);
+    expect(connections()).toBe(2);
+    receive('error', {error:{code:'invalid_api_key', message:'private'}});
+    expect(await denied).toEqual({models:[]});
+    expect(await rt.models(cmd)).toEqual({models:[]});
+    expect(connections()).toBe(2);
+    setSystemTime(now + 62000);
+    const retry = rt.models(cmd);
+    expect(connections()).toBe(3);
+    ws.onerror!(new Event('error'));
+    expect(await retry).toEqual({models:[]});
+    expect(events).toEqual([]);
+  } finally {
+    setSystemTime();
+    db.close();
+  }
+});
+
+test('catalog closes an unresponsive socket before the client timeout', async () => {
+  const {rt, cmd, ws, db} = fixture();
+  expect(await rt.models(cmd)).toEqual({models:[]});
+  expect(ws.readyState).toBe(3);
+  db.close();
+});
