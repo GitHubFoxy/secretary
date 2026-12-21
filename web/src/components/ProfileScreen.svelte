@@ -12,6 +12,7 @@
   import { harnessInfo, modelLabel } from '../agents.js';
 
   let {
+    connected = false,
     ttsEngine = '',
     voiceModel = '',
     videoInterval = '1',

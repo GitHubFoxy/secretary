@@ -34,7 +34,7 @@ type ActiveTurn = {
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
   context?: TurnContext;
-  replies?: { token: string; sent: Set<string>; pending?: string };
+  replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
   answer: string;
   reply?: { cursor: number; seen: boolean };
   limit?: { resetsAt?: number };
@@ -72,11 +72,13 @@ export class Session {
 
   get replyToken() { return this.turn?.replies?.token; }
 
-  replyToUser(input: unknown) {
+  replyToUser(input: unknown, extraFields = false) {
     const turn = this.turn;
     if (this.id !== SECRETARY_ID || !turn?.replies || turn.delivery !== 'accepted' ||
         turn.stop.signal.aborted || turn.interrupt.signal.aborted) throw new Error('Нет активного хода Secretary');
     const text = ownerReplyText(input);
+    turn.replies.rejected = extraFields ? text : undefined;
+    if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (turn.replies.sent.has(text)) return { delivered: true };
     const event = { type: 'owner_reply', text };
@@ -322,7 +324,8 @@ export class Session {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
-          const fallback = replies.sent.size ? replies.pending : turn.answer || replies.pending;
+          const useFinal = !replies.sent.size || turn.answer === replies.rejected;
+          const fallback = (useFinal && turn.answer) || replies.pending;
           if (fallback) this.replyToUser(fallback);
         }
       }

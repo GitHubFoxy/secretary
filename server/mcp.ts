@@ -46,8 +46,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ...(isSecretary && replies ? [[
       'reply_to_user', 'Отправить ответ владельцу в основной чат.', { text: { type: 'string' } }, ['text'],
       async ({ sessions, callerId }: ToolContext, args: any) => {
-        if (callerId !== SECRETARY_ID || Object.keys(args).some(key => key !== 'text')) throw new Error('Допустимо только поле text');
-        return sessions.get(SECRETARY_ID).replyToUser(args.text);
+        if (callerId !== SECRETARY_ID) throw new Error('Допустимо только поле text');
+        return sessions.get(SECRETARY_ID).replyToUser(args.text, Object.keys(args).some(key => key !== 'text'));
       },
     ]] : []),
     ['schedule_add', 'Создать расписание: cron из пяти полей или at (ISO 8601 с часовым поясом). Cron использует часовой пояс Host.', { message: { type: 'string' }, session_id: { type: 'number' }, cron: { type: 'string' }, at: { type: 'string' } }, ['message'],
