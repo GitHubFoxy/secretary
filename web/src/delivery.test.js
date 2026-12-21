@@ -89,3 +89,23 @@ test('тайм-аут ACK освобождает очередь следующе
   await Promise.all([delivery.send({id:'a', sessionId:1, text:'first', images:[]}), delivery.send({id:'b', sessionId:1, text:'second', images:[]})]);
   expect(sent.map(c => c.text)).toEqual(['first','second']);
 });
+
+test('подпись не пропускает распознавание комментария, повтор загрузки использует готовый текст', async () => {
+  let calls = 0, uploads = 0;
+  const sent = [];
+  const delivery = createDelivery({
+    request: async command => sent.push(command),
+    fetch: async () => ++uploads === 1 ? new Response('сбой', {status:503}) : Response.json({id:'marked'}),
+    onChange: () => {}, revoke: () => {},
+  });
+  const image = {ready:Promise.resolve({file:{name:'marked.png'}, frames:[{data:'red'}]})};
+  await delivery.send({id:'comment', sessionId:1, text:'План', images:[image], transcribe:async () => {
+    calls++;
+    return '[Голосовое 0:02] План\n\nЗдесь вход';
+  }});
+  expect(sent).toHaveLength(0);
+  await delivery.retry('comment');
+  expect(calls).toBe(1);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({text:'[Голосовое 0:02] План\n\nЗдесь вход', images:[{data:'red', originalId:'marked'}]});
+});
