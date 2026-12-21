@@ -2,7 +2,7 @@ import type { VoiceCalls } from './calls';
 import { SECRETARY_ID } from './session';
 
 type Send = (message: object) => void;
-type Call = {id:number; callId:string};
+type Call = {id:number; callId:string; streamId:string};
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
@@ -42,20 +42,23 @@ export class Realtime {
 
   start(cmd: Call & {model:string; voice:string}, send: Send) {
     this.calls.requireActive(cmd, send);
+    if (typeof cmd.streamId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cmd.streamId))
+      throw new Error('Некорректный streamId');
     const config = this.config;
     if (!config || cmd.model !== config.model || !voices.includes(cmd.voice)) throw new Error('Модель или голос недоступны');
     if (this.active) throw new Error('Realtime уже занят');
     let socket;
     try { socket = this.connect(config.url, config.key); }
     catch { throw new Error('Не удалось подключить Realtime'); }
-    const stream = new Stream(socket, send, cmd.callId, this.emit, () => { this.active = undefined; });
+    const stream = new Stream(socket, send, cmd.callId, cmd.streamId, this.emit, () => { this.active = undefined; });
     this.active = stream;
     return stream.start(cmd.voice);
   }
 
   stream(cmd: Call, send: Send) {
     this.calls.requireActive(cmd, send);
-    if (!this.active || this.active.send !== send || this.active.callId !== cmd.callId)
+    if (!this.active || this.active.send !== send || this.active.callId !== cmd.callId ||
+        this.active.streamId !== cmd.streamId)
       throw new Error('Realtime не подключён');
     return this.active;
   }
@@ -66,7 +69,7 @@ export class Realtime {
 }
 
 type Turn = {inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
-  outputBytes:number; cancelled:boolean; done:boolean};
+  outputBytes:number; cancelled:boolean; unplayedAudio:boolean; done:boolean};
 
 class Stream {
   private closed = false;
@@ -80,11 +83,11 @@ class Stream {
   private turns: Turn[] = [];
   private current?: Turn;
 
-  constructor(private ws: WebSocket, readonly send: Send, readonly callId: string,
+  constructor(private ws: WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
     private emit: Send, private release: () => void) {}
 
   private event(kind: string, fields = {}) {
-    this.send({type:'realtime', callId:this.callId, kind, ...fields});
+    this.send({type:'realtime', callId:this.callId, streamId:this.streamId, kind, ...fields});
   }
 
   start(voice: string) {
@@ -151,7 +154,7 @@ class Stream {
     if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
     this.commits++;
     this.buffered = 0;
-    this.current = {outputBytes:0, cancelled:false, done:false};
+    this.current = {outputBytes:0, cancelled:false, unplayedAudio:false, done:false};
     this.turns.push(this.current);
     this.write({type:'input_audio_buffer.commit'});
     this.write({type:'response.create'});
@@ -163,6 +166,7 @@ class Stream {
     const turn = this.current;
     if (!turn || turn.cancelled) return;
     turn.cancelled = true;
+    turn.unplayedAudio = !turn.outputBytes || !playedMs || playedMs < Math.round(turn.outputBytes * 1000 / bytesPerSecond);
     if (!turn.done && turn.responseId) this.write({type:'response.cancel', response_id:turn.responseId});
     if (turn.itemId) this.truncate(turn, playedMs);
   }
@@ -182,7 +186,7 @@ class Stream {
         turn.user = '';
       }
       if (!final && !turn.done) return;
-      if (turn.assistant) this.emit({type:'result', callId:this.callId, result:turn.assistant});
+      if (turn.assistant && !turn.unplayedAudio) this.emit({type:'result', callId:this.callId, result:turn.assistant});
       this.turns.shift();
     }
   }
@@ -228,7 +232,10 @@ class Stream {
         turn.itemId = e.item_id;
         if (turn.cancelled) this.truncate(turn, 0);
       }
-      if (turn.cancelled) return;
+      if (turn.cancelled) {
+        turn.unplayedAudio = true;
+        return;
+      }
       turn.outputBytes += pcmBytes(e.delta);
       this.event('audio', {audio:e.delta});
     } else if (e.type === 'response.output_audio_transcript.done') {

@@ -1,22 +1,22 @@
 export function realtimeTransport(request, current) {
   let stream;
 
-  function send(call, type, fields) {
-    return request({type, id:call.id, callId:call.callId, ...fields}, 15000);
+  function send({call, streamId}, type, fields) {
+    return request({type, id:call.id, callId:call.callId, streamId, ...fields}, 15000);
   }
 
   function stop() {
     const old = stream;
     stream = undefined;
     if (old?.started && current() === old.call) {
-      return send(old.call, 'realtimeStop').catch(() => {});
+      return send(old, 'realtimeStop').catch(() => {});
     }
   }
 
   function transmit(type, fields) {
     const active = stream;
     if (!active?.started || current() !== active.call) return;
-    return send(active.call, type, fields).catch(() => {
+    return send(active, type, fields).catch(() => {
       if (stream !== active) return;
       stop();
       active.receive({kind:'error', message:'Передача звука прервалась. Подключитесь снова.'});
@@ -31,11 +31,11 @@ export function realtimeTransport(request, current) {
     async start(model, voice, receive) {
       stop();
       const call = current();
-      const pending = stream = {call, receive};
+      const pending = stream = {call, receive, streamId:crypto.randomUUID()};
       if (!call || !await call.ready || current() !== call || stream !== pending) throw new Error('Звонок прерван');
       pending.started = true;
       try {
-        await send(call, 'realtimeStart', {model, voice});
+        await send(pending, 'realtimeStart', {model, voice});
         if (stream !== pending || current() !== call) throw new Error('Звонок прерван');
       } catch (error) {
         if (stream === pending) stop();
@@ -43,7 +43,8 @@ export function realtimeTransport(request, current) {
       }
     },
     event(message) {
-      if (stream?.started && stream.call === current() && stream.call.callId === message.callId) stream.receive(message);
+      if (stream?.started && stream.call === current() && stream.call.callId === message.callId &&
+          stream.streamId === message.streamId) stream.receive(message);
     },
     audio: audio => transmit('realtimeAudio', {audio}),
     commit: () => transmit('realtimeCommit'),
