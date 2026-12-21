@@ -1249,3 +1249,26 @@ test('прерванный вызов оставляет в истории гр�
   expect(page.at(-1)).toMatchObject({kind:'stepEnd', since});
   expect(JSON.stringify(page)).not.toContain('sensitive');
 });
+
+test('сводка Codex доступна в обоих режимах, внутренние обновления не становятся ответом', async () => {
+  for (const experimental of [false,true]) {
+    const {db,sessions,calls,published} = setup();
+    sessions.setExperimentalMode(experimental);
+    await sessions.configure(1,{harness:'codex',model:'gpt',reasoning:'low'});
+    const main = sessions.get(1);
+    main.send('проверка');
+    const call = calls[0];
+    call.start();
+    call.options.onEvent({method:'item/completed',params:{item:{type:'reasoning',summary:['Checking queue status']}}});
+    call.options.onEvent(codexMessage('Проверяю очередь','commentary'));
+    call.options.onEvent(codexMessage('Готово','final_answer'));
+    call.end(true);
+    await tick();
+    const rows = chatPage(db,1).messages;
+    expect(rows.filter(m=>m.kind==='progress')).toHaveLength(1);
+    expect(rows.filter(m=>m.kind==='agent' && m.progress)).toHaveLength(experimental ? 0 : 1);
+    expect(rows.filter(m=>m.kind==='agent' && m.text==='Готово')).toHaveLength(1);
+    expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
+    db.close();
+  }
+});

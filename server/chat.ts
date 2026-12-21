@@ -1,3 +1,4 @@
+import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';
 import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
@@ -7,7 +8,8 @@ import type { FileAttachment } from './files';
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; text: string; images: Image[]; files?: FileAttachment[] }
-  | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
+  | { kind: 'progress'; source:'codex'; text:string }
+  | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
@@ -181,6 +183,17 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     if (kind === 'skill') return { kind, id: event.id, name: event.name, reason: event.reason, before: event.before, content: event.content };
     if (kind === 'secret') return { kind, id: event.id, name: event.name, reason: event.reason };
     return { kind, id: event.id, command: event.command, reason: event.reason };
+  }
+  // Never consume reasoning content, raw text deltas or partial summary fragments.
+  if (event?.method === 'item/completed' && event.params?.item?.type === 'reasoning') {
+    const summary = event.params.item.summary;
+    const text = Array.isArray(summary) ? summary.map(publicHeading).find(Boolean) : undefined;
+    return text ? {kind:'progress', source:'codex', text} : null;
+  }
+  if (event?.method === 'item/completed' && event.params?.item?.type === 'agentMessage' &&
+      event.params.item.phase === 'commentary') {
+    const text = ownerReplyText(event.params.item.text);
+    return text ? {kind:'agent', text, progress:true} : null;
   }
   if (event?.type === 'steps_interrupted' && Number.isSafeInteger(event.since)) return {kind:'stepEnd', since:event.since};
   const step = toolEvent(event);

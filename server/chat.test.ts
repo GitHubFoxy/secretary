@@ -221,3 +221,18 @@ test('live projection and historical replay use the same safe call keys, role an
   }
   db.close();
 });
+
+test('Codex public summary is distinct from hidden reasoning and internal replies', () => {
+  const item = {type:'reasoning',summary:['**Проверяю состояние очереди**\nPRIVATE'],content:['PRIVATE']};
+  const event = {method:'item/completed',params:{item}};
+  expect(chatMessage(event)).toEqual({kind:'progress',source:'codex',text:'Проверяю состояние очереди'});
+  for (const summary of [[],[' '],['PRIVATE'],['Проверяю данные PRIVATE'],['/private/path']]) {
+    expect(chatMessage({...event,params:{item:{...item,summary}}})).toBeNull();
+  }
+  for (const method of ['item/reasoning/textDelta','item/reasoning/summaryTextDelta']) {
+    expect(chatMessage({method,params:{delta:'PRIVATE'}})).toBeNull();
+  }
+  const update = {method:'item/completed',params:{item:{type:'agentMessage',phase:'commentary',text:'Проверяю очередь'}}};
+  expect(chatMessage(update)).toEqual({kind:'agent',progress:true,text:'Проверяю очередь'});
+  expect(chatMessage({...update,internalAnswer:true})).toBeNull();
+});

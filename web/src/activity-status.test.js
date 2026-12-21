@@ -91,3 +91,15 @@ test('cache accepts only known actions, public tools and fixed outcome fields', 
   const list = [start,result].map(item=>({...item,time:'PRIVATE',text:'PRIVATE',calls:[raw]}));
   for (const clean of [cacheHistory(list), groupSteps(list,true,false)]) expect(JSON.stringify(clean)).not.toContain('PRIVATE');
 });
+
+test('public updates deduplicate against commentary and final answer, respect toggle', () => {
+  const text = 'Проверяю состояние очереди';
+  const summary = {kind:'progress',source:'codex',text,cursor:4};
+  const update = {kind:'agent',text,progress:true,cursor:5};
+  const final = {kind:'agent',text,cursor:6};
+  expect(groupSteps([summary,update],true,true)).toEqual([summary]);
+  expect(groupSteps([summary,update,final],true,false)).toEqual([final]);
+  expect(groupSteps([summary,update],false,true)).toEqual([]);
+  expect(cacheHistory([{...summary,raw:'PRIVATE'},{...summary,text:'PRIVATE'},thought])).toEqual([summary]);
+  expect(activityStatus([summary])).toBe('');
+});

@@ -43,6 +43,8 @@
   {#if ['skill', 'secret', 'sudo'].includes(m.kind)}
     <ApprovalCard message={m} {connected} {ondecide} />  {:else if m.kind === 'activity'}
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
+  {:else if m.kind === 'progress'}
+    <p class="text-sm leading-5 text-neutral-300"><span class="text-neutral-500">Сводка Codex · </span>{m.text}</p>
   {:else if m.kind === 'steps'}
     <StepJournal message={m} />
   {:else if m.kind === 'compaction'}

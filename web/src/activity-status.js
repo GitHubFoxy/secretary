@@ -1,5 +1,7 @@
 import { publicTool, toolLabel, actionLabel } from '../../server/tool-label.js';
 
+import { publicHeading } from '../../server/public-progress.js';
+
 const preference = 'secretary-show-progress';
 export function progressEnabled() {
   try { return localStorage.getItem(preference) !== '0'; } catch { return true; }
@@ -32,7 +34,10 @@ function progressEvent(item) {
 }
 
 export function cacheHistory(history) {
-  return history.filter(item => item.kind !== 'thinking').map(item =>
+  return history.filter(item => item.kind !== 'thinking' && (item.kind !== 'progress' ||
+    (item.source === 'codex' && publicHeading(item.text)))).map(item =>
+    item.kind === 'progress' ? {kind:'progress', source:'codex', text:publicHeading(item.text), cursor:item.cursor} :
+    item.kind === 'agent' && item.progress ? {kind:'agent', progress:true, cursor:item.cursor, text:item.text} :
     ['step', 'stepResult', 'stepEnd', 'writing'].includes(item.kind) ? progressEvent(item) : item);
 }
 
@@ -47,7 +52,26 @@ function describe(call, fallback) {
 export function groupSteps(items, enabled, running, since = 0) {
   const grouped = [], pending = new Map();
   let group;
+  const seen = new Map();
   for (const item of items) {
+    if (item.kind === 'user' || item.kind === 'report') seen.clear();
+    if (item.kind === 'progress' || (item.kind === 'agent' && item.progress)) {
+      if (!enabled) continue;
+      const text = item.kind === 'progress' ? item.source === 'codex' && publicHeading(item.text) : item.text;
+      if (!text) continue;
+      const key = text.trim().replace(/[.…]$/, '');
+      if (seen.has(key)) continue;
+      seen.set(key, grouped.length);
+      grouped.push({...item, text});
+      group = undefined;
+      continue;
+    }
+    if (item.kind === 'agent' && item.text) {
+      // The final answer wins even when the CLI repeated a public update.
+      const duplicate = seen.get(item.text.trim().replace(/[.…]$/, ''));
+      if (duplicate !== undefined) grouped[duplicate] = null;
+      seen.clear();
+    }
     if (item.kind === 'writing' || item.kind === 'thinking') continue;
     if (!['step', 'stepResult', 'stepEnd'].includes(item.kind)) {
       if (item.kind === 'user') pending.clear();
@@ -105,19 +129,19 @@ export function groupSteps(items, enabled, running, since = 0) {
     group.key += ':live';
   }
   for (const item of grouped) {
-    if (item.kind !== 'steps') continue;
+    if (item?.kind !== 'steps') continue;
     for (const row of item.steps) {
       if (row.status === 'unknown' && item.cancelled) row.status = 'cancelled';
       else if (row.status === 'unknown' && item.live && row === item.steps.at(-1)) row.status = 'running';
     }
     if (item.hasCancellation && !item.live) item.cancelled = true;
   }
-  return grouped;
+  return grouped.filter(Boolean);
 }
 
 export function activityStatus(history, since = 0) {
   const item = history.at(-1);
   if (item?.cursor <= since) return 'Выполняю задачу…';
-  if (['agent', 'error', 'cancelled', 'uncertain'].includes(item?.kind)) return '';
+  if (['agent', 'progress', 'error', 'cancelled', 'uncertain'].includes(item?.kind)) return '';
   return item?.kind === 'writing' ? 'Готовлю ответ…' : 'Выполняю задачу…';
 }
