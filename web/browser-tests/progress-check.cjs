@@ -169,7 +169,7 @@ async function run(browser, touch) {
   push(step('error'));
   push({ kind: 'error', text: 'Ошибка теста' });
   status('idle');
-  await inspect('Ошибка', [...stopped, 'Повтор', title, /Ошибка теста/]);
+  await inspect('Ошибка', [...stopped, 'Повтор', title + ' · Есть ошибки', /Ошибка теста/]);
 
   status('running');
   push(step('active'));
@@ -197,7 +197,7 @@ async function run(browser, touch) {
     await click(off);
     check(await storage() === '1' && await off.isChecked(), 'Включение');
     await click(button('Назад'));
-    const restored = [...stopped, 'Повтор', title, /Ошибка теста/];
+    const restored = [...stopped, 'Повтор', title + ' · Есть ошибки', /Ошибка теста/];
     await inspect('Включение посреди хода не оживляет старый инструмент', restored);
     push(step('new'));
     const active = await inspect('Новый шаг после включения');
