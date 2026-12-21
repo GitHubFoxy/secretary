@@ -22,7 +22,7 @@ function mock() {
       return {duration:length / rate, getChannelData:() => samples};
     },
     createBufferSource() {
-      const source = {connect() {}, start(at) { this.at = at; }, stop() { this.stopped = true; }};
+      const source = {connect() {}, start(at, offset) { this.at = at; this.offset = offset; }, stop() { this.stopped = true; }};
       sources.push(source);
       return source;
     },
@@ -61,11 +61,12 @@ test('done оставляет очередь звука, эхо не переб�
   expect(m.sources[0].buffer.getChannelData(0)[0]).toBe(-0.5);
   expect(m.updates.filter(u => u.latency)).toHaveLength(1);
   m.feed(speech.map(x => x / 5), 16);
+  m.context.currentTime = 0.55;
   m.feed(speech, 9);
   expect(m.cancelled).toEqual([]);
   m.context.currentTime = 0.65;
   m.feed(speech, 1);
-  expect(m.cancelled).toEqual([650]);
+  expect(m.cancelled).toEqual([550]);
   expect(m.sources.every(s => s.stopped)).toBe(true);
   m.feed(silence, 32);
   expect(m.commits).toBe(2);
@@ -85,4 +86,31 @@ test('сброс микрофона очищает преролл, после о
   expect(m.sources).toHaveLength(0);
   expect(m.errors).toEqual([]);
   expect(m.sent).toHaveLength(44);
+});
+
+test('ложный кандидат и mute возвращают хвост и новые чанки, старый onended безопасен', () => {
+  for (const mute of [false, true]) {
+    const m = mock();
+    m.feed(speech, 12);
+    m.feed(silence, 32);
+    const audio = btoa('\0\0'.repeat(24000));
+    m.receive({kind:'audio', audio});
+    m.context.currentTime = 0.25;
+    m.feed(speech, 7);
+    expect(m.sources[0].stopped).toBe(true);
+    m.receive({kind:'audio', audio});
+    m.receive({kind:'done'});
+    expect(m.sources).toHaveLength(1);
+    m.context.currentTime = 0.5;
+    if (mute) m.call.resetInput();
+    else m.feed(silence, 3);
+    expect(m.sources.slice(1).map(s => [s.at, s.offset])).toEqual([[0.5, 0.25], [1.25, 0]]);
+    expect(m.sources[1].buffer).toBe(m.sources[0].buffer);
+    m.sources[0].onended();
+    m.sources[2].onended();
+    expect(m.updates.findLast(item => 'phase' in item).phase).toBe('Озвучиваю');
+    expect(m.cancelled).toEqual([]);
+    m.call.stop();
+    expect(m.sources[1].stopped).toBe(true);
+  }
 });
