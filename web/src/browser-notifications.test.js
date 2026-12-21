@@ -389,3 +389,17 @@ test('сверка старых карточек проходит все стр�
   expect(shown.map(c => c.body)).toEqual(['Ответ 2','Ответ 3','Ответ 4','Ответ 5']);
   expect(shown.map(c => !!c.closed)).toEqual([false,true,false,false]);
 });
+
+test.each(['A','B'])('повторное включение без сети сохраняет границу только исходного Host, подключение к %s', async host => {
+  const c = client();
+  c.receive({...hello(4), replyHost:'A'});
+  await tick();
+  c.disconnect();
+  await setNotificationsEnabled(false);
+  await setNotificationsEnabled(true);
+  reply = () => page(5,[5]);
+  c.receive({...hello(5), replyHost:host});
+  await tick();
+  expect(commands).toEqual(host === 'A' ? [{type:'replies',after:4}] : []);
+  expect(shown.map(x => x.body)).toEqual(host === 'A' ? ['Ответ 5'] : []);
+});
