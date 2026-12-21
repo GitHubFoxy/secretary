@@ -28,10 +28,23 @@ export class MessageQueue {
   list() { return this.items.filter(item => !item.system).map(({ speechTarget, ...item }) => item); }
   has(item: Message) { return this.items.includes(item); }
 
+  launchFailures(item: Message) {
+    const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
+    return row.launch_failures;
+  }
+
+  recordFailure(batch: Message[], transient: boolean) {
+    const attempts = (this.launchFailures(batch[0]) ?? 0) + 1;
+    this.db.transaction(() => {
+      for (const item of batch) this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
+    })();
+    return attempts;
+  }
+
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: (message: object) => void, files: FileAttachment[] = [], system = false, commit?: () => void) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice) VALUES (?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
       commit?.();
       return row;
     })();

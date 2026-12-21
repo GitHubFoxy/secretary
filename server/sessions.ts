@@ -121,7 +121,7 @@ export class Sessions {
   // Messages confirmed before a restart go now. Call once adapters listen.
   resumePending(nodeId?: string) {
     for (const session of this.all.values()) {
-      if (nodeId === undefined || session.info.node_id === nodeId) session.resumePending();
+      if (nodeId === undefined || session.info.node_id === nodeId) session.resumePending(true);
     }
   }
 

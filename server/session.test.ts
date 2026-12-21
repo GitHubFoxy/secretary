@@ -13,7 +13,7 @@ import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
 import { Sessions } from './sessions';
 
-type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
+type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]['nodes']) {
   const calls: Call[] = [];
@@ -1271,4 +1271,69 @@ test('сводка Codex доступна в обоих режимах, внут
     expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
     db.close();
   }
+});
+
+test('previous harness id is not a checkpoint for a new unaccepted request', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('old'); first.calls[0].start(); first.calls[0].answer('done'); await tick();
+  s.send('new'); first.calls[1].options.onDispatching();
+  s.send('later');
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual(['later']);
+  expect(history(next.sessions.get(s.id))).toEqual(['user old','delivery_uncertain new']);
+});
+
+test.each(['stop','interrupt','result'])('restart during %s must not revive the accepted request', async action => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  if (action === 'result') first.calls[0].options.onEvent({type:'result',result:'done'});
+  else if (action === 'stop') s.stop();
+  else s.interrupt();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('restart before dispatch of recovery keeps exactly one continuation', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  expect(third.calls[0].text).toBe(second.calls[0].text);
+});
+
+test('removed worker checkout pauses once and never falls back to the parent folder', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create({branch:'secretary/worker-removed',folder:'/tmp/removed-worker-checkout'});
+  worker.send('review');
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(worker.info.status).toBe('interrupted');
+  expect(worker.events().some(e => e.message === 'Error: SESSION_WORKTREE_MISSING')).toBe(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  const restored = next.sessions.get(worker.id);
+  expect(restored.queue.list().map(m => m.text)).toEqual(['review']);
+  expect(statuses(restored)).toEqual(['running','interrupted']);
+});
+
+test('temporary launch failure before dispatch retries once and stop cancels the timer', async () => {
+  const {create, calls} = setup();
+  const active = await create(), stopped = await create();
+  for (const session of [active,stopped]) {
+    session.send('review '+session.id);
+    calls.at(-1)!.fail(new Error('CLI_MISSING'));
+    await tick();
+  }
+  stopped.stop();
+  await Bun.sleep(2200);
+  expect(calls.map(c=>c.text)).toEqual(['review '+active.id,'review '+stopped.id,'review '+active.id]);
+  calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(history(active)).toEqual(['user review '+active.id]);
 });
