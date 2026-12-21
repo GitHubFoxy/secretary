@@ -341,9 +341,8 @@ export class Session {
     if (automatic && (this.info.orphaned_worker || this.revoked)) return;
     if (automatic && this.row.node_id === null) {
       const failures = this.queue.peek().map(item => this.queue.launchFailures(item));
-      // Legacy interrupted queues have no receipt proving why launch stopped.
-      if (this.launchFailed() && failures.every(count => count === null || count <= 0)) return;
-      if (failures.some(count => count !== null && (count < 0 || count > retryDelays.length))) return;
+      // A newer enqueue or the legacy delivery journal can independently authorize a restart.
+      if (this.launchFailed() && !failures.every(count => count !== null && count > 0 && count <= retryDelays.length)) return;
     }
     void this.next();
   }
