@@ -130,3 +130,27 @@ test('шумный импульс с периодической составля
   }
   expect(state.interrupted).toBe(false);
 });
+
+test('самостоятельное «семь» с короткой гласной завершается после паузы', () => {
+  let state = frames(initialVoiceActivity(), 0.05, 4, false, false);
+  for (const rms of [0.08, 0.15, 0.19, 0.19]) state = voiceActivity(state, rms, false);
+  expect(state.interrupted).toBe(false);
+  expect(frames(state, 0, 31).end).toBe(false);
+  expect(frames(state, 0, 32).end).toBe(true);
+});
+
+test('затухающий кашель с шумовым хвостом не считается коротким ответом', () => {
+  let state = initialVoiceActivity();
+  for (const rms of [0.03, 0.28, 0.25, 0.24, 0.23, 0.21, 0.19, 0.18, 0.13]) {
+    state = voiceActivity(state, rms, false);
+  }
+  state = frames(state, 0.03, 6, false, false);
+  expect(frames(state, 0, 32).end).toBe(false);
+});
+
+test('нарастание громкости при озвучке не подтверждает самостоятельную реплику', () => {
+  let state = initialVoiceActivity();
+  for (const rms of [0.04, 0.06, 0.1, 0.12]) state = voiceActivity(state, rms, true);
+  state = frames(state, 0.15, 2);
+  expect(frames(state, 0, 32).end).toBe(false);
+});

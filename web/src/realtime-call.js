@@ -116,7 +116,7 @@ export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
     if (!streaming) {
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
-      if (!vad.interrupt && vad.speech < VAD.speech) return;
+      if (!vad.interrupt && !vad.accepted) return;
       begin(echo, preroll.length * VAD.window);
       streaming = true;
       for (const chunk of preroll) api.audio(encode(chunk));

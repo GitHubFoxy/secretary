@@ -37,6 +37,13 @@ export function microphoneFrame(state, samples, rate, speaking, pause) {
   return {...next, rms};
 }
 
+// A short syllable can have only 75 ms of pitch. Look for a rise into
+// the vowel, ignoring the first, possibly partial frame of a loud burst.
+function shortReply(frames) {
+  return frames.filter(frame => frame.active).length >= 3 &&
+    frames.slice(2).some(frame => frame.active && frame.rms > frames[1].rms * 1.4);
+}
+
 export function voiceActivity(state, rms, speaking, voiced = true, hiss = false) {
   // Require a peak above residual echo to start, then retain quieter syllables.
   const threshold = Math.max(speaking && !state.voicedMs ? VAD.echoFloor : VAD.floor, state.noise * VAD.noiseFactor);
@@ -60,8 +67,11 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const confirm = speaking ? VAD.interrupt : state.speech ? VAD.window : 75;
   const added = continuous < confirm ? 0 : continuous === confirm ? continuous : VAD.window;
   const speech = state.speech + added;
-  return {noise, speech, continuous, silence, speaking, voicedMs, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
-    end:(interrupted || speech >= VAD.speech) && silence >= VAD.silence};
+  const syllable = speaking || interrupted || state.accepted || rms <= threshold
+    ? [] : [...state.syllable.slice(-5), {rms, active}];
+  const accepted = state.accepted || speech >= VAD.speech || shortReply(syllable);
+  return {noise, speech, accepted, syllable, continuous, silence, speaking, voicedMs, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
+    end:(interrupted || accepted) && silence >= VAD.silence};
 }
 
-export const initialVoiceActivity = () => ({noise:VAD.floor / VAD.noiseFactor, voicedMs:0, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
+export const initialVoiceActivity = () => ({accepted:false, syllable:[], noise:VAD.floor / VAD.noiseFactor, voicedMs:0, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
