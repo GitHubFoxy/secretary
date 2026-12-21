@@ -19,6 +19,7 @@
   });
 
   async function onscroll() {
+    if (!scroller) return;
     pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     if (!shouldPrefetch({connected, hasMore: historyHasMore, loading: historyLoading, loadingOlder: historyLoadingOlder || loading, scrollTop: scroller.scrollTop})) return;
     await loadOlder();
@@ -46,7 +47,7 @@
   // Прокрутка мгновенная: плавную браузер прерывает в фоновой вкладке, и её промежуточные события сбрасывали pinned.
   $effect(() => {
     if (!scroller) return;
-    const observer = new ResizeObserver(() => { if (pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
+    const observer = new ResizeObserver(() => { if (scroller && pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
     observer.observe(scroller);
     observer.observe(content);
     return () => observer.disconnect();

@@ -10,9 +10,10 @@ export function mergeHistory(current, page, lastCursor) {
   return {messages, overlap};
 }
 
-export function insertVoices(history, voices) {
+export function insertVoices(history, voices, confirmed) {
   const messages = history.slice();
   for (const voice of voices) {
+    if (confirmed?.has(voice.key)) continue;
     const index = messages.findIndex(message => message.cursor > voice.afterCursor);
     messages.splice(index < 0 ? messages.length : index, 0, voice);
   }

@@ -107,3 +107,10 @@ test('пустая карточка без cursor не попадает в ис�
   const app = {...empty, cursor:1, preview:{id:'app', url:'/app'}};
   expect(receiveMessage([], app)).toEqual([app]);
 });
+
+test('голосовое до ACK замещается своей записью в очереди или истории только по UUID', () => {
+  const local = [{key:'v1', afterCursor:1}, {key:'v2', afterCursor:1}];
+  const accepted = [{cursor:1, clientMessageId:'v1'}];
+  expect(insertVoices(accepted, local, new Set(['v1']))).toEqual([...accepted, local[1]]);
+  expect(insertVoices([], local, new Set(['v2']))).toEqual([local[0]]);
+});
