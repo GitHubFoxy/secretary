@@ -91,7 +91,7 @@ test('голос сохраняется для движка, не меняетс
       expect((await answer()).type).toBe('speech_done');
       expect(requests).toEqual(['Alyona','Alyona']);
       statusCode = 429;
-      expect(await answer()).toMatchObject({type:'speech_error', message:expect.stringMatching(/лимит.*429/i)});
+      expect(await answer()).toMatchObject({type:'speech_error', code:'rate_limit_exceeded', message:expect.stringMatching(/лимит.*429/i)});
       expect(requests).toEqual(['Alyona','Alyona','Timofey']);
       expect((await ttsOptions()).selected).toBe('inworld');
     `], {cwd:import.meta.dir, env:{HOME:home, HTTPS_PROXY:'http://127.0.0.1:1'}, stderr:'inherit'});

@@ -58,7 +58,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = false, voiceMini = false, speechError = false, voiceOpenedAt = performance.now();
+  let voiceMode = false, voiceMini = false, speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -104,7 +104,7 @@
   function openVoiceMode() {
     voiceMini = false;
     if (voiceMode) return;
-    speechError = false;
+    speechError = '';
     voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
@@ -408,7 +408,7 @@
       if (msg.type === 'speech_start') stopSpeech();
       return;
     }
-    if (msg.type === 'speech_start') { speechError = false; speech.start(); }
+    if (msg.type === 'speech_start') { speechError = ''; speech.start(); }
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
     if (msg.type === 'speech_audio' && speech.audio(msg.data, msg.rate)) {
       const timing = voiceTimings.get(msg.voiceTimingId);
@@ -417,7 +417,13 @@
     if (['speech_done', 'speech_cancel', 'speech_error'].includes(msg.type)) finishVoiceTiming(msg.voiceTimingId);
     if (msg.type === 'speech_done') speech.done();
     if (msg.type === 'speech_cancel') speech.stop();
-    if (msg.type === 'speech_error') { speech.stop(); speechError = true; if (!voiceMode && !overlay) error = 'Озвучка недоступна. Ответ можно прочитать в чате.'; }
+    if (msg.type === 'speech_error') {
+      speech.stop();
+      speechError = msg.code === 'rate_limit_exceeded'
+        ? 'Достигнут лимит озвучки. Ответ можно прочитать в чате.'
+        : 'Озвучка недоступна. Ответ можно прочитать в чате.';
+      if (!voiceMode && !overlay) error = speechError;
+    }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
       sessionsReceived = true;

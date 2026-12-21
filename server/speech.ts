@@ -151,7 +151,7 @@ export class Speech {
   }
   private fail(signal: AbortSignal, error: unknown) {
     if (signal.aborted) return;
-    this.publish({type:'speech_error', message:String(error)});
+    this.publish({type:'speech_error', code:error instanceof InworldLimit ? 'rate_limit_exceeded' : undefined, message:String(error)});
     this.stop();
   }
   event(event: any) {

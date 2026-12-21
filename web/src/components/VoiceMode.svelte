@@ -10,7 +10,7 @@
   import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    realtime, streamAsr, mini = false, ontoggle, session, onchangeModel, speechError = false,
+    realtime, streamAsr, mini = false, ontoggle, session, onchangeModel, speechError = '',
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onscreenshot, onpausespeech, onstopspeech, onclose, onopenapp,
@@ -318,7 +318,7 @@
   function chat() { shutdown(); if (onopenapp) onopenapp(); else onclose?.(); }
 
   const questionError = $derived(voiceMessages.find(item => item.key === lastKey)?.error);
-  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || (model ? '' : questionError || (speechError ? 'Озвучка недоступна. Прочитайте ответ в чате.' : '')));
+  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || (model ? '' : questionError || speechError));
   const micStatus = $derived(listening ? 'Слушаю' : 'Микрофон выключен');
   const status = $derived.by(() => {
     if (!connected) return autostarted ? 'Нет связи' : 'Подключаюсь…';
