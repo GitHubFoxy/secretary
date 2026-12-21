@@ -1004,6 +1004,7 @@ test('звонок принадлежит соединению Secretary, пос
   const voice = new VoiceCalls(db, () => {});
   const socket = () => {};
   const cmd = {id:1, callId:crypto.randomUUID()};
+  expect(() => voice.transcript(cmd)).toThrow('Звонок не найден');
   expect(() => voice.start({...cmd,id:2}, socket)).toThrow();
   expect(() => voice.start({...cmd,callId:'x'}, socket)).toThrow();
   voice.start(cmd, socket);
@@ -1023,7 +1024,7 @@ test('сохранённая очередь помнит звонок после
   const socket = () => {};
   const voice = new VoiceCalls(db, () => {});
   voice.start(cmd, socket);
-  sessions.get(1).send('в очереди', [], false, true, socket, [], undefined, cmd.callId);
+  sessions.get(1).send('[Голосовое 0:05] в очереди', [], false, true, socket, [], undefined, cmd.callId);
   voice.end({...cmd,durationMs:1234}, socket);
   const restarted = setup(db);
   restarted.sessions.resumePending();

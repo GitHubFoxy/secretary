@@ -7,7 +7,7 @@ import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
-import { chatPage, chatMessage } from './chat';
+import { chatPage, chatMessage, isCallTurn } from './chat';
 import { claudeTurn } from './claude';
 import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
 import { opencodeTurn } from './opencode';
@@ -69,6 +69,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const message = chatMessage(event, time);
+    if (event.callId && (event.type === 'agent_preview' || (message && isCallTurn(event, message)))) return;
     if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
     else if (event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },

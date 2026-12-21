@@ -59,12 +59,13 @@ export class VoiceCalls {
 
   transcript(cmd: Command) {
     const callId = identity(cmd);
+    if (!this.db.query('SELECT 1 FROM voice_calls WHERE id = ?').get(callId)) throw new Error('Звонок не найден');
     const messages = [];
     const rows = this.db.query("SELECT json FROM events WHERE session_id = ? AND json_extract(json, '$.callId') = ? ORDER BY rowid");
     for (const row of rows.iterate(SECRETARY_ID, callId)) {
       const message = chatMessage(JSON.parse((row as {json:string}).json));
       if (message?.kind === 'user' || message?.kind === 'agent')
-        messages.push({role:message.kind === 'user' ? 'user' : 'assistant', text:message.text});
+        messages.push({role:message.kind === 'user' ? 'user' : 'assistant', text:message.kind === 'user' ? message.text.replace(/^\[Голосовое \d+:\d\d\] /, '') : message.text});
     }
     return {messages};
   }

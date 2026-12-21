@@ -138,6 +138,10 @@ export function friendlyErrorMessage(raw: unknown): string {
   return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
 }
 
+export function isCallTurn(event: any, message: ChatMessage) {
+  return event.callId && ['user', 'agent', 'writing', 'thinking', 'step'].includes(message.kind);
+}
+
 export function chatMessage(event: any, time = ''): ChatMessage | null {
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
@@ -238,7 +242,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       }
       const message = chatMessage(event, row.time);
       if (!message) continue;
-      if (view === 'chat' && event.callId && ['user', 'agent', 'writing', 'thinking', 'step'].includes(message.kind)) continue;
+      if (view === 'chat' && isCallTurn(event, message)) continue;
       yield {...message, cursor};
     }
     if (rows.length < 200) return;

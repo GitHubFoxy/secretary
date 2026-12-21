@@ -67,9 +67,9 @@
     if (connected) command({type:'voiceTiming', values});
   }
   let activeCall = null;
-  const endingCalls = new Map();
+
   function startCall() {
-    if (activeCall) return;
+    if (activeCall || !connected || !current?.secretary) return;
     const callId = crypto.randomUUID(), id = selected;
     const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
       if (activeCall?.callId === callId) {
@@ -85,18 +85,9 @@
     const {id, callId, started, controller} = activeCall;
     activeCall = null;
     controller.abort();
-    endingCalls.set(callId, {type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)});
-    if (connected) flushCalls();
-  }
-  function flushCalls() {
-    for (const [key, request] of endingCalls) {
-      connection.request(request, 15000).then(() => endingCalls.delete(key), err => {
-        if (!err.disconnected) {
-          endingCalls.delete(key);
-          error = 'Не удалось подтвердить завершение звонка.';
-        }
-      });
-    }
+    // On disconnect the server closes this UUID. Never replay callEnd on another socket.
+    if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
+      .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
   }
   $: if (!voiceMode && !overlay && activeCall) finishCall();
   function openVoiceMode() {
@@ -240,8 +231,8 @@
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; flushCalls(); apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onOpen: () => { connected = true; if (voiceMode || overlay) startCall(); apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
+    onClose: () => { connected = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
