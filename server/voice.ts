@@ -51,7 +51,7 @@ async function installed(name: LocalModel) {
 }
 
 export async function voiceOptions() {
-  const options: {id:string; label:string; available:boolean}[] = await Promise.all((Object.keys(models) as LocalModel[]).map(async id => ({
+  const options: {id:string; label:string; available:boolean; streaming?:boolean}[] = await Promise.all((Object.keys(models) as LocalModel[]).map(async id => ({
     id, label: id === 'gigaam' ? 'GigaAM v3' : 'Parakeet', available: await installed(id),
   })));
   let selected = await voiceModel();
@@ -59,8 +59,8 @@ export async function voiceOptions() {
   const [realtime, inworld] = await Promise.all([
     showRealtime ? realtimeAvailable() : false, inworldAvailable(),
   ]);
-  if (showRealtime) options.push({id:realtimeModel, label:'OpenAI Realtime (облако)', available:realtime});
-  if (inworld) options.push({id:inworldModel, label:'Inworld (облако)', available:true});
+  if (showRealtime) options.push({id:realtimeModel, label:'OpenAI Realtime (облако)', streaming:true, available:realtime});
+  if (inworld) options.push({id:inworldModel, label:'Inworld (облако)', streaming:true, available:true});
   else if (selected === inworldModel) selected = await localModel();
   return {selected, options};
 }

@@ -49,7 +49,9 @@ test('GA transcription, selection and local fallback in an isolated Host', async
       const client = createStreamAsr(request);
       await assert.rejects(client.start());
       await setVoiceModel(model);
-      assert.equal((await voiceOptions()).selected, model);
+      const options = await voiceOptions();
+      assert.equal(options.selected, model);
+      assert.deepEqual(options.options.filter(o => o.streaming === true).map(o => o.id), [model]);
       assert.equal(socket.readyState, 3);
       client.start();
       client.audio('AQI=');
