@@ -1,0 +1,114 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { reportText } from './chat';
+import { openDatabase, writeEvent } from './database';
+import { VoiceContext } from './voice-context';
+
+let db: ReturnType<typeof openDatabase>;
+let voice: VoiceContext;
+beforeEach(() => {
+  db = openDatabase(':memory:');
+  voice = new VoiceContext(db);
+});
+afterEach(() => db.close());
+
+function user(content: string, callId?: string) {
+  writeEvent(db, 1, {type:'user', message:{content}, callId});
+}
+
+test('объединяет чат и звонок по порядку, на resume добавляет только звонок', () => {
+  user('начало');
+  writeEvent(db, 1, {type:'call_start', callId:'a'});
+  user('что нового?', 'a');
+  writeEvent(db, 1, {type:'result', result:'готово', callId:'a'});
+  writeEvent(db, 1, {type:'result', result:'готово', callId:'a'});
+  user('конец');
+  expect(voice.context()).toMatch(/начало.*что нового.*готово.*конец/s);
+  expect(voice.context().match(/готово/g)).toHaveLength(1);
+  expect(voice.publicContext()).toBe(voice.context());
+  expect(voice.resumeContext()).toBe('Звонок · Владелец: что нового?\nЗвонок · Secretary: готово');
+});
+
+test('выбирает последний отчёт с ID и забывает всё до сброса', () => {
+  const child = {id:42, harness:'codex', folder:'/private/project'};
+  user(reportText(child, 'первый'));
+  user(reportText(child, 'второй'));
+  user('вчера', 'a');
+  expect(voice.latestReport()).toBe('Отчёт #42: второй');
+  expect(voice.context()).toContain(voice.latestReport());
+  expect(voice.publicContext()).not.toContain('второй');
+  writeEvent(db, 1, {type:'context_reset'});
+  user('сегодня');
+  expect(voice.latestReport()).toBe('');
+  expect(voice.context()).toBe('Владелец: сегодня');
+  expect(voice.publicContext()).toBe(voice.context());
+  expect(voice.resumeContext()).toBe('');
+});
+
+test('не раскрывает служебные события, скрытые ответы, чужую историю, пути и секреты', () => {
+  writeEvent(db, 2, {type:'result', result:'другая сессия'});
+  for (const event of [
+    {type:'system', message:{content:'инструкции'}},
+    {type:'secret_request', name:'ключ'},
+    {type:'result', result:'NO_REPLY детали'},
+    {type:'result', hidden:true, result:'скрыто'},
+    {type:'assistant', message:{content:[{type:'thinking', thinking:'мысли'}]}},
+    {type:'cancelled', text:'отмена'},
+  ]) writeEvent(db, 1, event);
+  expect(voice.context()).toBe('');
+  for (const text of ['~/notes', 'C:\\User\\me', '/tmp/key', 'пароль abc', 'sk-test123', 'Bearer xyz',
+    'API_KEY=foo', 'token: abc', '1234567890123456', '-----BEGIN PRIVATE KEY-----\nabc']) user(text);
+  writeEvent(db, 1, {type:'result', result:'cookie: xyz'});
+  user('расскажи новости');
+  expect(voice.publicContext()).toBe('Владелец: расскажи новости');
+});
+
+test('сохраняет свежие реплики в пределах 6000 символов вместе с метками', () => {
+  user('старое');
+  user('я'.repeat(8000), 'a');
+  user('последнее');
+  for (const text of [voice.context(), voice.publicContext()]) {
+    expect(text.length).toBeLessThanOrEqual(6000);
+    expect(text).toContain('яяя');
+    expect(text).not.toContain('старое');
+    expect(text.endsWith('последнее')).toBe(true);
+  }
+});
+
+test('даёт локальному агенту только доступные оригиналы владельца без повторов', () => {
+  const root = mkdtempSync(join(tmpdir(), 'voice-context-'));
+  try {
+    const child = Bun.spawnSync([process.execPath, '-e', `
+      import {strict as assert} from 'node:assert';
+      import {unlinkSync} from 'node:fs';
+      import {saveFile, filePath} from './files';
+      import {openDatabase, writeEvent} from './database';
+      import {VoiceContext} from './voice-context';
+      const db = openDatabase(':memory:');
+      const voice = new VoiceContext(db);
+      const upload = (name, type) => saveFile(new Request('http://localhost/?name=' + name,
+        {method:'POST', headers:{'content-type':type}, body:'abc'}));
+      const photo = await upload('photo.png', 'image/png');
+      const doc = await upload('plan.txt', 'text/plain');
+      const other = await upload('other.txt', 'text/plain');
+      writeEvent(db, 1, {type:'agent_files', files:[other], text:''});
+      const event = {type:'user', message:{content:'посмотри'}, files:[doc, photo],
+        images:[{originalId:photo.id, data:'RAW_DATA'}]};
+      writeEvent(db, 1, event);
+      writeEvent(db, 1, event);
+      for (const text of [voice.context(), voice.resumeContext()]) {
+        for (const file of [photo, doc]) assert.equal(text.split(filePath(file)).length, 2);
+        assert(!text.includes('other.txt') && !text.includes('RAW_DATA'));
+      }
+      assert.equal(voice.publicContext(), 'Владелец: посмотри');
+      unlinkSync(filePath(doc));
+      assert(!voice.context().includes('plan.txt'));
+      assert(voice.resumeContext().includes(filePath(photo)));
+      writeEvent(db, 1, {type:'context_reset'});
+      assert.equal(voice.resumeContext(), '');
+    `], {cwd:import.meta.dir, env:{...process.env, HOME:root}});
+    expect({status:child.exitCode, error:child.stderr.toString()}).toEqual({status:0, error:''});
+  } finally { rmSync(root, {recursive:true, force:true}); }
+});
