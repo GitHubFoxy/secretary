@@ -37,11 +37,9 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
       if (deliveries.get(sessionId) === delivery) deliveries.delete(sessionId);
     }
   }
-  async function prepareAttachments(sent) {
-    function progress() {
-      const uploadedCount = sent.images.filter(image => image.uploaded).length;
-      update(preparing.map(item => item.id === sent.id ? {...item, images:sent.images, uploadedCount} : item));
-    }
+  async function prepareAttachments(sent, progress) {
+    sent.images = sent.images.map(image => image.error && image.prepare
+      ? {...image, error:'', processing:true, ready:image.prepare()} : image);
     const results = await Promise.all(sent.images.map(image => image.ready));
     sent.images = sent.images.map((image, index) => ({...image, processing:false, error:results[index].error}));
     const failed = results.find(result => result.error);
@@ -51,7 +49,7 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
       const start = offset; offset += result.frames.length;
       return result.description?.replace('Кадры по порядку:', `Кадры по порядку, начиная с изображения ${start + 1}:`);
     }).filter(Boolean);
-    if (results.length) progress();
+    if (results.length) progress?.();
     const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
       const image = sent.images[index];
       if (!file || image.uploaded) return;
@@ -60,7 +58,7 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
         if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
         const uploaded = await response.json();
         sent.images[index] = {...image, uploaded};
-        progress();
+        progress?.();
       } catch (error) {
         throw new Error(`Не удалось загрузить ${file.name}. ${error.message}`);
       }
@@ -75,19 +73,21 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    const images = sent.images.map(image => image.error && image.prepare
-      ? {...image, error:'', processing:true, ready:image.prepare()} : image);
-    const pending = {...sent, images, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.images.length && !sent.uncertain};
+    const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.images.length && !sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
       : [...preparing, pending]);
+    function progress() {
+      const uploadedCount = pending.images.filter(image => image.uploaded).length;
+      update(preparing.map(item => item.id === pending.id ? {...item, images:pending.images, uploadedCount} : item));
+    }
     function beginDispatch() {
       if (!preparing.some(item => item.id === sent.id)) return false;
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending), beginDispatch)) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch)) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
@@ -114,5 +114,5 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
     const item = preparing.find(entry => entry.id === id && entry.error);
     if (item) return send(item);
   }
-  return {send, restore, retry, discard, submit, forget};
+  return {send, restore, retry, discard, submit, forget, prepareAttachments};
 }

@@ -167,3 +167,19 @@ test('повтор запускает обработку заново и сох�
   expect(requests[0].images.map(frame => frame.originalId)).toEqual(['a','b']);
   expect(requests[0].text).toBe('текст');
 });
+
+test('подготовка фото для голосового комментария не отправляет сообщение и не меняет очередь', async () => {
+  const changes = [], requests = [];
+  const delivery = createDelivery({
+    request: command => requests.push(command), onChange: rows => changes.push(rows),
+    fetch: async () => Response.json({id:'photo'}), revoke: () => {},
+  });
+  const result = await delivery.prepareAttachments({
+    text:'Подпись', images:[{ready:Promise.resolve({file:{name:'a.png'}, frames:[{data:'a'}]})}],
+  });
+  expect(result.text).toBe('Подпись');
+  expect(result.images).toEqual([{data:'a', originalId:'photo'}]);
+  expect(result.files).toEqual([{id:'photo'}]);
+  expect(changes).toEqual([]);
+  expect(requests).toEqual([]);
+});
