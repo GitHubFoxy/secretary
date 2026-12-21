@@ -60,9 +60,58 @@ function sessionUpdate(voice: string) {
   }};
 }
 
+// The provider can outlive the logical call. Keep the closing socket reserved
+// across calls until the WebSocket closes or the five-second deadline expires.
+class LiveShutdown {
+  private socket?: WebSocket;
+  seconds?: number;
+
+  constructor(private released: () => void) {}
+
+  get busy() { return !!this.socket; }
+
+  begin(ws: WebSocket) {
+    this.socket = ws;
+    this.seconds = undefined;
+    const finish = () => {
+      if (this.socket !== ws) return;
+      clearTimeout(timer);
+      this.socket = undefined;
+      this.released();
+    };
+    const force = () => {
+      if (this.socket !== ws) return;
+      ws.onerror = null;
+      if (ws.terminate) ws.terminate();
+      else ws.close();
+      finish();
+    };
+    const timer = setTimeout(force, 5000);
+    ws.onclose = finish;
+    ws.onerror = force;
+    ws.onmessage = ({data}) => {
+      if (this.socket !== ws || this.seconds !== undefined || typeof data !== 'string' || data.length > 2_000_000) return;
+      let event;
+      try { event = JSON.parse(data); }
+      catch { return; }
+      const seconds = event?.usage?.seconds;
+      if (event?.type !== 'session.closed' || !Number.isFinite(seconds) || seconds < 0) return;
+      this.seconds = seconds;
+      ws.close();
+      if (ws.readyState === 3) finish();
+    };
+    if (ws.readyState === 2) return;
+    try { ws.send(JSON.stringify({type:'session.close'})); }
+    catch { force(); }
+  }
+}
+
 export class Realtime {
   private config;
   private active?: Stream;
+  private shutdown = new LiveShutdown(() => this.active?.resume());
+
+  get lastLiveUsageSeconds() { return this.shutdown.seconds; }
   private availability?: {result:Promise<boolean>; expires:number};
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = process.env,
@@ -120,7 +169,7 @@ export class Realtime {
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     if (this.active) throw new Error('Realtime уже занят');
     const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat} : undefined);
+      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,shutdown:this.shutdown} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -169,9 +218,10 @@ class Stream {
   private preroll = Buffer.alloc(0);
   private loud = 0;
   private waiting = false;
+  private queued = false;
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
-    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat}) {
+    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;shutdown:LiveShutdown}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
@@ -234,8 +284,8 @@ class Stream {
     clearTimeout(this.idle);
     this.idle = setTimeout(() => {
       if (this.ws !== ws) return;
-      this.disconnect();
-      this.bridge!.pause();
+      try { this.bridge!.pause(); }
+      finally { this.disconnect(); }
     }, waiting ? 45000 : 15000);
   }
 
@@ -247,9 +297,7 @@ class Stream {
     clearTimeout(this.timer);
     clearTimeout(this.idle);
     if (!ws) return;
-    if (this.live && ws.readyState === 1) {
-      try { ws.send(JSON.stringify({type:'session.close'})); } catch { /* disconnected */ }
-    }
+    if (this.live && (ws.readyState === 1 || ws.readyState === 2)) return this.live.shutdown.begin(ws);
     if (this.live && ws.readyState === 0 && ws.terminate) ws.terminate();
     else ws.close();
   }
@@ -257,9 +305,11 @@ class Stream {
   close(message?: string) {
     if (this.closed) return;
     this.closed = true;
-    this.disconnect();
-    this.bridge?.close();
-    this.release();
+    try { this.bridge?.close(); }
+    finally {
+      this.disconnect();
+      this.release();
+    }
     if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
     if (message) this.event('error', {message, closed:true});
     this.flush(true);
@@ -300,22 +350,29 @@ class Stream {
     this.write({type:'input_audio_buffer.append', audio});
   }
 
+  resume() {
+    if (!this.queued || this.closed) return;
+    this.queued = false;
+    this.open();
+  }
+
   private liveAudio(data: Buffer) {
     // Require 50 ms above the noise floor. Keep 300 ms before the trigger.
     const speech = microphoneSpeech(data);
     this.loud = speech ? this.loud + data.length : 0;
-    if (!this.ws) {
+    if (!this.ws && !this.queued) {
       if (this.loud < bytesPerSecond / 20) {
         this.preroll = Buffer.concat([this.preroll,data]).subarray(-14400);
         return;
       }
-      this.open();
-      if (!this.ws) return;
+      this.queued = this.live!.shutdown.busy;
+      if (!this.queued) this.open();
+      if (this.closed) return;
       this.bridge!.audio(this.preroll);
       this.preroll = Buffer.alloc(0);
     }
     if (speech && this.started) this.activity();
-    this.bridge!.audio(data);
+    this.bridge!.audio(data,this.queued);
   }
 
   commit(turnId?: string) {

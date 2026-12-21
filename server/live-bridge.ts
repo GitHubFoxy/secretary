@@ -42,6 +42,7 @@ export class LiveBridge {
   private expiry?: ReturnType<typeof setTimeout>;
   private pulse?: ReturnType<typeof setTimeout>;
   private lastPcm = 0;
+  private queuedBytes = 0;
   private pcm = Buffer.alloc(0);
   private busy = false;
   private generation = 0;
@@ -60,6 +61,7 @@ export class LiveBridge {
     clearTimeout(this.pulse);
     this.pulse = undefined;
     this.pcm = Buffer.alloc(0);
+    this.queuedBytes = 0;
     this.report?.stop();
     this.report = undefined;
     this.flush();
@@ -92,8 +94,10 @@ export class LiveBridge {
     this.pulse = setTimeout(tick,20);
   }
 
-  audio(data:Buffer) {
-    if (this.pcm.length + data.length > 3 * 48000) throw new Error('Переполнение буфера GPT-Live');
+  audio(data:Buffer, queued = false) {
+    // Speech during the previous socket's close has its own five-second budget.
+    if (queued) this.queuedBytes = Math.min(5 * 48000,this.queuedBytes + data.length);
+    if (this.pcm.length + data.length > this.queuedBytes + 3 * 48000) throw new Error('Переполнение буфера GPT-Live');
     this.lastPcm = performance.now();
     this.pcm = Buffer.concat([this.pcm,data]);
   }

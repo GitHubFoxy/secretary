@@ -42,10 +42,15 @@ test('GPT-Live → подтверждение владельца → насто�
   },url=>{
     expect(url.search).toBe('');
     opened++;
-    return ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(JSON.parse(s)),
+    return ws = {readyState:1,bufferedAmount:0,send(s:string){
+        const event = JSON.parse(s);
+        provider.push(event);
+        if (event.type === 'session.close') receive('session.closed',{usage:{seconds:17}});
+      },
       close(){
         expect(provider.at(-1)).toEqual({type:'session.close'});
         closed++;
+        ws.onclose!(new CloseEvent('close'));
       },
       terminate(){throw new Error('Открытый сокет должен отправить session.close до закрытия');},
     } as unknown as WebSocket;
