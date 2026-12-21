@@ -17,3 +17,9 @@ block,case,requested,status,model,provider,ttft_ms,sentence_ms,tool_ms,total_ms,
 2,2,gpt-6.3-astra,200,gpt-6.3-astra,,,,2807.66,2838.78,8.1,
 2,2,qwen3.8-flash,400,,,,,,840.52,,
 2,2,gemini-3.5-flash-lite,200,google/gemini-3.5-flash-lite,vertex,,,547.21,587.6,39.14,9.59e-05
+1,0,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,,,,1383.05,138.82,0.0014172
+1,1,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,596.97,,,609.16,315.19,0.0014352
+1,2,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,,,567.23,572.15,269.16,0.000917328
+2,0,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,,,,662.41,289.85,0.0014172
+2,1,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,522.33,,,534.97,358.9,0.001084752
+2,2,deepseek/deepseek-v4.1-flash-1017-ultrafast,200,deepseek/deepseek-v4.1-flash-1017-ultrafast,fireworks,,,500.52,508.22,121.99,0.000459264
