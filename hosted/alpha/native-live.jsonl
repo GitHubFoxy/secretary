@@ -1,0 +1,2 @@
+{"model": "google/gemini-live-1", "inputMs": 3488.2916666666665, "http": 200, "authMs": 1356, "open": 4625, "created": 5085, "sent": 5085, "commit": 8575, "first": 9364, "delay": 789, "status": "audio-done", "end": 9969, "audioMs": 620.0416666666666}
+{"model": "openai/gpt-realtime-mini", "inputMs": 3488.2916666666665, "http": 200, "authMs": 1284, "open": 2255, "created": 3004, "sent": 3114, "commit": 6603, "first": 7431, "delay": 828, "status": "audio-done", "end": 7846, "audioMs": 3300}
