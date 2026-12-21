@@ -27,3 +27,27 @@ test('планирует PCM по порядку, сохраняет непол�
   player.audio(btoa('\x00\x00'), 2);
   expect(played).toHaveLength(2);
 });
+
+test('каскад сохраняет PCM на паузе и сбрасывает его при разрыве связи', () => {
+  const starts = [], playing = [];
+  class Context {
+    currentTime = 0;
+    createBuffer(_, length, rate) { return {duration:length / rate, getChannelData:() => new Float32Array(length)}; }
+    createBufferSource() { return {connect() {}, stop() {}, start(at, offset) { starts.push([at, offset]); }}; }
+  }
+  const player = createSpeechPlayer(() => {}, Context, value => playing.push(value));
+  player.start();
+  player.audio('AAAA', 2);
+  player.pause(true);
+  player.audio('AAAA', 2);
+  player.done();
+  expect(playing.at(-1)).toBe(true);
+  expect(starts).toHaveLength(1);
+  player.pause(false);
+  expect(starts).toEqual([[0, 0], [0, 0], [0.5, 0]]);
+  player.pause(true);
+  player.stop();
+  player.pause(false);
+  expect(starts).toHaveLength(3);
+  expect(playing.at(-1)).toBe(false);
+});

@@ -1,18 +1,73 @@
+// Only output nodes are replaced. The microphone can share this clock.
+export function playback(context, changed) {
+  const queue = new Set();
+  let paused = false, next = 0, duration = 0;
+  function schedule(item) {
+    const source = item.source = context.createBufferSource();
+    source.buffer = item.buffer;
+    source.connect(context.destination);
+    source.onended = () => {
+      if (item.source === source && queue.delete(item) && !queue.size) changed();
+    };
+    item.start = Math.max(next, context.currentTime);
+    source.start(item.start, item.offset);
+    next = item.start + item.buffer.duration - item.offset;
+  }
+  function stopNode(item) {
+    const source = item.source;
+    item.source = null;
+    source?.stop();
+  }
+  return {
+    get playing() { return queue.size > 0; },
+    get heard() { return duration - (paused ? next : Math.max(0, next - context.currentTime)); },
+    add(buffer) {
+      const item = {buffer, offset:0};
+      queue.add(item);
+      duration += buffer.duration;
+      if (paused) next += buffer.duration;
+      else schedule(item);
+      return item.start;
+    },
+    pause(value) {
+      if (value === paused || !queue.size) return;
+      paused = value;
+      const now = context.currentTime;
+      next = 0;
+      for (const item of queue) {
+        if (!paused) { schedule(item); continue; }
+        stopNode(item);
+        item.offset += Math.max(0, now - item.start);
+        if (item.offset >= item.buffer.duration) queue.delete(item);
+        else next += item.buffer.duration - item.offset;
+      }
+      if (!queue.size) { paused = false; changed(); }
+    },
+    stop() {
+      for (const item of queue) stopNode(item);
+      queue.clear();
+      paused = false;
+      duration = next = 0;
+    },
+  };
+}
+
 // PCM chunks are scheduled against one audio clock, so consecutive chunks play in order.
 export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, onPlaying = () => {}) {
-  let context, next = 0, sources = new Set(), carry = null, active = false;
-  function changed() { onChange(active || sources.size > 0); onPlaying(sources.size > 0); }
+  let context, output, carry = null, active = false;
+  function changed() { onChange(active || !!output?.playing); onPlaying(!!output?.playing); }
   function unlock() {
     context ||= new AudioContextImpl();
+    output ||= playback(context, changed);
     if (context.state === 'suspended') context.resume();
   }
   function stop() {
-    active = false; carry = null; next = 0;
-    for (const source of sources) source.stop();
-    sources.clear(); changed();
+    active = false; carry = null;
+    output?.stop(); changed();
   }
   return {
     unlock, stop,
+    pause(value) { output?.pause(value); },
     start() { stop(); active = true; changed(); },
     done() { active = false; changed(); },
     audio(data, rate) {
@@ -27,12 +82,7 @@ export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, on
       if (!count) return;
       const buffer = context.createBuffer(1, count, rate), samples = buffer.getChannelData(0), view = new DataView(bytes.buffer);
       for (let i = 0; i < count; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
-      const source = context.createBufferSource();
-      source.buffer = buffer; source.connect(context.destination);
-      source.onended = () => { sources.delete(source); changed(); };
-      sources.add(source);
-      next = Math.max(next, context.currentTime);
-      source.start(next); next += buffer.duration; changed();
+      output.add(buffer); changed();
       return true;
     },
   };

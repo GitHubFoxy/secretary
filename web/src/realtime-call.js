@@ -1,4 +1,5 @@
-import { VAD, hasVoice, initialVoiceActivity, voiceActivity } from './voice-vad.js';
+import { playback } from './speech.js';
+import { VAD, microphoneFrame, initialVoiceActivity } from './voice-vad.js';
 
 export const rate = 24000;
 
@@ -10,21 +11,24 @@ function encode(samples) {
 
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
-  let first, until = 0, duration = 0, echoUntil = 0;
-  const sources = new Set();
+  let first, echoUntil = 0;
+  const output = playback(context, () => {
+    echoUntil = context.currentTime + 0.2;
+    state();
+  });
 
   function state() {
-    update({phase:sources.size ? 'Озвучиваю' : pending ? 'Готовлю ответ' : ''});
+    update({phase:output.playing ? 'Озвучиваю' : pending ? 'Готовлю ответ' : ''});
   }
 
   function cancel() {
-    if (!pending && !sources.size) return;
+    if (!pending && !output.playing) return;
     pending = false;
-    for (const source of sources) source.stop();
-    sources.clear();
+    const heard = output.heard;
+    output.stop();
     state();
     echoUntil = context.currentTime + 0.2;
-    api.cancel(Math.round((duration - Math.max(0, until - context.currentTime)) * 1000));
+    api.cancel(Math.round(heard * 1000));
   }
 
   function play(data) {
@@ -35,19 +39,8 @@ export function realtimeCall(api, context, update, fail) {
     const buffer = context.createBuffer(1, bytes.length / 2, rate);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
-    const source = context.createBufferSource();
-    source.buffer = buffer;
-    source.connect(context.destination);
     const now = context.currentTime;
-    const start = Math.max(now, until);
-    source.onended = () => {
-      if (sources.delete(source) && !sources.size) state();
-    };
-    sources.add(source);
-    source.start(start);
-    until = start + buffer.duration;
-    duration += buffer.duration;
-    echoUntil = until + 0.2;
+    const start = output.add(buffer);
     if (first) {
       first = false;
       const sound = performance.now() + 1000 * (start - now + (context.baseLatency || 0) + (context.outputLatency || 0));
@@ -72,11 +65,11 @@ export function realtimeCall(api, context, update, fail) {
 
   const input = voiceInput(api, {
     onLevel:rms => update({rms}),
-    speaking:() => sources.size > 0 || context.currentTime < echoUntil,
-    begin:cancel,
+    speaking:() => output.playing || context.currentTime < echoUntil,
+    pause:output.pause, begin:cancel,
     commit(lastVoice) {
       pending = first = true;
-      until = duration = 0;
+      output.stop();
       ended = lastVoice;
       committed = performance.now();
       state();
@@ -94,20 +87,19 @@ export function realtimeCall(api, context, update, fail) {
     resetInput:input.resetInput,
     stop() {
       closed = true;
-      sources.clear();
+      output.stop();
       api.stop();
     },
   };
 }
 
-export function voiceInput(api, {onLevel, speaking, begin, commit}) {
+export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
-    const rms = Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
-    onLevel(rms);
     const echo = !streaming && speaking();
-    vad = voiceActivity(vad, rms, echo, rms >= VAD.floor && hasVoice(samples, rate));
+    vad = microphoneFrame(vad, samples, rate, echo, pause);
+    onLevel(vad.rms);
     if (!vad.silence) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
@@ -127,6 +119,6 @@ export function voiceInput(api, {onLevel, speaking, begin, commit}) {
   return {
     frame,
     get streaming() { return streaming; },
-    resetInput() { preroll = []; vad = initialVoiceActivity(); },
+    resetInput() { pause?.(false); preroll = []; vad = initialVoiceActivity(); },
   };
 }

@@ -715,7 +715,7 @@
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined,
-    onstopspeech:stopSpeech,
+    onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 

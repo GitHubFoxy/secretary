@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { hasVoice, initialVoiceActivity, voiceActivity, VAD } from './voice-vad.js';
+import { microphoneFrame, hasVoice, initialVoiceActivity, voiceActivity, VAD } from './voice-vad.js';
 function frames(state, rms, count, speaking = false, voiced = true) {
   for (let i = 0; i < count; i++) state = voiceActivity(state, rms, speaking, voiced);
   return state;
@@ -55,5 +55,31 @@ test('гул сети не считается голосом', () => {
   for (const hz of [50, 60]) {
     const hum = Float32Array.from({length:1024}, (_, i) => 0.1 * Math.sin(2 * Math.PI * hz * i / 48000));
     expect(hasVoice(hum, 48000)).toBe(false);
+  }
+});
+
+test('короткая речь после шумного согласного завершается даже без 300 мс тона', () => {
+  const onset = voiceActivity(initialVoiceActivity(), 0.02, true, false, true);
+  const candidate = frames(onset, 0.08, 2, true);
+  expect(candidate.candidate).toBe(true);
+  expect(candidate.interrupt).toBe(false);
+  const confirmed = frames(candidate, 0.08, 1, true);
+  expect(confirmed.interrupt).toBe(true);
+  expect(frames(confirmed, 0, 32).end).toBe(true);
+  expect(frames(candidate, 0, 32, true).end).toBe(false);
+});
+
+test('шумовой импульс, длинный шум, слабое эхо и короткий тон не отменяют ответ', () => {
+  let seed = 43;
+  const noise = () => Float32Array.from({length:600}, () => ((seed = seed * 16807 % 2147483647) / 2147483647 - 0.5) * 0.2);
+  const tone = amplitude => Float32Array.from({length:600}, (_, i) => amplitude * Math.sin(i * Math.PI / 60));
+  for (const [sample, count] of [[noise, 3], [noise, 20], [() => tone(0.02), 20], [() => tone(0.1), 6]]) {
+    let state = initialVoiceActivity();
+    const pauses = [];
+    for (let i = 0; i < count + 32; i++) {
+      state = microphoneFrame(state, i < count ? sample() : new Float32Array(600), 24000, true, value => pauses.push(value));
+    }
+    expect(state.interrupted).toBe(false);
+    expect(pauses).toEqual([]);
   }
 });

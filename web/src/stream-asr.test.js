@@ -8,7 +8,7 @@ afterEach(() => globals.forEach((name, i) => {
   else globalThis[name] = original[i];
 }));
 
-function turn() {
+function turn(options = {}) {
   const result = [], packets = [], pending = Promise.withResolvers();
   let active = true, commits = 0;
   globalThis.MediaRecorder = class {
@@ -31,7 +31,7 @@ function turn() {
     start() {}, audio(data) { packets.push(atob(data)); },
     commit() { commits++; return pending.promise; }, stop() {},
   }, {}, {
-    active:() => active, speaking:() => false, onLevel() {}, recognizing() {},
+    active:() => active, speaking:() => false, onLevel() {}, recognizing() {}, ...options,
     deliver:item => result.push(item), fail:message => { throw Error(message); },
   });
   return {
@@ -82,4 +82,26 @@ test('mute и потеря связи блокируют запоздалый т
     await new Promise(setImmediate);
     expect(t.result).toEqual([]);
   }
+});
+
+test('короткое перебивание сохраняет шумный согласный в начале PCM', async () => {
+  const events = [];
+  const t = turn({speaking:() => true, pause:value => events.push(value), interrupt:() => events.push('stop')});
+  await t.call.start();
+  let seed = 41;
+  const noise = Float32Array.from({length:600}, () => ((seed = seed * 16807 % 2147483647) / 2147483647 - 0.5) * 0.05);
+  const tone = noise.map((_, i) => Math.sin(i * Math.PI / 60) * 0.1);
+  t.call.frame(noise);
+  t.call.frame(tone);
+  t.call.frame(tone);
+  expect(events).toEqual([true]);
+  expect(t.packets).toHaveLength(0);
+  t.call.frame(tone);
+  expect(events).toEqual([true, 'stop']);
+  expect(t.packets).toHaveLength(4);
+  expect(t.packets[0]).not.toBe(t.packets[1]);
+  for (let i = 0; i < 32; i++) t.call.frame(new Float32Array(600));
+  t.pending.resolve('Стоп');
+  await t.pending.promise;
+  expect(t.result[0].immediate).toBe(true);
 });

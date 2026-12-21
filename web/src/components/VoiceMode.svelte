@@ -6,13 +6,13 @@
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { wavFromRecording } from '../voice.js';
-  import { VAD, hasVoice, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
+  import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
     realtime, streamAsr, mini = false, ontoggle, session, onchangeModel, speechError = false,
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
-    onscreenshot, onstopspeech, onclose, onopenapp,
+    onscreenshot, onpausespeech, onstopspeech, onclose, onopenapp,
   } = $props();
 
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
@@ -100,7 +100,7 @@
         if ('rms' in change) onLevel(change.rms);
       }, fail) : streamRecognition(streamAsr, media, {
         recognizing:() => { phase = 'Распознаю речь'; level = 0; },
-        active, onLevel, fail, speaking:() => speaking, interrupt:() => onstopspeech?.(),
+        active, onLevel, fail, pause:onpausespeech, speaking:() => speaking, interrupt:() => onstopspeech?.(),
         deliver({end, ...item}) {
           timing.end = end;
           if (item.transcript) timing.recognized = performance.now();
@@ -256,11 +256,9 @@
     active.timer = setInterval(() => {
       if (recording !== active) return;
       analyser.getFloatTimeDomainData(samples);
-      const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
-      level += (Math.min(1, rms * 4) - level) * 0.3;
-      const voiced = rms >= VAD.floor && hasVoice(samples, audio.sampleRate);
-      vad = voiceActivity(vad, rms, speaking && !active.interrupted, voiced);
-      if (vad.speech && active.startSeconds == null) {
+      vad = microphoneFrame(vad, samples, audio.sampleRate, speaking && !active.interrupted, onpausespeech);
+      level += (Math.min(1, vad.rms * 4) - level) * 0.3;
+      if ((vad.speech || vad.interrupt) && active.startSeconds == null) {
         active.startSeconds = Math.max(0, (Date.now() - started - vad.continuous - 400) / 1000);
       }
       if (!vad.silence) active.lastLoud = performance.now();
@@ -270,7 +268,7 @@
         else if (!active.incomplete) checkTurn();
       }
       if (vad.silence === 0) active.incomplete = false;
-      if (recording === active && Date.now() - started > 60000) finish(vad.speech >= VAD.speech, true);
+      if (recording === active && Date.now() - started > 60000) finish(vad.interrupted || vad.speech >= VAD.speech, true);
     }, VAD.window);
   }
 
@@ -284,6 +282,7 @@
     level = 0;
     microphone?.getTracks().forEach(track => track.stop());
     microphone = null;
+    if (!model) onpausespeech?.(false);
     live?.stop();
     live = null;
     phase = '';

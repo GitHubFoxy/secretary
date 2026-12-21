@@ -1,7 +1,7 @@
 import { voiceInput } from './realtime-call.js';
 import { wavFromRecording } from './voice.js';
 
-export function streamRecognition(api, media, {active, speaking, interrupt, onLevel, recognizing, deliver, fail}) {
+export function streamRecognition(api, media, {active, speaking, pause, interrupt, onLevel, recognizing, deliver, fail}) {
   const recorder = new MediaRecorder(media);
   const chunks = [];
   let stopped = false, committing = false, immediate = false, started;
@@ -32,7 +32,7 @@ export function streamRecognition(api, media, {active, speaking, interrupt, onLe
   }
 
   const input = voiceInput(api, {
-    onLevel, speaking,
+    onLevel, speaking, pause,
     begin(interrupted, bufferedMs) {
       started = Math.max(started, performance.now() - bufferedMs);
       immediate = interrupted;
