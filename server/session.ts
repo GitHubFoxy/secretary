@@ -122,6 +122,8 @@ export class Session {
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
+      // Legacy receipts prove duplication, but cannot identify a waiting message.
+      if (receipt.pending_id === null) return;
       if (this.queue.peek().some(item => item.id === receipt.pending_id)) this.resumePending();
       return;
     }
@@ -202,7 +204,10 @@ export class Session {
       if (event.type === 'status') {
         if (!interrupted) {
           if (event.status !== 'interrupted') return false;
-          if (event.launchFailed !== undefined) return event.launchFailed;
+          // A later enqueue committed before running is itself a request to resume.
+          if (event.launchFailed !== undefined) {
+            return event.launchFailed && (event.newestPendingId === undefined || this.queue.newestId <= event.newestPendingId);
+          }
           interrupted = true;
         } else {
           if (event.status !== 'running' || !error) return false;
@@ -229,7 +234,11 @@ export class Session {
 
   private setStatus(status: Status, launchFailed = false) {
     if (this.info.status === status) return;
-    const event = { type: 'status', status, ...(status === 'interrupted' && { launchFailed }) };
+    const event = {
+      type: 'status', status,
+      ...(status === 'interrupted' && { launchFailed }),
+      ...(launchFailed && { newestPendingId: this.queue.newestId }),
+    };
     const cursor = this.db.transaction(() => {
       this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
       return writeEvent(this.db, this.id, event);

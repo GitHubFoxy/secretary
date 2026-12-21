@@ -28,6 +28,7 @@ export class MessageQueue {
     this.drop(this.items.filter(item => inFlight.has(item.id)), 'delivery_uncertain');
   }
 
+  get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
   get length() { return this.items.length; }
   list() { return this.items.filter(item => !item.system).map(({ speechTarget, delivering, ...item }) => ({ ...item, delivering: delivering === true })); }
   has(item: Message) { return this.items.includes(item); }
