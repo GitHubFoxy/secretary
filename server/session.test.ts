@@ -45,6 +45,31 @@ const history = (s: Session) => s.events().filter(e => ['user', 'cancelled', 'de
 const statuses = (s: Session) => s.events().filter(e => e.type === 'status').map(e => e.status);
 const pending = (db: Database) => (db.query('SELECT COUNT(*) AS n FROM pending_messages').get() as { n: number }).n;
 
+test('отказ записи active_turns оставляет сообщение в очереди без публикации', () => {
+  const { db, sessions, calls, published } = setup();
+  const session = sessions.get(1);
+  session.send('задача');
+  const { onDispatching, onAccepted } = calls[0].options;
+  onDispatching();
+  const queued = session.queue.list();
+  published.length = 0;
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON active_turns BEGIN SELECT RAISE(FAIL,'disk'); END");
+
+  expect(() => onAccepted()).toThrow('disk');
+  expect(history(session)).toEqual([]);
+  expect(db.query('SELECT in_flight FROM pending_messages').all()).toEqual([{ in_flight: 1 }]);
+  expect(session.queue.list()).toEqual(queued);
+  expect(published).toEqual([]);
+
+  db.exec('DROP TRIGGER broken');
+  onAccepted();
+  expect(db.query('SELECT session_id FROM active_turns').all()).toEqual([{ session_id: session.id }]);
+  expect(pending(db)).toBe(0);
+  expect(session.queue.list()).toEqual([]);
+  expect(history(session)).toEqual(['user задача']);
+  expect(published.map(event => event.type)).toEqual(['user', 'queue']);
+});
+
 test('событие ответа публикуется только после успешного завершения Secretary Agent', async () => {
   const { db, sessions, calls, published, create } = setup();
   const secretary = sessions.get(1);
