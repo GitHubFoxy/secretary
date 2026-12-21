@@ -117,7 +117,7 @@
     voiceMode = false;
     finishCall();
     if (overlay && (drafts.busy || notesBusy || (profileOpen && instructionsDirty) ||
-      images.length || preparing.length || voiceMessages.length || composer?.recordingMedia())) {
+      images.length || preparing.length || voiceMessages.some(item => !item.speech) || composer?.recordingMedia())) {
       error = 'Звонок завершён. Сохраните изменения перед закрытием.';
       return;
     }
