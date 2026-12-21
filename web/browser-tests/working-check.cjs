@@ -34,18 +34,31 @@ async function check(browser, width) {
       return route.fulfill({path:path.join(process.argv[2], pathname === '/' ? 'index.html' : pathname)});
     return route.fulfill({json:{}});
   });
-  let update;
+  let update, broadcast, includeReply = false;
+  const seen = [];
+  await page.addInitScript(() => {
+    localStorage.setItem('browser-notifications', 'true');
+    window.Notification = class {
+      static permission = 'granted';
+      constructor() { window.card = this; }
+      close() {}
+    };
+  });
   const drafts = new Map();
   await page.routeWebSocket('**/*', ws => {
     const send = event => ws.send(JSON.stringify(event));
     ws.onMessage(data => {
-      const {type, id, requestId, text} = JSON.parse(data);
+      const {type, id, requestId, text, cursor} = JSON.parse(data);
+      if (type === 'replySeen') seen.push(cursor);
       if (type === 'draftSave') drafts.set(id, text);
       const messages = type === 'read' ? Array.from({length:id === 1 ? 30 : 1}, (_, i) => ({
         cursor:i+1, kind:'user', images:[], text:id === 1 ? 'Сообщение ' + (i+1) : 'Чат ' + id,
       })) : [];
+      if (includeReply && type === 'read' && id === 1) messages.push({cursor:31,kind:'agent',text:'Ответ в конце истории'});
       send({type:'reply', requestId, text:drafts.get(id) || '', messages, queue:[], hasMore:false});
     });
+    broadcast = send;
+    send({type:'hello', replyHost:'sheet', replyCursor:0});
     update = count => send({type:'sessions', sessions:sessions(count)});
     update(8);
   });
@@ -166,6 +179,25 @@ async function check(browser, width) {
   await preserved();
   await photo.waitFor();
   await shot('return');
+
+  await chat.evaluate(el => el.scrollTop = el.scrollHeight);
+  await open();
+  includeReply = true;
+  broadcast({type:'message',sessionId:1,message:{cursor:31,kind:'agent',text:'Ответ в конце истории'}});
+  broadcast({type:'secretary_reply',cursor:31,text:'Ответ в конце истории'});
+  await page.waitForFunction(() => !!window.card?.onclick);
+  assert(!seen.includes(31), 'Шторка закрывает ответ');
+  await chat.evaluate(el => el.scrollTop = 0);
+  await press(row(names[1]));
+  await chat.getByText('Чат 7', {exact:true}).waitFor();
+  await page.evaluate(() => window.card.onclick());
+  const destination = chat.getByText('Ответ в конце истории', {exact:true});
+  await destination.waitFor();
+  await page.waitForFunction(() => {
+    const row = document.querySelector('[data-reply="31"]');
+    return row && row.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom && row.getBoundingClientRect().bottom <= document.querySelector('#message').getBoundingClientRect().top;
+  });
+  assert.equal(await input.inputValue(), draft);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(width, 'OK');

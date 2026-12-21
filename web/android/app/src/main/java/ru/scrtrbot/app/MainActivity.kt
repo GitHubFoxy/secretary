@@ -25,7 +25,9 @@ import org.json.JSONObject
 class MainActivity : BridgeActivity() {
     companion object { var resumed: MainActivity? = null }
 
-    public override fun onResume() { super.onResume(); resumed = this }
+    private val replyClick = ReplyClick()
+
+    public override fun onResume() { super.onResume(); resumed = this; openReply() }
     public override fun onPause() { resumed = null; super.onPause() }
 
     override fun load() {
@@ -80,25 +82,31 @@ class MainActivity : BridgeActivity() {
                 Toast.makeText(this, "Не удалось начать загрузку: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
             }
         }
-        openReply(intent)
+        receiveReply(intent)
         share(intent)
     }
 
-    private fun openReply(intent: Intent?) {
-        if (intent?.getBooleanExtra("secretary_reply", false) == true) {
-            intent.removeExtra("secretary_reply")
-            HostAddress.get(this)?.let { bridge.webView.loadUrl("$it/?secretary") }
-        }
+    private fun receiveReply(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (!action.startsWith("reply.")) return
+        intent.action = null
+        replyClick.action = action
+        openReply()
+    }
+
+    internal fun openReply() {
+        val target = ReplyService.target ?: return
+        if (target.address != HostAddress.get(this)) return
+        val path = replyClick.consume(target) ?: return
+        bridge.webView.loadUrl(target.address + path)
     }
 
     private fun share(intent: Intent?) {
         (bridge.getPlugin("Share")?.instance as? SharePlugin)?.receive(intent)
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openReply(intent); share(intent) }
-    override fun onStart() { super.onStart(); ReplyService.visible = true }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receiveReply(intent); share(intent) }
     public override fun onStop() {
-        ReplyService.visible = false
         CookieManager.getInstance().flush()
         super.onStop()
     }

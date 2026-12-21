@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { agentAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { agentAnswer, chatMessage, chatTranscript, friendlyErrorMessage, usageLimit, visibleAnswer } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -34,6 +34,7 @@ type ActiveTurn = {
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
   answer: string;
+  reply?: { cursor: number; seen: boolean };
   limit?: { resetsAt?: number };
 };
 
@@ -43,7 +44,7 @@ export class Session {
   private stopped = false;
   private deleted = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  onComplete?: (answer: string) => void;
+  onComplete?: (answer: string, reply?: ActiveTurn['reply']) => void;
   onUsageLimit?: (limit: { resetsAt?: number }) => void;
 
   constructor(
@@ -188,6 +189,8 @@ export class Session {
     if (!this.turn && !this.deleted && this.queue.length) void this.next();
   }
 
+  get pendingReply() { return this.turn?.reply; }
+
   emit(event: unknown) {
     const cursor = writeEvent(this.db, this.id, event);
     this.publish(event, cursor);
@@ -245,12 +248,17 @@ export class Session {
           turn.delivery = 'accepted';
         },
         onEvent: event => {
-          if (!compact) {
-            turn.limit = usageLimit(event) ?? turn.limit;
-            turn.answer = agentAnswer(event) ?? turn.answer;
-          }
+          if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
           if (speechTarget) this.publish({type:'speech_event', event});
-          this.emit(event);
+          const cursor = writeEvent(this.db, this.id, event);
+          const answer = compact ? null : agentAnswer(event);
+          if (answer !== null) {
+            turn.answer = answer;
+            turn.reply = this.id === SECRETARY_ID && chatMessage(event)?.kind === 'agent'
+              && event.params?.item?.phase !== 'commentary' && visibleAnswer(answer.trim())
+              ? { cursor, seen: false } : undefined;
+          }
+          this.publish(event, cursor);
         },
       }, text, images);
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
@@ -292,7 +300,7 @@ export class Session {
       try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`); } catch (error) { console.error('Report failed', error); }
     }
     if (completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
-      try { this.onComplete?.(turn.answer); } catch (error) { console.error('Report failed', error); }
+      try { this.onComplete?.(turn.answer, turn.reply); } catch (error) { console.error('Report failed', error); }
     }
   }
 }

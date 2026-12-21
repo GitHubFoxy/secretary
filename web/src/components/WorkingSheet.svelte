@@ -1,17 +1,20 @@
 <script>
   import Icon from './Icon.svelte';
-  let { sessions, working, onselect } = $props();
+  let { sessions, working, onvisibility, onselect } = $props();
   let dialog = $state();
   const parents = $derived(new Map(sessions.filter(s => !s.secretary).map(s => [s.id, s.name || `Сессия #${s.id}`])));
+
+  export function close() { dialog.close(); }
 
   export function open() {
     document.activeElement?.blur();
     dialog.showModal();
+    onvisibility(true);
     dialog.querySelector('ul').scrollTop = 0;
   }
 </script>
 
-<dialog bind:this={dialog} aria-label="Сейчас работают"
+<dialog bind:this={dialog} onclose={() => onvisibility(dialog.open)} aria-label="Сейчас работают"
   class="fixed inset-x-0 top-auto bottom-0 mx-auto mb-0 w-full max-w-md rounded-t-3xl border border-neutral-800 bg-[#151515] px-2 text-neutral-100 backdrop:bg-black/60"
   onclick={e => { const r = dialog.getBoundingClientRect(); if (e.target === dialog && (e.clientY < r.top || e.clientX < r.left || e.clientX > r.right)) dialog.close(); }}>
   <div class="mx-auto mt-2 h-1 w-8 rounded-full bg-neutral-600"></div>

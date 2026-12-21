@@ -30,6 +30,14 @@ export class Sessions {
   private folder = '';
   private tokens = new Map<number, string>();
 
+  replySeen(cursor: number) {
+    if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
+    const pending = this.get(SECRETARY_ID).pendingReply;
+    if (pending?.cursor === cursor) pending.seen = true;
+    else if (!this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ?').run(cursor).changes)
+      throw new Error('Ответ не найден');
+  }
+
   authorizeMcp(id: number, authorization: string | null) {
     const token = this.tokens.get(id);
     const session = this.all.get(id);
@@ -156,9 +164,13 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = answer => {
+    session.onComplete = (answer, reply) => {
       const info = session.info;
-      if (info.id === SECRETARY_ID && visibleAnswer(answer)) this.options.onEvent(session, {type:'secretary_reply', text:markdownText(answer)});
+      if (reply) {
+        const { cursor, seen } = reply;
+        this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
+        if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+      }
       if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));
     };
     return session;
