@@ -34,7 +34,7 @@ async function check(sheet, width) {
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
   const writes = [], calls = [];
-  let requests = 0, socket, settings, photo, engine = 'piper';
+  let requests = 0, socket, settings, photo, draftRequest, engine = 'piper';
   const send = message => socket.send(JSON.stringify(message));
   const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio'}]});
   await page.routeWebSocket('**/*', ws => {
@@ -42,7 +42,7 @@ async function check(sheet, width) {
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
-      if (sheet && width === 1280 && cmd.type === 'draftSave') return;
+      if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest = cmd.requestId; return; }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -146,7 +146,10 @@ async function check(sheet, width) {
     }
     await button('Открыть панель Secretary').click();
     await expand.click();
-    await exit.click();
+    const lastCallId = calls.at(-1).callId;
+    const back = () => page.evaluate(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+    if (width === 1280) assert.equal(await back(), false);
+    else await exit.click();
     if (width === 390) {
       await stopped();
       assert.equal(await draft.inputValue(), 'Черновик без сохранения');
@@ -159,6 +162,11 @@ async function check(sheet, width) {
       await button('Закрыть окно').click();
       assert.equal(await page.locator('#message').inputValue(), 'Без подтверждения');
       assert(!await page.evaluate(() => window.overlayClosed));
+      assert.equal(await back(), false);
+      assert(draftRequest);
+      send({type:'reply', requestId:draftRequest});
+      await page.waitForFunction(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+      assert.equal(calls.filter(c => c.type === 'callEnd' && c.callId === lastCallId).length, 1);
     } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
     else await page.waitForFunction(() => window.overlayClosed);
   } else {

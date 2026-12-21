@@ -158,7 +158,15 @@ class AssistantSession(private val service: AssistantSessionService) : VoiceInte
         super.onHide()
     }
 
-    override fun onBackPressed() { hide() }
+    override fun onBackPressed() {
+        val sheet = webView ?: return hide()
+        // The chat can veto closing while its draft is waiting for the Host.
+        sheet.evaluateJavascript(
+            "window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true}))"
+        ) { allowed ->
+            if (webView === sheet && allowed == "true") hide()
+        }
+    }
 
     override fun onDestroy() {
         ReplyService.overlayVisible = false

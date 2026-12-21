@@ -113,14 +113,21 @@
     if (overlay) openProfile();
     else drawerOpen = true;
   }
-  function endVoiceMode() {
+  function finishForExit() {
     voiceMode = false;
     finishCall();
     if (overlay && (drafts.busy || notesBusy || (profileOpen && instructionsDirty) ||
       images.length || preparing.length || voiceMessages.some(item => !item.speech) || composer?.recordingMedia())) {
       error = 'Звонок завершён. Сохраните изменения перед закрытием.';
-      return;
+      return false;
     }
+    return true;
+  }
+  function overlayBack(event) {
+    if (!finishForExit()) event.preventDefault();
+  }
+  function endVoiceMode() {
+    if (!finishForExit()) return;
     if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
@@ -741,6 +748,7 @@
     // A local Host can stay reachable even when the browser reports offline.
     connection.connect();
     window.addEventListener('pagehide', finishCall);
+    if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
@@ -769,7 +777,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
