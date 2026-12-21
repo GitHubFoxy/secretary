@@ -38,6 +38,10 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
     }
   }
   async function prepareAttachments(sent) {
+    function progress() {
+      const uploadedCount = sent.images.filter(image => image.uploaded).length;
+      update(preparing.map(item => item.id === sent.id ? {...item, images:sent.images, uploadedCount} : item));
+    }
     const results = await Promise.all(sent.images.map(image => image.ready));
     sent.images = sent.images.map((image, index) => ({...image, processing:false, error:results[index].error}));
     const failed = results.find(result => result.error);
@@ -47,12 +51,23 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
       const start = offset; offset += result.frames.length;
       return result.description?.replace('Кадры по порядку:', `Кадры по порядку, начиная с изображения ${start + 1}:`);
     }).filter(Boolean);
-    const uploaded = await Promise.all(results.map(async result => {
-      if (!result.file) return null;
-      const response = await fetch(`/files?name=${encodeURIComponent(result.file.name)}`, {method:'POST', headers:{'Content-Type':result.file.type || 'application/octet-stream'}, body:result.file, signal:AbortSignal.timeout(180000)});
-      if (!response.ok) throw new Error(await response.text());
-      return response.json();
+    if (results.length) progress();
+    const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
+      const image = sent.images[index];
+      if (!file || image.uploaded) return;
+      try {
+        const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:AbortSignal.timeout(180000)});
+        if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+        const uploaded = await response.json();
+        sent.images[index] = {...image, uploaded};
+        progress();
+      } catch (error) {
+        throw new Error(`Не удалось загрузить ${file.name}. ${error.message}`);
+      }
     }));
+    const failure = attempts.find(result => result.status === 'rejected');
+    if (failure) throw failure.reason;
+    const uploaded = sent.images.map(image => image.uploaded);
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
@@ -60,7 +75,9 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    const pending = {...sent, error:'', dispatching:false, cancellable:!sent.images.length && !sent.uncertain};
+    const images = sent.images.map(image => image.error && image.prepare
+      ? {...image, error:'', processing:true, ready:image.prepare()} : image);
+    const pending = {...sent, images, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.images.length && !sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
       : [...preparing, pending]);
@@ -70,7 +87,7 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(sent), beginDispatch)) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending), beginDispatch)) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
@@ -78,7 +95,7 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
       update(preparing.filter(item => item.id !== sent.id));
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
-      update(preparing.map(item => item.id === sent.id ? {...sent, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
+      update(preparing.map(item => item.id === sent.id ? {...pending, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
     }
   }
   function forget(key) { prepared.delete(key); uncertain.delete(key); }

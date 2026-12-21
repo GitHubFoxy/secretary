@@ -212,16 +212,30 @@
     if (selected.some(file => file.size > 100 * 1024 * 1024)) { imageError = 'Файл превышает 100 МБ'; return; }
     const added = selected.map(file => {
       if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
-      const image = {url:URL.createObjectURL(file), video:file.type.startsWith('video/'), processing:true};
-      image.ready = (image.video ? prepareVideo(file, Number(videoInterval)) : prepareImage(file).then(data => ({frames:[data], file}))).then(data => data, error => ({error:error.message})).then(result => {
-        images = images.map(item => item === image ? {...item, processing:false, error:result.error} : item);
-        return result;
-      });
-      return image;
+      const video = file.type.startsWith('video/'), interval = Number(videoInterval);
+      const prepare = async () => {
+        try { return video ? await prepareVideo(file, interval) : {frames:[await prepareImage(file)], file}; }
+        catch (error) { return {error:error.message}; }
+      };
+      return startPreparation({name:file.name, url:URL.createObjectURL(file), video, prepare});
     });
     images = [...images, ...added];
   }
+  function startPreparation(image) {
+    const ready = image.prepare();
+    ready.then(result => {
+      if (images.some(item => item.ready === ready)) {
+        images = images.map(item => item.ready === ready ? {...item, processing:false, error:result.error} : item);
+      }
+    });
+    return {...image, ready, processing:true, error:''};
+  }
+  function retry(image) {
+    images = images.map(item => item === image ? startPreparation(item) : item);
+  }
+  let failed = $derived(images.some(image => image.error));
   function remove(image) {
+    imageError = '';
     if (image.url) URL.revokeObjectURL(image.url);
     images = images.filter(item => item !== image);
   }
@@ -249,7 +263,7 @@
   }
 
   function submit() {
-    if (!disabled && (value.trim() || images.length)) onsubmit(running);
+    if (!disabled && !failed && (value.trim() || images.length)) onsubmit(running);
   }
 
   // На сенсорном экране (основной ввод — палец) Enter переносит строку, отправка — кнопкой.
@@ -283,7 +297,7 @@
       {/each}{/if}
     </div>
   {/if}
-  <AttachmentStrip {images} onremove={remove} />
+  <AttachmentStrip {images} onremove={remove} onretry={retry} />
   <AttachmentPopover open={attachOpen} onclose={() => (attachOpen = false)} onadd={add} />
   <div bind:this={row} role="group" onpointermove={move} onpointerup={up} onpointercancel={() => { clearTimeout(press?.timer); press = null; if (recording && !recording.locked) stop(false); }} class="relative mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-neutral-800 bg-neutral-900 p-2 shadow-lg shadow-black/40 transition-colors focus-within:border-neutral-600">
     {#if hint}<div class="pointer-events-none absolute -top-10 right-0 rounded-lg bg-neutral-800 px-3 py-1.5 text-xs text-neutral-300">{hint}</div>{/if}
@@ -332,7 +346,7 @@
       <button
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-        disabled={disabled || (!value.trim() && !images.length)}
+        disabled={disabled || failed || (!value.trim() && !images.length)}
         aria-label="Добавить в очередь"
         title="Отправить после текущего хода"
         onclick={() => onsubmit(false)}
@@ -346,7 +360,7 @@
     {#if value.trim() || images.length}
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-      disabled={disabled || (!value.trim() && !images.length)}
+      disabled={disabled || failed || (!value.trim() && !images.length)}
       aria-label={running ? 'Прервать и отправить' : 'Отправить'}
       title={running ? 'Прервать текущий ход и отправить сразу' : 'Отправить'}
     >
