@@ -1,18 +1,195 @@
 const key = 'browser-notifications';
+const epochKey = key + ':epoch';
 export function notificationsEnabled() {
   try { return localStorage.getItem(key) === 'true' && globalThis.Notification?.permission === 'granted'; }
   catch { return false; }
 }
 export async function setNotificationsEnabled(enabled) {
   try {
-    if (!enabled) { localStorage.removeItem(key); return ''; }
+    if (!enabled) {
+      localStorage.removeItem(key);
+      localStorage.setItem(epochKey, crypto.randomUUID());
+      return '';
+    }
     if (!globalThis.Notification) return 'Уведомления недоступны в этом браузере';
+    const before = localStorage.getItem(epochKey);
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'Разрешите уведомления в настройках браузера' : '';
-    localStorage.setItem(key, 'true');
+    if (before === localStorage.getItem(epochKey)) localStorage.setItem(key, 'true');
     return '';
   } catch { return 'Уведомления недоступны в этом браузере'; }
 }
 export function shouldNotify({enabled, permission, text, visibility, native}) {
   return enabled && permission === 'granted' && !!text?.trim() && visibility !== 'visible' && !native;
+}
+
+const valid = n => Number.isSafeInteger(n) && n >= 0;
+const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item.text === 'string';
+
+// Give the visible chat time to render and broadcast replySeen.
+const grace = 1200;
+
+export function createReplyNotifications({request, open, native}) {
+  let current, destroyed = false;
+  const cards = new Map();
+  const timers = new Map();
+  let lastHost;
+
+  function waitForSeen() {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        resolve();
+      }, grace);
+      timers.set(timer, resolve);
+    });
+  }
+
+  function closeCards() {
+    for (const card of cards.values()) card.close();
+    cards.clear();
+  }
+
+  function show(host, cursor, text) {
+    if (!text.trim()) return;
+    const tag = cursor ? `secretary-reply:${host}:${cursor}` : 'secretary-reply';
+    const card = new Notification('Secretary', {body:text.slice(0,200), tag});
+    cards.set(tag, card);
+    card.onclose = () => cards.delete(tag);
+    card.onclick = () => {
+      card.close();
+      globalThis.window?.focus?.();
+      if (!destroyed && host === lastHost) open(cursor);
+    };
+  }
+
+  function disconnect() {
+    current = null;
+    for (const [timer, resolve] of timers) {
+      clearTimeout(timer);
+      resolve();
+    }
+    timers.clear();
+  }
+
+  function connect(host, maximum) {
+    disconnect();
+    if (host !== lastHost) closeCards();
+    lastHost = host;
+    const session = current = {host};
+    if (native) return;
+    if (!host) {
+      session.live = ({text}) => {
+        if (typeof text === 'string' && shouldNotify({enabled:notificationsEnabled(),
+          permission:globalThis.Notification?.permission, visibility:document.visibilityState, text, native})) {
+          try { show(null, undefined, text); } catch {}
+        }
+      };
+      return;
+    }
+
+    const name = key + ':' + host;
+    let blocked = true;
+    function epoch() {
+      try {
+        if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
+        localStorage.removeItem(name);
+        return null;
+      } catch { return null; }
+    }
+
+    // Only the synchronous read/modify/write needs a lock. Never block seen on network or timers.
+    async function update(version, change) {
+      function commit() {
+        if (current !== session || version === null || epoch() !== version) return;
+        let state;
+        try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
+        if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
+            !(state.through === null || valid(state.through))) {
+          state = {version, through:null, ids:[]};
+        }
+        try {
+          change(state);
+        } finally {
+          // A later Notification on the same page can fail after earlier cards were shown.
+          state.ids = state.ids.filter(id => id > state.through).slice(-256);
+          localStorage.setItem(name, JSON.stringify(state));
+        }
+        return state.through;
+      }
+      return globalThis.navigator?.locks ? navigator.locks.request(name, commit) : commit();
+    }
+
+    session.read = cursor => {
+      cards.get(`secretary-reply:${host}:${cursor}`)?.close();
+      return update(epoch(), state => {
+        if (!state.ids.includes(cursor)) state.ids.push(cursor);
+      }).catch(() => {});
+    };
+
+    function process(state, item) {
+      if (item.cursor <= state.through || state.ids.includes(item.cursor)) return;
+      show(host, item.cursor, item.text);
+      state.ids.push(item.cursor);
+    }
+
+    async function replay(version) {
+      let after = await update(version, state => { state.through ??= maximum; });
+      if (after >= maximum) { blocked = false; return; }
+      while (current === session && epoch() === version && valid(after)) {
+        const {items, through, hasMore} = await request({type:'replies', after});
+        if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
+            !Array.isArray(items) || !items.every(item => validReply(item) && item.cursor <= through)) return;
+        if (current !== session) return;
+        if (items.length) await waitForSeen();
+        after = await update(version, state => {
+          for (const item of items) process(state, item);
+          state.through = Math.max(state.through, through);
+        });
+        if (!hasMore) break;
+      }
+      blocked = !(after >= maximum);
+    }
+
+    const initial = epoch();
+    const ready = replay(initial).catch(() => {});
+    session.live = item => {
+      const version = epoch();
+      if (version === null || !validReply(item)) return;
+      waitForSeen().then(async () => {
+        if (current !== session) return;
+        if (version === initial) await ready;
+        try {
+          await update(version, state => {
+            process(state, item);
+            // After a failed page keep the gap for reconnect, even if live delivery succeeds.
+            if (!blocked || version !== initial) state.through = Math.max(state.through, item.cursor);
+          });
+        } catch { blocked = true; }
+      });
+    };
+  }
+
+  function receive(msg) {
+    if (destroyed) return;
+    if (msg.type === 'hello') {
+      const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
+      connect(host, msg.replyCursor);
+    } else if (msg.type === 'secretary_reply') current?.live?.(msg);
+    else if (msg.type === 'replySeen' && valid(msg.cursor)) current?.read?.(msg.cursor);
+  }
+
+  async function seen(cursor) {
+    if (!current?.host || !valid(cursor) || !cursor) return;
+    current.read?.(cursor);
+    try { await request({type:'replySeen', cursor}); } catch { /* Socket closed. */ }
+  }
+
+  function destroy() {
+    destroyed = true;
+    disconnect();
+    closeCards();
+  }
+
+  return {receive, seen, disconnect, destroy};
 }
