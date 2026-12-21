@@ -8,7 +8,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { CALL_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
@@ -152,7 +152,7 @@ export class Sessions {
         token = newToken();
         this.tokens.set(r.id, token);
       }
-      if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
+      if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: voice ? SECRETARY_PROMPT + '\n\n' + CALL_PROMPT : SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     });

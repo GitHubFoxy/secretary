@@ -455,11 +455,13 @@ test('call_task доступен только принятой реплике, �
   const turn = p.say(key);
   expect((await p.task(startTask)).isError).toBe(true);
   turn.start();
+  expect(turn.options.systemPrompt).toContain('call_task');
   const [a,b] = await Promise.all([p.task(startTask), p.task(startTask)]);
   expect(a).toEqual(b);
   expect(a.data).toEqual({taskId:2, status:'running'});
   expect(p.calls).toHaveLength(2);
   const child = p.calls[1];
+  expect(child.options.systemPrompt).not.toContain('call_task');
   expect(child.options.folder.startsWith(p.root + '/call-')).toBe(true);
   expect((await p.callTool(2, 'call_task', startTask)).isError).toBe(true);
   child.start();
@@ -628,6 +630,7 @@ test('дословное эхо отчёта, NO_REPLY и прерванный �
 test('для call_task нужны UUID исходной реплики и свой Specialist, обычный чат и прерванный ход исключены', async () => {
   await using p = await phone();
   p.parent.send('текст');
+  expect(p.calls[0].options.systemPrompt).not.toContain('call_task');
   p.calls[0].start();
   expect((await p.task(startTask)).isError).toBe(true);
   p.calls[0].answer('ок');
