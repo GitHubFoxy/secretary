@@ -10,7 +10,8 @@
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker } from './updates.js';
-  import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
+  import QueuePanel from './components/QueuePanel.svelte';
+  import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
@@ -181,14 +182,7 @@
   }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
-  // nowMs тикает для порога долгого ожидания, queueFirstSeen помнит первое появление каждого id.
-  // Все присвоения очереди идут через setQueue, чтобы штампы не расползались по коду.
-  let nowMs = Date.now(), queueFirstSeen = new Map();
-  function setQueue(items) {
-    queue = Array.isArray(items) ? items : [];
-    const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
-    if (next !== queueFirstSeen) queueFirstSeen = next;
-  }
+  function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let messageReceipts = false;
   const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
@@ -614,15 +608,16 @@
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
   $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(visibleHistory, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
-  $: pendingHere = queueHere.length + preparingHere.length;
+  $: pending = splitQueue(queue, current?.status);
+  $: pendingHere = pending.waiting.length + preparingHere.length;
   $: messages = [
+
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
-    ...queueHere,
+    ...pending.reports,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
     ...(progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
-  const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
+  const userKinds = ['user', 'voice', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
@@ -645,8 +640,6 @@
     }
     const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
-    // Тихий тик для порога fallback-кнопки зависшей очереди.
-    const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
@@ -657,7 +650,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -766,7 +759,7 @@
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
-          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -774,6 +767,11 @@
           {#if interruptStates[selected]?.message}<p role="status" aria-live="polite" class="mx-auto max-w-3xl px-4 text-sm text-neutral-400">{interruptStates[selected].message}</p>{/if}
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
+          {/if}
+          {#if pending.waiting.length}
+            {#key selected}
+              <QueuePanel items={pending.waiting} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
+            {/key}
           {/if}
           <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
         </div>
