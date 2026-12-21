@@ -4,5 +4,10 @@ export function filterCommands(commands, text) {
   const match = slashToken(text);
   if (!match) return [];
   const query = match[1].toLocaleLowerCase();
-  return commands.filter(command => command.name.toLocaleLowerCase().includes(query));
+  const seen = new Set();
+  return commands.filter(({name}) => {
+    if (seen.has(name) || !name.toLocaleLowerCase().includes(query)) return false;
+    seen.add(name);
+    return true;
+  });
 }
