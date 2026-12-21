@@ -125,6 +125,7 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
+  const attachmentDrafts = new Map();
   let composer, shared = [], shareBusy = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
@@ -191,7 +192,7 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || attachmentDrafts.size || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => {
       const url = new URL(useSessionUrl ? location.href : '/', location.origin);
       url.searchParams.set('update', '');
@@ -314,6 +315,9 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      if (selected !== null && images.length) attachmentDrafts.set(selected, images);
+      images = attachmentDrafts.get(id) ?? [];
+      attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); message = '';
       selected = id;
@@ -411,25 +415,34 @@
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
+    if (preparing.find(item => item.id === id)?.transcribe &&
+        !confirm('Вернуть вложения и подпись в поле ввода? Голосовая запись удалится. Чтобы сохранить её, нажмите «Отмена», затем «Повторить».')) return;
     const item = delivery.restore(id);
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
   }
+  async function transcribe(item) {
+    const wav = await item.wav;
+    if (!wav) throw new Error('Не услышал речь');
+    const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
+    if (!response.ok) throw new Error(await response.text());
+    const {text} = await response.json();
+    if (item.timing) item.timing.recognized = performance.now();
+    if (!text?.trim()) throw new Error('Речь не распознана');
+    return voiceText([item.text, text].filter(Boolean).join('\n\n'), item.seconds);
+  }
   // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
   async function sendVoice(item) {
+    if (item.images?.length) {
+      return delivery.send({id:item.key, sessionId:item.id, images:item.images, text:item.text ?? '', immediate:false, transcribe:() => transcribe(item)});
+    }
     if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
     else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
-      const wav = await item.wav;
-      if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
-      if (!response.ok) throw new Error(await response.text());
-      const {text} = await response.json();
-      if (item.timing) item.timing.recognized = performance.now();
-      if (!text) throw new Error('Речь не распознана');
-      if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+        const text = await transcribe(item);
+        if (item.timing) voiceTimings.set(item.key, item.timing);
+        return {text, voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       });
       if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
