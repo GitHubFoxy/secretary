@@ -891,3 +891,72 @@ test('предпросмотр ACP не сохраняется, в истори�
   expect(s.events().some(e => e.type === 'agent_preview')).toBe(false);
   expect(chatPage(db, s.id).messages).toMatchObject([{ kind: 'user' }, { kind: 'agent', text: 'начало и конец' }]);
 });
+
+test('новая запись после сбоя возобновляет очередь при рестарте только до следующего сбоя', async () => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('первая');
+  s.send('уже ждала');
+  calls[0].fail(); await tick();
+  const paused = setup(db);
+  paused.sessions.resumePending();
+  expect(paused.calls).toHaveLength(0);
+
+  // Падение после commit очереди, до running.
+  paused.sessions.get(s.id).queue.add('новая', [], false);
+  const restart = setup(db);
+  restart.sessions.resumePending();
+  expect(restart.calls.map(c => c.text)).toEqual(['первая']);
+  restart.calls[0].start(); restart.calls[0].answer('ok'); await tick();
+  restart.calls[1].start(); restart.calls[1].answer('ok'); await tick();
+  expect(restart.calls[2].text).toBe('новая');
+  restart.calls[2].fail(); await tick();
+  const again = setup(db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+});
+
+for (const dispatched of [false, true]) {
+  test(`старый UUID без pending_id не запускает очередь по совпадению текста (dispatch: ${dispatched})`, async () => {
+    const { db, calls, create } = setup();
+    const s = await create();
+    const id = crypto.randomUUID();
+    const send = (session: Session) => session.send('ещё', undefined, false, false, undefined, undefined, id);
+    send(s);
+    if (dispatched) calls[0].options.onDispatching();
+    calls[0].fail(); await tick();
+    if (dispatched) {
+      s.send('ещё');
+      calls[1].fail(); await tick();
+    }
+    db.run('UPDATE message_receipts SET pending_id = NULL');
+    const restart = setup(db);
+    const restored = restart.sessions.get(s.id);
+    restart.sessions.resumePending();
+    send(restored);
+    expect(restart.calls).toHaveLength(0);
+    expect(restored.queue.list()).toHaveLength(1);
+    const [item] = restored.queue.list();
+    expect(item.clientMessageId).toBeUndefined();
+    restored.sendQueued(item.id);
+    expect(restart.calls.map(c => c.text)).toEqual(['ещё']);
+    restart.calls[0].start(); restart.calls[0].answer('ok'); await tick();
+    expect(history(restored)).toEqual(dispatched ? ['delivery_uncertain ещё', 'user ещё'] : ['user ещё']);
+  });
+}
+
+test('при рестарте срочная задача запускается только при доказанном добавлении после сбоя', async () => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('первая');
+  calls[0].fail(); await tick();
+  s.queue.add('срочная', [], true);
+  const restart = setup(Database.deserialize(db.serialize()));
+  restart.sessions.resumePending();
+  expect(restart.calls.map(c => c.text)).toEqual(['срочная']);
+
+  db.run("UPDATE events SET json = json_remove(json, '$.newestPendingId')");
+  const legacy = setup(db);
+  legacy.sessions.resumePending();
+  expect(legacy.calls).toHaveLength(0);
+});
