@@ -1,4 +1,5 @@
 <script>
+  import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
   import { Capacitor } from '@capacitor/core';
   import Icon from './Icon.svelte';
@@ -18,7 +19,7 @@
     voiceStatus = '',
     assistantStatus = '',
     secretary = null,
-    sessions = [],
+    sessions = [], nodes, connected,
     ownerName = '',
     dirty = $bindable(false),
     onback,
@@ -94,7 +95,9 @@
   </label>
 {/snippet}
 
-{#if screen === 'schedules'}
+{#if screen === 'nodes'}
+  <Nodes {nodes} {connected} {request} onback={() => (screen = 'main')} />
+{:else if screen === 'schedules'}
   <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
 {:else if screen === 'agent-view'}
   <AgentView onback={() => (screen = 'main')} />
@@ -136,6 +139,7 @@
           {@render row('Что видят агенты', 'Промпты, инструменты и параметры Session', () => (screen = 'agent-view'))}
           {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}
           {@render row('Skills', 'Навыки и их версии', () => (screen = 'skills'))}
+          {@render row('Машины', 'Подключение и отзыв доступа', () => (screen = 'nodes'))}
           {@render row('MCP-серверы', 'Внешние инструменты агентов', () => (screen = 'mcp'))}
           {@render row('Память', 'Факты и договорённости', () => (screen = 'memory'))}
           {@render row('Specialists', 'Инструкции для всех Specialists', () => (screen = 'specialist'))}

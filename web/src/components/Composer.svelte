@@ -11,11 +11,11 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // onsubmit(immediate): true — прервать идущий ход и отправить сразу (правая кнопка и Enter на ПК), false — добавить в очередь (левая кнопка во время хода).
-  let { value = $bindable(''), images = $bindable([]), disabled = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let { remote = false, value = $bindable(''), images = $bindable([]), disabled = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
-  let atMatch = $derived(/(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
-  let slashMatch = $derived(slashToken(value.slice(0, cursor)));
+  let atMatch = $derived(!remote && /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
+  let slashMatch = $derived(!remote && slashToken(value.slice(0, cursor)));
   let matches = $derived(atMatch ? references : filterCommands(commands, value.slice(0, cursor)));
   let menuOpen = $derived(!menuClosed && (!!atMatch || !!slashMatch));
   $effect(() => {
@@ -81,8 +81,9 @@
     if (dx < -120) stop(false);
     else recording = {...recording, dx:Math.min(0, dx), dy:Math.min(0, dy), locked:dy < -70};
   }
+  $effect(() => { if (remote) { mode = 'voice'; attachOpen = false; } });
   function up() {
-    if (press?.timer) { clearTimeout(press.timer); mode = mode === 'voice' ? 'video' : 'voice'; showHint(mode === 'voice' ? 'Удерживайте для записи голоса' : 'Удерживайте для видео'); }
+    if (press?.timer) { clearTimeout(press.timer); mode = !remote && mode === 'voice' ? 'video' : 'voice'; showHint(mode === 'voice' ? 'Удерживайте для записи голоса' : 'Удерживайте для видео'); }
     else if (recording && !recording.locked) stop(true);
     press = null;
   }
@@ -205,6 +206,7 @@
     return () => observer.disconnect();
   });
   export function add(files) {
+    if (remote) { imageError = 'Вложения на удалённой машине недоступны'; return; }
     imageError = '';
     const selected = Array.from(files);
     if (images.length + selected.length > 4) { imageError = 'Можно прикрепить не более 4 файлов'; return; }
@@ -243,13 +245,14 @@
     void sessionId;
     if (area && document.activeElement === area) imeFocus('focus');
   });
+  const hasAttachments = $derived(!remote && images.length > 0);
   function paste(e) {
     const files = clipboardImages(e.clipboardData);
     if (files.length) { e.preventDefault(); add(files); }
   }
 
   function submit() {
-    if (!disabled && (value.trim() || images.length)) onsubmit(running);
+    if (!disabled && (value.trim() || hasAttachments)) onsubmit(running);
   }
 
   // На сенсорном экране (основной ввод — палец) Enter переносит строку, отправка — кнопкой.
@@ -283,8 +286,10 @@
       {/each}{/if}
     </div>
   {/if}
-  <AttachmentStrip {images} onremove={remove} />
-  <AttachmentPopover open={attachOpen} onclose={() => (attachOpen = false)} onadd={add} />
+  {#if !remote}
+    <AttachmentStrip {images} onremove={remove} />
+    <AttachmentPopover open={attachOpen} onclose={() => (attachOpen = false)} onadd={add} />
+  {/if}
   <div bind:this={row} role="group" onpointermove={move} onpointerup={up} onpointercancel={() => { clearTimeout(press?.timer); press = null; if (recording && !recording.locked) stop(false); }} class="relative mx-auto flex w-full max-w-3xl items-end gap-2 rounded-2xl border border-neutral-800 bg-neutral-900 p-2 shadow-lg shadow-black/40 transition-colors focus-within:border-neutral-600">
     {#if hint}<div class="pointer-events-none absolute -top-10 right-0 rounded-lg bg-neutral-800 px-3 py-1.5 text-xs text-neutral-300">{hint}</div>{/if}
     {#if recording?.locked}
@@ -301,7 +306,7 @@
     <div class="pointer-events-none absolute -top-[72px] right-0 flex h-16 w-10 flex-col items-center justify-center gap-0.5 rounded-full border border-neutral-700 bg-neutral-900 text-neutral-400" style:transform="translateY({recording.dy / 2}px)"><Icon name="lock" class="size-4" /><Icon name="chevron" class="size-4 rotate-180" /></div>
     <div class="pointer-events-none absolute -right-3 top-1/2 -mt-8 grid size-16 place-items-center rounded-full bg-red-600 text-white shadow-[0_0_0_8px_rgba(220,38,38,0.25)]" style:transform="translate({recording.dx}px, {recording.dy}px)"><Icon name={recording.mode === 'video' ? 'video' : 'microphone'} class="size-6" /></div>
     {:else}
-    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" aria-label="Прикрепить" aria-expanded={attachOpen} title="Прикрепить" {disabled} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
+    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" aria-label="Прикрепить" aria-expanded={attachOpen} title={remote ? 'Вложения на удалённой машине недоступны' : 'Прикрепить'} disabled={disabled || remote} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
     <label class="sr-only" for="message">Сообщение</label>
     <textarea
       id="message"
@@ -318,7 +323,7 @@
       placeholder="Напишите сообщение"
       class="max-h-40 min-h-10 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-[15px] text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
     ></textarea>
-    {#if running && !value.trim() && !images.length}
+    {#if running && !value.trim() && !hasAttachments}
       <button
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-red-700 text-white transition-colors hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-400 disabled:cursor-not-allowed disabled:opacity-30"
@@ -328,11 +333,11 @@
         onclick={oninterrupt}
       ><Icon name="stop" class="size-5" /></button>
     {/if}
-    {#if running && (value.trim() || images.length)}
+    {#if running && (value.trim() || hasAttachments)}
       <button
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-        disabled={disabled || (!value.trim() && !images.length)}
+        disabled={disabled || (!value.trim() && !hasAttachments)}
         aria-label="Добавить в очередь"
         title="Отправить после текущего хода"
         onclick={() => onsubmit(false)}
@@ -340,13 +345,13 @@
         <Icon name="queue" class="size-5" />
       </button>
     {/if}
-    {#if !value.trim() && !images.length}
+    {#if !value.trim() && !hasAttachments}
     <button type="button" {disabled} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={mode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={mode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={mode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
     {/if}
-    {#if value.trim() || images.length}
+    {#if value.trim() || hasAttachments}
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
-      disabled={disabled || (!value.trim() && !images.length)}
+      disabled={disabled || (!value.trim() && !hasAttachments)}
       aria-label={running ? 'Прервать и отправить' : 'Отправить'}
       title={running ? 'Прервать текущий ход и отправить сразу' : 'Отправить'}
     >
