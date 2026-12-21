@@ -1234,3 +1234,41 @@ test.each(['claude', 'codex'])('смена режима и перезапуск 
     next.db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('прерванный вызов оставляет в истории границу остановленного хода', async () => {
+  const {db, calls, create} = setup();
+  const s = await create();
+  s.send('test');
+  calls[0].start();
+  const since = s.runningSince;
+  calls[0].options.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'sensitive',name:'Read'}]}});
+  s.interrupt();
+  calls[0].end(false);
+  await tick();
+  const page = chatPage(db, s.id).messages;
+  expect(page.at(-1)).toMatchObject({kind:'stepEnd', since});
+  expect(JSON.stringify(page)).not.toContain('sensitive');
+});
+
+test('сводка Codex доступна в обоих режимах, внутренние обновления не становятся ответом', async () => {
+  for (const experimental of [false,true]) {
+    const {db,sessions,calls,published} = setup();
+    sessions.setExperimentalMode(experimental);
+    await sessions.configure(1,{harness:'codex',model:'gpt',reasoning:'low'});
+    const main = sessions.get(1);
+    main.send('проверка');
+    const call = calls[0];
+    call.start();
+    call.options.onEvent({method:'item/completed',params:{item:{type:'reasoning',summary:['Checking queue status']}}});
+    call.options.onEvent(codexMessage('Проверяю очередь','commentary'));
+    call.options.onEvent(codexMessage('Готово','final_answer'));
+    call.end(true);
+    await tick();
+    const rows = chatPage(db,1).messages;
+    expect(rows.filter(m=>m.kind==='progress')).toHaveLength(1);
+    expect(rows.filter(m=>m.kind==='agent' && m.progress)).toHaveLength(experimental ? 0 : 1);
+    expect(rows.filter(m=>m.kind==='agent' && m.text==='Готово')).toHaveLength(1);
+    expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
+    db.close();
+  }
+});

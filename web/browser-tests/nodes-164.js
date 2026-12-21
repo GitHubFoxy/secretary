@@ -8,9 +8,9 @@ const dist = process.argv[2];
 const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
 const project = '/home/dev/project';
 
-async function mockHost(page) {
+async function mockHost(page, extra = [], machine = laptop) {
   const commands = [];
-  const sessions = [{id:1, secretary:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}];
+  const sessions = [{id:1, secretary:true, internal:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}, ...extra];
   let emit;
   await page.route('**/*', route => {
     const {pathname} = new URL(route.request().url());
@@ -39,7 +39,7 @@ async function mockHost(page) {
       if (cmd.type === 'cancelQueued') emit({type:'queue', sessionId:cmd.id, items:[]});
     });
     emit({type:'sessions', sessions});
-    emit({type:'nodes', nodes:[laptop]});
+    emit({type:'nodes', nodes:[machine]});
   });
   return {commands, revoke() {
     emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});
@@ -113,3 +113,33 @@ for (const mobile of [false, true]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test('Машина и конец пути делят одну строку рядом с кнопками', async t => {
+  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  t.after(() => browser.close());
+  for (const width of [320, 390, 1280]) {
+    const mobile = width < 600;
+    const page = await browser.newPage({viewport:{width,height:844}, isMobile:mobile, hasTouch:mobile, serviceWorkers:'block'});
+    const activate = button => mobile ? button.tap() : button.click();
+    const local = {id:2, name:'Заметки', harness:'codex', folder:'/home/coder/personal', status:'idle'};
+    const remote = {...local, id:3, name:'Мобильная разработка', node_id:laptop.id, folder:'/Users/dev/Projects/clients/mobile/ios'};
+    const team = {...local, id:4, name:'Разработка Secretary', folder:'/home/coder/projects/secretary', status:'running'};
+    await mockHost(page, [local, remote, team, {...team, id:5, name:'Тесты', parent_id:4}], {...laptop, name:'MacBook Air', online:true});
+    await page.goto('https://host.test/');
+    await activate(page.getByRole('button', {name:'Список сессий'}));
+    for (const [session, machine] of [[local,'Host'], [remote,'MacBook Air'], [team,'Host']]) {
+      const row = page.locator('aside nav a').filter({hasText:session.name});
+      await page.getByRole('button', {name:'Скрыть сессию ' + session.name + ' из списка'}).click({trial:true});
+      const folder = row.getByTitle(session.folder, {exact:true});
+      await folder.waitFor();
+      const path = await folder.boundingBox();
+      const label = await row.getByText(machine, {exact:true}).first().boundingBox();
+      assert.ok(Math.abs(label.y - path.y) < label.height / 2 && path.x >= label.x + label.width && path.width > 30);
+      assert.equal(await folder.evaluate(el => getComputedStyle(el).direction), 'rtl');
+    }
+    await activate(page.getByRole('button', {name:'Показать Workers: 1'}));
+    await page.getByText('Тесты', {exact:true}).waitFor();
+    await activate(page.getByRole('button', {name:'Свернуть Workers: 1'}));
+    await page.close();
+  }
+});

@@ -166,9 +166,9 @@
     } catch (err) { error = `Не удалось получить общий контент: ${err.message}`; shared = []; }
     finally { shareBusy = false; }
   }
-  $: secretaryForShare = sessions.find(s => s.secretary);
+  $: secretarySession = sessions.find(s => s.secretary);
   // Share.pending survives navigation. Only the receiving document may acknowledge it.
-  $: if (!switching && shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
+  $: if (!switching && shared.length && secretarySession && !shareBusy) applyShared(shared[0], secretarySession);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
   const pendingResetStorage = 'secretary:codex-reset-attempt';
@@ -349,13 +349,17 @@
   }
   const drafts = createDrafts({request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
+  function sessionHref(id) {
+    const url = new URL(location.href);
+    for (const key of ['overlay', 'secretary', 'reply', 'replyHost']) url.searchParams.delete(key);
+    if (id == null || sessions.find(s => s.id === id)?.secretary) url.searchParams.delete('session');
+    else url.searchParams.set('session', id);
+    return url.href;
+  }
   function setSessionUrl(id, method) {
     if (!useSessionUrl) return;
-    const isSecretary = sessions.find(s => s.id === id)?.secretary;
-    const url = new URL(location.href);
-    if (isSecretary) url.searchParams.delete('session');
-    else url.searchParams.set('session', id);
-    if (url.href !== location.href) window.history[method](null, '', url);
+    const href = sessionHref(id);
+    if (href !== location.href) window.history[method](null, '', href);
   }
   let workingSheet, sheetOpen = false, messageList;
   let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
@@ -654,7 +658,7 @@
     ? resumedProgress.through : 0;
   $: visibleHistory = resumeThrough ? history.filter(item =>
     item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
-    !['step', 'writing', 'thinking'].includes(item.kind)) : history;
+    !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
   $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
@@ -872,6 +876,6 @@
     </div>
 
 
-    <SessionDrawer {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}

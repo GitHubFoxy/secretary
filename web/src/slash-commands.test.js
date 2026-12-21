@@ -14,3 +14,10 @@ test('находит команду после переноса и не откр
   expect(filterCommands(commands, 'текст\n/rev')).toEqual(commands);
   expect(filterCommands(commands, 'https://example.com/rev')).toEqual([]);
 });
+
+test('для /improve показывает первое совпадение каждого имени в исходном порядке', () => {
+  const skill = {name:'improve-codebase-architecture', description:'Разбор архитектуры', path:'/project/SKILL.md'};
+  const other = {name:'improve-tests', description:skill.description};
+  const commands = [skill, {...skill, path:'/user/SKILL.md'}, other, skill];
+  expect(filterCommands(commands, 'Проверь /improve')).toEqual([skill, other]);
+});

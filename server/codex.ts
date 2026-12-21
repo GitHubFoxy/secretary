@@ -74,7 +74,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     if (options.interrupt.aborted || options.stop.aborted) return false;
-    const turn: TurnStartParams = { threadId: thread.thread.id, model: options.model, effort: options.reasoning, input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
+    const turn: TurnStartParams = { threadId: thread.thread.id, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
     dispatched = true;
     options.onDispatching();
     const started = await request('turn/start', turn, options.onAccepted);
