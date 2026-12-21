@@ -1,3 +1,4 @@
+import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -813,4 +814,70 @@ test('список машин учитывает отключённые на Hos
   const { sessions, node } = machines();
   node.harnesses.push('opencode');
   expect(sessions.nodes[0].harnesses).toEqual(['claude']);
+});
+
+test('cancelQueued отменяет только ожидающее пользовательское сообщение на Node', async () => {
+  const { create, calls, db } = machines();
+  await expect(create({ nodeId: 'n', folder: '' })).rejects.toThrow();
+  const remote = await create({ nodeId: 'n' });
+  remote.send('в пути');
+  remote.send('лишнее');
+  remote.send('следом');
+  const [active, waiting] = remote.queue.list();
+  expect(() => remote.cancelQueued(active.id)).toThrow();
+  remote.cancelQueued(waiting.id);
+  expect(() => remote.cancelQueued(waiting.id)).toThrow();
+  expect(history(remote)).toEqual(['cancelled лишнее']);
+  calls[0].start();
+  calls[0].end(true);
+  await tick();
+  expect(calls[1].text).toBe('следом');
+  const local = await create();
+  local.send('один');
+  local.send('два');
+  expect(() => local.cancelQueued(local.queue.list()[1].id)).toThrow();
+  expect(pending(db)).toBe(3);
+});
+
+test('revoke закрывает очередь, гонку создания и расписания, повторное имя не меняет привязку', async () => {
+  const db = openDatabase(':memory:');
+  const nodes = new Nodes(db, () => {});
+  const body = JSON.stringify(nodes.issue('Mac'));
+  const { id } = await (await nodes.pair(new Request('http://localhost/node/pair', {
+    method: 'POST', body, headers: { 'content-length': String(body.length) },
+  }))).json();
+  const { create, sessions } = setup(db, () => nodes);
+  const socket = { send: () => 1, close() {} };
+  nodes.connect(id, socket);
+  nodes.receive(id, socket, JSON.stringify({ type: 'hello', platform: 'linux', home: '/', harnesses: ['claude'] }));
+  const s = await create({ nodeId: id });
+  s.send('в пути');
+  s.send('ждёт');
+  sessions.schedules.add(s.id, 'задача', '* * * * *', undefined);
+  const race = create({ nodeId: id });
+  const configure = sessions.configure(s.id, { harness: 'claude', model: 'new', reasoning: null });
+  nodes.revoke(id);
+  const results = await Promise.allSettled([race, configure]);
+  expect(results.map(result => result.status)).toEqual(["rejected", "rejected"]);
+  expect(s.info.model).toBe('m');
+  expect(sessions.schedules.list([s.id])[0].next_run).toBeNull();
+  expect(() => s.send('новое')).toThrow();
+  expect(() => sessions.schedules.add(s.id, 'ещё', '* * * * *', undefined)).toThrow();
+  sessions.schedules.tick(Date.now() + 120000);
+  expect(history(s)).toEqual(['delivery_uncertain в пути', 'cancelled ждёт']);
+  expect(pending(db)).toBe(0);
+  nodes.revoke(id);
+  const restored = new Nodes(db, () => {});
+  expect(restored.revoked()).toEqual([{ id, name: 'Mac' }]);
+  db.run("INSERT INTO nodes(id,name,token_hash) VALUES('other','Mac','new')");
+  expect(restored.list()).toMatchObject([{ id: 'other', name: 'Mac', online: false }]);
+  // Crash after persisting revoke but before draining the queue.
+  s.queue.add('старое', [], false);
+  s.queue.add('без подтверждения', [], false);
+  db.run('UPDATE pending_messages SET in_flight = 1 WHERE text = ?', ['без подтверждения']);
+  const after = setup(db, () => restored).sessions.get(s.id);
+  expect(after.info.node_id).toBe(id);
+  expect(history(after).slice(-2)).toEqual(['delivery_uncertain без подтверждения', 'cancelled старое']);
+  expect(() => after.send('повтор')).toThrow();
+  expect(pending(db)).toBe(0);
 });

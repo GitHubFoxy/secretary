@@ -55,8 +55,9 @@ const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, 
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
+const nodesEvent = () => ({type:'nodes', nodes:sessions.nodes, revoked:nodes.revoked()});
 const nodes = new Nodes(db, connectedId => {
-  publish({type:'nodes', nodes:sessions.nodes});
+  publish(nodesEvent());
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
@@ -128,6 +129,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!cmd.values || keys.some(key => cmd.values[key] !== null && (!Number.isFinite(cmd.values[key]) || cmd.values[key] < 0))) throw new Error('Некорректный замер Voice Call');
     console.log('Voice Call ms', JSON.stringify(Object.fromEntries(keys.map(key => [key, cmd.values[key]]))));
   },
+  cancelQueued: cmd => { sessions.get(cmd.id).cancelQueued(cmd.messageId); },
   sendQueued: cmd => { sessions.get(cmd.id).sendQueued(cmd.messageId); },
   speechWarm: (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
@@ -156,7 +158,7 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'nodes', nodes:sessions.nodes})); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       camera.remove(socket.data as (message: object) => void); },

@@ -135,3 +135,12 @@ for (const action of ['interrupt','stop'] as const) {
     }
   });
 }
+
+test('некорректный id при отзыве не затрагивает сессии Host', () => {
+  const { nodes } = fixture();
+  const revoked: string[] = [];
+  nodes.onRevoke = id => revoked.push(id);
+  expect(() => nodes.revoke(null as any)).toThrow();
+  nodes.revoke('missing');
+  expect(revoked).toEqual([]);
+});

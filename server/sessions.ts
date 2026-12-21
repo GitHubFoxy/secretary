@@ -17,6 +17,7 @@ export type NewSession = SessionSettings & { folder: string; nodeId?: string | n
 
 type Options = {
   nodes?: {
+    onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
   };
@@ -37,12 +38,24 @@ export class Sessions {
   authorizeMcp(id: number, authorization: string | null) {
     const token = this.tokens.get(id);
     const session = this.all.get(id);
-    if (!session || !token || authorization !== `Bearer ${token}`) return false;
+    if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
   }
 
-  constructor(private db: Database, private options: Options) { this.schedules = new Schedules(db, this); }
+  constructor(private db: Database, private options: Options) {
+    this.schedules = new Schedules(db, this);
+    if (options.nodes) options.nodes.onRevoke = id => {
+      for (const session of this.all.values()) {
+        if (session.info.node_id === id) this.revoke(session);
+      }
+    };
+  }
+
+  private revoke(session: Session) {
+    this.schedules.disable(session.id);
+    session.stop();
+  }
 
   get nodes() {
     const enabled = this.harnesses;
@@ -82,6 +95,7 @@ export class Sessions {
       }
       const session = this.attach(row);
       if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+      if (session.revoked) this.revoke(session);
     }
   }
 
@@ -124,6 +138,7 @@ export class Sessions {
     if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
       throw new Error('Worker должен работать на машине своего Specialist');
     await this.check(settings, nodeId);
+    if (nodeId !== null) this.requireNode(nodeId);
     if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
     const folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
     const session = this.insert({ ...settings, nodeId, folder });
@@ -134,6 +149,7 @@ export class Sessions {
   async configure(id: unknown, settings: SessionSettings) {
     const session = this.get(id);
     await this.check(settings, session.info.node_id);
+    session.requireAccess();
     session.configure(settings.harness, settings.model, settings.reasoning);
     if (session.info.node_id !== null) session.resumePending();
     this.options.onChange();
@@ -152,13 +168,18 @@ export class Sessions {
     this.options.onChange();
   }
 
+  private requireNode(id: string) {
+    const node = this.nodes.find(n => n.id === id);
+    if (!node) throw new Error('Node не найдена или доступ отозван');
+    return node;
+  }
+
   async check({ harness, model, reasoning }: SessionSettings, nodeId: string | null = null) {
     if (!this.harnesses.includes(harness) || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
     if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
     if (nodeId !== null) {
       if (reasoning !== null && typeof reasoning !== 'string') throw new Error('Некорректный уровень reasoning');
-      const node = this.nodes.find(n => n.id === nodeId);
-      if (!node) throw new Error('Node не найдена');
+      const node = this.requireNode(nodeId);
       if (!node.harnesses.includes(harness)) throw new Error('Harness недоступен на Node');
       return;
     }
@@ -192,7 +213,7 @@ export class Sessions {
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
-    });
+    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? true);
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
