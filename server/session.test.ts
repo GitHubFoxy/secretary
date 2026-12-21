@@ -15,7 +15,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
 
-function setup(db: Database = openDatabase(':memory:')) {
+function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary') {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
@@ -32,7 +32,7 @@ function setup(db: Database = openDatabase(':memory:')) {
     onEvent: (_, event) => published.push(event),
     onChange() {},
   });
-  sessions.load('/home/u/.secretary');
+  sessions.load(folder);
   const create = (extra = {}) => sessions.create({ harness: 'claude', model: 'm', reasoning: null, folder: '/tmp', ...extra });
   return { db, calls, published, sessions, create };
 }
@@ -1096,4 +1096,89 @@ test('активный звонок отличается от прерванно
   expect(restarted.receipt(cmd).received).toBe(true);
   expect(() => restarted.receipt({...cmd,id:2})).toThrow();
   expect(calls).toHaveLength(1);
+});
+
+async function voiceTask() {
+  const folder = mkdtempSync(join(tmpdir(), 'task-'));
+  const {sessions, calls, published} = setup(undefined, folder);
+  const parent = sessions.get(1);
+  const target = Object.assign(() => {}, {signal:new AbortController().signal});
+  const callId = crypto.randomUUID();
+  function say() {
+    parent.send('реплика', [], false, true, target, [], crypto.randomUUID(), callId);
+    calls.at(-1)!.start();
+  }
+  say();
+  const {taskId} = await sessions.callTasks.run({action:'start', message:'старое'});
+  const child = sessions.get(taskId);
+  calls[1].start();
+  calls[0].answer('ок');
+  await tick();
+  say();
+  return {
+    calls, published, parent, child, say,
+    update: () => sessions.callTasks.run({action:'update', taskId, message:'новое'}),
+    cancel: () => sessions.callTasks.run({action:'cancel', taskId}),
+    [Symbol.dispose]() { rmSync(folder, {recursive:true, force:true}); },
+  };
+}
+
+test('замена до доставки отчёта сохраняет историю, но запускает чистый контекст один раз', async () => {
+  using p = await voiceTask();
+  p.calls[1].answer('OLDRESULT');
+  await tick();
+  expect(p.parent.queue.length).toBe(1);
+  expect((await p.update()).taskId).toBe(p.child.id);
+  await p.update();
+  expect(p.calls).toHaveLength(4);
+  const latest = p.calls[3];
+  expect(latest.options.resumeId).toBeNull();
+  expect(latest.text).toBe('новое');
+  latest.start();
+  const oldId = p.child.events().find(e => e.type === 'user').clientMessageId;
+  p.child.onComplete!('поздний отчёт', oldId);
+  expect(p.parent.queue.length).toBe(0);
+  p.calls[1].options.onSessionId('late');
+  expect(p.child.info.harness_session_id).toBe('thread-4');
+  expect(p.child.events().some(e => e.result === 'OLDRESULT')).toBe(true);
+  latest.answer('NEWRESULT');
+  await tick();
+  await p.update();
+  expect(p.calls).toHaveLength(4);
+  expect(p.parent.queue.list().map(m => m.text)).toEqual([expect.stringContaining('NEWRESULT')]);
+});
+
+for (const action of ['update', 'cancel'] as const) {
+  test(`${action} игнорирует поздний id и ошибку остановленного хода`, async () => {
+    using p = await voiceTask();
+    await p[action]();
+    p.calls[1].options.onSessionId('late');
+    p.calls[1].fail();
+    await tick();
+    expect(p.published.filter(e => e.type === 'error')).toEqual([]);
+    expect(p.parent.queue.length).toBe(0);
+    if (action === 'update') {
+      expect(p.calls[3].options.resumeId).toBeNull();
+      expect(p.calls[3].text).toBe('новое');
+    } else {
+      await p.cancel();
+      p.calls[2].answer('ок');
+      await tick();
+      p.say();
+      await expect(p.update()).rejects.toThrow('отменено');
+    }
+  });
+}
+
+test('после доставки отчёта замена явно отклоняется', async () => {
+  using p = await voiceTask();
+  p.calls[1].answer('готово');
+  p.calls[2].answer('ок');
+  await tick();
+  p.calls[3].start();
+  p.calls[3].answer('итог');
+  await tick();
+  p.say();
+  await expect(p.update()).rejects.toThrow('отчёт');
+  expect(p.calls).toHaveLength(5);
 });

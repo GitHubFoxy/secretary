@@ -15,6 +15,7 @@ type Task = {
 };
 
 export class CallTasks {
+  private obsolete = new WeakMap<Session, Set<string>>();
   private tasks = new WeakMap<Session, Task>();
   // The socket lifetime cannot survive a restart. Durable message_receipts prevent
   // the original utterance from being accepted again, even in a different call.
@@ -72,22 +73,35 @@ export class CallTasks {
       const owned = this.tasks.get(session);
       if (!owned || owned.target.signal !== signal || session.info.parent_id !== SECRETARY_ID) throw new Error('Нет доступа к поручению');
       task = owned;
-      if (action === 'status' || task.cancelled) return this.status(task);
+      if (action === 'status') return this.status(task);
+      if (task.cancelled) {
+        if (action === 'update') throw new Error('Поручение отменено');
+        return this.status(task);
+      }
       if (task.report) {
-        if (!parent.queue.has(task.report) || task.report.delivering) return this.status(task);
+        if (!parent.queue.has(task.report) || task.report.delivering) {
+          if (action === 'update') throw new Error('Нельзя изменить поручение: отчёт уже передан');
+          return this.status(task);
+        }
         parent.queue.drop([task.report], 'cancelled');
         task.report = undefined;
       }
       task.cancelled = action === 'cancel';
+      const obsolete = this.obsolete.get(session) ?? new Set<string>();
+      obsolete.add(task.revision);
+      this.obsolete.set(session, obsolete);
       task.revision = crypto.randomUUID();
       this.sessions.stop(session.id);
     }
     receipts.set(key, {request, task});
-    if (!task.cancelled) task.session.send(message, [], false, false, undefined, [], task.revision);
+    if (action === 'update') task.session.sendReplacement(message!, task.revision);
+    else if (action === 'start') task.session.send(message, [], false, false, undefined, [], task.revision);
     return this.status(task);
   }
 
   report(session: Session, source: string | undefined, answer: string) {
+    // Returning false routes the answer to the ordinary parent chat, even after hangup.
+    if (source && this.obsolete.get(session)?.has(source)) return true;
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
     if (!task.cancelled && !task.report && visibleAnswer(answer)) {
