@@ -1,13 +1,14 @@
 <script>
   import { onMount } from 'svelte';
-  let {connected, onasr} = $props();
+  import { ordered } from './call-order.js';
+  let {connected, onasr, visible, children, routeBusy} = $props();
   const fields = [
     {key:'asr', label:'Распознавание', path:'/settings/voice'},
     {key:'tts', label:'Озвучка', path:'/settings/tts'},
   ];
   let stack = $state(), pending = $state(false), error = $state('');
 
-  async function load() {
+  async function load(ttsOnly = false) {
     pending = true;
     error = '';
     try {
@@ -15,6 +16,10 @@
       if (!response.ok) throw new Error();
       const data = await response.json();
       if (!fields.every(({key}) => Array.isArray(data[key]?.options))) throw new Error();
+      if (ttsOnly) {
+        stack.tts = data.tts;
+        return;
+      }
       stack = data;
       onasr?.(data.asr.options.find(option => option.id === data.asr.selected && option.available));
     } catch {
@@ -25,13 +30,20 @@
 
   async function save({key, path}, select) {
     const id = select.value;
-    select.value = stack[key].selected;
+    const group = key === 'voice' ? stack.tts : stack[key];
+    select.value = key === 'voice' ? group.voice : group.selected;
     pending = true;
     error = '';
     try {
       const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
       if (response.status !== 204) throw new Error();
-      stack[key].selected = id;
+      if (key === 'tts') {
+        stack.tts = {selected:id, options:[]};
+        await load(true);
+        return;
+      }
+      if (key === 'voice') group.voice = id;
+      else group.selected = id;
       if (key === 'asr') onasr?.(stack.asr.options.find(option => option.id === id));
     } catch {
       error = 'Смена настройки не подтверждена.';
@@ -39,25 +51,38 @@
   }
 </script>
 
-{#if stack}
-  {#each fields as item}
-    {@const group = stack[item.key]}
-    {@const current = group.options.find(option => option.id === group.selected)}
-    <label class="flex min-h-11 items-center gap-2 px-3">
-      <span class="text-neutral-300">{item.label}</span>
-      <select class="h-11 min-w-0 flex-1 truncate text-right disabled:opacity-70"
-        class:text-amber-200={!current?.available}
-        disabled={!connected || pending || !group.options.some(option => option.available)}
-        value={group.selected} onchange={event => save(item, event.currentTarget)}>
-        {#if !current}<option disabled value={group.selected}>Недоступно</option>{/if}
-        {#each group.options as option}
-          <option value={option.id} disabled={!option.available}>{option.available ? option.label : `Недоступно · ${option.label}`}</option>
-        {/each}
-      </select>
-    </label>
-  {/each}
-{/if}
-{#if pending}<p role="status" class="py-1">{stack ? 'Сохраняю…' : 'Загружаю настройки речи…'}</p>{/if}
-{#if error}
-  <p role="alert" class="px-2 text-amber-200"><span>{error}</span> <button class="min-h-11 underline" onclick={load}>Обновить</button></p>
+{#if visible}
+  <div class="divide-y divide-white/10 px-3 pb-1">
+    {#each fields as item}
+      {#if item.key === 'tts'}{@render children()}{/if}
+      {#if stack}
+        {@const group = stack[item.key]}
+        {@const current = group.options.find(option => option.id === group.selected)}
+        {@const disabled = !connected || pending || (routeBusy && item.key === 'tts')}
+        <label>{item.label}
+          <select class:text-amber-200={!current?.available}
+            disabled={disabled || !group.options.some(option => option.available)}
+            value={group.selected} onchange={event => save(item, event.currentTarget)}>
+            {#if !current}<option disabled value={group.selected}>Недоступно</option>{/if}
+            {#each ordered(item.key, group.options) as option}
+              <option value={option.id} disabled={!option.available}>{option.available ? option.label : `Недоступно · ${option.label}`}</option>
+            {/each}
+          </select>
+        </label>
+        {#if item.key === 'tts' && current?.voices}
+          <label>Голос
+            <select disabled={disabled || !current.available || !current.voices.length}
+              value={group.voice} onchange={event => save({key:'voice', path:'/settings/tts-voice'}, event.currentTarget)}>
+              {#if !current.voices.some(v => v.id === group.voice)}<option disabled value={group.voice}>Недоступен</option>{/if}
+              {#each ordered('voice', current.voices) as v}<option value={v.id}>{v.label}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      {/if}
+    {/each}
+    {#if pending}<p role="status" class="py-1">{stack ? 'Сохраняю…' : 'Загружаю настройки речи…'}</p>{/if}
+    {#if error}
+      <p role="alert" class="text-amber-200">{error} <button class="min-h-11 underline" onclick={() => load()}>Обновить</button></p>
+    {/if}
+  </div>
 {/if}
