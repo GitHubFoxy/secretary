@@ -5,10 +5,12 @@ const server = process.env.HISTORY_TEST_SERVER || "http://127.0.0.1:5198";
 const tabs = await (await fetch(cdp + "/json")).json(),
   ws = new WebSocket(tabs.find((t) => t.type === "page").webSocketDebuggerUrl);
 await new Promise((r) => (ws.onopen = r));
+const pageErrors = [];
 let n = 0,
   p = new Map();
 ws.onmessage = (e) => {
   let m = JSON.parse(e.data);
+  if (m.method === "Runtime.exceptionThrown") pageErrors.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
   if (p.has(m.id)) {
     p.get(m.id)(m);
     p.delete(m.id);
@@ -20,6 +22,7 @@ const send = (method, params = {}) =>
     p.set(id, r);
     ws.send(JSON.stringify({ id, method, params }));
   });
+await send("Runtime.enable");
 const ev = async (expression) => {
   let r = await send("Runtime.evaluate", {
     expression,
@@ -358,8 +361,8 @@ const offline = async () => {
   await cards({offline: 1});
   await until(`document.querySelector('[aria-label="Нет связи с Host"]')`, "socket closed");
 };
-const reconnect = async (host, unread) => {
-  await cards(host ? {offline: 0, host, unread: JSON.stringify(unread)} : {offline: 0});
+const reconnect = async (host, unread, extra = {}) => {
+  await cards(host ? {offline: 0, host, ...extra, unread: JSON.stringify(unread)} : {offline: 0});
   await ev("window.dispatchEvent(new Event('online'))");
 };
 const mockCards = target => ev(`(() => {
@@ -429,7 +432,7 @@ const disconnectBoth = async () => {
 };
 await disconnectBoth();
 const ids = Array.from({length: 12}, (_, i) => i + 7);
-await reconnect(shared, ids);
+await reconnect(shared, ids, {race:1});
 await ev("peer.dispatchEvent(new peer.Event('online'))");
 const shown = `[...cards, ...peer.cards].filter(c => c.tag.startsWith('secretary-reply:${shared}:'))`;
 await until(`${shown}.length >= 12`, "two tabs replay two pages");
@@ -453,3 +456,4 @@ if (!await ev(`${sessionInUrl(2)} && peer.location.search === '?session=2'`))
 console.log("PASS stale offline click ignored");
 await ev("peer.close()");
 ws.close();
+if (pageErrors.length) throw Error(pageErrors.join("\n"));

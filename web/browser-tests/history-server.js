@@ -5,6 +5,8 @@ if (!build)
 const seen = [];
 let host, unread, offline = false;
 const pages = [];
+let holdFirst = false;
+const firstPage = new Map();
 let mode = "ok",
   clients = new Set(),
   requests = [],
@@ -33,6 +35,8 @@ Bun.serve({
         host = params.get("host");
         unread = JSON.parse(params.get("unread"));
         pages.length = 0;
+        holdFirst = params.has("race");
+        firstPage.clear();
       }
       if (params.has("seen")) unread = unread.filter(id => id !== Number(params.get("seen")));
       if (params.has("offline")) {
@@ -74,10 +78,19 @@ Bun.serve({
         const remaining = unread.filter(id => id > c.after);
         const items = remaining.slice(0, 10).map(cursor => ({cursor, text: host + " " + cursor}));
         const hasMore = remaining.length > items.length;
-        w.send(JSON.stringify({
+        const result = JSON.stringify({
           type: "reply", requestId: c.requestId, items, hasMore,
           through: hasMore ? items.at(-1).cursor : 60,
-        }));
+        });
+        // Both tabs must start from the same cursor before either can update IndexedDB.
+        if (holdFirst) {
+          firstPage.set(w, result);
+          if (firstPage.size === 2) {
+            holdFirst = false;
+            for (const [tab, payload] of firstPage) tab.send(payload);
+            firstPage.clear();
+          }
+        } else w.send(result);
         return;
       }
       if (c.type !== "read") {
