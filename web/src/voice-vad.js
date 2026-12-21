@@ -1,4 +1,4 @@
-export const VAD = { preroll:700, window:25, speech:300, interrupt:250, silence:800, floor:0.004, noiseFactor:2, echoFloor:0.024, noiseRate:0.02 };
+export const VAD = { preroll:1375, window:25, speech:300, interrupt:250, silence:800, floor:0.004, noiseFactor:2, echoFloor:0.024, noiseRate:0.02 };
 
 // Ищем повторение звуковой волны в диапазоне основного тона речи.
 // Для оценки достаточно примерно 8 кГц даже на входе 48 кГц.
