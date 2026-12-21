@@ -101,6 +101,22 @@ async function scenario(browser, width) {
   }
 
   try {
+    // Воспроизводим запоздалый scroll после уничтожения списка предыдущего чата.
+    await page.addInitScript(() => {
+      const add = Element.prototype.addEventListener;
+      const listeners = new WeakMap();
+      Element.prototype.addEventListener = function(type, listener, options) {
+        if (type === 'scroll') listeners.set(this, listener);
+        return add.call(this, type, listener, options);
+      };
+      window.saveScroll = el => {
+        const listener = listeners.get(el);
+        window.lateScroll = () => {
+          if (el.isConnected) throw new Error('Старый список ещё подключён');
+          return listener.call(el, new Event('scroll'));
+        };
+      };
+    });
     await page.goto(origin);
     await history.filter({ hasText: 'История 20' }).waitFor();
     await check(first, second);
@@ -142,8 +158,10 @@ async function scenario(browser, width) {
     await press(latest);
     await latest.waitFor({ state: 'hidden' });
     stage = 'Переход к Specialist';
+    await list.evaluate(el => window.saveScroll(el));
     await press(link);
     await rows.filter({ hasText: other.text }).waitFor();
+    await page.evaluate(() => window.lateScroll());
     await check(urgent, other);
     await shot('specialist');
     const incoming = pending(73, '[report #2 codex /tmp] Повторный отчёт');
