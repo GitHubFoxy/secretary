@@ -177,7 +177,8 @@
   } else if (initialSession !== null && initialSession !== String(cached?.selected)) {
     cached = null;
   }
-  const resumed = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  const handoff = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  const resumed = cacheChat ? handoff : null;
   if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
@@ -271,6 +272,8 @@
   function updateBlocked() {
     if (!connected || connection.pending || !sessionsReceived || !current || sessionUnavailable || !historyLoaded ||
         historyLoading || historyLoadingOlder || historyRetryTimer || !messageList || replyTarget) return true;
+    // Shared hosted origins must reload from the authenticated Host, never from another account’s snapshot.
+    if (!cacheChat && (messageList.readingPosition() || returnToChat || message.trim())) return true;
     if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
@@ -283,6 +286,7 @@
       [...document.querySelectorAll('audio,video')].some(media => !media.paused);
   }
   function updateSnapshot() {
+    if (!cacheChat) return null;
     const position = messageList.readingPosition();
     return {
       selected, sessions, replyHost:historyHost, queue, draft:message, position,
