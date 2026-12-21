@@ -2,8 +2,8 @@ import { mount } from 'svelte';
 import App from './App.svelte';
 import './app.css';
 
-const url = new URL(location.href);
 mount(App, { target: document.getElementById('app') });
+const url = new URL(location.href);
 if (url.searchParams.has('update')) {
   url.searchParams.delete('update');
   history.replaceState(history.state, '', url);

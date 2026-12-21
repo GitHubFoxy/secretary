@@ -23,8 +23,9 @@ export function prepareUpdate(version) {
 export function takeUpdate(version, url, getStorage) {
   try {
     const storage = getStorage();
-    const saved = JSON.parse(storage.getItem(handoff));
+    const raw = storage.getItem(handoff);
     storage.removeItem(handoff);
+    const saved = JSON.parse(raw);
     if (saved && url.searchParams.get('update') === version && saved.version === version &&
         Date.now() - saved.time < 60000) return saved.state;
   } catch { /* The normal chat loader works without session storage. */ }
@@ -46,8 +47,13 @@ export function createUpdateChecker({currentVersion, fetchVersion, isBusy, prepa
         if (!await prepare(version) || stopped || isBusy()) return;
         const time = Date.now();
         store.setItem(handoff, JSON.stringify({version, time, state:snapshot()}));
-        store.setItem(lastAttempt, JSON.stringify({from:currentVersion, version, time}));
-        replace(version);
+        try {
+          store.setItem(lastAttempt, JSON.stringify({from:currentVersion, version, time}));
+          replace(version);
+        } catch {
+          store.removeItem(handoff);
+          return;
+        }
         stopped = true;
       } catch { /* Offline, incomplete build or storage full: keep this document. */ }
       finally { checking = false; }

@@ -230,6 +230,10 @@
     replace: version => {
       const url = new URL(location.href);
       url.searchParams.set('update', version);
+      // Block new input between the final state snapshot and document commit.
+      const root = document.getElementById('app');
+      root.inert = true;
+      setTimeout(() => { root.inert = false; }, 3000);
       location.replace(url);
     },
   });
