@@ -63,7 +63,6 @@ export function groupSteps(items, enabled, running, since = 0) {
       if (seen.has(key)) continue;
       seen.set(key, grouped.length);
       grouped.push({...item, text});
-      group = undefined;
       continue;
     }
     if (item.kind === 'agent' && item.text) {
@@ -104,7 +103,6 @@ export function groupSteps(items, enabled, running, since = 0) {
         if (call.durationMs !== undefined) row.durationMs = call.durationMs;
         if (call.exitCode !== undefined) row.exitCode = call.exitCode;
         if (row.status === 'failed') group.failed = true;
-        if (row.status === 'cancelled') group.cancelled = true;
       }
       continue;
     }
@@ -119,10 +117,10 @@ export function groupSteps(items, enabled, running, since = 0) {
       group.steps.push(row);
       if (call.id && !call.status) pending.set(call.id, {row, group});
       if (call.status === 'failed') group.failed = true;
-      if (call.status === 'cancelled') group.hasCancellation = true;
     }
   }
-  if (running && group?.current && ['step','stepResult'].includes(items.at(-1)?.kind) &&
+  const last = items.findLast(item => item.kind !== 'progress' && !(item.kind === 'agent' && item.progress));
+  if (running && group?.current && ['step','stepResult'].includes(last?.kind) &&
       (group.steps.at(-1)?.status === 'unknown' || [...pending.values()].some(match => match.group === group))) {
     group.live = true;
     for (const match of pending.values()) if (match.group === group) match.row.status = 'running';
@@ -134,7 +132,6 @@ export function groupSteps(items, enabled, running, since = 0) {
       if (row.status === 'unknown' && item.cancelled) row.status = 'cancelled';
       else if (row.status === 'unknown' && item.live && row === item.steps.at(-1)) row.status = 'running';
     }
-    if (item.hasCancellation && !item.live) item.cancelled = true;
   }
   return grouped.filter(Boolean);
 }

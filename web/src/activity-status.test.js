@@ -103,3 +103,17 @@ test('public updates deduplicate against commentary and final answer, respect to
   expect(cacheHistory([{...summary,raw:'PRIVATE'},{...summary,text:'PRIVATE'},thought])).toEqual([summary]);
   expect(activityStatus([summary])).toBe('');
 });
+
+test('сводка не завершает вызов, отказ одного инструмента не отменяет ход', () => {
+  const id = 'aaaaaaaaaaaaaaaa';
+  const start = {...step,calls:[{id},{id:'bbbbbbbbbbbbbbbb'}]};
+  const summary = {kind:'progress',source:'codex',text:'Проверяю состояние очереди'};
+  const items = [start,summary];
+  expect(groupSteps(items,true,true)[0].live).toBe(true);
+  items.push({kind:'stepResult',calls:[{id,status:'cancelled'}]});
+  expect(groupSteps(items,true,true)[0].steps.map(s=>s.status)).toEqual(['cancelled','running']);
+  const [journal] = groupSteps([...items,answer],true,false);
+  expect(journal.cancelled).toBeFalsy();
+  expect(journal.steps.map(s=>s.status)).toEqual(['cancelled','unknown']);
+  expect(cacheHistory([{...summary,text:'test test'}])).toEqual([]);
+});
