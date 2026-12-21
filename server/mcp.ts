@@ -167,6 +167,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
           ? args.reasoning.trim()
           : (sameHarness && model === base.model ? base.reasoning : null);
+        using reservation = sessions.reserveChild(callerId);
         if (args.worktree === true) await sessions.check({ harness, model, reasoning });
         const worktree = args.worktree === true ? await createWorktree(folder) : null;
         let child;

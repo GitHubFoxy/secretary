@@ -101,7 +101,7 @@ export class LiveTasks {
     if (session.queue.length) return { task, status: session.queue.list().some(item => !item.delivering) ? 'queued' : status };
     if (status === 'running' && last?.kind === 'step') return { task, status, progress: last.tool };
     if (status === 'idle' && work.running) return {task,status:'running'};
-    if (status === 'idle' && work.queued) return {task,status:'queued'};
+    if (status === 'idle' && (work.queued || this.sessions.creatingChild(task))) return {task,status:'queued'};
     if (status === 'idle' && last?.kind === 'agent') return { task, status: 'completed', result: last.text };
     if (status === 'running' && last?.kind === 'agent') return { task, status, progress: last.text };
     return { task, status };

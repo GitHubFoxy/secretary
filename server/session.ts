@@ -73,6 +73,7 @@ export class Session {
     private resolveTurn: (row: SessionRow) => Turn | undefined,
     private turnContext: (row: SessionRow, voice?: boolean, restrictTools?: boolean, compact?: boolean) => TurnContext = () => ({}),
     private nodeAvailable: () => boolean = () => true,
+    private cancelled: () => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
@@ -242,6 +243,7 @@ export class Session {
 
   requireAccess() {
     if (this.revoked) throw new Error('Доступ к Node отозван');
+    if (this.cancelled()) throw new Error('Поручение отменено');
   }
 
   cancelQueued(id: unknown) {
