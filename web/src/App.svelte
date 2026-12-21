@@ -195,7 +195,8 @@
         return new File([await response.blob()], file.name, {type:file.type});
       }));
       if (selected !== secretary.id) select(secretary.id);
-      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
+      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
+      if (voiceMode) setCallView('ball');
       await tick();
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
@@ -380,7 +381,8 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = notesOpen = limitsOpen = false;
+    if (voiceMode) setCallView('ball');
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -789,6 +791,12 @@
       <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
     {/await}
   {/if}
+{/if}
+{#if overlay && !voiceMode}
+  <div class="fixed inset-x-0 bottom-0 rounded-t-3xl bg-neutral-900 p-6 text-white">
+    <p role="alert">{error || 'Звонок завершён'}</p>
+    <button class="btn" onclick={endVoiceMode}>Закрыть</button>
+  </div>
 {/if}
 {#if !overlay || profileOpen}
 <div class="contents" inert={voiceMode && callView !== 'ball'}>
