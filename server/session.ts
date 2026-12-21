@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { agentAnswer, chatMessage, chatTranscript, friendlyErrorMessage, usageLimit, visibleAnswer } from './chat';
+import { ownerReplyText, agentAnswer, chatMessage, chatTranscript, friendlyErrorMessage, usageLimit, visibleAnswer } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -10,7 +10,7 @@ import { MessageQueue, type Message } from './queue';
 
 export type SessionRow = { id: number; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
-export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole'>;
+export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
 export const SECRETARY_ID = 1;
 
@@ -33,6 +33,7 @@ type ActiveTurn = {
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
+  replies?: { token: string; sent: Set<string>; pending?: string };
   answer: string;
   reply?: { cursor: number; seen: boolean };
   limit?: { resetsAt?: number };
@@ -54,6 +55,41 @@ export class Session {
     private turnContext: (row: SessionRow) => TurnContext = () => ({}),
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
+  }
+
+  // A system-only turn resumes the interrupted work, including any replies already committed.
+  private interruptedReplies() {
+    const sent = new Set<string>();
+    using rows = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
+    for (const row of rows.iterate(this.id)) {
+      const event = JSON.parse(row.json);
+      if (event.type === 'user' || (event.type === 'status' && event.status !== 'running')) break;
+      if (event.type === 'owner_reply') sent.add(event.text);
+    }
+    return sent;
+  }
+
+  get replyToken() { return this.turn?.replies?.token; }
+
+  replyToUser(input: unknown) {
+    const turn = this.turn;
+    if (this.id !== SECRETARY_ID || !turn?.replies || turn.delivery !== 'accepted' ||
+        turn.stop.signal.aborted || turn.interrupt.signal.aborted) throw new Error('Нет активного хода Secretary');
+    const text = ownerReplyText(input);
+    if (!text) throw new Error('Нужен содержательный ответ');
+    if (turn.replies.sent.has(text)) return { delivered: true };
+    const event = { type: 'owner_reply', text };
+    turn.replies.pending = text;
+    const cursor = this.db.transaction(() => {
+      const cursor = writeEvent(this.db, this.id, event);
+      this.db.query('INSERT INTO secretary_replies VALUES (?, 0)').run(cursor);
+      return cursor;
+    })();
+    turn.replies.pending = undefined;
+    turn.replies.sent.add(text);
+    this.publish(event, cursor);
+    if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
+    return { delivered: true };
   }
 
   get context() { return this.turnContext(this.info); }
@@ -226,8 +262,15 @@ export class Session {
       const history = !compact && !this.row.harness_session_id ? chatTranscript(this.db, this.id) : '';
       const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
-      completed = await this.turns[this.row.harness]({
-        ...this.context,
+      const { experimentalMode, ...context } = this.context;
+      if (experimentalMode && this.id === SECRETARY_ID && !compact) {
+        const sent = items.every(item => item.system) ? this.interruptedReplies() : new Set<string>();
+        turn.replies = { token: crypto.randomUUID(), sent };
+        context.mcpToken = turn.replies.token;
+      }
+      let codexFinal = false;
+      const options: TurnOptions = {
+        ...context, experimentalMode: !!turn.replies,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
@@ -248,6 +291,27 @@ export class Session {
           turn.delivery = 'accepted';
         },
         onEvent: event => {
+          if (this.turn !== turn || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
+          if (compact && experimentalMode && agentAnswer(event) !== null && !event.is_error) {
+            this.emit({ ...event, internalAnswer: true });
+            return;
+          }
+          if (turn.replies && !compact) {
+            turn.limit = usageLimit(event) ?? turn.limit;
+            if (event.method === 'turn/completed') codexFinal = false;
+            const answer = agentAnswer(event);
+            if (answer !== null) {
+              const phase = event.params?.item?.phase;
+              const kind = chatMessage(event)?.kind;
+              const final = !event.parent_tool_use_id && (!phase || phase === 'final_answer');
+              turn.answer = final && kind === 'agent' ? ownerReplyText(answer) : '';
+              codexFinal = event.method === 'item/completed' && phase === 'final_answer' && !!turn.answer;
+              this.emit(kind === 'error' ? event : { ...event, internalAnswer: true });
+              return;
+            }
+            this.emit(event);
+            return;
+          }
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
           if (speechTarget) this.publish({type:'speech_event', event});
           const cursor = writeEvent(this.db, this.id, event);
@@ -260,13 +324,24 @@ export class Session {
           }
           this.publish(event, cursor);
         },
-      }, text, images);
+      };
+      try {
+        completed = await this.turns[this.row.harness](options, text, images);
+      } finally {
+        const replies = turn.replies;
+        if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
+            !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
+          const fallback = replies.sent.size ? replies.pending : turn.answer || replies.pending;
+          if (fallback) this.replyToUser(fallback);
+        }
+      }
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
       if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
         else if (turn.delivery !== 'accepted') this.emit({type:'error', message:'Агент завершился без подтверждения сообщения'});
       }
     } catch (error) {
+      completed = false;
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (compact || !turn.restarting) {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
@@ -296,10 +371,10 @@ export class Session {
     // so a broken launch does not loop; resumePending or the next message retries.
     if (!this.stopped && !turn.items.some(item => this.queue.has(item)) && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
-    if (failure && !completed && !turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped && !turn.restarting) {
+    if (!turn.replies && failure && !completed && !turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped && !turn.restarting) {
       try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`); } catch (error) { console.error('Report failed', error); }
     }
-    if (completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
+    if (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
       try { this.onComplete?.(turn.answer, turn.reply); } catch (error) { console.error('Report failed', error); }
     }
   }

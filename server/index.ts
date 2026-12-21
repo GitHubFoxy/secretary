@@ -58,7 +58,7 @@ const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => ena
 const sessions = new Sessions(db, {
   turns,
   checkModel: checkReasoning,
-  onChange: publishSessions,
+  onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor) {
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
@@ -88,6 +88,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     publish({type:'replySeen', cursor:cmd.cursor});
   },
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
@@ -152,7 +153,7 @@ const server = Bun.serve({
   },
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
-    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', experimentalMode:sessions.experimentalMode, messageReceipts:1, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
     close(socket) { camera.remove(socket.data as (message: object) => void); },
     async message(socket, message) {
       let cmd: any;

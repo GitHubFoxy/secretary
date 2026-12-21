@@ -160,6 +160,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let experimentalMode = false;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
@@ -349,7 +350,9 @@
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (['hello', 'secretary_reply', 'replySeen'].includes(msg.type)) replies.receive(msg);
+    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'hello') {
+      experimentalMode = msg.experimentalMode === true;
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
       messageReceipts = msg.messageReceipts === 1;
@@ -539,7 +542,7 @@
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
   $: messages = [
-    ...groupedHistory,
+    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...queueHere,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
     ...(shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
@@ -603,6 +606,8 @@
     {assistantStatus}
     {sessions}
     {ownerName}
+    {experimentalMode}
+    onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
     onback={() => (profileOpen = false)}

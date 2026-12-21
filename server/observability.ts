@@ -6,7 +6,7 @@ import { agyLaunch } from './agy';
 import { toolsFor } from './mcp';
 import { ExternalMcp } from './external-mcp';
 import { Memory } from './memory';
-import { instructionsFile, SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { instructionsFile, specialistPrompt } from './persona';
 import { Secrets } from './secrets';
 import { Skills } from './skills';
 import { SECRETARY_ID } from './session';
@@ -24,9 +24,10 @@ export async function agentView(root: string, sessions: Sessions, id?: string | 
   for (const server of servers) if (server.type === 'http') for (const value of new URL(server.url).searchParams.values()) if (value) sensitive.push(value);
   const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch (error: any) { if (error.code === 'ENOENT') return ''; throw error; } };
   const memory = new Memory(root), skills = new Skills(root);
+  const secretary = sessions.get(SECRETARY_ID);
   const result: any = {
     roles: {
-      secretary: { prompt: SECRETARY_PROMPT, instructions: read(instructionsFile(root, 'secretary')), tools: toolsFor(true, sessions.harnesses) },
+      secretary: { prompt: secretary.context.systemPrompt, instructions: read(instructionsFile(root, 'secretary')), tools: toolsFor(true, sessions.harnesses, !!secretary.replyToken) },
       specialist: { prompt: specialistPrompt(root), tools: toolsFor(false, sessions.harnesses) },
       worker: { prompt: '', tools: [] },
     },
