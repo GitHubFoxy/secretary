@@ -87,7 +87,8 @@ for (const mobile of [false, true]) {
     const cancel = button('Отменить');
     await cancel.waitFor();
     assert.match(await page.locator('body').innerText(), /очеред/i);
-    assert.match(await page.locator('body').innerText(), /автоматически|при подключении|когда .*(подключ|в сети|верн)/i);
+    const autoStart = page.getByText(/Задания запустятся автоматически, когда /);
+    await autoStart.waitFor();
     await cancel.click();
     await cancel.waitFor({state:'hidden'});
     const {id, messageId} = host.commands.find(c => c.type === 'cancelQueued');
@@ -98,9 +99,14 @@ for (const mobile of [false, true]) {
     await page.getByText(/отозван/i).first().waitFor();
     assert.match(await page.locator('body').innerText(), /Laptop/);
     assert.equal(await page.getByText(/Laptop.*не в сети/i).count(), 0);
+    assert(!await autoStart.isVisible());
     const send = button('Отправить');
     assert(!await send.isVisible() || await send.isDisabled());
     if (await input.isVisible()) await input.press('Enter');
+    await button('Создать новый тред').click();
+    await folder.waitFor();
+    assert.notEqual(await folder.inputValue(), project);
+    assert.equal(await picker.locator('option[value="n1"]:enabled').count(), 0);
     assert.deepEqual(host.commands.filter(c => c.type === 'send').map(c => [c.id, c.text]), [[2, 'offline test']]);
     assert.deepEqual(errors, []);
   });

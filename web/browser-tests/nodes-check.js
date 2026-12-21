@@ -58,7 +58,7 @@ try {
   assert(await button('Codex').isEnabled());
   await folder.fill('/home/dev/project');
   await button('Создать тред').click();
-  await page.getByText(/Новые сообщения останутся/).waitFor();
+  await page.getByText(/Задания запустятся автоматически, когда /).waitFor();
   const create = commands.find(c => c.type === 'create');
   assert.equal(create.nodeId, machine.id);
   assert.equal(create.folder, '/home/dev/project');
@@ -70,6 +70,7 @@ try {
   assert.equal(commands.find(c => c.type === 'send').id, 2);
   emit({type:'nodes', nodes:[{...machine, online:true}]});
   await page.getByText('Laptop · В сети', {exact:true}).waitFor();
+  await page.getByText(/Задания запустятся автоматически, когда /).waitFor({state:'hidden'});
   await button('Настройки сессии').click();
   assert.equal(await picker.count(), 0);
   await button('Новый тред').click();
