@@ -23,6 +23,8 @@ SQLite и настройки Secretary Agent хранятся в `~/.secretary/`
 Для подключения устройства выполните `secretary pair` и введите полученный одноразовый код на странице входа. Код действует 10 минут и блокируется после 10 попыток; для нового кода повторите `secretary pair`. Для удалённого доступа используйте HTTPS; не публикуйте сервер напрямую без TLS.
 
 Android-прототип: `cd web && bun install && bun run build && bunx cap sync android`; проект находится в `web/android`. Для сборки нужен Android SDK. Приложение открывает `https://app.scrtrbot.ru`; в настройках Android его можно выбрать приложением-помощником.
+[Обновление Android из профиля и выпуск подписанного APK](docs/android-updates.md)
+
 
 На этом Host Android SDK установлен в `~/Android/Sdk` (command-line tools, platform 36 и build-tools 36.0.0), а JDK 21 от Eclipse Temurin — в `~/opt/jdk-21`. Для debug-сборки из корня проекта: `JAVA_HOME="$HOME/opt/jdk-21" ANDROID_HOME="$HOME/Android/Sdk" ./web/android/gradlew -p web/android :app:assembleDebug`. APK: `web/android/app/build/outputs/apk/debug/app-debug.apk`.
 
