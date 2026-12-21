@@ -413,3 +413,56 @@ test('apps общие для Host, create и open показывают карт�
     expect(cards(1)).toEqual([pinned]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('Node выбирается по имени только при создании, удалённый Specialist управляет только своими Workers на ней', async () => {
+  const { server, sessions, rpc, callTool, calls } = setup();
+  servers.push(server);
+  const node = { id: 'n1', name: 'Mac', home: '/Users/me', platform: 'darwin', harnesses: ['claude'], online: false };
+  const nodes = [node, { ...node, id: 'n2', name: 'Linux', home: '/private' }];
+  Object.defineProperty(sessions, 'nodes', { get: () => nodes });
+  // Имитируем сохранение привязки на старой схеме Sessions.
+  const db = (sessions as any).db;
+  if (!('node_id' in sessions.get(1).info)) db.run('ALTER TABLE sessions ADD COLUMN node_id TEXT');
+  const create = sessions.create.bind(sessions);
+  sessions.create = async (settings: Parameters<Sessions['create']>[0] & { nodeId?: string | null }) => {
+    const child = await create({ ...settings, nodeId: null } as Parameters<Sessions['create']>[0]);
+    db.run('UPDATE sessions SET node_id = ? WHERE id = ?', [settings.nodeId ?? null, child.id]);
+    return child;
+  };
+  const task = { name: 'Project', message: 'go', folder: '/Users/me/project' };
+  expect((await callTool(1, 'list')).data.nodes).toEqual(nodes);
+  expect((await callTool(1, 'send', { ...task, node: 'unknown' })).isError).toBe(true);
+  const spec = (await callTool(1, 'send', { ...task, node: 'Mac' })).data.id;
+  expect((await callTool(1, 'list')).data.sessions).toMatchObject([{ id: spec, node_id: 'n1' }]);
+  expect((await callTool(1, 'send', { ...task, id: spec, node: 'Linux' })).isError).toBe(true);
+  const tools = (await rpc(spec, 'tools/list')).body.result.tools;
+  expect(tools.map((t: any) => t.name)).toEqual(['list', 'send', 'read', 'stop']);
+  for (const name of ['request_secret', 'sudo_run', 'send_file', 'apps', 'publish_html', 'schedule_list', 'recall', 'skill_propose', 'hide']) {
+    expect((await callTool(spec, name)).data).toContain('Неизвестный инструмент');
+  }
+  for (const extra of [{ node: 'Linux' }, { node: null }, { nodeId: null }, { worktree: true }]) {
+    expect((await callTool(spec, 'send', { name: 'w', message: 'go', ...extra })).isError).toBe(true);
+  }
+  const id = (await callTool(spec, 'send', { name: 'w', message: 'go' })).data.id;
+  expect(sessions.get(id).info).toMatchObject({ node_id: 'n1', folder: task.folder });
+  expect((await rpc(id, 'tools/list')).status).toBe(401);
+  calls[1].start();
+  calls[1].options.onEvent({ type: 'error', message: '/private' });
+  expect((await callTool(spec, 'read', { id, raw: true })).isError).toBe(true);
+  expect((await callTool(spec, 'read', { id })).data).toEqual([{ kind: 'user', text: 'go' }]);
+  const local = await create({ parentId: spec, folder: '/private', harness: 'claude', model: 'opus', reasoning: null });
+  const listed = (await callTool(spec, 'list')).data;
+  expect(listed.sessions.map((s: any) => s.id)).toEqual([id]);
+  expect(JSON.stringify(listed)).not.toContain('/private');
+  expect(listed.models).toEqual({});
+  for (const name of ['send', 'read', 'stop']) {
+    for (const target of [1, local.id]) expect((await callTool(spec, name, { id: target, message: 'go' })).isError).toBe(true);
+  }
+  expect((await callTool(spec, 'stop', { id })).isError).toBe(false);
+  sessions.create = async () => { throw new Error('/private/secret'); };
+  expect((await callTool(spec, 'send', task)).data).not.toContain('/private');
+  sessions.create = settings => create({ ...settings, nodeId: null } as Parameters<Sessions["create"]>[0]);
+  const before = calls.length;
+  expect((await callTool(1, 'send', { ...task, node: 'Mac' })).isError).toBe(true);
+  expect(calls.length).toBe(before);
+});
