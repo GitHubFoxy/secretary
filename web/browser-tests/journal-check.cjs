@@ -111,7 +111,7 @@ async function run(browser, touch, scenario) {
     }));
     for (const [i, { time, ...call }] of calls.entries()) {
       push({ kind: 'step', time, tool: call.tool, summary: 'RAW_SUMMARY',
-        calls: [{ ...call, input: { command: 'RAW_COMMAND' } }] });
+        calls: [{ ...call, input: { command: 'RAW_COMMAND', args: ['RAW_PARAMETER'] } }] });
       if (i < 3) result(i, i === 1 ? serviceStatus : 'ok');
     }
   }
@@ -152,12 +152,15 @@ async function run(browser, touch, scenario) {
     const texts = await lines.allInnerTexts();
     check(await group.getAttribute('aria-expanded') === 'true' && texts.length === 4,
       label + ' — ожидались четыре строки', texts);
+    const tools = ['MCP · list', 'Bash', 'Bash', 'MCP · send'];
     const statuses = ['Готово', service, 'Готово', last];
     for (const [i, text] of texts.entries()) {
       const line = lines.nth(i);
       const accessible = await line.ariaSnapshot();
       check(actions[i]?.[2].test(text) && text.includes('14:' + (minute + i)) &&
         text.includes(statuses[i]), label + ' — действие, время и статус', accessible);
+      check(await line.getByText(tools[i], { exact: true }).isVisible(),
+        label + ' — ожидался инструмент ' + tools[i], accessible);
       const box = await line.boundingBox();
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width,
         label + ' — строка выходит за границы экрана', box);
