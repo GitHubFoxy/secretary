@@ -5,7 +5,7 @@ import { Sudo } from './sudo';
 import { Schedules } from './schedules';
 import { recall } from './database';
 import type { Database } from 'bun:sqlite';
-import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
+import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
@@ -129,6 +129,23 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
+    for (const {id} of this.db.query('SELECT id FROM pending_reports ORDER BY rowid').all() as {id:string}[]) {
+      this.deliverReport(id, true);
+    }
+  }
+
+  private deliverReport(id: string, loading = false) {
+    const report = this.db.query('SELECT * FROM pending_reports WHERE id = ?').get(id) as
+      { child_id: number; parent_id: number; text: string } | null;
+    if (!report) return;
+    const parent = this.all.get(report.parent_id);
+    const commit = () => { this.db.query('DELETE FROM pending_reports WHERE id = ?').run(id); };
+    const child = this.all.get(report.child_id);
+    if (!parent || !child || parent.revoked || child.revoked || this.schedules.cancelled(child.id)) return commit();
+    const source = child.info, target = parent.info;
+    if (source.parent_id !== parent.id || source.hidden || target.hidden || target.orphaned_worker) return commit();
+    if (loading) parent.queue.add(report.text, [], false, false, undefined, [], { commit });
+    else parent.enqueueScheduled(report.text, commit);
   }
 
   // Messages confirmed before a restart go now. Call once adapters listen.
@@ -310,15 +327,15 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = (answer, source, reply) => {
-      if (this.schedules.cancelled(session.id) || this.callTasks.report(session, source, answer)) return;
-      const info = session.info;
+    session.onComplete = (answer, source, reply, reportId) => {
+      const discard = () => { if (reportId) this.db.query('DELETE FROM pending_reports WHERE id = ?').run(reportId); };
+      if (this.schedules.cancelled(session.id) || this.callTasks.report(session, source, answer, discard)) return discard();
       if (reply) {
         const { cursor, seen } = reply;
         this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
         if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
       }
-      if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));
+      if (reportId) this.deliverReport(reportId);
     };
     return session;
   }

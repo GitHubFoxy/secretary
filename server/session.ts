@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { visibleAnswer, reportText, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -39,6 +39,8 @@ type ActiveTurn = {
   userInterrupt?: { requestId?: string };
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
+  reportId?: string;
+  errorReport?: string;
   answer: string;
   reply?: { cursor: number; seen: boolean };
   limit?: { resetsAt?: number };
@@ -59,12 +61,30 @@ export class Session {
     this.db.query('DELETE FROM active_turns WHERE session_id = ?').run(this.id);
   }
 
+  private writeTerminal(turn: ActiveTurn, event: unknown, answer: string) {
+    return this.db.transaction(() => {
+      const cursor = writeEvent(this.db, this.id, event);
+      this.clearCheckpoint();
+      if (turn.items.length && turn.delivery === 'accepted') this.saveReport(turn, answer);
+      return cursor;
+    })();
+  }
+
+  private saveReport(turn: ActiveTurn, answer: string) {
+    if (turn.reportId) this.db.query('DELETE FROM pending_reports WHERE id = ?').run(turn.reportId);
+    if (!visibleAnswer(answer) || !this.row.parent_id || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) return;
+    const info = this.info;
+    if (!info.parent_id) return;
+    turn.reportId ??= crypto.randomUUID();
+    this.db.query('INSERT INTO pending_reports VALUES (?, ?, ?, ?)').run(turn.reportId, this.id, info.parent_id, reportText(info, answer));
+  }
+
   readonly queue: MessageQueue;
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply']) => void;
+  onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
   onUsageLimit?: (limit: { resetsAt?: number }, source?: string) => void;
 
   constructor(
@@ -86,8 +106,8 @@ export class Session {
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  sendCallReport(text: string) {
-    const message = this.queue.add(text, [], false, false, undefined, [], { callReport: true });
+  sendCallReport(text: string, commit?: () => void) {
+    const message = this.queue.add(text, [], false, false, undefined, [], { callReport: true, commit });
     this.stopped = false;
     this.startOrInterrupt(false);
     return message;
@@ -174,6 +194,7 @@ export class Session {
       this.db.query('UPDATE sessions SET parent_id = NULL, orphaned_worker = 1 WHERE parent_id = ?').run(this.id);
       this.cancelRetry();
       this.clearCheckpoint();
+      this.db.query('DELETE FROM pending_reports WHERE child_id = ? OR parent_id = ?').run(this.id, this.id);
       this.queue.discard();
       this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
@@ -270,6 +291,7 @@ export class Session {
     if (!turn || turn.userInterrupt) return false;
     const afterCommit: (() => void)[] = [];
     this.db.transaction(() => {
+      this.saveReport(turn, '');
       this.clearCheckpoint();
       if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
     })();
@@ -292,6 +314,7 @@ export class Session {
       for (const session of tree) {
         session.clearCheckpoint();
         const turn = session.turn;
+        if (turn) session.saveReport(turn, '');
         session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
@@ -482,25 +505,25 @@ export class Session {
         onEvent: event => {
           if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
-          if (turn.limit || event.method === 'turn/completed' || ['result','opencode_result','agy_result'].includes(event.type) ||
-              (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer')) this.clearCheckpoint();
-          if (event.method === 'turn/completed') codexFinal = false;
+          const codexEnd = event.method === 'turn/completed';
+          const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
+            (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');
+          if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
-          if (answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()))) {
-            if (turn.replies) {
-              turn.answer = answer.final;
-              codexFinal = answer.codexFinal;
-            }
-            this.emit(answer.error ? event : { ...event, internalAnswer: true });
-            return;
-          }
-          if (speechTarget && !turn.replies) this.publish({type:'speech_event', event});
+          const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()));
+          if (internal && !answer.error) event = { ...event, internalAnswer: true };
+          const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
+          const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
-          const cursor = writeEvent(this.db, this.id, event);
-          if (answer && !compact) {
-            turn.answer = answer.text;
-            turn.reply = this.id === SECRETARY_ID && answer.final ? { cursor, seen: false } : undefined;
+          const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (answer && turn.replies) {
+            turn.answer = answer.final;
+            codexFinal = answer.codexFinal;
+          } else if (!internal && !compact && (answer || terminal)) {
+            turn.answer = this.row.parent_id ? final : answer?.text ?? turn.answer;
+            if (answer) turn.reply = this.id === SECRETARY_ID && answer.final ? { cursor, seen: false } : undefined;
           }
+          if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
         },
       };
@@ -531,7 +554,11 @@ export class Session {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
         const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery), message: String(error) };
         if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
-        this.emit(event);
+        if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
+          turn.errorReport = `Ход упал: ${friendlyErrorMessage(failure)}`;
+        if (turn.delivery === 'accepted') {
+          this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
+        } else this.emit(event);
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
@@ -550,6 +577,7 @@ export class Session {
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
     this.turn = undefined;
+    if (!completed && !turn.errorReport && turn.reportId) this.saveReport(turn, '');
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
     if (!this.stopped && !turn.stop.signal.aborted && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     const launchFailed = turn.items.some(item => this.queue.has(item));
@@ -567,6 +595,13 @@ export class Session {
       }
     }
     if (launchFailed && !this.retry) this.queue.retrying([]);
+    const errorReport = !this.retry && !this.stopped && turn.errorReport;
+    if (!turn.reportId && this.row.parent_id && (errorReport || (completed && turn.items.length && turn.answer))) {
+      this.db.transaction(() => {
+        this.clearCheckpoint();
+        this.saveReport(turn, errorReport || turn.answer);
+      })();
+    }
     this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted', launchFailed);
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
@@ -577,11 +612,9 @@ export class Session {
     // so a broken launch does not loop; resumePending or the next message retries.
     if (!this.stopped && !launchFailed && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
-    if (!this.retry && !turn.replies && failure && !completed && !turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped && !turn.restarting) {
-      try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`, turn.items[0]?.clientMessageId); } catch (error) { console.error('Report failed', error); }
-    }
-    if (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
-      try { this.onComplete?.(turn.answer, turn.items[0].clientMessageId, turn.reply); } catch (error) { console.error('Report failed', error); }
+    if (errorReport || (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length)) {
+      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, errorReport ? undefined : turn.reply, turn.reportId); }
+      catch (error) { console.error('Report failed', error); }
     }
   }
 }
