@@ -32,7 +32,7 @@ export class Nodes {
   }
 
   revoked() {
-    return this.db.query('SELECT id,COALESCE(revoked_name,name) AS name FROM nodes WHERE token_hash IS NULL ORDER BY name,id').all() as {id:string; name:string}[];
+    return this.db.query("SELECT id,COALESCE(revoked_name,'') AS name FROM nodes WHERE token_hash IS NULL ORDER BY name,id").all() as {id:string; name:string}[];
   }
 
   list() {

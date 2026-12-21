@@ -144,3 +144,10 @@ test('некорректный id при отзыве не затрагивае�
   nodes.revoke('missing');
   expect(revoked).toEqual([]);
 });
+
+test('после миграции отозванная машина без имени не показывает служебный идентификатор', () => {
+  const db = new Database(':memory:');
+  db.exec(`CREATE TABLE nodes(id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE);
+           INSERT INTO nodes VALUES('old','revoked/old',NULL)`);
+  expect(new Nodes(db, () => {}).revoked()).toEqual([{id:'old', name:''}]);
+});
