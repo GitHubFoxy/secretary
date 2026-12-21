@@ -36,6 +36,7 @@ async function check(browser, width) {
   });
   let update, broadcast, includeReply = false;
   const seen = [];
+  await page.exposeFunction('wasSeen', cursor => seen.includes(cursor));
   await page.addInitScript(() => {
     localStorage.setItem('browser-notifications', 'true');
     window.Notification = class {
@@ -198,6 +199,20 @@ async function check(browser, width) {
     return row && row.getBoundingClientRect().top >= document.querySelector('header').getBoundingClientRect().bottom && row.getBoundingClientRect().bottom <= document.querySelector('#message').getBoundingClientRect().top;
   });
   assert.equal(await input.inputValue(), draft);
+  await press(photo);
+  const editor = page.getByRole('dialog', {name:'Редактор изображения'});
+  await editor.waitFor();
+  await page.evaluate(() => window.card = null);
+  const reply = {cursor:32, kind:'agent', text:'Ответ за редактором'};
+  broadcast({type:'message', sessionId:1, message:reply});
+  broadcast({type:'secretary_reply', cursor:reply.cursor, text:reply.text});
+  await chat.locator('[data-reply="32"]').waitFor();
+  await chat.evaluate(el => el.scrollTop = el.scrollHeight);
+  await page.waitForFunction(cursor => !!window.card?.onclick || window.wasSeen(cursor), reply.cursor);
+  assert(!seen.includes(reply.cursor), 'Редактор закрывает ответ');
+  await press(editor.getByRole('button', {name:'Закрыть'}));
+  await editor.waitFor({state:'hidden'});
+  await page.waitForFunction(cursor => window.wasSeen(cursor), reply.cursor);
   assert.deepEqual(errors, []);
   await page.close();
   console.log(width, 'OK');

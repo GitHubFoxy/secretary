@@ -6,7 +6,7 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { reportState, replyTarget, onlocated, onseen, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onsendQueued, reportState, replyTarget, onlocated, onseen, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
@@ -136,7 +136,7 @@
       <p class="py-16 text-center text-sm text-neutral-600">{!connected ? 'Нет связи с Host. Повторное подключение…' : historyLoaded ? 'Сообщений пока нет' : ''}</p>
     {/if}
     {#each messages as m (m.key)}
-      <MessageItem {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
+      <MessageItem {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
     {/each}
   </div>
 </div>

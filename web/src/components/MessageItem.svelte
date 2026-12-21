@@ -11,7 +11,7 @@
   import { fileSize } from '../file-size.js';
   import { harnessInfo, modelLabel } from '../agents.js';
 
-  let { ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+  let { onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
@@ -69,6 +69,9 @@
     <div class="flex justify-start">
       <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
     </div>
+    {#if m.queueId != null && onsendQueued}
+      <button type="button" class="btn-ghost min-h-11 text-xs" disabled={!connected} onclick={() => onsendQueued(m.queueId)}>Отправить сейчас</button>
+    {/if}
   {:else if m.kind === 'voice'}
     <div class="flex flex-col items-end gap-1">
       <div class="flex items-center gap-2 rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 text-sm text-neutral-400 {m.error ? 'border-red-900' : 'border-transparent'}">

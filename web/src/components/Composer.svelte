@@ -12,7 +12,7 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // onsubmit(immediate): true — прервать идущий ход и отправить сразу (правая кнопка и Enter на ПК), false — добавить в очередь (левая кнопка во время хода).
-  let { remote = false, value = $bindable(''), images = $bindable([]), disabled = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let { oneditor, remote = false, value = $bindable(''), images = $bindable([]), disabled = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
   const hasAttachments = $derived(!remote && images.length > 0);
   let hasText = $derived(!!value.trim());
   let canSend = $derived(hasText || hasAttachments);
@@ -61,6 +61,11 @@
   }
   let imageError = $state(''), attachOpen = $state(false);
   let area = $state(), editing = $state.raw(null);
+  $effect(() => {
+    if (!editing) return;
+    oneditor(true);
+    return () => oneditor(false);
+  });
   // Как в Telegram: на сенсорном экране нажатие переключает голос и видео, удержание записывает;
   // мышью удерживать неудобно, поэтому щелчок сразу начинает запись с замком.
   let preferredMode = $state('voice');

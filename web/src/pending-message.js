@@ -7,7 +7,11 @@ export function splitQueue(items, status) {
     const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
     if (report) {
-      reports.push({key, kind:'report', text:report[4], report:{id:Number(report[1]), harness:report[2], folder:report[3]}});
+      reports.push({
+        key, kind:'report', text:report[4],
+        report:{id:Number(report[1]), harness:report[2], folder:report[3]},
+        queueId:shouldShowSendNow(item) ? item.id : null,
+      });
       continue;
     }
     waiting.push({
