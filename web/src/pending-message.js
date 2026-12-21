@@ -32,12 +32,14 @@ export function queuedCaption(urgent) {
 // Штатно (ход идёт, очередь свежая) — false. Показываем, когда:
 // - очередь зависла дольше SEND_NOW_DELAY_MS, либо
 // - сессия уже не работает (stopped/interrupted), а сообщение всё ещё в очереди.
-// Срочные не продвигаем: они и так идут следующими после прерывания.
-export function shouldShowSendNow({ urgent, firstSeen, now, sessionStatus, delayMs = SEND_NOW_DELAY_MS } = {}) {
+// После сбоя запуска даже срочное сообщение остаётся в очереди до явного повтора.
+export function shouldShowSendNow({ urgent, delivering, firstSeen, now, sessionStatus, delayMs = SEND_NOW_DELAY_MS } = {}) {
+  if (delivering) return false;
+  if (sessionStatus === 'interrupted') return true;
   if (urgent) return false;
   if (!Number.isFinite(firstSeen)) return false;
   const current = Number.isFinite(now) ? now : firstSeen;
-  if (sessionStatus === 'stopped' || sessionStatus === 'interrupted') return true;
+  if (sessionStatus === 'stopped') return true;
   return current - firstSeen >= delayMs;
 }
 
