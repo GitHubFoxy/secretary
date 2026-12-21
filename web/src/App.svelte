@@ -187,25 +187,6 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
-  let voiceModel = '', ttsEngine = '';
-  async function loadTtsEngine() {
-    try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveTtsEngine(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/tts', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); ttsEngine = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = ttsEngine; }
-  }
-  async function loadVoiceModel() {
-    try { const response = await fetch('/settings/voice'); if (!response.ok) throw new Error(await response.text()); voiceModel = (await response.json()).model; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveVoiceModel(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/voice', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); voiceModel = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = voiceModel; }
-  }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
@@ -836,7 +817,7 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
+  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1052,10 +1033,6 @@
   <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     onchangeModel={changeCallModel} callActive={voiceMode}
-    {ttsEngine}
-    {voiceModel}
-    onsaveTtsEngine={saveTtsEngine}
-    onsaveVoiceModel={saveVoiceModel}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}

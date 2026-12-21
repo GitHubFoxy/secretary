@@ -9,14 +9,14 @@
   </button>
   <div class="min-w-0 flex-1 px-1">
     <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
-    <p role="status" class="flex h-4 items-center gap-1.5 whitespace-nowrap text-xs">
+    <p role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex h-4 items-center gap-1.5 whitespace-nowrap text-xs">
       {#if machine}
-        <span class={ready ? 'text-green-400' : 'text-amber-400'}>{machine}</span>
+        <span class={ready ? 'text-green-400' : 'text-amber-400'}>{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
       {:else if connected}
         <span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>
         <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
       {:else}
-        <span class="truncate text-amber-400">{reconnecting ? 'Переподключение…' : 'Нет связи'}</span>
+        <span class="truncate text-amber-400">{reconnecting ? 'Нет связи · Переподключение…' : 'Нет связи'}</span>
       {/if}
       {#if working && onworking}
         <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-haspopup="dialog" onclick={onworking}>{working} working...<Icon name="chevron" class="size-3.5" /></button>

@@ -49,8 +49,8 @@
         {#if original}
           <button type="button" class="size-11 text-2xl" aria-label="Действия с изображением" aria-expanded={menu} onclick={() => menu = !menu}>⋯</button>
           {#if menu}
-            <button type="button" class="absolute inset-x-0 bottom-0 top-14" aria-label="Скрыть меню" onclick={() => menu = false}></button>
-            <a class="absolute right-2 top-14 z-10 rounded-xl bg-neutral-800 px-4 py-3" href={original + '?download'} download={name} onclick={() => menu = false}>Скачать оригинал</a>
+            <button type="button" class="absolute inset-x-0 bottom-0 top-14 z-10" aria-label="Скрыть меню" onclick={() => menu = false}></button>
+            <a class="absolute right-2 top-14 z-20 rounded-xl bg-neutral-800 px-4 py-3" href={original + '?download'} download={name} onclick={() => menu = false}>Скачать оригинал</a>
           {/if}
         {/if}
       {/snippet}

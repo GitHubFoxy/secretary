@@ -40,7 +40,7 @@ async function mockHost(page, extra = [], machine = laptop) {
     });
     emit({type:'sessions', sessions});
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
-    emit({type:'nodes', nodes:[laptop]});
+    emit({type:'nodes', nodes:[machine]});
   });
   return {commands, revoke() {
     emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});

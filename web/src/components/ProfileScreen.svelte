@@ -19,8 +19,6 @@
     onchangeModel,
     callActive = false,
     showProgress, onchangeprogress,
-    ttsEngine = '',
-    voiceModel = '',
     videoInterval = '1',
     voiceStatus = '',
     assistantStatus = '',
@@ -33,8 +31,6 @@
     experimentalMode,
     onexperimentalchange,
     request,
-    onsaveTtsEngine,
-    onsaveVoiceModel,
     onsaveVideoInterval,
     onrequestAssistant,
     onresetHost,
@@ -96,13 +92,6 @@
   </button>
 {/snippet}
 
-{#snippet choice(label, value, onchange, options)}
-  <label class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm text-neutral-100"><span class="whitespace-nowrap">{label}</span>
-    <select class="min-w-0 cursor-pointer bg-transparent py-1 text-right text-sm text-neutral-400 focus:outline-none disabled:opacity-40" {value} disabled={!value || callActive} {onchange}>
-      {#each options as [optionValue, text, disabled]}<option class="bg-neutral-900 text-neutral-100" value={optionValue} {disabled}>{text}</option>{/each}
-    </select>
-  </label>
-{/snippet}
 
 {#if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
@@ -176,8 +165,6 @@
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Звонки</h2>
         {#if secretary}
-          {@render choice('Голос ответов', ttsEngine, onsaveTtsEngine, [['inworld', 'Inworld · облако'], ['piper', 'Piper · на Host']])}
-          {@render choice('Распознавание', voiceModel, onsaveVoiceModel, [['gigaam', 'GigaAM · русский'], ['parakeet', 'Parakeet · английский']])}
           <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
         {:else}
           <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>

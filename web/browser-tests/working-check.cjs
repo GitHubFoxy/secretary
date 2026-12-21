@@ -144,7 +144,7 @@ async function check(browser, width) {
   await row(names[0]).waitFor();
   assert.equal(await dialog.getByRole('button').count(), 2);
   update(0);
-  await header.getByText('idle', {exact:true}).waitFor();
+  await header.getByText('На связи', {exact:true}).waitFor();
   await dialog.getByText('Все завершили работу').waitFor();
   assert.equal(await dialog.getByRole('button').count(), 1);
   await shot('empty');
