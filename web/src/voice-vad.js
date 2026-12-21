@@ -31,7 +31,7 @@ export function microphoneFrame(state, samples, rate, speaking, pause) {
   const voiced = rms >= VAD.floor && hasVoice(samples, rate, state.onset ? 0.5 : undefined);
   // A noisy consonant can precede a very short voiced segment.
   const hiss = !voiced && rms > Math.max(VAD.floor, state.noise * VAD.noiseFactor)
-    && difference > 0.4 * energy;
+    && difference > 0.6 * energy;
   const next = voiceActivity(state, rms, speaking, voiced, hiss);
   if (!next.interrupted && next.candidate !== state.candidate) pause?.(next.candidate);
   return {...next, rms};
@@ -43,19 +43,23 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const rate = rms < state.noise ? 0.25 : VAD.noiseRate;
   const noise = active || speaking ? state.noise : state.noise + (rms - state.noise) * rate;
   const continuous = active ? (speaking === state.speaking ? state.continuous : 0) + VAD.window : 0;
+  // Pitch can disappear inside a sustained vowel. Keep the candidate briefly,
+  // but only voiced windows count towards cancellation.
+  const silence = active ? 0 : state.silence + VAD.window;
+  const keep = speaking && rms > threshold && state.voicedMs >= 125 && silence <= 150;
+  const voicedMs = keep ? state.voicedMs + (active ? VAD.window : 0) : speaking ? continuous : 0;
   // Allow a short voiced segment next to a fricative in either order.
   const onset = !speaking ? 0 : hiss ? 200 : Math.max(0, state.onset - VAD.window);
   const recentVoice = !speaking ? 0 : continuous >= 125 ? 125 : Math.max(0, state.recentVoice - VAD.window);
   const vowels = onset && !hiss ? state.vowels + (active ? VAD.window : 0) : 0;
-  const interrupt = speaking && (continuous >= VAD.interrupt || vowels >= 75 || (hiss && state.recentVoice > 0));
-  const silence = active ? 0 : state.silence + VAD.window;
-  const candidate = speaking && (continuous >= 175 || vowels >= 50 || (state.candidate && silence > 0 && silence <= 50));
+  const interrupt = speaking && (voicedMs >= VAD.interrupt || vowels >= 75 || (hiss && state.recentVoice > 0));
+  const candidate = speaking && (voicedMs >= 175 || vowels >= 50 || (state.candidate && silence > 0 && silence <= 50));
   const interrupted = state.interrupted || interrupt;
   const confirm = speaking ? VAD.interrupt : state.speech ? VAD.window : 75;
   const added = continuous < confirm ? 0 : continuous === confirm ? continuous : VAD.window;
   const speech = state.speech + added;
-  return {noise, speech, continuous, silence, speaking, recentVoice, onset, vowels, candidate, interrupt, interrupted,
+  return {noise, speech, continuous, silence, speaking, voicedMs, recentVoice, onset, vowels, candidate, interrupt, interrupted,
     end:(interrupted || speech >= VAD.speech) && silence >= VAD.silence};
 }
 
-export const initialVoiceActivity = () => ({noise:VAD.floor / VAD.noiseFactor, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
+export const initialVoiceActivity = () => ({noise:VAD.floor / VAD.noiseFactor, voicedMs:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});

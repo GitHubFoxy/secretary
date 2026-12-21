@@ -83,3 +83,26 @@ test('шумовой импульс, длинный шум, слабое эхо 
     expect(pauses).toEqual([]);
   }
 });
+
+test('mini #369 normal: потеря тона внутри громкого «Аааааааааа» не возвращает озвучку', () => {
+  // 25 ms windows from the synthetic normal.wav, resampled to 24 and 48 kHz.
+  for (const gap of [2, 5]) {
+    let state = frames(initialVoiceActivity(), 0.1, 8, true);
+    expect(state.candidate).toBe(true);
+    state = frames(state, 0.1, gap, true, false);
+    expect(state.candidate).toBe(true);
+    expect(state.interrupt).toBe(false);
+    state = frames(state, 0.1, 2, true);
+    expect(state.interrupt).toBe(true);
+    expect(frames(state, 0, 32).end).toBe(true);
+  }
+});
+
+test('тишина и затянувшийся шум сбрасывают кандидата на перебивание', () => {
+  for (const [level, count] of [[0, 4], [0.1, 8]]) {
+    let state = frames(initialVoiceActivity(), 0.1, 8, true);
+    state = frames(state, level, count, true, false);
+    expect(state.candidate).toBe(false);
+    expect(frames(state, 0.1, 2, true).interrupt).toBe(false);
+  }
+});
