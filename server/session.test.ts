@@ -10,7 +10,8 @@ import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
-import { chatMessage, chatPage, chatTranscript } from './chat';
+import { VoiceContext } from './voice-context';
+import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
@@ -53,6 +54,29 @@ test('событие ответа публикуется только после
   specialist.send('задача'); calls[1].start(); calls[1].answer('готово'); await tick();
   secretary.send('ещё'); calls[2].start(); calls[2].options.onEvent({type:'result', result:'черновик'}); calls[2].end(false); await tick();
   expect(published.filter(e => e.type === 'secretary_reply')).toHaveLength(1);
+});
+
+test('sendQueued не делает старый отчёт последним ни до, ни после его доставки', async () => {
+  const {db, calls, sessions} = setup();
+  const secretary = sessions.get(1);
+  const voice = new VoiceContext(db);
+  const agent = {id:3, harness:'claude', folder:'/private'};
+  secretary.send('ход');
+  calls[0].start();
+  secretary.send(reportText(agent, 'A'));
+  secretary.send(reportText(agent, 'B'));
+  secretary.sendQueued(secretary.queue.list()[1].id);
+  calls[0].end(false);
+  await tick();
+  calls[1].start();
+  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
+  expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
+  calls[1].answer('ok');
+  await tick();
+  calls[2].start();
+  expect(voice.latestReport()).toBe('Отчёт #3: B');
+  calls[2].answer('ok');
+  await tick();
 });
 
 test('выбранное сообщение из очереди прерывает ход, остальные сохраняют порядок', async () => {

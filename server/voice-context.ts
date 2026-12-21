@@ -9,12 +9,16 @@ const budget = 6000;
 
 // Reject the entire message before truncation, including multiline credentials.
 const pathPattern = /[/\\]|%2f|%5c/i;
-const credential = /password|passwd|secret(?!ary)|token|authorization|bearer|cookie|api[ _-]?key|private[ _-]?key|парол|секрет|токен|ключ|код доступа|номер аккаунта|код подтверждения|\bpin\b|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)/iu;
-const opaqueValue = /[a-z0-9_+-]{24,}|(?:\d[ -]?){6,}|\b\w+\s*=|\[report #|NO_REPLY/iu;
+const credential = /password|passwd|secret(?!ary)|token|authorization|bearer|cookie|api[ _-]?key|private[ _-]?key|парол|секрет|токен|ключ|номер аккаунта|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)/iu;
+const verification = /[сc][мm][сc]|sms|пин[ -]?код|(?<!\p{L})(?:пин|pin|otp|totp|2fa|mfa|cvv2?|cvc2?)(?!\p{L})|passcode|passphrase|one[ -]?time|(?:verification|security|login|access|recovery) code|одноразов|кодовое слово|(?:ваш|твой|мой|разовый|проверочный) код(?!\p{L})/iu;
+const codeLabel = /(?:код(?:а|ом)?|code)\s*(?:[:=№#–—-]|\p{Nd}|из\s|доступа|подтверждения|входа|для входа|проверки|безопасности|авторизации|восстановления)/iu;
+const shortCode = /(?:\p{Nd}[\s.-]?){4}|^\s*\p{Nd}{3}\s*$/u;
+const opaqueValue = /[a-z0-9_+-]{24,}|\b\w+\s*=|\[report #|NO_REPLY/iu;
 
 export function sensitive(text: string) {
   const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '');
-  return pathPattern.test(normalized) || credential.test(normalized) || opaqueValue.test(normalized);
+  return pathPattern.test(normalized) || credential.test(normalized) || verification.test(normalized)
+    || codeLabel.test(normalized) || shortCode.test(normalized) || opaqueValue.test(normalized);
 }
 
 function attachment(file: FileAttachment) {
@@ -30,19 +34,37 @@ function attachment(file: FileAttachment) {
 export class VoiceContext {
   constructor(private db: Database) {}
 
-  // call_turns is a projection of these same events, including GPT Live turns.
-  private *messages() {
+  private *events(pending: Pending) {
+    for (const item of pending) {
+      yield {type:'user', queueId:item.id, clientMessageId:item.clientMessageId, callId:item.callId, message:{content:item.text}};
+    }
     using rows = this.db.prepare<{json:string}, [number]>(
       'SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC'
     );
     for (const row of rows.iterate(SECRETARY_ID)) {
       const event = JSON.parse(row.json);
+      if (event.liveTranscript === true) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;
+      yield event;
+    }
+  }
+
+  private *messages(pending: Pending = []) {
+    const seen = new Set<string>();
+    for (const event of this.events(pending)) {
       const message = chatMessage(event);
-      if (message?.kind === 'report') {
-        if (visibleAnswer(message.text.trim())) yield {label:`Отчёт #${message.report.id}`, text:message.text.trim(), report:true};
-      } else if (message?.kind === 'user' || message?.kind === 'agent') {
+      if (message?.kind !== 'report' && message?.kind !== 'user' && message?.kind !== 'agent') continue;
+      const key = event.clientMessageId ? 'client:' + event.clientMessageId
+        : event.queueId != null ? 'queue:' + event.queueId
+        : event.uuid ? 'uuid:' + event.uuid
+        : event.params?.item?.id ? 'item:' + event.params.item.id : undefined;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      if (message.kind === 'report') {
+        const text = message.text.trim();
+        if (visibleAnswer(text)) yield {label:'Отчёт #' + message.report.id, text, report:true, queueId:event.queueId};
+      } else {
         const owner = message.kind === 'user';
         const call = !!event.callId;
         const label = (call ? 'Звонок · ' : '') + (owner ? 'Владелец' : 'Secretary');
@@ -53,24 +75,29 @@ export class VoiceContext {
     }
   }
 
-  latestReport(pending: Pending = []): string {
-    // Reports wait in the queue while Secretary is answering. Acceptance moves
-    // them into events atomically. Use arrival order even for urgent messages.
-    for (const item of pending.toSorted((a,b)=>b.id-a.id)) {
-      const row = chatMessage({type:'user',clientMessageId:item.clientMessageId,callId:item.callId,message:{content:item.text}});
-      if (row?.kind === 'report' && visibleAnswer(row.text.trim())) return `Отчёт #${row.report.id}: ${row.text.trim()}`;
+  private report(pending: Pending) {
+    // Promotion changes delivery order, but the queue ID survives acceptance.
+    let latest: {label:string; text:string; queueId?:number} | undefined;
+    for (const message of this.messages(pending)) {
+      if (!message.report) continue;
+      // Legacy reports predate queue IDs and are scanned newest first.
+      if (message.queueId == null) return latest ?? message;
+      if (!latest || message.queueId > (latest.queueId ?? 0)) latest = message;
     }
-    for (const message of this.messages()) {
-      if (message.report) return `${message.label}: ${message.text}`;
-    }
-    return '';
+    return latest;
   }
 
-  publicReport(pending?: Pending): string {
-    const report = this.latestReport(pending);
+  latestReport(pending: Pending = []): string {
+    const report = this.report(pending);
+    return report ? report.label + ': ' + report.text : '';
+  }
+
+  publicReport(pending: Pending = []): string {
+    const report = this.report(pending);
     if (!report) return '';
-    if (sensitive(report)) return 'Последний отчёт доступен только в чате.';
-    return report.length > budget ? report.slice(0,budget-1) + '…' : report;
+    if (sensitive(report.text)) return 'Последний отчёт доступен только в чате.';
+    const text = report.label + ': ' + report.text;
+    return text.length > budget ? text.slice(0,budget-1) + '…' : text;
   }
 
   context(): string { return this.history('local'); }
@@ -82,7 +109,6 @@ export class VoiceContext {
 
   private history(view: 'local' | 'public' | 'resume') {
     const lines: string[] = [];
-    const seen = new Set<string>();
     const files = new Set<string>();
     let remaining = budget;
     for (const message of this.messages()) {
@@ -98,20 +124,17 @@ export class VoiceContext {
         }
       }
       const prefix = message.label + ': ';
-      const line = prefix + message.text;
-      const includeText = message.text && !seen.has(line);
-      if (!includeText && !paths.length) continue;
-      seen.add(line);
+      if (!message.text && !paths.length) continue;
       const suffix = paths.length ? '\n' + paths.join('\n') : '';
       const room = remaining - prefix.length - suffix.length;
       if (room < 1) break;
-      const text = includeText ? message.text.slice(0, room).replace(/[\uD800-\uDBFF]$/, '') : '';
+      const text = message.text.slice(0, room).replace(/[\uD800-\uDBFF]$/, '');
       const entry = prefix + text + suffix;
       // Use the same recency window on resume, without replaying ordinary chat.
       if (view !== 'resume' || message.call) lines.push(entry);
       else if (paths.length) lines.push(paths.join('\n'));
       remaining -= entry.length + 1;
-      if (remaining <= 0 || (includeText && message.text.length > room)) break;
+      if (remaining <= 0 || message.text.length > room) break;
     }
     return lines.reverse().join('\n');
   }

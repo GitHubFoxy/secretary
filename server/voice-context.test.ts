@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reportText } from './chat';
 import { openDatabase, writeEvent } from './database';
-import { VoiceContext } from './voice-context';
+import { sensitive, VoiceContext } from './voice-context';
 
 let db: ReturnType<typeof openDatabase>;
 let voice: VoiceContext;
@@ -22,8 +22,8 @@ test('объединяет чат и звонок по порядку, на resu
   user('начало');
   writeEvent(db, 1, {type:'call_start', callId:'a'});
   user('что нового?', 'a');
-  writeEvent(db, 1, {type:'result', result:'готово', callId:'a'});
-  writeEvent(db, 1, {type:'result', result:'готово', callId:'a'});
+  writeEvent(db, 1, {type:'result', result:'готово', callId:'a', uuid:'same-result'});
+  writeEvent(db, 1, {type:'result', result:'готово', callId:'a', uuid:'same-result'});
   user('конец');
   expect(voice.context()).toMatch(/начало.*что нового.*готово.*конец/s);
   expect(voice.context().match(/готово/g)).toHaveLength(1);
@@ -115,7 +115,7 @@ test('даёт локальному агенту только доступные
         for (const file of [photo, doc]) assert.equal(text.split(filePath(file)).length, 2);
         assert(!text.includes('other.txt') && !text.includes('RAW_DATA'));
       }
-      assert.equal(voice.publicContext(), 'Владелец: посмотри');
+      assert.deepEqual(voice.publicContext().split('\\n'), ['Владелец: посмотри', 'Владелец: посмотри']);
       unlinkSync(filePath(doc));
       assert(!voice.context().includes('plan.txt'));
       assert(voice.resumeContext().includes(filePath(photo)));
@@ -136,4 +136,56 @@ test('явный вопрос про последний отчёт не пере
   user(reportText(agent,'token=example'));
   expect(voice.publicReport()).toBe('Последний отчёт доступен только в чате.');
   expect(voice.latestReport()).toContain('token=example');
+});
+
+test('одинаковые реплики сохраняются, повторная запись с тем же ID пропускается', () => {
+  for (const clientMessageId of ['first', 'first', 'second', undefined, undefined]) {
+    writeEvent(db, 1, {type:'user', callId:'a', clientMessageId, message:{content:'Да'}});
+    if (clientMessageId === 'second') writeEvent(db, 1, {type:'result', callId:'a', result:'Продолжить?'});
+  }
+  for (const text of [voice.context(), voice.publicContext(), voice.resumeContext()]) {
+    expect(text.match(/Да/g)).toHaveLength(4);
+    expect(text).toMatch(/Да.*Продолжить.*Да/s);
+  }
+});
+
+test('исключает liveTranscript до обработки сброса, отчётов и реплик', () => {
+  user(reportText({id:3, harness:'claude', folder:'/private'}, 'итог'));
+  user('обычная реплика', 'a');
+  for (const event of [
+    {type:'context_reset'},
+    {type:'user', message:{content:'[report #4 codex /tmp] скрытый'}},
+    {type:'user', callId:'a', message:{content:'скрытый вопрос'}},
+    {type:'result', callId:'a', result:'скрытый ответ'},
+  ]) writeEvent(db, 1, {...event, liveTranscript:true});
+  for (const text of [voice.context(), voice.publicContext(), voice.resumeContext()]) {
+    expect(text).toContain('обычная реплика');
+    expect(text).not.toContain('скрытый');
+  }
+  expect(voice.latestReport()).toBe('Отчёт #3: итог');
+  expect(voice.publicReport()).toBe('Отчёт #3: итог');
+});
+
+test('закрывает короткие коды в истории и ожидающих отчётах', () => {
+  expect(voice.publicReport([{id:1, text:'[report #1234 codex /tmp] готово'}])).toBe('Отчёт #1234: готово');
+  for (const text of ['123', 'СМС: 42', 'из sms пришло AB12', 'пин-код 1234', 'ПИН 42', 'код из банка 77',
+    'код: AB12', '123 — ваш код', 'код — 42', 'код для входа AB', 'код из СМС', 'PIN: 12', 'security code XY', 'код 42', 'OTP 123', 'CVV: 123', 'CVC 42', '2FA 42', 'passcode XY', '4321', '1 2 3 4', '１２３４５', '9-8-7-6']) {
+    expect(sensitive(text)).toBe(true);
+    user(text);
+    expect(voice.publicReport([{id:1, text:'[report #3 codex /tmp] ' + text}]))
+      .toBe('Последний отчёт доступен только в чате.');
+  }
+  user('Проверил код проекта, 12 тестов прошли');
+  expect(voice.publicContext()).toBe('Владелец: Проверил код проекта, 12 тестов прошли');
+});
+
+test('сравнивает принятые и ожидающие отчёты по ID и ограничивает публичный ответ', () => {
+  const agent = {id:3, harness:'claude', folder:'/private'};
+  writeEvent(db, 1, {type:'user', queueId:8, message:{content:reportText(agent, 'СМС 42')}});
+  const older = {id:7, text:reportText(agent, 'готово')};
+  expect(voice.publicReport([older])).toBe('Последний отчёт доступен только в чате.');
+  const newer = {id:9, text:reportText(agent, 'я'.repeat(6100))};
+  const text = voice.publicReport([newer, older]);
+  expect(text.length).toBe(6000);
+  expect(text.endsWith('…')).toBe(true);
 });
