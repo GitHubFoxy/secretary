@@ -28,11 +28,14 @@ class HostPlugin : Plugin() {
             call.reject("Введите HTTPS-адрес Host, например https://host.tailnet.ts.net")
             return
         }
-        activity.stopService(Intent(activity, ReplyService::class.java))
-        HostAddress.set(activity, address)
-        HostAddress.setPendingName(activity, call.getString("name")?.trim()?.take(80)?.ifEmpty { null })
-        call.resolve()
-        activity.runOnUiThread { activity.recreate() }
+        activity.runOnUiThread {
+            activity.stopService(Intent(activity, ReplyService::class.java))
+            ReplyService.clearReplies(activity)
+            HostAddress.set(activity, address)
+            HostAddress.setPendingName(activity, call.getString("name")?.trim()?.take(80)?.ifEmpty { null })
+            call.resolve()
+            activity.recreate()
+        }
     }
 
     @PluginMethod
@@ -76,10 +79,11 @@ class HostPlugin : Plugin() {
 
     @PluginMethod
     fun reset(call: PluginCall) {
-        activity.stopService(Intent(activity, ReplyService::class.java))
-        HostAddress.set(activity, null)
-        HostAddress.setPendingName(activity, null)
         activity.runOnUiThread {
+            activity.stopService(Intent(activity, ReplyService::class.java))
+            ReplyService.clearReplies(activity)
+            HostAddress.set(activity, null)
+            HostAddress.setPendingName(activity, null)
             CookieManager.getInstance().removeAllCookies {
                 CookieManager.getInstance().flush()
                 WebStorage.getInstance().deleteAllData()
