@@ -128,7 +128,7 @@ test('Машина и конец пути делят одну строку ря�
     await page.goto('https://host.test/');
     await activate(page.getByRole('button', {name:'Список сессий'}));
     for (const [session, machine] of [[local,'Host'], [remote,'MacBook Air'], [team,'Host']]) {
-      const row = page.locator('aside nav button').filter({hasText:session.name});
+      const row = page.locator('aside nav a').filter({hasText:session.name});
       await page.getByRole('button', {name:'Скрыть сессию ' + session.name + ' из списка'}).click({trial:true});
       const folder = row.getByTitle(session.folder, {exact:true});
       await folder.waitFor();
