@@ -1,0 +1,4 @@
+model,round,connect_ms,vad_ms,stt_ms,relay_ms,ttft_ms,sentence_ms,tts_ms,browser_transfer_ms,playback_ms,total_ms,max_input_lag_ms,tts_characters
+google/gemini-3.5-flash-lite,0,1041,760,295,1,2167,23,758,3,13,4020,1,89
+google/gemini-3.5-flash-lite,1,664,760,265,1,996,25,756,3,9,2814,2,75
+google/gemini-3.5-flash-lite,2,679,760,273,0,1156,33,765,2,25,3014,3,89
