@@ -5,7 +5,7 @@
   import MediaPlayer from './MediaPlayer.svelte';
   import Report from './Report.svelte';
   import Icon from './Icon.svelte';
-  import Modal from './Modal.svelte';
+  import ChatImage from './ChatImage.svelte';
   import { duration, parseVoice } from '../voice.js';
   import { videoText } from '../prepare-video.js';
   import { fileSize } from '../file-size.js';
@@ -15,8 +15,6 @@
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
-  // Картинку открываем внутри приложения: ссылка target="_blank" в Android-оболочке уводит в окно, откуда нет пути назад.
-  let viewed = $state(null);
   let stepsOpen = $state(false);
   let htmlFile = $state(null);
   const isHtml = file => /\.html$/i.test(file.name);
@@ -26,12 +24,27 @@
   function shown(images) {
     const photos = images.filter(image => image.file && isImage(image.type));
     const explicit = images.some(image => image.originalId);
-    return images
+    const previews = images
       .filter(image => !image.file || !(isImage(image.type) || isVideo(image.type)))
       .map(image => image.file ? image : { ...image, original: image.originalId ? images.find(file => file.file && file.id === image.originalId) : !explicit && !image.video ? photos.shift() : undefined });
+    return previews.concat(photos.filter(file => !previews.some(image => image.original === file)));
   }
 
 </script>
+
+{#snippet attachment(file)}
+  <span class="my-2 flex items-center gap-2 rounded bg-neutral-700 px-3 py-2">
+    <Icon name="file" class="size-6 shrink-0" />
+    <span>
+      <span class="block break-all">{file.name}</span>
+      <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
+      {#if file.id}
+        {#if isHtml(file)}<button type="button" class="block underline" onclick={() => openHtml(file)}>Открыть</button>{/if}
+        <a class="block underline" href={fileUrl(file) + '?download'} download={file.name}>Скачать</a>
+      {/if}
+    </span>
+  </span>
+{/snippet}
 
 {#snippet agent(a)}
   {@const info = harnessInfo(a.harness)}
@@ -104,14 +117,7 @@
         <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
           {#each shown(m.images).filter(image => !image.video || image.video === true || image.video.time === 0) as image}
             {#if image.file}
-              <span class="my-2 flex items-center gap-2 rounded bg-neutral-700 px-3 py-2">
-                <Icon name="file" class="size-6 shrink-0" />
-                <span>
-                  <span class="block break-all">{image.name}</span>
-                  <span class="text-xs text-neutral-400">{fileSize(image.size)}</span>
-                  {#if image.id && isHtml(image)}<button type="button" class="block underline" onclick={() => openHtml(image)}>Открыть</button><a class="block underline" href={fileUrl(image) + '?download'} download={image.name}>Скачать</a>{/if}
-                </span>
-              </span>
+              {@render attachment(image)}
             {:else if image.video}
               {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
               <span class="relative my-2 block w-fit">
@@ -125,9 +131,12 @@
                 </span>
               </span>
             {:else}
-              <button type="button" class="block" aria-label="Открыть изображение" onclick={() => (viewed = { src: image.original ? fileUrl(image.original) : image.url || 'data:' + image.type + ';base64,' + image.data, alt: 'Прикреплённое изображение' })}>
-                <img class="my-2 max-h-80 max-w-full rounded-lg" src={image.url || 'data:' + image.type + ';base64,' + image.data} alt="Прикреплённое изображение" />
-              </button>
+              <ChatImage src={image.url || 'data:' + image.type + ';base64,' + image.data}
+                original={image.original?.id && fileUrl(image.original)} name={image.original?.name}>
+                {#snippet fallback()}
+                  {#if image.original}{@render attachment(image.original)}{:else}Нет превью{/if}
+                {/snippet}
+              </ChatImage>
             {/if}
           {/each}
           {#if voice}
@@ -163,24 +172,29 @@
         {#each m.files || [] as file}
           {@const src = fileUrl(file)}
           <div class="mb-3 flex flex-col items-start gap-2">
+            {#snippet download()}
+              <!-- ?download: сервер отдаёт файл как вложение, и Android WebView передаёт его системному загрузчику. -->
+              <a href={src + '?download'} download={file.name} class="flex max-w-full items-center gap-2 rounded-lg bg-neutral-800 px-3 py-2 text-neutral-100 hover:bg-neutral-700">
+                <Icon name="file" class="size-6 shrink-0" />
+                <span class="min-w-0">
+                  <span class="block break-all text-sm">{file.name}</span>
+                  <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
+                </span>
+                <Icon name="download" class="ml-2 size-5 shrink-0 text-neutral-400" />
+                <span class="sr-only">Скачать</span>
+              </a>
+            {/snippet}
             {#if isImage(file.type)}
-              <button type="button" aria-label="Открыть изображение" onclick={() => (viewed = { src, alt: file.name })}><img class="max-h-80 max-w-full rounded-lg" {src} alt={file.name} /></button>
-            {:else if isVideo(file.type)}
-              <MediaPlayer {src} video />
-            {:else if file.type.startsWith('audio/')}
-              <MediaPlayer {src} title={file.name} />
+              <ChatImage {src} original={src} name={file.name} fallback={download} />
+            {:else}
+              {#if isVideo(file.type)}
+                <MediaPlayer {src} video />
+              {:else if file.type.startsWith('audio/')}
+                <MediaPlayer {src} title={file.name} />
+              {/if}
+              {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
+              {@render download()}
             {/if}
-            {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
-            <!-- ?download: сервер отдаёт файл как вложение, и Android WebView передаёт его системному загрузчику. -->
-            <a href={src + '?download'} download={file.name} class="flex max-w-full items-center gap-2 rounded-lg bg-neutral-800 px-3 py-2 text-neutral-100 hover:bg-neutral-700">
-              <Icon name="file" class="size-6 shrink-0" />
-              <span class="min-w-0">
-                <span class="block break-all text-sm">{file.name}</span>
-                <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
-              </span>
-              <Icon name="download" class="ml-2 size-5 shrink-0 text-neutral-400" />
-              <span class="sr-only">Скачать</span>
-            </a>
           </div>
         {/each}
         {#if m.text}<Markdown text={m.text} />{/if}
@@ -188,10 +202,6 @@
     </div>
   {/if}
 </div>
-
-<Modal open={!!viewed} title={viewed?.alt} onclose={() => (viewed = null)}>
-  <img class="mx-auto max-h-[70dvh] max-w-full rounded-lg" src={viewed?.src} alt={viewed?.alt} />
-</Modal>
 
 <svelte:window onkeydown={e => { if (htmlFile && e.key === 'Escape') htmlFile = null; }} />
 {#if htmlFile}
