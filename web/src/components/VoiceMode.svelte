@@ -1,21 +1,33 @@
 <script>
-  import { onDestroy } from 'svelte';
+  import CallModel from './CallModel.svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { wavFromRecording } from '../voice.js';
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
-  let { variant = 'sheet', turn = [], sessionId, running = false, processing = false, speaking = false, speechFinishedId = null, connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera, onscreenshot, onstopspeech, onclose, onopenapp } = $props();
+  let {
+    variant = 'sheet', mini = false, ontoggle, session, onchangeModel, speechError = false,
+    voiceMessages = [], sessionId, running = false, processing = false, speaking = false,
+    connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
+    onscreenshot, onstopspeech, onclose, onopenapp,
+  } = $props();
 
-  let listening = $state(false), starting = $state(false), waiting = $state(false), hint = $state(''), bars = $state([4, 4, 4, 4, 4]);
+  let listening = $state(false), starting = $state(false), hint = $state(''), bars = $state([4, 4, 4, 4, 4]);
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
-  let recording = null, audio, autostarted = false, disposed = false, lastKey = $state(null), timing;
+  let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
 
-  // Шторка открывается раньше, чем появляется связь с Host: начинаем слушать, как только она есть.
-  $effect(() => { if (connected && !autostarted) { autostarted = true; listen(openedAt, true); } });
-  $effect(() => { if (speaking || (lastKey && speechFinishedId === lastKey) || (lastKey && turn.some(item => item.key === lastKey && item.error))) waiting = false; });
-  $effect(() => { if (!connected) { autostarted = false; finish(false); } });
-  onDestroy(() => { disposed = true; finish(false); stopCamera(); oncamera?.(null); });
+  let generation = 0;
+  $effect(() => {
+    if (!connected) {
+      untrack(() => { finish(false); stopCamera(); });
+    } else if (!autostarted) {
+      autostarted = true;
+      untrack(() => listen(openedAt, true));
+    }
+  });
+  $effect(() => { if (mini) untrack(stopCamera); });
+  onDestroy(shutdown);
   $effect(() => { oncamera?.(connected && camera ? capture : null); });
 
   function stopCamera() { cameraRequest++; camera?.getTracks().forEach(track => track.stop()); camera = null; }
@@ -26,7 +38,7 @@
       const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}, audio:false});
       if (disposed || request !== cameraRequest) { stream.getTracks().forEach(track => track.stop()); return; }
       camera = stream;
-    } catch (error) { cameraStatus = `Нет доступа к камере: ${error.message}`; }
+    } catch (error) { if (request === cameraRequest) cameraStatus = 'Разрешите доступ к камере в настройках.'; }
   }
   $effect(() => { if (video && camera) video.srcObject = camera; });
   function capture() {
@@ -42,21 +54,41 @@
   }
   async function snapshot() {
     try { await onphoto(capture()); cameraStatus = 'Снимок отправлен'; }
-    catch (error) { cameraStatus = `Не удалось отправить снимок: ${error.message}`; }
+    catch (error) { cameraStatus = 'Не удалось отправить снимок'; }
   }
 
   async function listen(press = performance.now(), first = false) {
-    if (listening || starting || !connected) return;
+    if (disposed || listening || starting || !connected) return;
+    const request = generation;
     timing = {press};
-    starting = true; waiting = false;
+    starting = true;
     hint = '';
     if (first) onstart?.();
     let media;
     try { media = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}}); }
-    catch (error) { starting = false; hint = `Нет доступа к микрофону: ${error.message}`; return; }
-    if (!starting) { media.getTracks().forEach(track => track.stop()); return; }
+    catch (error) {
+      if (request !== generation) return;
+      starting = false;
+      hint = error.name === 'NotAllowedError' ? 'Разрешите доступ к микрофону в настройках сайта или приложения и включите его снова.' : 'Микрофон недоступен. Проверьте устройство и повторите попытку.';
+      return;
+    }
+    if (disposed || request !== generation) { media.getTracks().forEach(track => track.stop()); return; }
+    try { startRecorder(media, request); }
+    catch {
+      media.getTracks().forEach(track => track.stop());
+      finish(false);
+      hint = 'Не удалось начать запись. Проверьте микрофон.';
+    }
+  }
+
+  function startRecorder(media, request) {
     const chunks = [], started = Date.now(), recorder = new MediaRecorder(media), active = {recorder, media, send:false, timing};
     recording = active;
+    recorder.onerror = media.getAudioTracks()[0].onended = () => {
+      if (recording !== active) return;
+      finish(false);
+      hint = 'Запись прервалась. Включите микрофон снова.';
+    };
     recorder.ondataavailable = event => {
       chunks.push(event.data);
       active.snapshot?.();
@@ -65,7 +97,7 @@
     recorder.onstop = () => {
       media.getTracks().forEach(track => track.stop());
       const seconds = (Date.now() - started) / 1000;
-      if (active.send) { lastKey = crypto.randomUUID(); onvoice({id:sessionId, key:lastKey, seconds, timing:active.timing, immediate:active.interrupted === true, wav:wavFromRecording(chunks)}); }
+      if (active.send && request === generation && connected && !disposed) { lastKey = crypto.randomUUID(); onvoice({id:sessionId, key:lastKey, seconds, timing:active.timing, immediate:active.interrupted === true, wav:wavFromRecording(chunks)}); }
     };
     recorder.start();
     starting = false; listening = true; timing.listening = performance.now();
@@ -113,22 +145,37 @@
   }
 
   function finish(send, restart = false) {
+    if (!restart) generation++;
     starting = false; listening = false;
     bars = bars.map(() => 4);
     audio?.close(); audio = null;
     if (recording) {
-      if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); waiting = true; }
+      if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); }
       clearInterval(recording.timer);
-      recording.send = send; recording.recorder.stop();
+      recording.send = send;
+      if (recording.recorder.state !== 'inactive') recording.recorder.stop();
+      recording.media.getTracks().forEach(track => track.stop());
     }
     recording = null;
     if (restart && !disposed && connected) listen();
   }
 
-  function close() { finish(false); onclose?.(); }
+  function shutdown() {
+    if (disposed) return;
+    disposed = true;
+    finish(false);
+    stopCamera();
+    oncamera?.(null);
+    onstopspeech?.();
+  }
+  function focusControl(node) { node.focus({preventScroll:true}); }
+  function close() { shutdown(); onclose?.(); }
+  function chat() { shutdown(); if (onopenapp) onopenapp(); else onclose?.(); }
 
-  const questionError = $derived(turn.find(item => item.key === lastKey)?.error);
-  const status = $derived(speaking ? 'Говорю' : listening ? 'Слушаю' : waiting || processing || running ? 'Думаю' : starting || !connected ? 'Подключаюсь' : 'Secretary');
+  const questionError = $derived(voiceMessages.find(item => item.key === lastKey)?.error);
+  const issue = $derived(!connected ? (autostarted ? 'Запись остановлена. После подключения включите микрофон.' : '') : hint || questionError || (speechError ? 'Озвучка недоступна. Прочитайте ответ в чате.' : ''));
+  const status = $derived(!connected ? (autostarted ? 'Нет связи' : 'Подключаюсь…') : speaking ? 'Говорю' : processing ? 'Распознаю речь' : running ? 'Думаю…' : starting ? 'Запрашиваю доступ' : listening ? 'Слушаю' : 'Микрофон выключен');
+  const micLabel = $derived(starting ? 'Отменить включение' : listening ? 'Выключить микрофон' : 'Включить микрофон');
   const full = $derived(variant === 'full');
 </script>
 
@@ -138,72 +185,64 @@
 {#snippet speakingWave()}
   <span class="flex h-5 items-center gap-[3px]" aria-hidden="true">{#each [0, 1, 2, 3, 4] as i}<span class="speaking-bar w-[3px] rounded-full bg-neutral-200" style:animation-delay="{i * 0.13}s"></span>{/each}</span>
 {/snippet}
-{#snippet dots()}
-  <span class="flex gap-1" aria-hidden="true">{#each [0, 1, 2] as i}<span class="size-1.5 animate-pulse rounded-full bg-neutral-400" style:animation-delay="{i * 0.2}s"></span>{/each}</span>
-{/snippet}
-{#snippet body()}
-  <div class="mb-4 flex flex-wrap gap-2">
-    {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = error.message; } }}>Отправить экран при нажатии Power</button>{/if}
-    <button class="btn-ghost" onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
-    {#if camera}
-      <button class="btn-ghost" onclick={() => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }}>Переключить камеру</button>
-      <button class="btn-ghost" disabled={!connected} onclick={snapshot}>Снимок</button>
-    {/if}
-  </div>
-  {#if camera}<video bind:this={video} autoplay playsinline muted class="mb-3 max-h-48 w-full rounded-lg object-contain"></video>{/if}
-  {#if cameraStatus}<p role="status" class="mb-3 text-sm text-neutral-400">{cameraStatus}</p>{/if}
-  {#if listening}
-    <p class="{full ? 'text-3xl' : 'text-lg'} font-medium leading-snug text-white">Говорите…</p>
-    <p class="mt-2 text-sm text-neutral-500">Отправлю, когда замолчите</p>
-  {:else if questionError}
-    <p role="alert" class="text-red-400">Не удалось распознать: {questionError}</p>
-  {/if}
-  {#if hint}<p role="status" class="mt-3 text-sm text-neutral-400">{hint}</p>{/if}
-  {#if !connected}<p role="status" class="mt-3 text-sm text-neutral-400">Нет связи с Host</p>{/if}
+<svelte:window onpagehide={() => { finish(false); stopCamera(); }} onkeydown={e => { if (e.key === 'Escape' && !mini) close(); }} />
+
+{#snippet controls()}
+  <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
+    aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected}
+    onclick={() => listening || starting ? finish(false) : listen()}>
+    {#if listening}{@render wave('bg-neutral-950')}{:else}<Icon name="microphone" />{/if}
+  </button>
+  {#if speaking}<button class="icon-btn size-11 bg-white/10" aria-label="Остановить озвучку" onclick={onstopspeech}><Icon name="stop" /></button>{/if}
+  <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} bg-red-600 text-white" aria-label="Завершить звонок" title="Завершить звонок" onclick={close}><Icon name="phone" class="size-5 rotate-[135deg]" /></button>
 {/snippet}
 
-{#if full}
-  <div class="fixed inset-0 z-50 flex flex-col bg-neutral-950 transition-colors {listening ? 'bg-[radial-gradient(circle_at_50%_85%,#3f0d0d,#0a0a0a_65%)]' : ''}" style:padding-top="max(env(safe-area-inset-top), 1rem)" style:padding-bottom="max(env(safe-area-inset-bottom), 1.5rem)">
-    <header class="flex items-center gap-2 px-5">
-      <span role="status" class="flex-1 text-sm text-neutral-400">{status}</span>
-      <button class="icon-btn" aria-label="Закрыть" onclick={close}><Icon name="close" /></button>
+{#if mini}
+  <section aria-label="Звонок" class="fixed inset-x-0 top-0 z-50 flex items-center gap-2 bg-teal-950 px-3 text-white" style:padding-top="env(safe-area-inset-top)">
+    <button class="flex h-16 min-w-0 flex-1 items-center gap-3 text-left" use:focusControl aria-label="Развернуть звонок" onclick={ontoggle}>
+      <Icon name="expand" />
+      <span class="min-w-0" role="status"><span class="block truncate">{!connected ? status : issue ? 'Ошибка звонка' : status}</span>
+        <span class="block truncate text-xs text-teal-100">{listening ? 'Микрофон включён' : 'Микрофон выключен'}</span>
+      </span>
+    </button>
+    {@render controls()}
+  </section>
+{/if}
+
+<div class:hidden={mini} class="fixed inset-0 z-50 {full ? 'bg-neutral-950' : 'p-2'}" role="presentation" onclick={e => { if (e.target === e.currentTarget) close(); }}>
+  <section aria-label="Звонок с Secretary" class="absolute inset-x-0 bottom-0 mx-auto flex flex-col bg-neutral-950 text-center text-white {full ? 'h-full' : 'max-h-[80dvh] max-w-lg rounded-t-3xl border border-white/10'}"
+    style:padding-top={full ? 'max(env(safe-area-inset-top), 12px)' : '12px'} style:padding-bottom="max(env(safe-area-inset-bottom), 20px)">
+    <header class="flex items-center justify-between px-4">
+      {#if full && !mini}<button use:focusControl class="icon-btn size-11" aria-label="Свернуть звонок" onclick={ontoggle}><Icon name="chevron" /></button>{/if}
+      <h1 class="text-sm font-semibold">Secretary</h1>
+      <button class="min-h-11 px-2 text-sm text-teal-200" aria-label="Завершить звонок и открыть чат" onclick={chat}>В чат</button>
     </header>
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-8">{@render body()}</div>
-    <div class="flex items-center justify-center gap-6">
-      <span class="flex size-12 items-center justify-center">
-        {#if speaking}<button class="icon-btn size-12 bg-neutral-900" aria-label="Остановить озвучку" onclick={onstopspeech}><Icon name="stop" /></button>{/if}
-      </span>
-      {#if listening}
-        <span class="flex size-20 items-center justify-center rounded-full bg-red-600 text-white shadow-[0_0_48px_#ef4444aa]" aria-label="Микрофон включён">{@render wave('bg-white')}</span>
-      {:else}
-        <button class="flex size-20 items-center justify-center rounded-full bg-neutral-800 text-white disabled:opacity-40" aria-label="Говорить" disabled={!connected} onclick={() => listen()}><Icon name="microphone" class="size-7" /></button>
-      {/if}
-      <span class="flex size-12 items-center justify-center">
-        {#if speaking}{@render speakingWave()}{/if}
-      </span>
-    </div>
-  </div>
-{:else}
-  <!-- Пустое место над шторкой прозрачно: под ним видно приложение, нажатие закрывает шторку. -->
-  <div class="fixed inset-0 flex flex-col justify-end p-2" style:padding-bottom="calc(max(env(safe-area-inset-bottom), 1.5rem) + 0.5rem)" role="presentation" onclick={e => { if (e.target === e.currentTarget) close(); }}>
-    <div class="flex max-h-[75dvh] flex-col rounded-[28px] border border-neutral-800 bg-[#0a0a0a] p-4 transition-shadow {listening ? 'shadow-[0_0_0_1px_#ef444455,0_-8px_40px_#ef444433]' : ''}">
-      <header class="flex items-center gap-2">
-        <span role="status" class="flex-1 text-xs text-neutral-400">{status}</span>
-        {#if listening}{@render wave('bg-red-500')}{:else if speaking}{@render speakingWave()}{:else if running}{@render dots()}{/if}
-      </header>
-      <div class="min-h-0 overflow-y-auto pt-3">{@render body()}</div>
-      <div class="mt-4 flex items-center gap-2">
-        {#if listening}
-          <button class="btn-ghost" onclick={close}>Отмена</button>
-          <span class="flex-1"></span>
-        {:else}
-          <button class="icon-btn bg-neutral-900" aria-label="Говорить" disabled={!connected} onclick={() => listen()}><Icon name="microphone" /></button>
-          {#if speaking}<button class="icon-btn bg-neutral-900" aria-label="Остановить озвучку" onclick={onstopspeech}><Icon name="stop" /></button>{/if}
-          <span class="flex-1"></span>
-          <button class="icon-btn bg-neutral-900" aria-label="Открыть чат" onclick={onopenapp}><Icon name="expand" /></button>
-          <button class="icon-btn bg-neutral-900" aria-label="Закрыть" onclick={close}><Icon name="close" /></button>
-        {/if}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5">
+      <div class="mx-auto flex min-h-full max-w-lg flex-col justify-center py-4">
+        <div class="mx-auto mb-4 grid place-items-center rounded-full border border-white/15 {full ? 'size-32' : 'size-16'} {listening || speaking ? 'bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
+          {#if speaking}{@render speakingWave()}{:else if listening}{@render wave('bg-teal-200')}{:else}<Icon name="phone" />{/if}
+        </div>
+        <h2 role="status" class="text-2xl font-medium">{status}</h2>
+        <p class="mb-4 mt-2 text-sm text-neutral-300">{listening ? 'Микрофон включён · Отправлю после паузы' : starting ? 'Разрешите доступ к микрофону' : 'Запись остановлена'}</p>
+        {#if issue}<p role="alert" class="mb-3 text-sm text-amber-200">{issue}</p>{/if}
+        {#if session}{#key session.harness}<CallModel {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
+        <div class="mt-4 justify-center flex flex-wrap gap-2">
+          {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
+          <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
+          {#if camera}
+            <button class="btn-ghost" onclick={() => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }}>Переключить камеру</button>
+            <button class="btn-ghost" disabled={!connected} onclick={snapshot}>Снимок</button>
+          {/if}
+        </div>
+        {#if camera}<video bind:this={video} autoplay playsinline muted class="mb-3 max-h-48 w-full rounded-lg object-contain"></video>{/if}
+        {#if cameraStatus}<p role="status" class="mb-3 text-sm text-neutral-400">{cameraStatus}</p>{/if}
       </div>
     </div>
-  </div>
-{/if}
+    <footer class="flex items-center justify-center gap-5 pt-3">{@render controls()}</footer>
+  </section>
+</div>
+
+<style>
+  button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) { .speaking-bar { animation: none; height: 12px; } }
+</style>
