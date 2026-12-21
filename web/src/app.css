@@ -145,9 +145,30 @@
 }
 
 .speaking-bar {
-  height: 4px;
-  animation: speaking 0.9s ease-in-out infinite;
+  height: 12px;
+  animation: signal 0.9s ease-in-out infinite;
 }
-@keyframes speaking {
-  50% { height: 16px; }
+
+button {
+  touch-action: manipulation;
+}
+
+button:enabled:active {
+  opacity: .65;
+  transition-duration: 0s;
+}
+
+@keyframes signal {
+  50% { filter: brightness(.55); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .signal { animation: signal 1.6s ease-in-out infinite; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

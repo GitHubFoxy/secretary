@@ -60,13 +60,13 @@ export function createDelivery({request, fetch, onChange, revoke, supportsOptimi
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    const pending = {...sent, error:'', cancellable:!sent.images.length && !sent.uncertain};
+    const pending = {...sent, error:'', dispatching:false, cancellable:!sent.images.length && !sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
       : [...preparing, pending]);
     function beginDispatch() {
       if (!preparing.some(item => item.id === sent.id)) return false;
-      update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false} : item));
+      update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
     try {

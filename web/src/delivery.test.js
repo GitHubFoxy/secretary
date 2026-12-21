@@ -1,3 +1,4 @@
+import { deliveryCaption } from './pending-message.js';
 import { test, expect } from 'bun:test';
 import { createDelivery, deliveryError } from './delivery.js';
 
@@ -120,4 +121,22 @@ test('текст можно отменить только до передачи 
   release();
   await Promise.all([first, second]);
   expect(commands.map(command => command.text)).toEqual(['первое']);
+});
+
+test('подпись меняется только после отправки запроса и подтверждения Host', async () => {
+  const started = Promise.withResolvers(), ack = Promise.withResolvers();
+  let row;
+  const delivery = createDelivery({
+    supportsOptimistic: () => true,
+    onChange: items => { row = items[0]; },
+    request: () => { started.resolve(); return ack.promise; },
+  });
+  const result = delivery.send({id:'1', sessionId:'a', images:[{ready:Promise.resolve({frames:[]})}]});
+  expect(deliveryCaption(row, true)).toBe('Подготовка вложений…');
+  await started.promise;
+  expect(deliveryCaption(row, true)).toBe('Жду подтверждения…');
+  expect(deliveryCaption(row, false)).toBe('Нет связи');
+  ack.resolve();
+  await result;
+  expect(deliveryCaption(row, false)).toBe('Принято сервером');
 });

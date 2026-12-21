@@ -1,4 +1,5 @@
 <script>
+  import { deliveryCaption } from '../pending-message.js';
   import AppCard from './AppCard.svelte';
   import Markdown from './Markdown.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
@@ -22,15 +23,6 @@
   const isHtml = file => /\.html$/i.test(file.name);
   function openHtml(file) { htmlFile = file; }
   const fileUrl = file => `/files/${file.id}/${encodeURIComponent(file.name)}`;
-
-  function deliveryCaption(item, online) {
-    if (item.error && item.uncertain && item.canRetry) return 'Нет подтверждения. Можно повторить без дубля.';
-    if (item.error) return item.error;
-    if (item.cancellable) return 'Ожидает отправки…';
-    if (!online) return 'Нет связи';
-    if (item.acknowledged) return 'Принято сервером';
-    return item.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…';
-  }
 
   function shown(images) {
     const photos = images.filter(image => image.file && isImage(image.type));
@@ -146,11 +138,11 @@
         </div>
       {/if}
       {#if m.kind === 'preparing'}
-        <span class="max-w-[90%] text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{deliveryCaption(m, connected)}</span>
+        <span role="status" class="max-w-[90%] text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{deliveryCaption(m, connected)}</span>
       {/if}
-      {#if m.kind === 'queued'}<span class="max-w-[90%] text-right text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
-      {#if m.kind === 'cancelled'}<span class="max-w-[90%] text-right text-xs text-neutral-500">Отправка отменена</span>{/if}
-      {#if m.kind === 'uncertain'}<span class="max-w-[90%] text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
+      {#if m.kind === 'queued'}<span role="status" class="max-w-[90%] text-right text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
+      {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] text-right text-xs text-neutral-500">Отправка отменена</span>{/if}
+      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.kind === 'preparing' && m.cancellable}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
       {/if}

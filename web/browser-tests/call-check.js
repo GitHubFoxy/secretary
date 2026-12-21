@@ -4,8 +4,31 @@ import { join } from 'node:path';
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
 
-async function check(sheet) {
-  const page = await browser.newPage({viewport:sheet ? {width:375,height:720} : {width:1280,height:800}, isMobile:sheet, serviceWorkers:'block'});
+async function checkSignal(page, selector = 'header .signal:visible') {
+  const dot = page.locator(selector).last();
+  const frames = await dot.evaluate(el => {
+    const [animation] = el.getAnimations();
+    animation.pause();
+    return [0, .25, .5, .75].map(progress => {
+      animation.currentTime = animation.effect.getTiming().duration * progress;
+      const style = getComputedStyle(el);
+      return {box:el.getBoundingClientRect().toJSON(), scale:style.scale, transform:style.transform, filter:style.filter};
+    });
+  });
+  assert(frames[0].box.width > 0);
+  assert.notEqual(frames[0].filter, frames[2].filter);
+  for (const frame of frames) {
+    assert.deepEqual(frame.box, frames[0].box);
+    assert.equal(frame.scale, 'none');
+    assert.equal(frame.transform, 'none');
+  }
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await dot.evaluate(el => el.getAnimations().length), 0);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+}
+
+async function check(sheet, width) {
+  const page = await browser.newPage({viewport:{width,height:800}, isMobile:width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
@@ -63,8 +86,30 @@ async function check(sheet) {
   const visible = text => page.getByText(text, {exact:true}).waitFor();
   const stopped = () => page.waitForFunction(() => tracks.length && tracks.every(t => t.readyState === 'ended'));
   await page.goto('http://127.0.0.1:5187/' + (sheet ? '?overlay' : ''));
-  if (!sheet) await button('Позвонить').click();
+  if (!sheet) {
+    await button('Позвонить').waitFor();
+    await checkSignal(page);
+    await button('Позвонить').hover();
+    await page.mouse.down();
+    assert.equal(await button('Позвонить').evaluate(el => getComputedStyle(el).opacity), '0.65');
+    await page.mouse.up();
+  }
   await button('Выключить микрофон').waitFor();
+  await checkSignal(page);
+  await checkSignal(page, 'section[aria-label="Звонок с Secretary"] div.signal');
+  const levels = await page.locator('.mic-level:visible').evaluateAll(nodes => nodes.map(el => {
+    const sample = level => {
+      el.style.setProperty('--level', level);
+      const boxes = [el, ...el.children].map(node => node.getBoundingClientRect().toJSON());
+      return {boxes, filter:getComputedStyle(el).filter};
+    };
+    return [sample('0'), sample('1')];
+  }));
+  assert(levels.length > 0);
+  for (const [quiet, loud] of levels) {
+    assert.deepEqual(quiet.boxes, loud.boxes);
+    assert.notEqual(quiet.filter, loud.filter);
+  }
   assert.equal(requests, 0);
   if (!sheet) {
     await button('Свернуть звонок').click();
@@ -132,4 +177,4 @@ async function check(sheet) {
   await page.close();
   console.log(sheet ? 'sheet OK' : 'full OK');
 }
-try { await check(false); await check(true); } finally { await browser.close(); }
+try { await check(false, 390); await check(true, 375); await check(false, 1280); } finally { await browser.close(); }

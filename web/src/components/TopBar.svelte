@@ -11,7 +11,7 @@
     <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
     <p class="flex items-center gap-1.5 text-xs text-neutral-400">
       <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex items-center gap-1.5">
-        <span aria-hidden="true" class="size-1.5 rounded-full {connected ? 'bg-green-500' : 'bg-neutral-500'}"></span>
+        <span aria-hidden="true" class="size-1.5 rounded-full {connected ? 'signal bg-green-500' : 'bg-neutral-500'}"></span>
         {#if !connected}Нет связи{/if}
       </span>
       {#if connected}<span>{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>{/if}

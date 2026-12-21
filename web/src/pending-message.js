@@ -50,3 +50,12 @@ export function shouldShowActivity({ sessionStatus, live, pendingCount } = {}) {
   if (live) return false;
   return !(Number(pendingCount) > 0);
 }
+
+export function deliveryCaption(item, online) {
+  if (item.error && item.uncertain && item.canRetry) return 'Нет подтверждения. Можно повторить без дубля.';
+  if (item.error) return item.error;
+  if (item.acknowledged) return 'Принято сервером';
+  if (!online) return 'Нет связи';
+  if (item.dispatching) return 'Жду подтверждения…';
+  return item.images?.length ? 'Подготовка вложений…' : 'Ожидает отправки…';
+}

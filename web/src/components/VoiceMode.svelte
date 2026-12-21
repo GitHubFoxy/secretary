@@ -12,7 +12,7 @@
     onscreenshot, onstopspeech, onclose, onopenapp,
   } = $props();
 
-  let listening = $state(false), starting = $state(false), hint = $state(''), bars = $state([4, 4, 4, 4, 4]);
+  let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
@@ -106,7 +106,7 @@
     analyser.fftSize = 2 ** Math.round(Math.log2(audio.sampleRate * VAD.window / 1000));
     const samples = new Float32Array(analyser.fftSize);
     audio.createMediaStreamSource(media).connect(analyser);
-    let level = 0, vad = initialVoiceActivity();
+    let vad = initialVoiceActivity();
     async function checkTurn() {
       active.checking = true;
       const lastLoud = active.lastLoud;
@@ -131,7 +131,6 @@
       analyser.getFloatTimeDomainData(samples);
       const rms = Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / samples.length);
       level += (Math.min(1, rms * 4) - level) * 0.3;
-      bars = bars.map((_, i) => 4 + level * 18 * (0.5 + 0.5 * Math.abs(Math.sin(performance.now() / 1000 * 7 + i * 1.3))));
       vad = voiceActivity(vad, rms, speaking && !active.interrupted);
       if (rms > Math.max(VAD.floor, vad.noise * VAD.noiseFactor)) active.lastLoud = performance.now();
       if (vad.interrupt) { active.interrupted = true; onstopspeech?.(); }
@@ -147,7 +146,7 @@
   function finish(send, restart = false) {
     if (!restart) generation++;
     starting = false; listening = false;
-    bars = bars.map(() => 4);
+    level = 0;
     audio?.close(); audio = null;
     if (recording) {
       if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); }
@@ -180,7 +179,7 @@
 </script>
 
 {#snippet wave(color)}
-  <span class="flex h-5 items-center gap-[3px]" aria-hidden="true">{#each bars as height}<span class="w-[3px] rounded-full {color}" style:height="{height}px"></span>{/each}</span>
+  <span class="mic-level flex h-5 items-center gap-[3px]" style:--level={level} aria-hidden="true">{#each [6, 12, 18, 12, 6] as height}<span class="w-[3px] rounded-full {color}" style:height="{height}px"></span>{/each}</span>
 {/snippet}
 {#snippet speakingWave()}
   <span class="flex h-5 items-center gap-[3px]" aria-hidden="true">{#each [0, 1, 2, 3, 4] as i}<span class="speaking-bar w-[3px] rounded-full bg-neutral-200" style:animation-delay="{i * 0.13}s"></span>{/each}</span>
@@ -214,12 +213,12 @@
     style:padding-top={full ? 'max(env(safe-area-inset-top), 12px)' : '12px'} style:padding-bottom="max(env(safe-area-inset-bottom), 20px)">
     <header class="flex items-center justify-between px-4">
       {#if full && !mini}<button use:focusControl class="icon-btn size-11" aria-label="Свернуть звонок" onclick={ontoggle}><Icon name="chevron" /></button>{/if}
-      <h1 class="text-sm font-semibold">Secretary</h1>
+      <h1 class="flex items-center gap-2 text-sm font-semibold">{#if connected}<span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>{/if}Secretary</h1>
       <button class="min-h-11 px-2 text-sm text-teal-200" aria-label="Завершить звонок и открыть чат" onclick={chat}>В чат</button>
     </header>
     <div class="min-h-0 flex-1 overflow-y-auto px-5">
       <div class="mx-auto flex min-h-full max-w-lg flex-col justify-center py-4">
-        <div class="mx-auto mb-4 grid place-items-center rounded-full border border-white/15 {full ? 'size-32' : 'size-16'} {listening || speaking ? 'bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
+        <div class="mx-auto mb-4 grid place-items-center rounded-full border border-white/15 {full ? 'size-32' : 'size-16'} {listening || speaking ? 'signal bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
           {#if speaking}{@render speakingWave()}{:else if listening}{@render wave('bg-teal-200')}{:else}<Icon name="phone" />{/if}
         </div>
         <h2 role="status" class="text-2xl font-medium">{status}</h2>
@@ -244,5 +243,7 @@
 
 <style>
   button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-  @media (prefers-reduced-motion: reduce) { .speaking-bar { animation: none; height: 12px; } }
+  @media (prefers-reduced-motion: no-preference) {
+    .mic-level { filter: brightness(calc(.6 + var(--level) * .8)); }
+  }
 </style>

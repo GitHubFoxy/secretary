@@ -1,4 +1,5 @@
 <script>
+  import { prefersReducedMotion } from 'svelte/motion';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
@@ -56,7 +57,7 @@
 
   const statusText = { running: 'работает', idle: 'свободен', interrupted: 'прерван', stopped: 'остановлен' };
   const dotClass = {
-    running: 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.22)]',
+    running: 'signal bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.22)]',
     idle: 'bg-neutral-600',
     interrupted: 'bg-amber-500',
     stopped: 'bg-red-500/70',
@@ -110,9 +111,9 @@
 {/snippet}
 
 {#if open}
-  <button class="fixed inset-0 z-10 cursor-default bg-black/60" aria-label="Закрыть список" onclick={onclose} transition:fade={{ duration: 200 }}></button>
-  <div class="fixed inset-y-0 left-0 z-20 w-80 max-w-[85vw]" transition:fly={{ x: -320, duration: 220 }}>
-  <aside class="flex h-full flex-col border-r border-neutral-900 bg-neutral-950" style:transform="translateX({offset}px)" style:transition={dragging ? 'none' : 'transform 220ms'} style:touch-action="pan-y" ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
+  <button class="fixed inset-0 z-10 cursor-default bg-black/60" aria-label="Закрыть список" onclick={onclose} transition:fade={{ duration: prefersReducedMotion.current ? 0 : 110 }}></button>
+  <div class="fixed inset-y-0 left-0 z-20 w-80 max-w-[85vw]" transition:fly={{ x: -320, duration: prefersReducedMotion.current ? 0 : 150 }}>
+  <aside class="flex h-full flex-col border-r border-neutral-900 bg-neutral-950" style:transform="translateX({offset}px)" style:transition={dragging ? 'none' : 'transform 150ms ease-out'} style:touch-action="pan-y" ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
     <div class="flex items-center justify-between border-b border-neutral-900 px-4 py-3">
       <button class="min-w-0 cursor-pointer text-left" aria-label="Открыть основной чат" onclick={() => onselect(secretaryId)}>
         <span class="block truncate text-sm font-semibold text-neutral-100">Secretary</span>
