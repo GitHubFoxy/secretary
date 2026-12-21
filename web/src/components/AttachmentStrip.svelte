@@ -2,7 +2,7 @@
   import Icon from './Icon.svelte';
   import { fileSize } from '../file-size.js';
 
-  let { images = [], onremove } = $props();
+  let { images = [], onremove, onedit } = $props();
 </script>
 
 <div class="mx-auto flex max-w-3xl flex-wrap gap-2">
@@ -20,10 +20,12 @@
         <video class="h-20 rounded" src={image.url} muted playsinline preload="metadata"></video>
         <span class="absolute left-1 top-1 rounded bg-black/60 p-0.5 text-white"><Icon name="video" class="size-3.5" /></span>
       {:else}
-        <img class="h-20 rounded" src={image.url} alt="Изображение для отправки" />
+        <button type="button" class="block cursor-pointer rounded-lg" aria-label="Разметить изображение" onclick={() => onedit(image)}>
+          <img class="h-20 max-w-36 rounded-lg object-contain" src={image.url} alt="Изображение для отправки" />
+        </button>
       {/if}
-      {#if image.processing}<span role="status" class="absolute bottom-0 left-0 bg-neutral-900/80 px-1 text-xs">Обработка…</span>{/if}
-      {#if image.error}<span role="alert" class="absolute bottom-0 left-0 bg-red-900 px-1 text-xs">{image.error}</span>{/if}
+      {#if image.processing}<span role="status" class="pointer-events-none absolute bottom-0 left-0 bg-neutral-900/80 px-1 text-xs">Обработка…</span>{/if}
+      {#if image.error}<span role="alert" class="pointer-events-none absolute bottom-0 left-0 bg-red-900 px-1 text-xs">{image.error}</span>{/if}
       <button type="button" class="absolute right-0 top-0 bg-neutral-900 px-1" aria-label="Удалить вложение" onclick={() => onremove(image)}>×</button>
     </div>
   {/each}

@@ -13,17 +13,20 @@
   import { harnessInfo, modelLabel } from '../agents.js';
 
   let {
+    connected = false,
     ttsEngine = '',
     voiceModel = '',
     videoInterval = '1',
     voiceStatus = '',
     assistantStatus = '',
     secretary = null,
-    sessions = [], nodes, connected, initialMachines = false, onthread,
+    sessions = [], nodes, initialMachines = false, onthread,
     ownerName = '',
     dirty = $bindable(false),
     onback,
     onownerchange,
+    experimentalMode,
+    onexperimentalchange,
     request,
     onsaveTtsEngine,
     onsaveVoiceModel,
@@ -131,6 +134,15 @@
             <button class="btn shrink-0" disabled={!editedOwner.trim() || ownerSaving || editedOwner.trim() === ownerName}>Сохранить</button>
           </div>
         </form>
+        <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
+          <span>Экспериментальный режим
+            <span class="mt-1 block text-xs text-neutral-400">Скрывает Thinking в чате Secretary. Новый способ доставки ответов и уведомлений действует со следующего хода.</span>
+          </span>
+          <input type="checkbox" checked={experimentalMode} disabled={!connected} onclick={event => {
+            event.preventDefault();
+            onexperimentalchange(!experimentalMode);
+          }} />
+        </label>
       </section>
 
       <section class="flex flex-col gap-2">

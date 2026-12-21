@@ -1,0 +1,64 @@
+diff --git a/server/session.ts b/server/session.ts
+index 4459148..4d57dc7 100644
+--- a/server/session.ts
++++ b/server/session.ts
+@@ -187,2 +187,30 @@ export class Session {
+
++  // Only startup is passive. A new request, a schedule or an explicit retry can restart the queue.
++  launchFailed(): boolean {
++    if (!this.queue.length || this.info.status !== 'interrupted') return false;
++    using events = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
++    // A single legacy failure can be /compact with unrelated work queued.
++    let failures = 0;
++    let interrupted = false;
++    let error = false;
++    for (const row of events.iterate(this.id)) {
++      const event = JSON.parse(row.json);
++      if (event.type === 'status') {
++        if (!interrupted) {
++          if (event.status !== 'interrupted') return false;
++          if (event.launchFailed !== undefined) return event.launchFailed;
++          interrupted = true;
++        } else {
++          if (event.status !== 'running' || !error) return false;
++          if (++failures === 2) return true;
++          interrupted = false;
++          error = false;
++        }
++      } else if (event.type === 'user' || event.type === 'delivery_uncertain' || event.type === 'cancelled' ||
++                 (event.type === 'system' && (event.message || event.text))) return false;
++      else if (interrupted && event.type === 'error') error = true;
++    }
++    return false;
++  }
++
+   resumePending() {
+@@ -197,5 +225,5 @@ export class Session {
+
+-  private setStatus(status: Status) {
++  private setStatus(status: Status, launchFailed = false) {
+     if (this.info.status === status) return;
+-    const event = { type: 'status', status };
++    const event = { type: 'status', status, ...(status === 'interrupted' && { launchFailed }) };
+     const cursor = this.db.transaction(() => {
+@@ -285,3 +313,4 @@ export class Session {
+     if (!this.stopped && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
+-    this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted');
++    const launchFailed = turn.items.some(item => this.queue.has(item));
++    this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted', launchFailed);
+     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
+@@ -292,3 +321,3 @@ export class Session {
+     // so a broken launch does not loop; resumePending or the next message retries.
+-    if (!this.stopped && !turn.items.some(item => this.queue.has(item)) && this.queue.length) void this.next();
++    if (!this.stopped && !launchFailed && this.queue.length) void this.next();
+     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
+diff --git a/server/sessions.ts b/server/sessions.ts
+index 7023c59..d169cb6 100644
+--- a/server/sessions.ts
++++ b/server/sessions.ts
+@@ -78,4 +78,4 @@ export class Sessions {
+   // Messages confirmed before a restart go now. Call once adapters listen.
+-  resumePending() { for (const session of this.all.values()) session.resumePending(); }
++  resumePending() { for (const session of this.all.values()) if (!session.launchFailed()) session.resumePending(); }
+
+   get(id: unknown) {

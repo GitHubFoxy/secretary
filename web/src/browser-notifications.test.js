@@ -1,7 +1,405 @@
-import { test, expect } from 'bun:test';
-import { shouldNotify } from './browser-notifications.js';
+import { test, expect, beforeEach, afterEach } from 'bun:test';
+import { shouldNotify, createReplyNotifications, setNotificationsEnabled } from './browser-notifications.js';
 test('уведомление только для непустого ответа в скрытой вкладке с разрешением', () => {
   const state = {enabled:true, permission:'granted', text:'Ответ', visibility:'hidden', native:false};
   expect(shouldNotify(state)).toBe(true);
   for (const change of [{enabled:false}, {permission:'denied'}, {text:'  '}, {visibility:'visible'}, {native:true}]) expect(shouldNotify({...state, ...change})).toBe(false);
+});
+
+
+const hello = (replyCursor, replyHost = 'A') => ({type:'hello', replyHost, replyCursor});
+const live = cursor => ({type:'secretary_reply', cursor, text:'Ответ ' + cursor});
+const page = (through, cursors, hasMore = false) => ({through, items:cursors.map(live), hasMore});
+let records, storage, shown, commands, opened, clients, timers, restore, reply;
+function client(native = false) {
+  const c = createReplyNotifications({native, open:id => opened.push(id), request:async command => {
+    commands.push(command);
+    if (command.type === 'replies') return reply(command.after);
+  }});
+  clients.push(c);
+  return c;
+}
+async function tick() {
+  await Bun.sleep(0);
+  for (const fn of timers.splice(0)) fn();
+  await Bun.sleep(0);
+}
+beforeEach(async () => {
+  reply = undefined;
+  storage = new Map();
+  shown = []; commands = []; opened = []; clients = []; timers = []; restore = [];
+  records = new Map();
+  let lock = Promise.resolve();
+  const globals = {
+    localStorage:{getItem:k => storage.get(k) ?? null, setItem:(k,v) => storage.set(k,String(v)), removeItem:k => storage.delete(k)},
+    Notification:class {
+      static permission = 'granted';
+      static requestPermission() { return this.permission; }
+      constructor(_, options) { this.body = options.body; shown.push(this); }
+      close() { this.closed = true; }
+    },
+    indexedDB:{open() {
+      const db = {
+        close() {},
+        transaction() {
+          const store = {
+            get(key) {
+              const request = {};
+              lock = lock.then(() => {
+                request.result = structuredClone(records.get(key));
+                request.onsuccess();
+                tx.oncomplete?.();
+              });
+              return request;
+            },
+            put(value,key) { records.set(key,structuredClone(value)); },
+          };
+          const tx = {objectStore:() => store};
+          return tx;
+        },
+      };
+      const opening = {result:db};
+      queueMicrotask(() => opening.onsuccess());
+      return opening;
+    }},
+    navigator:{locks:{request:(_, fn) => lock = lock.then(fn, fn)}},
+    document:{visibilityState:'visible'},
+    setTimeout:fn => timers.push(fn),
+    clearTimeout:id => { timers[id-1] = () => {}; },
+  };
+  for (const [name,value] of Object.entries(globals)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis,name);
+    restore.push(() => old ? Object.defineProperty(globalThis,name,old) : delete globalThis[name]);
+    Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
+  }
+  await setNotificationsEnabled(true);
+});
+afterEach(() => {
+  for (const c of clients) c.destroy();
+  for (const fn of restore) fn();
+});
+
+test('две видимые вкладки, другой чат, клик и прочтение', async () => {
+  const a = client(), b = client();
+  for (const c of [a,b]) {
+    c.receive(hello(4));
+    c.receive(live(5));
+    c.receive(live(6));
+  }
+  await Bun.sleep(0);
+  expect(shown).toHaveLength(0);
+  a.seen(5);
+  await tick();
+  expect(shown.map(n => n.body)).toEqual(['Ответ 6']);
+  shown[0].onclick();
+  expect(opened).toEqual([6]);
+  expect(commands).toEqual([{type:'replySeen',cursor:5}]);
+  expect(JSON.stringify([...storage,...records])).not.toContain('Ответ');
+});
+
+test('граница переживает перезагрузку, страницы и live пересекаются', async () => {
+  const a = client();
+  a.receive(hello(0));
+  await tick();
+  a.destroy();
+  const b = client();
+  reply = after => after === 0 ? page(3,[1,3],true) : page(7,[6,7]);
+  b.receive(hello(6));
+  b.receive(live(7));
+  b.receive(live(8));
+  b.receive({type:'replySeen',cursor:3});
+  for (let i=0;i<4;i++) await tick();
+  expect(commands).toEqual([{type:'replies',after:0},{type:'replies',after:3}]);
+  expect(shown.map(n => n.body)).toEqual(['Ответ 1','Ответ 6','Ответ 7','Ответ 8']);
+  b.disconnect();
+  reply = () => page(9,[]);
+  b.receive(hello(9));
+  await tick();
+  // Reconciliation starts just before the oldest still visible card.
+  expect(commands.at(-1).after).toBe(0);
+  expect(shown.every(card => card.closed)).toBe(true);
+});
+
+test('ошибка страницы не даёт live перескочить пропущенный ответ', async () => {
+  const c = client();
+  c.receive(hello(1));
+  await tick();
+  reply = () => { throw Error('offline'); };
+  c.receive(hello(3));
+  c.receive(live(4));
+  await tick();
+  reply = () => page(4,[2,4]);
+  c.receive(hello(4));
+  await tick();
+  expect(commands.map(x => x.after)).toEqual([1,1]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 4','Ответ 2']);
+});
+
+test('выключение отменяет отложенный показ и пропускает накопленное', async () => {
+  const c = client();
+  c.receive(hello(1));
+  await tick();
+  c.receive(live(2));
+  await setNotificationsEnabled(false);
+  c.receive(live(3));
+  c.disconnect();
+  await setNotificationsEnabled(true);
+  c.receive(hello(5));
+  c.receive(live(6));
+  await tick();
+  expect(commands).toEqual([]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 6']);
+});
+
+test('смена Host и destroy отменяют старую страницу и таймеры', async () => {
+  const c = client();
+  c.receive(hello(1));
+  await tick();
+  let resolve;
+  reply = () => new Promise(done => { resolve = done; });
+  c.receive(hello(3));
+  await Bun.sleep(0);
+  c.receive(live(4));
+  c.disconnect();
+  c.receive(hello(0,'B'));
+  resolve(page(3,[2]));
+  c.receive(live(1));
+  await tick();
+  c.receive(live(2));
+  c.destroy();
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 1']);
+});
+
+test('WebView только подтверждает прочтение даже без разрешения', async () => {
+  const c = client(true);
+  Notification.permission = 'denied';
+  c.receive(hello(1));
+  c.receive(hello(3));
+  c.receive(live(4));
+  await c.seen(4);
+  await tick();
+  expect(commands).toEqual([{type:'replySeen',cursor:4}]);
+  expect(shown).toEqual([]);
+});
+
+test('старый сервер сохраняет показ в фоне без новых команд', async () => {
+  const c = client();
+  c.receive({type:'hello'});
+  document.visibilityState = 'hidden';
+  c.receive({type:'secretary_reply',text:'Ответ'});
+  await c.seen(1);
+  await tick();
+  expect(commands).toEqual([]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ']);
+});
+
+test('без Web Locks, повторная проверка разрешения и отозванная карточка', async () => {
+  navigator.locks = undefined;
+  const c = client();
+  c.receive(hello(1));
+  c.receive(live(2));
+  Notification.permission = 'denied';
+  await tick();
+  Notification.permission = 'granted';
+  c.receive(live(3));
+  await tick();
+  c.receive({type:'replySeen',cursor:3});
+  expect(shown.map(x => x.body)).toEqual(['Ответ 3']);
+  expect(shown[0].closed).toBe(true);
+});
+
+test('запоздалое разрешение не включает отключённую настройку', async () => {
+  let resolve;
+  Notification.requestPermission = () => new Promise(done => { resolve = done; });
+  const enable = setNotificationsEnabled(true);
+  await setNotificationsEnabled(false);
+  resolve('granted');
+  await enable;
+  const c = client();
+  c.receive(hello(0));
+  c.receive(live(1));
+  await tick();
+  expect(shown).toEqual([]);
+});
+
+test('ошибка создания карточки оставляет ответ для следующего подключения', async () => {
+  const c = client();
+  c.receive(hello(0));
+  await tick();
+  const original = Notification;
+  globalThis.Notification = class {
+    static permission = 'granted';
+    constructor() { throw Error('unsupported'); }
+  };
+  c.receive(live(1));
+  await tick();
+  globalThis.Notification = original;
+  reply = () => page(1,[1]);
+  c.receive(hello(1));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:0}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 1']);
+});
+
+test('страница без продвижения не зацикливает запросы', async () => {
+  const c = client();
+  c.receive(hello(0));
+  await tick();
+  reply = () => page(0,[],commands.length < 3);
+  c.receive(hello(2));
+  await tick();
+  expect(commands).toHaveLength(1);
+});
+
+test('частично показанная страница не дублирует первую карточку', async () => {
+  const c = client();
+  c.receive(hello(0));
+  await tick();
+  const original = Notification;
+  globalThis.Notification = class extends original {
+    constructor(title, options) {
+      if (options.body === 'Ответ 2') throw Error('failed');
+      super(title, options);
+    }
+  };
+  reply = () => page(2,[1,2]);
+  c.receive(hello(2));
+  await tick();
+  globalThis.Notification = original;
+  c.receive(hello(2));
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 1','Ответ 2']);
+});
+
+test('включение в открытой вкладке сохраняет границу до первого разрыва', async () => {
+  await setNotificationsEnabled(false);
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  await setNotificationsEnabled(true);
+  c.disconnect();
+  reply = () => page(6,[6]);
+  c.receive(hello(6));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:5}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 6']);
+});
+
+test.each(['с Web Locks','без Web Locks'])('после включения ошибка первой карточки оставляет пробел до переподключения (%s)', async mode => {
+  if (mode === 'без Web Locks') navigator.locks = undefined;
+  await setNotificationsEnabled(false);
+  const c = client();
+  c.receive(hello(4));
+  await setNotificationsEnabled(true);
+  const original = Notification;
+  globalThis.Notification = class extends original {
+    constructor(title, options) {
+      if (options.body === 'Ответ 7') throw Error('failed');
+      super(title, options);
+    }
+  };
+  c.receive(live(7));
+  c.receive(live(11));
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 11']);
+  globalThis.Notification = original;
+  reply = () => page(11,[7,11]);
+  c.receive(hello(11));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:4}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 11','Ответ 7']);
+});
+
+test('после отката базы новый ответ может повторно использовать старый курсор', async () => {
+  const c = client();
+  c.receive(hello(12));
+  await tick();
+  c.receive(hello(3));
+  c.receive(live(12));
+  await tick();
+  expect(commands).toEqual([]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 12']);
+});
+
+test.each(['с Web Locks','без Web Locks'])('две вкладки с устаревшим localStorage %s', async mode => {
+  if (mode === 'без Web Locks') navigator.locks = undefined;
+  const a = client(), b = client();
+  for (const c of [a,b]) c.receive(hello(14));
+  await tick();
+  // Chromium может передать блокировку до обновления localStorage другого процесса.
+  const snapshot = new Map(storage);
+  localStorage.getItem = k => snapshot.get(k) ?? null;
+  for (const c of [a,b]) c.receive(live(19));
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 19']);
+});
+
+test('при переходе на IndexedDB старую границу и показанные ответы переносим один раз', async () => {
+  const name = 'browser-notifications:A';
+  storage.set(name, JSON.stringify({version:'',through:4,ids:[14]}));
+  const c = client();
+  reply = () => page(19,[9,14,19]);
+  c.receive(hello(19));
+  await tick();
+  c.receive(hello(19));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:4},{type:'replies',after:8}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 9','Ответ 19']);
+});
+
+test('после реконнекта снимается только прочитанная в другом клиенте карточка', async () => {
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  c.receive(live(6));
+  await tick();
+  c.disconnect();
+  reply = () => page(6,[6]);
+  c.receive(hello(6));
+  await tick();
+  expect(shown).toHaveLength(2);
+  expect(shown[0].closed).toBe(true);
+  expect(shown[1].closed).toBeFalsy();
+});
+
+test.each(['A','B'])('клик без связи ждёт подтверждения исходного Host, подключение к %s', async host => {
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  await tick();
+  c.disconnect();
+  shown[0].onclick();
+  expect(opened).toEqual([]);
+  c.receive(hello(5,host));
+  await tick();
+  expect(opened).toEqual(host === 'A' ? [5] : []);
+});
+
+test('сверка старых карточек проходит все страницы до новых ответов', async () => {
+  const c = client();
+  c.receive(hello(1));
+  for (const id of [2,3,4]) c.receive(live(id));
+  await tick();
+  c.disconnect();
+  reply = after => after === 1 ? page(2,[2],true) : page(5,[4,5]);
+  c.receive(hello(5));
+  for (let i=0;i<3;i++) await tick();
+  expect(commands.map(c => c.after)).toEqual([1,2]);
+  expect(shown.map(c => c.body)).toEqual(['Ответ 2','Ответ 3','Ответ 4','Ответ 5']);
+  expect(shown.map(c => !!c.closed)).toEqual([false,true,false,false]);
+});
+
+test.each(['A','B'])('повторное включение без сети сохраняет границу только исходного Host, подключение к %s', async host => {
+  const c = client();
+  c.receive({...hello(4), replyHost:'A'});
+  await tick();
+  c.disconnect();
+  await setNotificationsEnabled(false);
+  await setNotificationsEnabled(true);
+  reply = () => page(5,[5]);
+  c.receive({...hello(5), replyHost:host});
+  await tick();
+  expect(commands).toEqual(host === 'A' ? [{type:'replies',after:4}] : []);
+  expect(shown.map(x => x.body)).toEqual(host === 'A' ? ['Ответ 5'] : []);
 });

@@ -27,6 +27,7 @@ export function reportText(child: Child, answer: string) {
 }
 
 export function agentAnswer(event: any): string | null {
+  if (event?.type === 'owner_reply') return event.text;
   if (event?.type === 'result' && typeof event.result === 'string') return event.result;
   if (event?.type === 'opencode_result' && typeof event.text === 'string') return event.text;
   if (event?.type === 'agy_result' && typeof event.text === 'string') return event.text;
@@ -38,7 +39,24 @@ export function visibleAnswer(text: string | null | undefined): text is string {
   return !!text && !text.startsWith('NO_REPLY');
 }
 
+export function ownerReplyText(input: unknown) {
+  const text = typeof input === 'string' ? input.trim() : '';
+  return visibleAnswer(text) && !reportPattern.test(text) ? text : '';
+}
+
+// A completed tool subtask or Codex commentary is not the final answer to the owner.
+export function classifyAnswer(event: any) {
+  const text = agentAnswer(event);
+  if (text === null) return null;
+  const phase = event.params?.item?.phase;
+  const kind = chatMessage(event)?.kind;
+  const final = kind === 'agent' && !event.parent_tool_use_id && (!phase || phase === 'final_answer')
+    ? ownerReplyText(text) : '';
+  return { text, final, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
+}
+
 export function speechAnswer(event: any) {
+  if (event?.type === 'owner_reply') return event.text;
   return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
     : event?.type === 'assistant'
     ? (event.message?.content || []).filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')
@@ -139,6 +157,8 @@ export function friendlyErrorMessage(raw: unknown): string {
 }
 
 export function chatMessage(event: any, time = ''): ChatMessage | null {
+  if (event?.internalAnswer) return null;
+  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
   if ((event?.type === 'opencode_result' || event?.type === 'agy_result') && event.stopReason !== 'end_turn') return null;

@@ -41,11 +41,18 @@ type ToolContext = {
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: string | null = null) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, nodeId: string | null = null) {
   const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
   return [
+    ...(isSecretary && replies ? [[
+      'reply_to_user', 'Отправить ответ владельцу в основной чат.', { text: { type: 'string' } }, ['text'],
+      async ({ sessions, callerId }: ToolContext, args: any) => {
+        if (callerId !== SECRETARY_ID) throw new Error('Допустимо только поле text');
+        return sessions.get(SECRETARY_ID).replyToUser(args.text, Object.keys(args).some(key => key !== 'text'));
+      },
+    ]] : []),
     ['schedule_add', 'Создать расписание: cron из пяти полей или at (ISO 8601 с часовым поясом). Cron использует часовой пояс Host.', { message: { type: 'string' }, session_id: { type: 'number' }, cron: { type: 'string' }, at: { type: 'string' } }, ['message'],
       async ({ sessions, callerId, allowed }: ToolContext, args: any) => {
         const target = args.session_id ?? callerId;
@@ -310,8 +317,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
     .map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
 }
 
-export function toolsFor(isSecretary: boolean, harnesses: string[]) {
-  return toolDefinitions(isSecretary, harnesses).map(({call, ...schema}) => schema);
+export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
+  return toolDefinitions(isSecretary, harnesses, replies).map(({call, ...schema}) => schema);
 }
 
 export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
@@ -364,6 +371,8 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
       const msg = await req.json();
+      // A new turn may have started while the request body was streaming.
+      if (!sessions.authorizeMcp(callerId, req.headers.get('authorization'))) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
@@ -371,7 +380,7 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const nodes = sessions.nodes;
       const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
         : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-      const definitions = toolDefinitions(isSecretary, harnesses, nodeId);
+      const definitions = toolDefinitions(isSecretary, harnesses, !!sessions.get(callerId).replyToken, nodeId);
       if (msg.method === 'tools/list') return ok({ tools: definitions.map(({ call, ...schema }) => schema) });
       if (msg.method === 'tools/call') {
         try { return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, definitions, msg.params.name, msg.params.arguments || {})) }] }); }

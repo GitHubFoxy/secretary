@@ -7,7 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { SECRETARY_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
+import { EXPERIMENTAL_PROMPT, SECRETARY_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
@@ -25,6 +25,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
+  publish?: (event: { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -35,9 +36,27 @@ export class Sessions {
   private folder = '';
   private tokens = new Map<number, string>();
 
+  get experimentalMode() {
+    return !!this.db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
+  }
+
+  setExperimentalMode(enabled: unknown) {
+    if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
+    this.db.query("INSERT OR REPLACE INTO owner_settings VALUES ('experimentalMode', ?)").run(Number(enabled));
+    this.options.publish?.({ type: 'experimentalMode', enabled });
+  }
+
+  replySeen(cursor: number) {
+    if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
+    const pending = this.get(SECRETARY_ID).pendingReply;
+    if (pending?.cursor === cursor) pending.seen = true;
+    else if (!this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ?').run(cursor).changes)
+      throw new Error('Ответ не найден');
+  }
+
   authorizeMcp(id: number, authorization: string | null) {
-    const token = this.tokens.get(id);
     const session = this.all.get(id);
+    const token = session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
@@ -209,14 +228,20 @@ export class Sessions {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     const token = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, r => this.resolveTurn(r), r => {
-      if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
+    const session = new Session(this.db, row, r => this.resolveTurn(r), (r, compact) => {
+      if (r.id === SECRETARY_ID) {
+        const experimentalMode = this.experimentalMode;
+        return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt: experimentalMode && !compact ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT };
+      }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? true);
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
+      if (session.id === SECRETARY_ID && event.type === 'owner_reply') {
+        this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
+      }
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }) => {
@@ -226,9 +251,13 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = answer => {
+    session.onComplete = (answer, reply) => {
       const info = session.info;
-      if (info.id === SECRETARY_ID && visibleAnswer(answer)) this.options.onEvent(session, {type:'secretary_reply', text:markdownText(answer)});
+      if (reply) {
+        const { cursor, seen } = reply;
+        this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
+        if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+      }
       if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));
     };
     return session;

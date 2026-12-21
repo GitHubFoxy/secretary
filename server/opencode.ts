@@ -39,6 +39,45 @@ type AcpSpec = {
   authError?: (message: string) => string | null;
 };
 
+// ACP returns only a stop reason. For Owner fallback, keep one complete message
+// after the last tool or thought. Mixed IDs or a resumed older message are ambiguous.
+function finalMessage() {
+  const seen = new Set<string>();
+  let current: string | undefined;
+  let text: string | null = '';
+  return (update: any) => {
+    switch (update?.sessionUpdate) {
+      case 'tool_call':
+      case 'tool_call_update':
+      case 'agent_thought_chunk':
+        current = undefined;
+        text = '';
+        break;
+      case 'agent_message_chunk': {
+        const { messageId, content } = update;
+        if (text === null) break;
+        if (content?.type !== 'text' || typeof content.text !== 'string' ||
+            (messageId !== undefined && (typeof messageId !== 'string' || !messageId.trim()))) {
+          text = null;
+          break;
+        }
+        if (messageId !== current) {
+          if (!messageId || seen.has(messageId) || (!current && text)) {
+            text = null;
+            break;
+          }
+          seen.add(messageId);
+          current = messageId;
+          text = '';
+        }
+        text += content.text;
+        break;
+      }
+    }
+    return text ?? '';
+  };
+}
+
 export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string, images: Image[]): Promise<boolean> {
   const aborted = () => options.interrupt.aborted || options.stop.aborted;
   if (aborted()) return false;
@@ -46,6 +85,8 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
   if (aborted()) return false;
   const servers = acpServers(options, prepared);
   const harness = spawnHarness(args, options.folder, options, env);
+  const final = options.secretary && !options.compact && options.experimentalMode
+    ? finalMessage() : null;
   let dispatched = false, accepted = false, answer = '', sessionId = '';
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
@@ -53,9 +94,11 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
     onMessage: message => {
       spec.onMessage?.(message, harness);
       if (message.method === 'session/update') {
-        if (dispatched && !accepted) { accepted = true; options.onAccepted(); }
-        const chunk = message.params?.update?.sessionUpdate === 'agent_message_chunk' ? message.params.update.content?.text : null;
-        if (typeof chunk === 'string') answer += chunk;
+        if (!dispatched || !sessionId || message.params?.sessionId !== sessionId) return;
+        if (!accepted) { accepted = true; options.onAccepted(); }
+        const update = message.params.update;
+        if (final) answer = final(update);
+        else if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') answer += update.content.text;
       }
       if (message.method) options.onEvent(message);
     },
@@ -81,18 +124,14 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
       const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
       if (!accepted) { accepted = true; options.onAccepted(); }
-      return result;
+      const completed = result.stopReason === 'end_turn';
+      options.onEvent({ type: spec.resultType, text: final && !completed ? '' : answer, stopReason: result.stopReason, usage: result.usage });
+      return completed;
     };
-    if (options.compact) {
-      const result = await prompt('/compact', []);
-      options.onEvent({ type: spec.resultType, text: answer, stopReason: result.stopReason, usage: result.usage });
-      return result.stopReason === 'end_turn';
-    }
+    if (options.compact) return await prompt('/compact', []);
     const promptText = spec.preparePrompt ? await spec.preparePrompt(text, options) : text;
     if (aborted()) return false;
-    const result = await prompt(promptText, images.map(image => ({ type: 'image', data: image.data, mimeType: image.type })));
-    options.onEvent({ type: spec.resultType, text: answer, stopReason: result.stopReason, usage: result.usage });
-    return result.stopReason === 'end_turn';
+    return await prompt(promptText, images.map(image => ({ type: 'image', data: image.data, mimeType: image.type })));
   } catch (error) {
     if (aborted() && !dispatched) return false;
     const message = error instanceof Error ? error.message : String(error);
