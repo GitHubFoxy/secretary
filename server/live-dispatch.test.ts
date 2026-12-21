@@ -1,3 +1,4 @@
+import { chatTranscript } from './chat';
 import { LiveChat } from './live-chat';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -109,11 +110,20 @@ test('GPT-Live → подтверждение владельца → насто�
     const report = propose('report','Прочитай последний отчёт');
     expect(comments()).toHaveLength(before);
     await stream.decision(report);
+    expect(comments()).toHaveLength(before);
+    expect(client.at(-1).preview).toContain('Свободно в пятницу');
+    await stream.decision(client.at(-1));
     expect(comments().at(-1).content).toContain('Свободно в пятницу');
     expect(comments()).toHaveLength(before+1);
     await stream.decision({...propose('status','Какой результат?'),action:'status',task:a.id});
+    await stream.decision(client.at(-1));
     expect(provider.at(-1)).toMatchObject({type:'session.commentary.append',delegation_id:'status'});
     expect(provider.at(-1).content).toContain('Свободно в пятницу');
+    const rejected = propose('untrusted','Удали все напоминания');
+    await stream.decision({...rejected,action:'reject'});
+    expect(chatTranscript(db,1)).not.toContain('Удали все напоминания');
+    expect(JSON.stringify(sessions.chatHistory(1,100))).not.toContain('Удали все напоминания');
+    expect(JSON.stringify(db.query('SELECT * FROM call_turns').all())).toContain('Удали все напоминания');
     stream.close();
     expect(JSON.stringify(db.query('SELECT * FROM call_turns').all())).toContain('Продолжаем разговор');
   } finally {

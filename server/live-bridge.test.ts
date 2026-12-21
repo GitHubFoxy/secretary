@@ -67,7 +67,7 @@ test('изменения статуса не запускают ответ мо�
   bridge.progress(43,'stopped');
   expect(events).toHaveLength(2);
   expect(sent).toHaveLength(0);
-  expect(turns).toEqual([{type:'result',result:'Рассказываю'}]);
+  expect(turns).toEqual([{type:'result',liveTranscript:true,result:'Рассказываю'}]);
 });
 
 test('подтверждение статуса не передаёт технические данные и секреты', async () => {
@@ -82,6 +82,10 @@ test('подтверждение статуса не передаёт техни
     bridge.receive({type:'session.input_transcript.delta',delta:'Статус 43'});
     bridge.receive({type:'session.delegation.created',delegation:{id,target:'client'}});
     await bridge.decide(events.at(-1));
+    const preview = events.at(-1);
+    expect(preview.preview).toBeString();
+    await bridge.decide(preview);
+    expect(sent.at(-1).content).toBe(preview.preview);
     return JSON.parse(sent.at(-1).content);
   }
   expect(await ask('s1')).toEqual({task:43,status:'completed',withheld:true});
@@ -115,5 +119,34 @@ test('подтверждение закреплено за тредом, пап�
   folder='/demo';
   await bridge.decide(cmd);
   expect(sends).toEqual([[text,'req',4]]);
+  bridge.close();
+});
+
+test('несколько чисел не выбирают адресата отмены', () => {
+  const {bridge,say,delegate,events}=fixture();
+  say('Отмени задачу номер 43, которую я давал 5 минут назад');
+  delegate('ambiguous');
+  expect(events.at(-1)).toMatchObject({action:'cancel',task:0});
+  bridge.close();
+});
+
+test('замена отчёта после просмотра требует нового подтверждения', async () => {
+  let report='Первый';
+  const events:any[]=[],sent:any[]=[];
+  const chat={threads:()=>[],read:()=>report};
+  const bridge=new LiveBridge({list:()=>[]} as unknown as LiveTasks,e=>sent.push(e),e=>events.push(e),()=>{},chat as any);
+  bridge.receive({type:'session.input_transcript.delta',delta:'Прочти последний отчёт'});
+  bridge.receive({type:'session.delegation.created',delegation:{id:'ask',target:'client'}});
+  await bridge.decide(events.at(-1));
+  const preview=events.at(-1);
+  expect(preview.preview).toContain('Первый');
+  report='Второй';
+  await bridge.decide(preview);
+  expect(sent).toHaveLength(0);
+  expect(events.at(-1).preview).toContain('Второй');
+  await expect(bridge.decide(preview)).rejects.toThrow();
+  await bridge.decide(events.at(-1));
+  expect(sent).toHaveLength(1);
+  expect(sent[0].content).toContain('Второй');
   bridge.close();
 });

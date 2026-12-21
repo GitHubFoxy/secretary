@@ -19,7 +19,8 @@ function publicStatus({task,status,result}:LiveTaskStatus) {
 
 type Send = (event:object) => void;
 export type Decision = {token:string;action:string;task:number;text:string;thread?:number};
-type Proposal = {id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
+type Preview = {action:'report'|'context'|'status';task:number;payload:string};
+type Proposal = {preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
 
 export function liveStart(model:string) {
   return {type:'session.start',session:{model,store:false,delegation:{type:'client'},
@@ -77,7 +78,10 @@ export class LiveBridge {
   private flush() {
     const text = this.history.trim();
     this.history = '';
-    if (text) this.emit(this.role === 'user' ? {type:'user',message:{content:text}} : {type:'result',result:text});
+    // Keep the raw conversation visible in the call card, outside trusted harness input.
+    if (text) this.emit(this.role === 'user'
+      ? {type:'user',liveTranscript:true,message:{content:text}}
+      : {type:'result',liveTranscript:true,result:text});
   }
 
   private reply(id:string, content:string) {
@@ -117,22 +121,35 @@ export class LiveBridge {
       : /отмен|останови.*задач/i.test(text) ? 'cancel'
       : /статус|прогресс|результат|как там/i.test(text) ? 'status'
       : /уточн|дополни|измени|вместо/i.test(text) ? 'followup' : 'start';
-    const task = tasks.find(t => new RegExp('(?:^|\\D)'+t.id+'(?:\\D|$)').test(text))?.id ?? 0;
+    const numbers = [...text.matchAll(/\d+/g)];
+    const task = numbers.length === 1 && tasks.some(t=>t.id===Number(numbers[0][0])) ? Number(numbers[0][0]) : 0;
+    this.offer(id,text,action,task,tasks);
+  }
+
+  private offer(id:string,text:string,action:string,task:number,tasks:ReturnType<LiveTasks['list']>,preview?:Preview) {
     const token = crypto.randomUUID();
     const threads = this.chat?.threads() ?? [];
-    this.proposal = {id,token,threads,ids:tasks.map(t=>t.id)};
+    this.proposal = {id,token,threads,ids:tasks.map(t=>t.id),preview};
     this.expiry = setTimeout(() => {
       if (this.proposal?.token !== token) return;
       this.proposal = undefined;
       this.send({kind:'dismiss',token});
       this.reply(id,'Время подтверждения истекло. Действие не выполнялось.');
     },60000);
-    this.send({kind:'proposal',token,text,action,task,tasks,threads});
+    this.send({kind:'proposal',token,text,action,task,tasks,threads,preview:preview?.payload});
+  }
+
+  private async payload(action:Preview['action'],task:number) {
+    if (action === 'status') return JSON.stringify(publicStatus(await this.tasks.run(action,task,'','')));
+    if (!this.chat) throw new Error('Нет контекста');
+    return JSON.stringify({action,data:this.chat.read(action)});
   }
 
   async decide({token,action,task,text,thread}:Decision) {
     const p = this.proposal;
     if (this.closed || !p || p.token !== token) throw new Error('Запрос уже закрыт');
+    if (p.preview && action !== 'reject' && (action !== p.preview.action || task !== p.preview.task))
+      throw new Error('Запрос предпросмотра изменился');
     if (action === 'secretary') {
       const shown = p.threads.find(t=>t.id===thread);
       const current = this.chat?.threads().find(t=>t.id===thread);
@@ -146,23 +163,37 @@ export class LiveBridge {
     clearTimeout(this.expiry);
     this.proposal = undefined;
     this.send({kind:'dismiss',token});
-    if (action === 'reject') return this.reply(p.id,'Владелец отказался. Действие не выполнялось.');
+    if (action === 'reject') {
+      this.emit({type:'result',result:'Запрос отклонён владельцем.',liveTranscript:true});
+      return this.reply(p.id,'Владелец отказался. Действие не выполнялось.');
+    }
     this.busy = true;
     try {
       if (this.chat && ['secretary','start','followup','cancel'].includes(action) && !this.chat.claim(p.id)) {
         this.send({kind:'task',message:'Запрос уже зарегистрирован. Проверьте историю.'});
         return this.reply(p.id,'Повтор исключён. Проверь состояние через статус.');
       }
-      if (action === 'secretary' || action === 'context' || action === 'report') {
+      if (action === 'secretary') {
         if (!this.chat) throw new Error('Нет контекста');
-        const message = action === 'secretary' ? this.chat.send(text.trim(),p.id,thread!) : this.chat.read(action);
-        this.send({kind:'task',message:action === 'secretary' ? message : 'Данные переданы по вашему запросу'});
+        const message = this.chat.send(text.trim(),p.id,thread!);
+        this.send({kind:'task',message});
         this.reply(p.id,JSON.stringify({action,data:message}));
         return;
       }
+      if (action === 'context' || action === 'report' || action === 'status') {
+        const payload = await this.payload(action,task);
+        if (this.closed) return;
+        if (p.preview?.payload !== payload || p.preview.action !== action || p.preview.task !== task) {
+          this.offer(p.id,'',action,task,this.tasks.list(),{action,task,payload});
+          return;
+        }
+        this.reply(p.id,payload);
+        this.send({kind:'task',message:'Данные переданы по вашему запросу'});
+        return;
+      }
       const result = await this.tasks.run(action,action==='start'?0:task,
-        ['start','followup','secretary'].includes(action)?text.trim():'','live:'+p.id);
-      this.publish(p.id,action === 'status' ? result : {task:result.task,status:result.status});
+        ['start','followup'].includes(action)?text.trim():'','live:'+p.id);
+      this.publish(p.id,{task:result.task,status:result.status});
     } catch {
       this.reply(p.id,'Нет подтверждения действия. Проверьте задачу в чате. Не повторяй автоматически.');
     } finally { this.busy = false; }
