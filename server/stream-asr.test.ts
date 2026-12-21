@@ -34,7 +34,7 @@ test('GA transcription, selection and local fallback in an isolated Host', async
         }
         close() { this.readyState = 3; }
       };
-      const model = 'openai-realtime';
+      const model = 'realtime';
       delete process.env.SECRETARY_OPENAI_ASR_KEY;
       assert.equal((await voiceOptions()).options.length, 2);
       await assert.rejects(setVoiceModel(model));
@@ -92,6 +92,17 @@ test('GA transcription, selection and local fallback in an isolated Host', async
       const wav = Buffer.alloc(44);
       wav.write('RIFF'); wav.write('WAVE',8);
       assert.equal(await transcribe(wav),'local');
+      for (const suffix of ['tokens.txt','encoder_int8.onnx','decoder.onnx','joint.onnx'])
+        await Bun.write(root + 'gigaam/gigaam_v3_e2e_rnnt_' + suffix, '');
+      await Bun.write(root+'sherpa-onnx-offline', '#!/bin/sh\ncase "$1" in */parakeet/*) echo \'{"text":"parakeet"}\';; *) echo \'{"text":"gigaam"}\';; esac');
+      for (const local of ['parakeet','gigaam']) {
+        await setVoiceModel(local);
+        assert.equal((await voiceOptions()).selected,local);
+        await setVoiceModel(model);
+        await setVoiceModel(model);
+        assert.equal((await voiceOptions()).selected,model);
+        assert.equal(await transcribe(wav),local);
+      }
     `], {cwd:import.meta.dir, env:{HOME:home, PATH:process.env.PATH}, stderr:'inherit'});
     expect(await child.exited).toBe(0);
   } finally { await rm(home,{recursive:true,force:true}); }

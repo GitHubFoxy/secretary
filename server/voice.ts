@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 const folder = join(homedir(), '.secretary', 'asr');
 const settingsFile = join(homedir(), '.secretary', 'voice-model');
+const localSettingsFile = settingsFile + '-local';
 const models = {
   // GigaAM v3 RNNT is a NeMo transducer. Unknown types trigger a second encoder load in sherpa-onnx.
   gigaam: { files: ['gigaam_v3_e2e_rnnt_tokens.txt', 'gigaam_v3_e2e_rnnt_encoder_int8.onnx', 'gigaam_v3_e2e_rnnt_decoder.onnx', 'gigaam_v3_e2e_rnnt_joint.onnx'], args: ['--model-type=nemo_transducer'] },
@@ -46,6 +47,10 @@ export async function voiceOptions() {
 export async function setVoiceModel(value: string) {
   validate(value);
   if (!await (value === realtimeModel ? realtimeAvailable() : installed(value))) throw new Error('Модель распознавания недоступна');
+  if (value === realtimeModel) {
+    const previousModel = await voiceModel();
+    if (previousModel !== realtimeModel) await Bun.write(localSettingsFile, previousModel);
+  }
   await Bun.write(settingsFile, value);
 }
 let previous = Promise.resolve();
@@ -56,14 +61,23 @@ export function transcribe(wav: Uint8Array): Promise<string> {
   return work;
 }
 
+async function localModel(): Promise<LocalModel> {
+  const selected = await voiceModel();
+  if (selected !== realtimeModel) return selected;
+  const file = Bun.file(localSettingsFile);
+  const preferred = await file.exists() ? await file.text() : 'gigaam';
+  validate(preferred);
+  if (preferred !== realtimeModel && await installed(preferred)) return preferred;
+  return preferred === 'parakeet' ? 'gigaam' : 'parakeet';
+}
+
 async function recognize(wav: Uint8Array): Promise<string> {
   if (wav.length < 44 || Buffer.from(wav.subarray(0, 4)).toString() !== 'RIFF' || Buffer.from(wav.subarray(8, 12)).toString() !== 'WAVE') throw new Error('Некорректный WAV');
   const dir = await mkdtemp(join(tmpdir(), 'secretary-voice-'));
   try {
     const file = join(dir, 'voice.wav');
     await Bun.write(file, wav);
-    const selected = await voiceModel();
-    const name = selected !== realtimeModel ? selected : await installed('gigaam') ? 'gigaam' : 'parakeet';
+    const name = await localModel();
     const model = models[name];
     const paths = model.files.map(file => join(folder, name, file));
     if (!await installed(name)) throw new Error(`Модель ${name} не установлена. Запустите bash ~/.secretary/current/scripts/install-voice.sh`);
