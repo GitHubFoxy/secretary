@@ -266,7 +266,13 @@
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  async function upload(url, options) {
+    if (!connected) throw new Error('Нет подключения к Host');
+    const headers = new Headers(options.headers);
+    if (historyHost) headers.set('X-Secretary-Host', historyHost);
+    return fetch(url, {...options, headers});
+  }
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: upload, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -318,7 +324,10 @@
     },
   });
   let reconnecting = false, attemptTimer;
+  let hostChanged = false;
+  function showHostChange(dialog) { dialog.showModal(); }
   const connection = createConnection({
+    canRequest: () => connected || (cacheChat && historyHost === undefined),
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
@@ -549,6 +558,15 @@
       if (connected) return;
       clearTimeout(attemptTimer);
       reconnecting = false;
+      // A shared gateway may reconnect this document to another database with matching thread IDs.
+      if (historyHost !== undefined && historyHost !== msg.replyHost &&
+          (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
+           voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || notesOpen || profileOpen)) {
+        hostChanged = true;
+        connection.disconnect();
+        return;
+      }
+      hostChanged = false;
       experimentalMode = msg.experimentalMode === true;
       if (historyHost !== msg.replyHost) {
         // Cursors are local to a database. Never merge cached rows into another Host.
@@ -725,7 +743,7 @@
         if (!transcript) {
           const wav = await item.wav;
           if (!wav) throw new Error('Не услышал речь');
-          const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
+          const response = await upload('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
           if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
@@ -1177,3 +1195,13 @@
   </div>
 {/if}
 </div>
+
+{#if hostChanged}
+  <dialog use:showHostChange oncancel={event => event.preventDefault()}
+    aria-labelledby="host-change" class="m-auto max-w-xs rounded-xl bg-neutral-900 p-5 text-white backdrop:bg-black">
+    <h2 id="host-change" class="font-semibold">Подключён другой Host</h2>
+    <p class="my-3 text-sm">Отправка остановлена. Вернитесь в прежний аккаунт и проверьте подключение. При перезагрузке несохранённые данные исчезнут.</p>
+    <button class="py-3" onclick={connection.connect}>Проверить подключение</button>
+    <button class="py-3 text-neutral-300" onclick={() => location.reload()}>Перезагрузить без сохранения</button>
+  </dialog>
+{/if}
