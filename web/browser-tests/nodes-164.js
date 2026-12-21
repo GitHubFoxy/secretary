@@ -42,7 +42,9 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
+  return {commands, running(id) {
+    emit({type:'sessions',sessions:sessions.map(s=>s.id===id?{...s,status:'running'}:s)});
+  }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
     emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});
   }};
 }
@@ -184,7 +186,18 @@ test('Машина в шапке открывает полный путь без
       await activate(dialog.getByRole('button',{name:'Закрыть'}));
       await dialog.waitFor({state:'hidden'});
       if (session.node_id) {
+        host.running(session.id);
+        const running = header.getByText('Работает',{exact:true});
+        await running.waitFor();
+        const counter = header.getByRole('button',{name:'1 working...'});
+        await counter.waitFor();
+        const work = await running.boundingBox();
+        assert(work.x+work.width <= (await counter.boundingBox()).x);
+        assert((await counter.boundingBox()).x+(await counter.boundingBox()).width <= (await button.boundingBox()).x);
+        assert((await header.boundingBox()).height <= 60);
+        await shot('running');
         host.offline();
+        await running.waitFor({state:'hidden'});
         await header.getByText('MacBook Air · Не в сети').waitFor();
         await button.getByText('!').waitFor();
         await shot('offline');
