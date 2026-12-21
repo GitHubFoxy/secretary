@@ -467,7 +467,15 @@
         }
         const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
-          return delivery.prepareAttachments({id:item.key, sessionId:item.id, images:item.images, text, immediate:false});
+          const sent = {images:item.images, text, immediate:false};
+          try {
+            return await delivery.prepareAttachments(sent, () => {
+              update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
+            });
+          } catch (error) {
+            update({images:sent.images});
+            throw error;
+          }
         }
         return {text, callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       }, () => { signal.throwIfAborted(); return true; });
