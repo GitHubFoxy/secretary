@@ -111,7 +111,7 @@ for (const mobile of [false, true]) {
     await activate(button('Подключить машину'));
     await page.getByText('test-secret').waitFor();
     assert.equal(commands.find(c => c.type === 'pairNode').name, 'Desk');
-    assert.deepEqual(await page.locator('code').allTextContents(), [machine.home, 'bun server/node-agent.ts pair https://host.test', 'bun server/node-agent.ts run']);
+    assert.deepEqual(await page.locator('code').allTextContents(), [machine.home, 'bun server/node-agent.ts pair https://host.test', 'bun server/node-agent.ts pair https://host.test --replace', 'bun server/node-agent.ts run']);
     assert(!page.url().includes('test-secret'));
     page.once('dialog', d => d.dismiss());
     await activate(button('Отозвать'));
