@@ -2,6 +2,7 @@
   import { realtimeCall, rate } from '../realtime-call.js';
   import { streamRecognition } from '../stream-recognition.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
+  import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
   import CallModel from './CallModel.svelte';
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
@@ -20,7 +21,11 @@
   let cameraRequest = 0;
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
 
-  let catalog = $state([]), model = $state(''), voice = $state('');
+  const saved = savedRoute();
+  let catalog = $state([]), model = $state(saved.id), voice = $state(saved.voice);
+  let checked = $state(false), storageWarning = $state(false);
+  const unavailable = $derived(!!model && !supportsVoice(catalog, model, voice));
+  const routeBusy = $derived(!connected || starting || running || processing || speaking || !!phase || (!!model && !checked));
   let phase = $state(''), latency = $state(null);
   let live, microphone;
   let streamingAsr = $state(''), pendingAsr = $state(false);
@@ -33,35 +38,38 @@
     if (live?.busy || recording?.startSeconds != null) pendingAsr = true;
     else finish(false, true);
   }
-  const selected = $derived(catalog.find(item => item.id === model));
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
 
   $effect(() => {
     const api = realtime;
-    if (!connected || !api) return;
+    checked = false;
+    catalog = [];
+    if (!connected) return;
     let stale = false;
     async function refresh() {
       let list;
-      try { list = (await api.models()).filter(item => item.id && item.voices?.length); }
+      try { list = directModels(await api.models()); }
       catch { list = []; }
       if (stale || disposed) return;
       catalog = list;
-      if (model && !selected?.voices.includes(voice)) {
-        finish(false);
-        model = voice = '';
-        hint = 'Модель или голос недоступны. Выбран каскад. Включите микрофон.';
-      }
+      checked = true;
     }
     refresh();
     return () => { stale = true; };
   });
 
   function choose(id, nextVoice) {
-    const resume = listening || starting;
+    if (routeBusy || (id && !supportsVoice(catalog, id, nextVoice))) return;
+    if (live?.busy || live?.streaming || recording?.startSeconds != null) {
+      hint = 'Дождитесь конца фразы перед сменой режима.';
+      return;
+    }
+    const resume = listening;
     finish(false);
     onstopspeech?.();
     model = id;
-    voice = nextVoice ?? selected?.voices[0] ?? '';
+    voice = id ? nextVoice : '';
+    storageWarning = !saveRoute(model, voice);
     hint = '';
     latency = null;
     if (resume) listen();
@@ -132,9 +140,9 @@
   $effect(() => {
     if (!connected) {
       untrack(() => { finish(false); stopCamera(); });
-    } else if (!autostarted) {
+    } else if (!autostarted && (!model || checked)) {
       autostarted = true;
-      untrack(() => listen(openedAt, true));
+      untrack(() => { onstart?.(); if (!unavailable) listen(openedAt); });
     }
   });
   $effect(() => { if (mini) untrack(stopCamera); });
@@ -168,13 +176,12 @@
     catch (error) { cameraStatus = 'Не удалось отправить снимок'; }
   }
 
-  async function listen(press = performance.now(), first = false) {
-    if (disposed || listening || starting || !connected) return;
+  async function listen(press = performance.now()) {
+    if (disposed || listening || starting || !connected || unavailable) return;
     const {signal} = captureController;
     timing = {press};
     starting = true;
     hint = '';
-    if (first) onstart?.();
     let media;
     try {
       const devices = navigator.mediaDevices;
@@ -335,7 +342,7 @@
 
 {#snippet controls()}
   <button class="icon-btn {mini ? 'size-11 rounded-full' : 'h-14 w-40 content-center gap-1 rounded-2xl'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
-    aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected}
+    aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected || unavailable}
     onclick={toggleMic}>
     <Icon name="microphone" />
     {#if !mini}<span class="text-xs">{micLabel}</span>{/if}
@@ -373,27 +380,24 @@
         <p class="mb-3 text-xs text-neutral-300">{listening ? 'Микрофон включён · Отправлю после паузы' : starting ? 'Разрешите доступ к микрофону' : connected ? 'Запись остановлена' : ''}</p>
         {#if pendingAsr}<p role="status" class="mb-2 text-xs text-teal-200">Новое распознавание — со следующей фразы</p>{/if}
         {#if issue}<p role="alert" class="mb-3 text-sm text-amber-200">{issue}</p>{/if}
-        {#if catalog.length}
-          <div class="mb-2 flex flex-wrap justify-center gap-1 text-sm">
-            <select aria-label="Режим разговора" disabled={!connected} value={model ? 'native' : 'cascade'}
-              onchange={e => choose(e.currentTarget.value === 'native' ? catalog[0].id : '')}>
-              <option value="cascade">Каскад</option>
-              <option value="native">Нативный</option>
-            </select>
-            {#if selected}
-              <select aria-label="Нативная модель" disabled={!connected} value={model} onchange={e => choose(e.currentTarget.value)}>
-                {#each catalog as item}<option value={item.id}>{item.name}</option>{/each}
-              </select>
-              <select aria-label="Голос" disabled={!connected} value={voice} onchange={e => choose(model, e.currentTarget.value)}>
-                {#each selected.voices as name}<option value={name}>{name}</option>{/each}
-              </select>
-            {/if}
-          </div>
-          {#if model && latency}
-            <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
+        {#if connected && unavailable}
+          {#if checked}
+            <p role="alert" class="text-sm text-amber-200">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
+            <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
+          {:else}
+            <p role="status">Проверяю голосовую модель…</p>
           {/if}
         {/if}
-        {#if !model && session}{#key session.harness}<CallModel onasr={selectAsr} {session} {connected} busy={running || processing || speaking} {onchangeModel} />{/key}{/if}
+        {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
+        {#if model && latency}
+          <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
+        {/if}
+        {#if session}
+          {#key session.harness}
+            <CallModel onasr={selectAsr} {session} {connected} busy={running || processing || speaking}
+              {onchangeModel} {catalog} {model} {voice} onchoose={choose} {routeBusy} />
+          {/key}
+        {/if}
         <div class="mt-1 justify-center flex flex-wrap gap-2">
           {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
           <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
@@ -411,7 +415,6 @@
 </div>
 
 <style>
-  select { max-width: 100%; background: #262626; border-radius: .6rem; padding: .6rem; }
   button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   @media (prefers-reduced-motion: no-preference) {
     .mic-level { filter: brightness(calc(.6 + var(--level) * .8)); }
