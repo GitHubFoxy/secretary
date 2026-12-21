@@ -63,9 +63,9 @@ export function createReplyNotifications({request, open, native}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
-  let lastHost, pendingClick;
+  let lastHost, pendingClick, saveBaseline;
   const enabled = () => {
-    try { current?.enable?.(); } catch { /* Storage may be unavailable. */ }
+    try { saveBaseline?.(); } catch { /* Storage may be unavailable. */ }
   };
   settings.addEventListener('enabled', enabled);
 
@@ -104,6 +104,8 @@ export function createReplyNotifications({request, open, native}) {
   }
 
   function disconnect() {
+    // Resume an active subscription only. If disabled before disconnect, skip the offline backlog.
+    if (current && !notificationsEnabled()) saveBaseline = undefined;
     current = null;
     for (const [timer, resolve] of timers) {
       clearTimeout(timer);
@@ -116,6 +118,7 @@ export function createReplyNotifications({request, open, native}) {
     disconnect();
     if (host !== lastHost) closeCards();
     lastHost = host;
+    saveBaseline = undefined;
     const session = current = {host};
     const click = pendingClick;
     pendingClick = null;
@@ -220,8 +223,8 @@ export function createReplyNotifications({request, open, native}) {
       }
     }
 
-    // A user can enable notifications after hello and disconnect before any live reply.
-    session.enable = () => {
+    // Keep the last confirmed Host and cursor available for enabling even while offline.
+    saveBaseline = () => {
       const version = epoch();
       if (version === null) return;
       const baseline = latest;
@@ -266,6 +269,7 @@ export function createReplyNotifications({request, open, native}) {
   function destroy() {
     settings.removeEventListener('enabled', enabled);
     destroyed = true;
+    saveBaseline = undefined;
     disconnect();
     closeCards();
   }
