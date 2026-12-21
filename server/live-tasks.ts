@@ -3,7 +3,11 @@ import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { specialistModel } from './persona';
 import { SECRETARY_ID, type Session } from './session';
-import type { Sessions } from './sessions';
+import { SessionCreationRejected, type Sessions } from './sessions';
+
+export class LiveStartRejected extends Error {
+  readonly name = 'LiveStartRejected';
+}
 
 export type LiveTaskStatus = {
   task: number;
@@ -47,16 +51,21 @@ export class LiveTasks {
   }
 
   private async create() {
-    const parent = this.sessions.get(SECRETARY_ID).info;
-    const { harness, model, reasoning } = specialistModel(parent.folder) ?? parent;
-    const folder = mkdtempSync(join(realpathSync(parent.folder), 'live-'));
+    let folder: string | undefined;
     try {
+      const parent = this.sessions.get(SECRETARY_ID).info;
+      const { harness, model, reasoning } = specialistModel(parent.folder) ?? parent;
+      folder = mkdtempSync(join(realpathSync(parent.folder), 'live-'));
       return await this.sessions.create({
         harness, model, reasoning, parentId: SECRETARY_ID, name: defaultName, folder,
       });
-    } catch (error) {
-      rmdirSync(folder);
-      throw error;
+    } catch (cause) {
+      // After insertion even an onChange failure must not invite a second launch.
+      if (folder !== undefined) {
+        if (!(cause instanceof SessionCreationRejected)) throw cause;
+        rmdirSync(folder);
+      }
+      throw new LiveStartRejected(cause instanceof Error ? cause.message : String(cause), { cause });
     }
   }
 
@@ -134,20 +143,27 @@ export class LiveTasks {
 
   private dispatch(session: Session, action: string, text: string, key: string, request: string) {
     const task = session.id;
-    const record = () => {
+    const record = (effect: string) => {
       this.db.query('INSERT INTO live_task_requests (key, request, task, action, folder) VALUES (?, ?, ?, ?, ?)')
-        .run(key, request, task, action, session.info.folder);
+        .run(key, request, task, effect, session.info.folder);
     };
     if (action === 'cancel') {
       this.db.transaction(() => {
-        const stopped = this.cancelled(task);
-        record();
-        if (!stopped) this.sessions.stop(task);
+        const { status } = this.status(session);
+        if (status === 'completed') {
+          // Consume the key so a replay cannot stop a later followup.
+          record('cancel_noop');
+          return;
+        }
+        record(action);
+        if (status === 'cancelled' || status === 'cancelling') return;
+        this.sessions.schedules.removeTree(task);
+        this.sessions.stop(task);
       })();
     } else {
       if (this.cancelled(task)) throw new Error('Поручение отменено');
       // The queue commits the receipt with the message before starting the turn.
-      session.enqueueScheduled(text, record);
+      session.enqueueScheduled(text, () => record(action));
     }
     return this.status(session);
   }

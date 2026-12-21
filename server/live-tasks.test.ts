@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { openDatabase } from './database';
 import type { Turn, TurnOptions } from './harness';
-import { LiveTasks } from './live-tasks';
+import { LiveStartRejected, LiveTasks } from './live-tasks';
 import { setSpecialistModel } from './persona';
 import { Sessions } from './sessions';
 
@@ -18,6 +18,7 @@ afterEach(() => {
 function setup(
   folder = mkdtempSync(join(tmpdir(), 'live-test-')),
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void> = async () => {},
+  onChange: () => void = () => {},
 ) {
   roots.push(folder);
   const db = openDatabase(join(folder, 'test.sqlite'));
@@ -30,7 +31,7 @@ function setup(
   });
   const events: string[] = [];
   const sessions = new Sessions(db, {
-    turns: { claude: turn }, checkModel, onChange() {},
+    turns: { claude: turn }, checkModel, onChange,
     onEvent(_, event) { events.push(event.type); },
   });
   sessions.load(folder);
@@ -224,7 +225,9 @@ test('отказ проверки reasoning не оставляет сессию
     if (reasoning === 'bad') throw new Error('Недоступный reasoning');
   });
   setSpecialistModel(folder, { harness:'claude', model:'opus', reasoning:'bad' });
-  await expect(live.run('start', 0, 'задача', 'retry')).rejects.toThrow('Недоступный reasoning');
+  const rejected = live.run('start', 0, 'задача', 'retry');
+  await expect(rejected).rejects.toBeInstanceOf(LiveStartRejected);
+  await expect(rejected).rejects.toThrow('Недоступный reasoning');
   expect(calls).toHaveLength(0);
   expect(sessions.children(1)).toHaveLength(0);
   expect(readdirSync(folder).filter(name => name.startsWith('live-'))).toEqual([]);
@@ -251,5 +254,109 @@ test('поручение в существующий тред не уходит 
   expect(target.queue.length).toBe(0);
   calls[0].finish(true);
   await Bun.sleep(0);
+  db.close();
+});
+
+function hitLimit(call: { options: TurnOptions; finish(ok: boolean): void }) {
+  const error = { codexErrorInfo: 'usageLimitExceeded', resetsAt: Math.floor(Date.now() / 1000) + 3600 };
+  call.options.onEvent({method:'error', params:{willRetry:false, error}});
+  call.finish(false);
+}
+
+test('отмена удаляет продолжения Specialist и Worker до перезапуска посреди остановки', async () => {
+  const { db, live, sessions, calls, folder } = setup();
+  const { task } = await live.run('start', 0, 'проверка', 'a');
+  const worker = await sessions.create({folder, harness:'claude', model:'opus', reasoning:null, parentId:task});
+  worker.send('часть');
+  hitLimit(calls[1]);
+  await Bun.sleep(0);
+  hitLimit(calls[0]);
+  await Bun.sleep(0);
+  expect(sessions.schedules.list([task, worker.id])).toHaveLength(2);
+  // Worker reported to the busy Specialist, so its next turn is already running.
+  expect(sessions.get(task).info.status).toBe('running');
+  await live.run('cancel', task, '', 'c');
+  calls.find(call => call.options.mcpRole === 'secretary')!.finish(true);
+  await Bun.sleep(0);
+  db.close();
+
+  const next = setup(folder);
+  expect(next.sessions.schedules.list([task, worker.id])).toEqual([]);
+  expect(() => next.sessions.schedules.add(worker.id, 'повтор', '* * * * *', undefined)).toThrow('отменено');
+  // Simulate a stale schedule left by the previous version.
+  next.db.run("INSERT INTO schedules(session_id, text, next_run) VALUES (?, 'повтор', 1)", [worker.id]);
+  next.sessions.resumePending();
+  next.sessions.schedules.tick(Date.now() + 7200_000);
+  expect(next.calls).toHaveLength(0);
+  expect(next.sessions.schedules.list([worker.id])).toEqual([]);
+  expect(await next.live.run('status', task, '', '')).toEqual({task, status:'cancelled'});
+  next.db.close();
+});
+
+test('отмена из события лимита опережает создание расписания и отчёт Worker', async () => {
+  const { db, live, sessions, calls, folder } = setup();
+  const { task } = await live.run('start', 0, 'задача', 'a');
+  const worker = await sessions.create({folder, harness:'claude', model:'opus', reasoning:null, parentId:task});
+  let cancel: ReturnType<LiveTasks['run']> | undefined;
+  worker.onEvent(event => {
+    if (event.type === 'usage_limit') cancel = live.run('cancel', task, '', 'c');
+  });
+  worker.send('часть');
+  hitLimit(calls[1]);
+  await Bun.sleep(0);
+  expect(await cancel).toMatchObject({task, status:'cancelling'});
+  calls[0].finish(false);
+  await Bun.sleep(0);
+  expect(sessions.schedules.list([task, worker.id])).toEqual([]);
+  expect(calls).toHaveLength(2);
+  db.close();
+});
+
+test('отмена между двумя срабатываниями одного tick сохраняет чужое расписание', async () => {
+  const { db, live, sessions, calls } = setup();
+  const {task} = await live.run('start', 0, 'задача', 'a');
+  const at = new Date(Date.now() + 60000).toISOString();
+  sessions.schedules.add(1, 'другое', undefined, at);
+  sessions.schedules.add(task, 'продолжение', undefined, at);
+  let cancel: ReturnType<LiveTasks['run']> | undefined;
+  sessions.get(1).onEvent(event => {
+    if (event.type === 'user') cancel = live.run('cancel', task, '', 'c');
+  });
+  sessions.schedules.tick(Date.parse(at));
+  expect(await cancel).toMatchObject({task, status:'cancelling'});
+  expect(calls[1].text).toContain('другое');
+  calls[0].finish(false);
+  calls[1].finish(true);
+  await Bun.sleep(0);
+  expect(calls).toHaveLength(2);
+  db.close();
+});
+
+test('поздняя отмена сохраняет ответ и её повтор не останавливает уточнение', async () => {
+  const { db, live, calls } = setup();
+  const {task} = await live.run('start', 0, 'проверка', 'a');
+  calls[0].options.onEvent({type:'result', result:'готово'});
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  calls[1].finish(true);
+  await Bun.sleep(0);
+  const completed = {task, status:'completed', result:'готово'};
+  expect(await live.run('cancel', task, '', 'c')).toEqual(completed);
+  expect(await live.run('status', task, '', '')).toEqual(completed);
+  expect(live.list().map(row => row.id)).toEqual([task]);
+  await live.run('followup', task, 'ещё', 'b');
+  await live.run('cancel', task, '', 'c');
+  expect(calls[2].options.stop.aborted).toBe(false);
+  calls[2].finish(true);
+  await Bun.sleep(0);
+  db.close();
+});
+
+test('сбой уведомления после создания не считается отказом до запуска', async () => {
+  const error = new Error('Сбой публикации списка');
+  const { db, live, sessions } = setup(undefined, undefined, () => { throw error; });
+  await expect(live.run('start', 0, 'задача', 'start')).rejects.toBe(error);
+  const [created] = sessions.children(1);
+  expect(statSync(created.info.folder).isDirectory()).toBe(true);
   db.close();
 });

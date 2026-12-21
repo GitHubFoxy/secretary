@@ -26,6 +26,11 @@ export class LiveChat {
     return this.db.query('INSERT OR IGNORE INTO live_decisions VALUES (?,?)').run(digest,Date.now()).changes === 1;
   }
 
+  releaseRejectedStart(key:string) {
+    const digest = createHash('sha256').update(key).digest('hex');
+    this.db.query('DELETE FROM live_decisions WHERE key = ?').run(digest);
+  }
+
   send(text:string, key:string, thread:number) {
     if (!this.threads().some(t=>t.id===thread)) throw new Error('Тред недоступен');
     const bytes = createHash('sha256').update('secretary-live-chat\0'+key).digest();

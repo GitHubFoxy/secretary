@@ -1,7 +1,7 @@
 import { sensitive } from './voice-context';
 import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT } from './persona';
-import type { LiveTasks, LiveTaskStatus } from './live-tasks';
+import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
 const labels:Record<LiveTaskStatus['status'],string> = {
   queued:'в очереди', running:'в работе', idle:'обработка закончилась', completed:'получен ответ',
@@ -194,7 +194,13 @@ export class LiveBridge {
       const result = await this.tasks.run(action,action==='start'?0:task,
         ['start','followup'].includes(action)?text.trim():'','live:'+p.id);
       this.publish(p.id,{task:result.task,status:result.status});
-    } catch {
+    } catch (error) {
+      if (action === 'start' && error instanceof LiveStartRejected) {
+        this.chat?.releaseRejectedStart(p.id);
+        const message = 'Поручение не создано. Проверьте настройки специалиста и подтвердите заново.';
+        if (!this.closed) this.send({kind:'task',message});
+        return this.reply(p.id,message);
+      }
       this.reply(p.id,'Нет подтверждения действия. Проверьте задачу в чате. Не повторяй автоматически.');
     } finally { this.busy = false; }
   }

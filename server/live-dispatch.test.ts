@@ -1,3 +1,4 @@
+import { setSpecialistModel } from './persona';
 import { chatTranscript } from './chat';
 import { LiveChat } from './live-chat';
 import { expect, test } from 'bun:test';
@@ -15,6 +16,7 @@ test('GPT-Live → подтверждение владельца → насто�
   const root = mkdtempSync(join(tmpdir(),'live-test-'));
   const db = openDatabase(':memory:');
   const turns:{options:TurnOptions;text:string;finish:(answer:string)=>void}[] = [];
+  let rejectModel = true;
   const sessions = new Sessions(db, {
     turns:{claude:(options,text)=>new Promise(resolve=>{
       options.onSessionId(crypto.randomUUID());
@@ -23,9 +25,10 @@ test('GPT-Live → подтверждение владельца → насто�
       turns.push({options,text,finish(answer){options.onEvent({type:'result',result:answer}); resolve(true);}});
       options.stop.addEventListener('abort',()=>resolve(false),{once:true});
     })},
-    checkModel: async()=>{}, onEvent(){}, onChange(){},
+    checkModel: async()=>{ if (rejectModel) throw new Error('model unavailable'); }, onEvent(){}, onChange(){},
   });
   sessions.load(root);
+  setSpecialistModel(root,{harness:'claude',model:'opus',reasoning:'high'});
   const calls = new VoiceCalls(db,()=>{});
   const tasks = new LiveTasks(sessions, db);
   const model = 'openai/gpt-live-1';
@@ -63,6 +66,12 @@ test('GPT-Live → подтверждение владельца → насто�
     await Bun.sleep(45);
     expect(provider.at(-1).type).toBe('session.input_audio.append');
     expect(atob(provider.at(-1).audio)).toHaveLength(960);
+    await stream.decision(propose('job1','Проверь календарь'));
+    expect(tasks.list()).toHaveLength(0);
+    expect(provider.at(-1).content).toContain('не создано');
+    rejectModel = false;
+    rt.close(owner); calls.close(owner);
+    stream = await connect();
     const first = propose('job1','Проверь календарь');
     expect(first.kind).toBe('proposal');
     expect(turns).toHaveLength(0);
