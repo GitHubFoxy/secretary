@@ -55,9 +55,9 @@ const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, 
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
-const nodes = new Nodes(db, () => {
+const nodes = new Nodes(db, connectedId => {
   publish({type:'nodes', nodes:nodes.list()});
-  sessions.resumePending();
+  if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
   nodes,

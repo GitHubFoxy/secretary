@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { isHarness } from './harnesses';
-import type { Turn, TurnOptions } from './harness';
+import { harnessTiming, type Turn, type TurnOptions } from './harness';
 
 type Socket = { send(data:string):number; close(code?:number):void };
 type Active = {
@@ -20,7 +20,7 @@ export class Nodes {
   private codes = new Map<string,{name:string,expiresAt:number}>();
   private links = new Map<string,Link>();
 
-  constructor(private db:Database, private changed:()=>void) {
+  constructor(private db:Database, private changed:(connectedId?:string)=>void) {
     db.exec(`CREATE TABLE IF NOT EXISTS nodes(
       id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE,
       platform TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', harnesses TEXT NOT NULL DEFAULT '[]'
@@ -58,10 +58,10 @@ export class Nodes {
   }
 
   revoke(id:string) {
-    this.db.query('UPDATE nodes SET token_hash=NULL,name=id WHERE id=?').run(id);
+    this.db.query("UPDATE nodes SET token_hash=NULL,name='revoked/'||id WHERE id=?").run(id);
     const link = this.links.get(id);
     if (link) this.close(link);
-    else this.changed();
+    if (!link?.ready) this.changed();
   }
 
   authorize(req:Request) {
@@ -112,7 +112,7 @@ export class Nodes {
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         link.ready=true;
         this.write(link,{type:'ready'});
-        this.changed();
+        this.changed(id);
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
@@ -168,10 +168,17 @@ export class Nodes {
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const turnId=crypto.randomUUID();
       const {folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt}=o;
-      const stop=()=>this.write(link,{type:'stop',turnId});
-      const interrupt=()=>this.write(link,{type:'interrupt',turnId});
+      let deadline:ReturnType<typeof setTimeout> | undefined;
+      const cancel=(type:'stop'|'interrupt')=>{
+        // Heartbeats prove connectivity, not that the harness has stopped.
+        deadline ??= setTimeout(()=>this.close(link), harnessTiming.interruptDeadlineMs);
+        this.write(link,{type,turnId});
+      };
+      const stop=()=>cancel('stop');
+      const interrupt=()=>cancel('interrupt');
       o.onDispatching();
       link.active.set(turnId,{seq:0,accepted:false,harness,options:o,finish(ok,error){
+        clearTimeout(deadline);
         link.active.delete(turnId);
         o.stop.removeEventListener('abort',stop);
         o.interrupt.removeEventListener('abort',interrupt);
