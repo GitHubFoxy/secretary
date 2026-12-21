@@ -174,7 +174,7 @@ class Stream {
     this.release();
     this.ws.close();
     if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
-    if (message) this.event('error', {message});
+    if (message) this.event('error', {message, closed:true});
     this.flush(true);
   }
 

@@ -338,6 +338,7 @@ test('rate limit ends the stream without retry, success or provider details', as
     receive('response.done', {response:{id:'r', status:'completed'}});
     expect(events.map(e => e.kind)).toEqual(['ready','thinking','error']);
     expect(events.at(-1).message).toContain('лимит');
+    expect(events.at(-1).closed).toBeTrue();
     expect(JSON.stringify(events)).not.toContain('private');
     expect(connections()).toBe(1);
     expect(sent.filter(e => e.type === 'response.create')).toHaveLength(1);

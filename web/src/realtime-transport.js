@@ -45,7 +45,11 @@ export function realtimeTransport(request, current) {
     },
     event(message) {
       if (stream?.started && stream.call === current() && stream.call.callId === message.callId &&
-          stream.streamId === message.streamId) stream.receive(message);
+          stream.streamId === message.streamId) {
+        const {receive} = stream;
+        if (message.kind === 'error' && message.closed) stream = undefined;
+        receive(message);
+      }
     },
     audio: audio => transmit('realtimeAudio', {audio}),
     commit(turnId) {

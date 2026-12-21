@@ -293,6 +293,7 @@
     live?.stop();
     live = null;
     phase = '';
+    latency = null;
     audio?.close(); audio = null;
     if (recording) {
       if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); }

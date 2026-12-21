@@ -59,3 +59,19 @@ test('подтверждение и отмена старой реплики н�
   await rt.played('second');
   expect(commands).toEqual([{type:'realtimePlayed', id:1, callId:'a', streamId, turnId:'second'}]);
 });
+
+test('после закрытия со стороны Host клиент не отменяет завершённый поток', async () => {
+  const call = {id:1, callId:'a', ready:Promise.resolve(true)};
+  const commands = [], received = [];
+  const rt = realtimeTransport(async command => { commands.push(command); }, () => call);
+  await rt.start('model', 'voice', event => {
+    received.push(event.kind);
+    rt.cancel(0, 'turn');
+    rt.stop();
+  });
+  await rt.commit('turn');
+  rt.event({...commands[0], kind:'error', closed:true});
+  rt.event({...commands[0], kind:'audio'});
+  expect(received).toEqual(['error']);
+  expect(commands.map(c => c.type)).toEqual(['realtimeStart', 'realtimeCommit']);
+});
