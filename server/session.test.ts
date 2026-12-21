@@ -1,5 +1,10 @@
+import { chatPage } from './chat';
+import { publishUnread, replies, replyHello } from './replies';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from 'bun:test';
-import type { Database } from 'bun:sqlite';
+import { Database } from 'bun:sqlite';
 import { openDatabase, recall } from './database';
 import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
@@ -36,18 +41,45 @@ const statuses = (s: Session) => s.events().filter(e => e.type === 'status').map
 const pending = (db: Database) => (db.query('SELECT COUNT(*) AS n FROM pending_messages').get() as { n: number }).n;
 
 test('событие ответа публикуется только после успешного завершения Secretary Agent', async () => {
-  const { sessions, calls, published, create } = setup();
+  const { db, sessions, calls, published, create } = setup();
   const secretary = sessions.get(1);
   secretary.send('привет'); calls[0].start();
   calls[0].options.onEvent({type:'result', result:'# Ответ\n- **Ссылка**: [сайт](https://example.org)\n- `команда`'});
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
   calls[0].end(true); await tick();
-  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Ответ\n• Ссылка: сайт\n• команда'}]);
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', cursor:chatPage(db, 1).messages.at(-1)!.cursor, text:'Ответ\n• Ссылка: сайт\n• команда'}]);
   const specialist = await create();
   specialist.send('задача'); calls[1].start(); calls[1].answer('готово'); await tick();
   secretary.send('ещё'); calls[2].start(); calls[2].options.onEvent({type:'result', result:'черновик'}); calls[2].end(false); await tick();
   expect(published.filter(e => e.type === 'secretary_reply')).toHaveLength(1);
 });
+
+for (const completed of [true, false]) {
+  test(`срочное сообщение после result: ${completed ? 'готовый ответ приходит один раз' : 'черновик не приходит'}`, async () => {
+    const { db, sessions, calls, published } = setup();
+    const secretary = sessions.get(1);
+    secretary.send('вопрос');
+    calls[0].start();
+    calls[0].options.onEvent({ type: 'result', result: 'первый' });
+    const first = chatPage(db, 1).messages.at(-1)!.cursor;
+    secretary.send('срочно', undefined, true);
+    expect(calls[0].options.interrupt.aborted).toBe(true);
+    calls[0].end(completed);
+    await tick();
+
+    expect(calls[1].text).toBe('срочно');
+    calls[1].start();
+    calls[1].answer('второй');
+    await tick();
+    const second = chatPage(db, 1).messages.at(-1)!.cursor;
+    const expected = [{ cursor: second, text: 'второй' }];
+    if (completed) expected.unshift({ cursor: first, text: 'первый' });
+    expect(replies(db, 0).items).toEqual(expected);
+    expect(published.filter(e => e.type === 'secretary_reply')).toEqual(
+      expected.map(reply => ({ type: 'secretary_reply', ...reply })),
+    );
+  });
+}
 
 test('выбранное сообщение из очереди прерывает ход, остальные сохраняют порядок', async () => {
   const { db, calls, create } = setup();
@@ -651,4 +683,327 @@ test('удалённый id Session не адресует новую Session д�
   const next = await after.create();
   expect(next.id).toBeGreaterThan(old.id);
   expect(() => after.sessions.get(old.id)).toThrow('Сессия не найдена');
+});
+
+test('раннее прочтение относится к конкретному ответу, даже если текст повторяется', async () => {
+  const { db, sessions, calls, published } = setup();
+  const secretary = sessions.get(1);
+  secretary.send('раз'); calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'**да**'});
+  const first = chatPage(db, 1).messages.at(-1)!.cursor;
+  sessions.replySeen(first);
+  calls[0].end(true); await tick();
+  expect(replyHello(db).replyCursor).toBe(first);
+  expect(replies(db, 0)).toEqual({items:[], through:first, hasMore:false});
+  expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+  secretary.send('два'); calls[1].start(); calls[1].answer('**да**'); await tick();
+  const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+  expect(cursor).toBeGreaterThan(first);
+  expect(replies(db, first).items).toEqual([{cursor, text:'да'}]);
+  for (const bad of [cursor + 1, -1, 1.5, '1', null, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => replies(db, bad as number)).toThrow();
+    expect(() => sessions.replySeen(bad as number)).toThrow();
+  }
+  for (const bad of [0, cursor + 1, chatPage(db, 1).messages[0].cursor])
+    expect(() => sessions.replySeen(bad)).toThrow();
+});
+
+test('старая история не создаёт уведомлений, UUID и прочтение переживают перезапуск', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'replies-'));
+  const path = join(dir, 'db');
+  try {
+    const old = new Database(path);
+    old.run('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+    old.run(`INSERT INTO events VALUES (1, '{"type":"result","result":"старое"}', '')`);
+    old.close();
+    const {db, calls, sessions} = setup(openDatabase(path));
+    const host = replyHello(db).replyHost;
+    expect(host).toMatch(/^[a-f0-9-]{36}$/);
+    expect(replyHello(db).replyCursor).toBe(0);
+    const send = async () => {
+      sessions.get(1).send('вопрос');
+      const call = calls.at(-1)!;
+      call.start(); call.answer('повтор'); await tick();
+      return replyHello(db).replyCursor;
+    };
+    const cursors = [];
+    for (let i = 0; i < 13; i++) cursors.push(await send());
+    const page = replies(db, 0);
+    expect(page.hasMore).toBe(true);
+    expect(page.through).toBe(page.items.at(-1)!.cursor);
+    const last = await send();
+    sessions.replySeen(cursors[11]);
+    sessions.replySeen(cursors[11]);
+    sessions.replySeen(last);
+    db.close();
+    const reopened = openDatabase(path);
+    expect(replyHello(reopened)).toEqual({replyHost:host, replyCursor:last});
+    const next = replies(reopened, page.through);
+    expect(next.hasMore).toBe(false);
+    expect(next.through).toBe(last);
+    expect([...page.items, ...next.items].map(i => i.cursor)).toEqual(cursors.filter(c => c !== cursors[11]));
+    expect(replies(reopened, last).items).toEqual([]);
+    reopened.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('служебные события и прерванные ходы не попадают в ответы', async () => {
+  const {db, sessions, calls} = setup();
+  for (const event of [
+    {type:'result', result:'NO_REPLY'},
+    {type:'result', result:'ошибка', is_error:true},
+    {type:'result', result:'часть', terminal_reason:'aborted_streaming'},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'commentary', text:'план'}}},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'interim', text:'черновик'}}},
+  ]) {
+    sessions.get(1).send('вопрос');
+    const call = calls.at(-1)!;
+    call.start(); call.options.onEvent(event); call.end(true); await tick();
+  }
+  sessions.get(1).send('вопрос');
+  const call = calls.at(-1)!;
+  call.start(); call.options.onEvent({type:'result', result:'часть'});
+  sessions.get(1).interrupt(); call.end(true); await tick();
+  expect(replyHello(db).replyCursor).toBe(0);
+  expect(replies(db, 0).items).toEqual([]);
+});
+
+test('прочтение в видимом чате подавляет только свою отложенную рассылку', async () => {
+  const { db, sessions, calls, published } = setup();
+  for (const text of ['один', 'два']) {
+    sessions.get(1).send('вопрос');
+    const call = calls.at(-1)!;
+    call.start(); call.answer(text); await tick();
+  }
+  const live: object[] = [];
+  const events = published.filter(e => e.type === 'secretary_reply');
+  const pending = events.map(event => publishUnread(db, event, message => live.push(message)));
+  sessions.replySeen(events[0].cursor);
+  await Promise.all(pending);
+  expect(live).toEqual([events[1]]);
+});
+
+test('после отчёта Specialist доставленный ответ переживает сбой хода и повторное открытие базы', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reply-'));
+  const file = join(dir, 'history.sqlite');
+  try {
+    const { db, calls, sessions, published, create } = setup(openDatabase(file));
+    sessions.setExperimentalMode(true);
+    const child = await create({ parentId: 1 });
+    child.send('задача');
+    calls[0].start();
+    calls[0].answer('результат');
+    await tick();
+    expect(calls[1].text).toContain('[report');
+    expect(calls[1].options.systemPrompt).toContain('reply_to_user');
+    calls[1].start();
+    sessions.get(1).replyToUser('Итог');
+    calls[1].fail();
+    await tick();
+    const page = chatPage(db, 1);
+    expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{
+      type:'secretary_reply', text:'Итог', cursor:page.messages.find(m => m.text === 'Итог')!.cursor,
+    }]);
+    expect(page.messages.filter(m => m.kind === 'agent').map(m => m.text)).toEqual(['Итог']);
+    db.close();
+    const restarted = setup(openDatabase(file));
+    expect(restarted.sessions.experimentalMode).toBe(true);
+    expect(chatPage(restarted.db, 1)).toEqual(page);
+    expect(restarted.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
+    restarted.db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('служебные события, прерванные ходы и NO_REPLY не дают запасного ответа', async () => {
+  const { sessions, calls, published } = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  for (const event of [
+    {type:'result', result:' NO_REPLY '},
+    {type:'result', result:'  '},
+    {type:'result', result:'ошибка', is_error:true},
+    {type:'result', result:'вложенный', parent_tool_use_id:'tool'},
+    {type:'opencode_result', text:'частичный', stopReason:'cancelled'},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'commentary', text:'план'}}},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'interim', text:'черновик'}}},
+    {type:'secretary_reply', text:'подмена'},
+  ]) {
+    main.send('проверка');
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent(event);
+    call.end(true);
+    await tick();
+  }
+  const compact = main.compact();
+  expect(main.context.systemPrompt).not.toContain('reply_to_user');
+  expect(calls.at(-1)!.options.systemPrompt).toBe(main.context.systemPrompt);
+  expect(main.context.experimentalMode).toBe(false);
+  expect(() => main.replyToUser('служебный')).toThrow();
+  calls.at(-1)!.answer('служебный итог сжатия');
+  await compact;
+  main.send('стоп');
+  const last = calls.at(-1)!;
+  last.start();
+  last.options.onEvent({type:'result', result:'черновик'});
+  last.end(false);
+  await tick();
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
+  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([]);
+});
+
+test('автоматическое продолжение после сбоя помнит доставку, новый вопрос разрешает тот же ответ', async () => {
+  const { sessions, db, calls } = setup();
+  sessions.setExperimentalMode(true);
+  sessions.get(1).send('вопрос');
+  calls[0].start();
+  sessions.get(1).replyToUser('Да');
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  const main = restored.sessions.get(1);
+  main.replyToUser('Да');
+  restored.calls[0].answer('итог');
+  await tick();
+  expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
+  main.send('ещё вопрос');
+  restored.calls[1].start();
+  restored.calls[1].answer('Да');
+  await tick();
+  expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Да', cursor:expect.any(Number)}]);
+  expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(2);
+});
+
+const codexMessage = (text: string, phase?: string) => ({
+  method: 'item/completed', params: { item: { type: 'agentMessage', phase, text } },
+});
+
+for (const failure of ['EOF', 'исключение']) {
+  test(`Codex сохраняет final_answer при обрыве до turn/completed (${failure})`, async () => {
+    const { sessions, calls, published } = setup();
+    sessions.setExperimentalMode(true);
+    await sessions.configure(1, { harness: 'codex', model: 'gpt', reasoning: 'high' });
+    const main = sessions.get(1);
+    main.send('вопрос');
+    calls[0].start();
+    calls[0].options.onEvent(codexMessage('Итог', 'final_answer'));
+    main.send('следующий');
+    if (failure === 'EOF') calls[0].end(false);
+    else calls[0].fail();
+    await tick();
+    expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Итог', cursor:expect.any(Number)}]);
+    expect(statuses(main).slice(-2)).toEqual(['interrupted', 'running']);
+    expect(calls[1].options.resumeId).toBe('thread-1');
+    calls[1].start();
+    calls[1].options.onEvent(codexMessage('Дальше', 'final_answer'));
+    calls[1].end(true);
+    await tick();
+    expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text)).toEqual(['Итог', 'Дальше']);
+  });
+}
+
+test('обрыв Codex не раскрывает черновики, прерванные и внутренние ответы', async () => {
+  const { sessions, calls, published } = setup();
+  sessions.setExperimentalMode(true);
+  await sessions.configure(1, { harness: 'codex', model: 'gpt', reasoning: 'high' });
+  const main = sessions.get(1);
+  for (const scenario of ['commentary', 'без фазы', 'NO_REPLY', 'interrupt', 'interrupted', 'failed', 'MCP']) {
+    main.send('вопрос');
+    const call = calls.at(-1)!;
+    call.start();
+    if (scenario === 'MCP') main.replyToUser('Отправлено');
+    const phase = scenario === 'без фазы' ? undefined : scenario === 'commentary' ? scenario : 'final_answer';
+    call.options.onEvent(codexMessage(scenario, phase));
+    if (scenario === 'interrupt') main.interrupt();
+    if (scenario === 'interrupted' || scenario === 'failed') {
+      call.options.onEvent({method:'turn/completed', params:{turn:{status:scenario}}});
+    }
+    call.end(false);
+    await tick();
+  }
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Отправлено', cursor:expect.any(Number)}]);
+});
+
+test('смена режима во время ответа не разделяет историю и журнал уведомлений', async () => {
+  const { db, calls, sessions, published } = setup();
+  const main = sessions.get(1);
+  expect(sessions.experimentalMode).toBe(false);
+  for (let i = 0; i < 16; i++) {
+    const experimental = i % 2 === 1;
+    main.send('ещё');
+    const call = calls[i];
+    call.start();
+    expect(call.options.experimentalMode).toBe(experimental);
+    sessions.setExperimentalMode(!experimental);
+    if (experimental) {
+      main.replyToUser('Ответ');
+      main.replyToUser('Ответ');
+    } else {
+      expect(() => main.replyToUser('Лишний')).toThrow();
+    }
+    call.answer('Ответ');
+    await tick();
+  }
+  const last = chatPage(db, 1).messages;
+  const history = [...chatPage(db, 1, last[0].cursor).messages, ...last].filter(m => m.kind === 'agent').map(({cursor, text}) => ({cursor, text}));
+  expect(history).toHaveLength(16);
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(history.map(item => ({type:'secretary_reply', ...item})));
+  const first = replies(db, 0);
+  expect([...first.items, ...replies(db, first.through).items]).toEqual(history);
+  for (const {cursor} of history) sessions.replySeen(cursor);
+  expect(replies(db, 0).items).toEqual([]);
+});
+
+test('ошибка журнала откатывает ответ MCP, повтор после восстановления сохраняет одну копию', async () => {
+  const { db, calls, sessions } = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  main.send('вопрос');
+  calls[0].start();
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(() => main.replyToUser('Ответ')).toThrow('disk');
+  expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toEqual([]);
+  db.exec('DROP TRIGGER broken');
+  main.replyToUser('Ответ');
+  calls[0].answer('NO_REPLY');
+  await tick();
+  expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
+  expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ'}]);
+});
+
+test.each(['claude', 'codex'])('смена режима и перезапуск после reply_to_user не создают второй ответ (%s)', async harness => {
+  const dir = mkdtempSync(join(tmpdir(), 'reply-mode-'));
+  const file = join(dir, 'history.sqlite');
+  try {
+    const {db, sessions, calls} = setup(openDatabase(file));
+    sessions.setExperimentalMode(true);
+    const main = sessions.get(1);
+    main.send('проверь');
+    calls[0].start();
+    main.replyToUser('Готово');
+    sessions.setExperimentalMode(false);
+    expect(main.context.experimentalMode).toBe(true);
+    db.close();
+
+    const next = setup(openDatabase(file));
+    next.sessions.resumePending();
+    next.calls[0].start();
+    expect(next.calls[0].options.experimentalMode).toBe(false);
+    if (harness === 'codex') {
+      next.calls[0].options.onEvent(codexMessage('Готово', 'commentary'));
+      next.calls[0].options.onEvent(codexMessage('Готово', 'final_answer'));
+      next.calls[0].end(true);
+    } else next.calls[0].answer('Готово');
+    await tick();
+    expect(next.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
+    expect(replies(next.db, 0).items).toHaveLength(1);
+    expect(chatPage(next.db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
+
+    next.sessions.get(1).send('проверь ещё раз');
+    next.calls[1].start();
+    next.calls[1].answer('Готово');
+    await tick();
+    expect(replies(next.db, 0).items).toHaveLength(2);
+    next.db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
