@@ -23,13 +23,15 @@
   let catalog = $state([]), model = $state(''), voice = $state('');
   let phase = $state(''), latency = $state(null);
   let live, microphone;
-  let streamingAsr = $state('');
+  let streamingAsr = $state(''), pendingAsr = $state(false);
   function selectAsr(option) {
     const next = streamAsr && (option?.streaming ?? option?.id === 'realtime') ? option.id : '';
     if (next === streamingAsr) return;
     streamingAsr = next;
     // Loading the catalog must not discard an utterance already being recorded.
-    if (connected && !model && listening && !live?.busy && recording?.startSeconds == null) finish(false, true);
+    if (!connected || model || (!listening && !microphone)) return;
+    if (live?.busy || recording?.startSeconds != null) pendingAsr = true;
+    else finish(false, true);
   }
   const selected = $derived(catalog.find(item => item.id === model));
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
@@ -80,7 +82,7 @@
   async function startPcm(media, signal) {
     microphone = media;
     function fail(message) {
-      if (signal.aborted) return;
+      if (signal.aborted || microphone !== media) return;
       finish(false);
       hint = message;
     }
@@ -108,14 +110,14 @@
         },
       });
       await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
-      if (signal.aborted) return;
+      if (signal.aborted || microphone !== media) return;
       const node = new AudioWorkletNode(context, 'microphone', {
         channelCount:1, channelCountMode:'explicit', numberOfOutputs:0,
         processorOptions:{size:rate * VAD.window / 1000},
       });
       node.onprocessorerror = () => fail('Запись прервалась');
       node.port.onmessage = ({data}) => {
-        if (!listening || signal.aborted) return;
+        if (!listening || signal.aborted || microphone !== media) return;
         try { call.frame(data); }
         catch { fail('Не удалось передать звук'); }
       };
@@ -273,6 +275,7 @@
   }
 
   function finish(send, restart = false) {
+    pendingAsr = false;
     if (!restart) {
       captureController.abort();
       captureController = new AbortController();
@@ -369,6 +372,7 @@
         </div>
         <h2 role="status" class="text-2xl font-medium">{status}</h2>
         <p class="mb-3 text-xs text-neutral-300">{listening ? 'Микрофон включён · Отправлю после паузы' : starting ? 'Разрешите доступ к микрофону' : connected ? 'Запись остановлена' : ''}</p>
+        {#if pendingAsr}<p role="status" class="mb-2 text-xs text-teal-200">Новое распознавание — со следующей фразы</p>{/if}
         {#if issue}<p role="alert" class="mb-3 text-sm text-amber-200">{issue}</p>{/if}
         {#if catalog.length}
           <div class="mb-2 flex flex-wrap justify-center gap-1 text-sm">
