@@ -75,7 +75,7 @@ test('GA handshake, manual PCM turns and late transcription in call history', as
   receive('response.output_audio_transcript.done', {response_id:'r', transcript:'Привет!'});
   receive('response.done', {response:{id:'r', status:'completed'}});
   receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Алло'});
-  expect(calls.transcript(cmd).messages).toEqual([{role:'user', text:'Алло'}, {role:'assistant', text:'Привет!'}]);
+  expect(calls.transcript(cmd).messages).toEqual([{role:'user', text:'Алло'}, {role:'assistant', text:'[Воспроизведение не подтверждено]'}]);
   expect(events.map(e => e.kind)).toEqual(['ready','thinking','audio','done']);
   expect(events[2]).toEqual({type:'realtime', callId:cmd.callId, streamId:cmd.streamId, kind:'audio', audio});
   stream.cancel(50);
@@ -147,11 +147,11 @@ test('stale stream commands cannot address another stream on the same socket and
   db.close();
 });
 
-for (const {playedMs, trailing, expected} of [
-  {playedMs:0, trailing:false, expected:['Вопрос']},
-  {playedMs:50, trailing:false, expected:['Вопрос']},
-  {playedMs:100, trailing:false, expected:['Вопрос','Ответ']},
-  {playedMs:100, trailing:true, expected:['Вопрос']},
+for (const {playedMs, trailing} of [
+  {playedMs:0, trailing:false},
+  {playedMs:50, trailing:false},
+  {playedMs:100, trailing:false},
+  {playedMs:100, trailing:true},
 ]) {
   test(`late transcript after cancel at ${playedMs} ms, trailing audio: ${trailing}`, async () => {
     const {rt, calls, cmd, send, receive, db} = fixture();
@@ -170,7 +170,7 @@ for (const {playedMs, trailing, expected} of [
     receive('response.done', {response:{id:'r', status:'completed'}});
     receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Вопрос'});
     rt.close(send);
-    expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(expected);
+    expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', '[Воспроизведение не подтверждено]']);
     db.close();
   });
 }
@@ -223,7 +223,7 @@ test('catalog closes an unresponsive socket before the client timeout', async ()
   db.close();
 });
 
-for (const action of ['cancel', 'played', 'disconnect', 'early']) {
+for (const action of ['legacy', 'cancel', 'played', 'disconnect', 'early']) {
   test(`playback confirmation with early input transcript: ${action}`, async () => {
     const {rt, calls, cmd, send, sent, receive, db} = fixture();
     const ready = rt.start(cmd, send);
@@ -232,7 +232,7 @@ for (const action of ['cancel', 'played', 'disconnect', 'early']) {
     const stream = rt.stream(cmd, send);
     const turnId = crypto.randomUUID();
     stream.audio(audio);
-    stream.commit(turnId);
+    stream.commit(action === 'legacy' ? undefined : turnId);
     receive('input_audio_buffer.committed', {item_id:'u'});
     receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Вопрос'});
     receive('response.created', {response:{id:'r'}});
@@ -241,6 +241,21 @@ for (const action of ['cancel', 'played', 'disconnect', 'early']) {
     if (action === 'early') stream.cancel(40, turnId);
     receive('response.done', {response:{id:'r', status:'completed'}});
     const history = () => calls.transcript(cmd).messages.map(m => m.text);
+    if (action === 'legacy') {
+      const expected = ['Вопрос', '[Воспроизведение не подтверждено]'];
+      expect(history()).toEqual(expected);
+      const before = sent.length;
+      stream.cancel(40);
+      receive('conversation.item.truncated', {item_id:'a', content_index:0, audio_end_ms:40});
+      expect(sent.slice(before)).toEqual([{type:'conversation.item.truncate', item_id:'a', content_index:0, audio_end_ms:40}]);
+      expect(history()).toEqual(expected);
+      stream.audio(audio);
+      stream.commit();
+      expect(sent.at(-1)).toEqual({type:'response.create'});
+      rt.close(send);
+      db.close();
+      return;
+    }
     if (action !== 'early') expect(history()).toEqual(['Вопрос']);
     stream.played(crypto.randomUUID());
     stream.cancel(10, crypto.randomUUID());
@@ -283,5 +298,25 @@ test('late ASR preserves confirmed turns and stale acknowledgements cannot finis
   stream.cancel(0, second);
   rt.close(send);
   expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', first, 'Вопрос', '[Ответ воспроизведён не полностью]']);
+  db.close();
+});
+
+test('completed text without PCM needs no playback confirmation in either protocol', async () => {
+  const {rt, calls, cmd, send, receive, db} = fixture();
+  const ready = rt.start(cmd, send);
+  receive('session.updated');
+  await ready;
+  const stream = rt.stream(cmd, send);
+  for (const id of ['legacy', 'modern']) {
+    stream.audio(audio);
+    stream.commit(id === 'legacy' ? undefined : crypto.randomUUID());
+    receive('input_audio_buffer.committed', {item_id:id});
+    receive('conversation.item.input_audio_transcription.completed', {item_id:id, transcript:'Вопрос'});
+    receive('response.created', {response:{id}});
+    receive('response.output_text.done', {response_id:id, text:id});
+    receive('response.done', {response:{id, status:'completed'}});
+  }
+  expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', 'legacy', 'Вопрос', 'modern']);
+  rt.close(send);
   db.close();
 });
