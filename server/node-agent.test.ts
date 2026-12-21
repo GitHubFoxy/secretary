@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nodeProxy } from './node-proxy';
@@ -168,3 +168,77 @@ test('Node завершает группу процессов без ping даж
     rmSync(home, { recursive: true, force: true });
   }
 }, 22000);
+
+test('Node заменяет конфиг только явно, после успешного сопряжения и без работающего агента', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'node-repair-'));
+  const config = join(home, '.secretary/node.json');
+  const release = Promise.withResolvers<void>();
+  let pairs = 0, attempts = 0, status = 503;
+  const host = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(req) {
+      if (req.method === 'POST') {
+        pairs++;
+        if (pairs === 1) return new Response('private-code', { status: 403 });
+        if (pairs === 2) return Response.json({ token: 'private-new' });
+        await release.promise;
+        return Response.json({ id: 'new', token: 'private-new' });
+      }
+      if (req.headers.get('authorization') !== 'Bearer private-old') return new Response(null, { status: 400 });
+      if (req.headers.has('upgrade')) attempts++;
+      return new Response(null, { status });
+    },
+  });
+  const old = JSON.stringify({ host: host.url.origin, id: 'old', token: 'private-old' });
+  await Bun.write(config, old);
+  const cli = (...args: string[]) => Bun.spawn([process.execPath, join(import.meta.dir, 'node-agent.ts'), ...args], {
+    env: { HOME: home, PATH: home }, stdin: new Blob(['private-code\n']), stdout: 'pipe', stderr: 'pipe',
+  });
+  const pair = async (exit: number, ...flags: string[]) => {
+    const proc = cli('pair', host.url.origin, ...flags);
+    expect(await proc.exited).toBe(exit);
+    expect(await proc.stdout.text() + await proc.stderr.text()).not.toContain('private-');
+    if (exit) expect(readFileSync(config, 'utf8')).toBe(old);
+  };
+  const agent = cli('run');
+  try {
+    await until(() => attempts >= 2);
+    await pair(1, '--replace');
+    expect(pairs).toBe(0);
+    status = 401;
+    await until(() => agent.exitCode !== null);
+    expect(agent.exitCode).toBe(1);
+    const output = await agent.stderr.text() + await agent.stdout.text();
+    expect(output).toContain('pair <url> --replace');
+    expect(output).not.toContain('private-');
+    await pair(1);
+    const saved = join(home, 'saved');
+    renameSync(config, saved);
+    symlinkSync(saved, config);
+    await pair(1, '--replace');
+    renameSync(saved, config);
+    expect(pairs).toBe(0);
+    await pair(1, '--replace');
+    await pair(1, '--replace');
+    const replacing = pair(0, '--replace');
+    await until(() => pairs === 3);
+    const copy = cli('run');
+    try {
+      await until(() => copy.exitCode !== null);
+      expect(await copy.stderr.text()).toContain('уже запущена');
+      expect(readFileSync(config, 'utf8')).toBe(old);
+    } finally {
+      copy.kill();
+      release.resolve();
+      await replacing;
+    }
+    expect(await Bun.file(config).json()).toEqual({ host: host.url.origin, id: 'new', token: 'private-new' });
+    expect(statSync(config).mode & 0o777).toBe(0o600);
+  } finally {
+    release.resolve();
+    agent.kill();
+    await agent.exited;
+    host.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 10000);
