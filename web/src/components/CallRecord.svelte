@@ -2,11 +2,17 @@
   import Modal from './Modal.svelte';
   import Icon from './Icon.svelte';
   let {call, loadTranscript} = $props();
-  let open = $state(false), transcript = $state();
+  let open = $state(false), refresh = $state(0);
+  const transcript = $derived.by(() => {
+    if (!open) return;
+    refresh;
+    call.revision;
+    return loadTranscript(call.callId);
+  });
   const seconds = $derived(Math.floor((call.durationMs ?? 0) / 1000));
   const duration = $derived(Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0'));
   function show() {
-    transcript = loadTranscript(call.callId);
+    refresh++;
     open = true;
   }
 </script>

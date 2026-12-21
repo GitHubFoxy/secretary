@@ -27,6 +27,7 @@ try {
         if (type === 'callTranscript') {
           queried.push(callId);
           if (queried.length === 1) return publish({type:'error', requestId, message:'offline'});
+          if (queried.length === 2) return publish({type:'reply',requestId,messages:[{role:'user',text:'Вопрос first'}]});
           return publish({type:'reply', requestId, messages:[{role:'user',text:'Вопрос ' + callId}, {role:'assistant',text:'Ответ ' + callId}]});
         }
         publish({type:'reply', requestId, messages:[calls[0], {kind:'user',cursor:2,text:'Обычное сообщение'},calls[1]], queue:[], apps:[], notes:[], text:'', draft:''});
@@ -46,6 +47,7 @@ try {
     await button('Повторить').click();
     const modal = page.getByRole('dialog');
     await modal.getByText('Вопрос first').waitFor();
+    publish({type:'callChanged',sessionId:1,callId:'first'});
     await modal.getByText('Ответ first').waitFor();
     await page.keyboard.press('Escape');
     await modal.waitFor({state:'hidden'});
@@ -54,7 +56,7 @@ try {
     await modal.getByText('Ответ second').waitFor();
     await modal.getByRole('button',{name:'Закрыть'}).click();
     await page.getByText('Обычное сообщение').waitFor();
-    assert.deepEqual(queried,['first','first','second']);
+    assert.deepEqual(queried,['first','first','first','second']);
     assert.equal(await button(/Голосовой звонок/).count(),2);
     await button('Позвонить').click();
     const within = promise => Promise.race([promise, page.waitForTimeout(5000).then(() => assert.fail('Нет события звонка'))]);

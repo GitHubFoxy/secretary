@@ -399,6 +399,9 @@
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
     }
+    if (msg.type === 'callChanged' && msg.sessionId === selected) {
+      history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, revision:(m.revision ?? 0) + 1} : m);
+    }
     if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
