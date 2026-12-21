@@ -416,13 +416,17 @@ test('apps общие для Host, create и open показывают карт�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-async function phone() {
+async function phone(playback?: Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), 'call-task-'));
   const audio: string[] = [];
+  const starts: object[] = [];
   let target: (message: object) => void;
-  const speech = new Speech(message => target(message), async (text, _, send) => send(text, 24000));
+  const speech = new Speech(message => target(message), async (text, _, send) => {
+    await playback;
+    send(text, 24000);
+  });
   const env = setup(root, undefined, undefined, event => {
-    if (event.type === 'speech_start') { target = event.speechTarget; speech.start(); }
+    if (event.type === 'speech_start') { starts.push(event); target = event.speechTarget; speech.start(); }
     if (event.type === 'speech_event') speech.event(event.event);
     if (event.type === 'speech_end') speech.end(event.interrupted);
   });
@@ -431,11 +435,11 @@ async function phone() {
   const cmd = {id:1, callId:crypto.randomUUID()};
   const parent = env.sessions.get(1);
   voice.start(cmd, socket);
-  function say(key = crypto.randomUUID()) {
-    parent.send('просьба', [], false, true, voice.target(cmd, socket), [], key, cmd.callId);
+  function say(key = crypto.randomUUID(), text = 'просьба') {
+    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId);
     return env.calls.at(-1)!;
   }
-  return {...env, root, audio, cmd, voice, socket, say, parent,
+  return {...env, root, audio, starts, speech, cmd, voice, socket, say, parent,
     task: (args:object) => env.callTool(1, 'call_task', {...args}),
     async [Symbol.asyncDispose]() {
       env.server.stop(true);
@@ -448,7 +452,7 @@ async function phone() {
 const startTask = {action:'start', message:'узнай прогноз'};
 const flush = () => Bun.sleep(0);
 
-test('call_task доступен только принятой реплике, повтор не создаёт второго Specialist, TTS получает только итог Secretary', async () => {
+test('call_task доступен только принятой реплике, повтор не создаёт второго Specialist, отчёт тихий до вопроса владельца', async () => {
   await using p = await phone();
   expect((await p.task(startTask)).isError).toBe(true);
   const key = crypto.randomUUID();
@@ -477,9 +481,56 @@ test('call_task доступен только принятой реплике, �
   report.options.onEvent({type:'assistant', message:{content:[{type:'text', text:'черновик'}]}});
   report.answer('Будет дождь.');
   await flush();
-  expect(p.audio).toEqual(['Будет дождь.']);
+  expect(p.starts).toHaveLength(1);
+  expect(p.audio).toEqual([]);
   p.say(key);
   expect(p.calls).toHaveLength(3);
+  const question = p.say(crypto.randomUUID(), 'Что в последнем отчёте?');
+  expect(question.text).toContain('сырые данные');
+  question.start();
+  question.options.onEvent({type:'assistant', message:{content:[{type:'text', text:'Будет дождь.'}]}});
+  question.answer('Будет дождь.');
+  await flush();
+  expect(p.audio).toEqual(['Будет дождь.']);
+});
+
+test('тихий отчёт не прерывает синтез ответа на реплику владельца', async () => {
+  const playback = Promise.withResolvers<void>();
+  await using p = await phone(playback.promise);
+  const turn = p.say();
+  turn.start();
+  await p.task(startTask);
+  p.calls[1].start();
+  turn.options.onEvent({type:'assistant', message:{content:[{type:'text', text:'Передал.'}]}});
+  turn.answer('Передал.');
+  await flush();
+  p.calls[1].answer('данные');
+  await flush();
+  p.calls[2].start();
+  p.calls[2].answer('Готово.');
+  await flush();
+  expect(p.audio).toEqual([]);
+  playback.resolve();
+  await flush();
+  expect(p.audio).toEqual(['Передал.']);
+});
+
+test('после mute отчёт не возобновляет синтез', async () => {
+  await using p = await phone();
+  const turn = p.say();
+  turn.start();
+  await p.task(startTask);
+  p.calls[1].start();
+  p.speech.stop();
+  turn.answer('принято');
+  await flush();
+  p.calls[1].answer('данные');
+  await flush();
+  p.calls[2].start();
+  p.calls[2].answer('Готово.');
+  await flush();
+  expect(p.starts).toHaveLength(1);
+  expect(p.audio).toEqual([]);
 });
 
 test('update заменяет задание, поздний результат и повтор cancel не запускают отчёт', async () => {
@@ -606,8 +657,10 @@ test('update отзывает уже поставленный в очередь 
   p.voice.close(p.socket);
   p.cmd.callId = crypto.randomUUID();
   p.voice.start(p.cmd, p.socket);
+  const starts = p.starts.length;
   report.answer('Завтра снег.');
   await flush();
+  expect(p.starts).toHaveLength(starts);
   expect(p.sessions.chatHistory(1, 1)[0]).toMatchObject({kind:'agent', text:'Завтра снег.'});
   expect(p.audio).toEqual([]);
 });

@@ -24,6 +24,8 @@ type Options = {
   mcpUrl?: string;
 };
 
+export class SessionCreationRejected extends Error {}
+
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => this.insert(settings));
   readonly schedules: Schedules;
@@ -105,9 +107,15 @@ export class Sessions {
   }
 
   async create(settings: NewSession) {
-    if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
-    await this.check(settings);
-    const session = this.insert({ ...settings, folder: hostPath(settings.folder) });
+    let folder: string;
+    try {
+      if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
+      await this.check(settings);
+      folder = hostPath(settings.folder);
+    } catch (cause) {
+      throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
+    }
+    const session = this.insert({ ...settings, folder });
     this.options.onChange();
     return session;
   }
@@ -166,6 +174,7 @@ export class Sessions {
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }, source) => {
+      if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;

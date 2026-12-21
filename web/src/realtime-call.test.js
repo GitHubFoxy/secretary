@@ -4,7 +4,7 @@ import { realtimeCall } from './realtime-call.js';
 const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
 
-function mock() {
+function mock(model = 'model') {
   const turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
   let receive, commits = 0;
   const api = {
@@ -29,7 +29,7 @@ function mock() {
     },
   };
   const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
-  call.start('model', 'voice');
+  call.start(model, 'voice');
   const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
   return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
@@ -187,4 +187,55 @@ test('короткое «да» в тишине отправляется оди�
   m.feed(silence, 40);
   expect(m.commits).toBe(1);
   expect(m.cancelled).toEqual([]);
+});
+
+test('Live передаёт непрерывный PCM, принимает ответ без commit, перебивание не отменяет задачу', () => {
+  const m = mock('openai/gpt-live-1');
+  m.feed(silence, 2);
+  expect(m.sent.length).toBe(2);
+  m.feed(speech, 1);
+  m.receive({kind:'liveAudio',audio:btoa(m.sent[2])});
+  expect(m.sources.length).toBe(1);
+  m.feed(speech, 30);
+  expect(m.sources[0].stopped).toBe(true);
+  expect(m.cancelled).toEqual([]);
+  expect(m.commits).toBe(0);
+  m.call.resetInput();
+  m.call.stop();
+  m.feed(speech, 3);
+  expect(m.sent).toHaveLength(33);
+});
+
+test('тихий статус не создаёт источники звука и не прерывает речь, в том числе при mute',()=>{
+  const m = mock('gpt-live-1');
+  const status = () => m.receive({kind:'task',message:'Поручение №2 · в работе'});
+  status();
+  expect(m.sources).toHaveLength(0);
+  m.feed(speech,1);
+  m.receive({kind:'liveAudio',audio:btoa(m.sent[0])});
+  status();
+  m.call.resetInput();
+  status();
+  expect(m.sources).toHaveLength(1);
+  expect(m.sources[0].stopped).not.toBe(true);
+  expect(m.cancelled).toHaveLength(0);
+  m.call.stop();
+  const count=m.updates.length;
+  status();
+  expect(m.updates).toHaveLength(count);
+});
+
+test('после перебивания следующий ответ слышен и при паузе без пакетов PCM', () => {
+  const m = mock('gpt-live-1');
+  m.feed(speech, 1);
+  const reply = () => m.receive({kind:'liveAudio',audio:btoa(m.sent[0])});
+  reply();
+  m.feed(speech, 30);
+  expect(m.sources[0].stopped).toBe(true);
+  reply();
+  expect(m.sources).toHaveLength(1);
+  m.context.currentTime += 1;
+  reply();
+  expect(m.sources).toHaveLength(2);
+  m.call.stop();
 });

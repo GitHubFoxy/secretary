@@ -24,7 +24,13 @@ export function realtimeTransport(request, current) {
     });
   }
 
+  function matches(message) {
+    return !!stream?.started && stream.call === current() && stream.call.callId === message.callId &&
+      stream.streamId === message.streamId;
+  }
+
   return {
+    matches,
     async models() {
       const result = await request({type:'realtimeModels', id:1}, 8000);
       return result.models ?? [];
@@ -44,8 +50,7 @@ export function realtimeTransport(request, current) {
       }
     },
     event(message) {
-      if (stream?.started && stream.call === current() && stream.call.callId === message.callId &&
-          stream.streamId === message.streamId) {
+      if (matches(message)) {
         const {receive} = stream;
         if (message.kind === 'error' && message.closed) stream = undefined;
         receive(message);

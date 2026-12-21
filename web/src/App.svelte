@@ -23,6 +23,8 @@
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
+  import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
+  import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
@@ -69,7 +71,21 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let activeCall = null;
+  let activeCall = null, proposal = null;
+  const seenProposals = new Set();
+
+  async function decideProposal(item, decision) {
+    if (proposal !== item) return;
+    proposal = null;
+    if (!realtime.matches(item)) return;
+    const {callId, streamId, token} = item;
+    try {
+      await connection.request({type:'realtimeDecision', id:1, callId, streamId, token, ...decision});
+    } catch (err) {
+      if (realtime.matches(item)) error = err.message;
+    }
+  }
+
   const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
 
   const streamAsr = createStreamAsr(async (command, timeout) => {
@@ -95,6 +111,11 @@
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
     streamAsr.stop();
+    proposal = null;
+    chatAction = null;
+    delegated = null;
+    chatPending.length = 0;
+    seenProposals.clear();
     realtime.stop();
     activeCall = null;
     controller.abort(connected ? 'closed' : 'offline');
@@ -385,7 +406,21 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
-    if (msg.type === 'realtime') return realtime.event(msg);
+    if (msg.type === 'realtime') {
+      if (msg.kind === 'proposal') {
+        if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
+          seenProposals.add(msg.token);
+          proposal = msg;
+        }
+        return;
+      }
+      if (msg.kind === 'dismiss') {
+        if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
+        return;
+      }
+      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      return realtime.event(msg);
+    }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') {
       if (connected) return;
@@ -487,6 +522,38 @@
       // The next reconnect or manual check can confirm the receipt without resending the turn.
     }
   }
+
+  let chatAction = null, delegated = null;
+  const chatPending = [];
+  function cancelChatAction() {
+    chatAction = chatPending.shift() ?? null;
+  }
+
+  async function sendChatAction(target, text, delegate) {
+    const action = chatAction;
+    if (!action || action.sending || (!delegate && !target) || !text) return;
+    chatAction.sending = true;
+    const key = crypto.randomUUID();
+    const cancelled = () => action !== chatAction || activeCall !== action.call || !voiceMode || !connected ||
+      !chatTargets(sessions).some(s => s.id === target.id && s.node_id === target.node_id && s.folder === target.folder);
+    try {
+      if (delegate) {
+        const {id,callId} = action.call;
+        const result = await connection.request({type:'callDelegate',id,callId,key:action.key,text},30000);
+        if (activeCall === action.call) delegated = result.task;
+        if (chatAction === action) cancelChatAction();
+        return;
+      }
+      const sent = await delivery.submit(target.id, key, () => ({text, immediate:false}), undefined, {live:true, cancelled});
+      if (action !== chatAction) return;
+      if (sent) cancelChatAction();
+      else chatAction.error = 'Чат недоступен. Сообщение не отправлено.';
+    } catch (err) {
+      delivery.forget(key);
+      if (action === chatAction) chatAction.error = deliveryError(err);
+    }
+  }
+
   async function sendVoice(item) {
     if (item.checkCall) return checkCallReceipt(item);
     const call = item.speech ? activeCall : null;
@@ -502,11 +569,13 @@
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
+    let transcript = item.transcript;
+    const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
         const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
-        let transcript = item.transcript;
+
         if (!transcript) {
           const wav = await item.wav;
           if (!wav) throw new Error('Не услышал речь');
@@ -516,10 +585,7 @@
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
         }
-        if (item.timing) {
-          item.timing.recognized = performance.now();
-          voiceTimings.set(item.key, item.timing);
-        }
+        if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
           const sent = {images:item.images, text, immediate:false};
@@ -536,6 +602,23 @@
       }, () => {
         item.signal?.throwIfAborted();
         call?.controller.signal.throwIfAborted();
+        // ASR may finish out of order. Resolve dictation in delivery order, before sending anything.
+        const draft = call ? chatText(transcript) : undefined;
+        const open = chatPending.at(-1) ?? pendingDraft ?? chatAction;
+        if (call && (draft !== undefined || open?.call === call)) {
+          discardVoice(item);
+          if (!voiceMode || activeCall !== call) return false;
+          if (draft !== undefined) {
+            const action = {text:draft, call, key:item.key};
+            if (chatAction) chatPending.push(action);
+            else chatAction = action;
+          } else if (!open.sending && (open === chatAction || chatPending.includes(open))) {
+            open.text = [open.text, transcript].filter(Boolean).join(' ');
+            if (open === chatAction) chatAction = open;
+          }
+          return false;
+        }
+        if (item.timing) voiceTimings.set(item.key, item.timing);
         update({dispatching:true});
         return true;
       }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
@@ -728,10 +811,11 @@
   }
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
+    delegated:sessions.find(s => s.id === delegated),
     realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
     running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
     speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
@@ -782,6 +866,15 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
+  {#if chatAction}
+    {#key chatAction.key}
+      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+    {/key}
+  {:else if proposal}
+    {#key proposal.token}
+      <LiveProposal {proposal} ondecide={decideProposal} />
+    {/key}
+  {/if}
   <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
