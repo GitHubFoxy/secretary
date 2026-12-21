@@ -96,13 +96,13 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
   references: async cmd => {
-    const session = sessions.get(cmd.id);
+    const session = sessions.getLocal(cmd.id);
     const query = cmd.query;
-    const files = session.info.node_id ? [] : await findFiles(session.info.folder, query);
+    const files = await findFiles(session.info.folder, query);
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder, node_id} = sessions.get(cmd.id).info; return {commands: node_id ? [] : await slashCommands(harness, folder)}; },
+  slashCommands: async cmd => { const {harness, folder} = sessions.getLocal(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),

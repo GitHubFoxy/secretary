@@ -11,7 +11,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, machines: Sessions["nodes"] = []) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -21,6 +21,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   }));
   const db = openDatabase(':memory:');
   const sessions = new Sessions(db, {
+    nodes: {list: () => machines, turn: () => turn},
     turns: { claude: turn, codex: turn, agy: turn },
     checkModel: async () => {},
     onEvent() {},
@@ -415,24 +416,21 @@ test('apps общие для Host, create и open показывают карт�
 });
 
 test('Node выбирается по имени только при создании, удалённый Specialist управляет только своими Workers на ней', async () => {
-  const { server, sessions, rpc, callTool, calls } = setup();
-  servers.push(server);
   const node = { id: 'n1', name: 'Mac', home: '/Users/me', platform: 'darwin', harnesses: ['claude'], online: false };
   const nodes = [node, { ...node, id: 'n2', name: 'Linux', home: '/private' }];
-  Object.defineProperty(sessions, 'nodes', { get: () => nodes });
-  // Имитируем сохранение привязки на старой схеме Sessions.
-  const db = (sessions as any).db;
-  if (!('node_id' in sessions.get(1).info)) db.run('ALTER TABLE sessions ADD COLUMN node_id TEXT');
+  const { server, sessions, rpc, callTool, calls } = setup(undefined, undefined, undefined, nodes);
+  servers.push(server);
   const create = sessions.create.bind(sessions);
-  sessions.create = async (settings: Parameters<Sessions['create']>[0] & { nodeId?: string | null }) => {
-    const child = await create({ ...settings, nodeId: null } as Parameters<Sessions['create']>[0]);
-    db.run('UPDATE sessions SET node_id = ? WHERE id = ?', [settings.nodeId ?? null, child.id]);
-    return child;
-  };
   const task = { name: 'Project', message: 'go', folder: '/Users/me/project' };
   expect((await callTool(1, 'list')).data.nodes).toEqual(nodes);
   expect((await callTool(1, 'send', { ...task, node: 'unknown' })).isError).toBe(true);
-  const spec = (await callTool(1, 'send', { ...task, node: 'Mac' })).data.id;
+  const queued = (await callTool(1, 'send', { ...task, node: 'Mac' })).data;
+  expect(queued.status).toBe('queued');
+  expect(calls).toHaveLength(0);
+  const spec = queued.id;
+  node.online = true;
+  sessions.resumePending();
+  expect(calls).toHaveLength(1);
   expect((await callTool(1, 'list')).data.sessions).toMatchObject([{ id: spec, node_id: 'n1' }]);
   expect((await callTool(1, 'send', { ...task, id: spec, node: 'Linux' })).isError).toBe(true);
   const tools = (await rpc(spec, 'tools/list')).body.result.tools;
@@ -450,7 +448,7 @@ test('Node выбирается по имени только при создан
   calls[1].options.onEvent({ type: 'error', message: '/private' });
   expect((await callTool(spec, 'read', { id, raw: true })).isError).toBe(true);
   expect((await callTool(spec, 'read', { id })).data).toEqual([{ kind: 'user', text: 'go' }]);
-  const local = await create({ parentId: spec, folder: '/private', harness: 'claude', model: 'opus', reasoning: null });
+  const local = await create({ parentId: 1, folder: '/private', harness: 'claude', model: 'opus', reasoning: null });
   const listed = (await callTool(spec, 'list')).data;
   expect(listed.sessions.map((s: any) => s.id)).toEqual([id]);
   expect(JSON.stringify(listed)).not.toContain('/private');

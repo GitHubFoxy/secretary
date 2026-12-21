@@ -676,7 +676,7 @@ test('Node сохраняет привязку, ждёт связи и полу�
   const parent = await create({ nodeId: 'n' });
   const worker = await create({ parentId: parent.id, folder: '/Users/u/work' });
   expect(worker.info.node_id).toBe('n');
-  expect((await create({ parentId: parent.id, nodeId: null })).info.node_id).toBeNull();
+  await expect(create({ parentId: parent.id, nodeId: null })).rejects.toThrow('Worker');
   node.online = false;
   worker.send('задача');
   sessions.resumePending();

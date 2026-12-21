@@ -7,7 +7,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { SECRETARY_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
@@ -110,8 +110,10 @@ export class Sessions {
 
   async create(settings: NewSession) {
     if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
-    const nodeId = settings.nodeId === undefined && settings.parentId != null
-      ? this.get(settings.parentId).info.node_id : settings.nodeId ?? null;
+    const parent = settings.parentId == null ? null : this.get(settings.parentId).info;
+    const nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
+    if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
+      throw new Error('Worker должен работать на машине своего Specialist');
     await this.check(settings, nodeId);
     if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
     const folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
@@ -179,7 +181,7 @@ export class Sessions {
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
     const session = new Session(this.db, row, r => this.resolveTurn(r), r => {
       if (r.id === SECRETARY_ID) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', systemPrompt: SECRETARY_PROMPT };
-      if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: specialistPrompt(this.folder) };
+      if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     });
     this.all.set(session.id, session);

@@ -25,16 +25,10 @@ function buildVersion() {
 
 type ModelList = (harness: string) => Promise<{ id: string; supportedReasoningEfforts: { reasoningEffort: string }[] }[]>;
 
-type Machine = { id: string; name: string; online: boolean; platform: string; harnesses: string[]; home: string };
-type Registry = Sessions & { readonly nodes?: Machine[] };
-function nodeOf(info: ReturnType<Sessions['get']>['info'] & { node_id?: string | null }) {
-  return info.node_id ?? null;
-}
-
 const remoteTools = new Set(['list', 'send', 'read', 'stop']);
 
 type ToolContext = {
-  sessions: Registry;
+  sessions: Sessions;
   callerId: number;
   allowed: number[];
   sudo: Sudo;
@@ -98,13 +92,13 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
       [],
       async ({ sessions, callerId, availableModels }: ToolContext, args: any) => {
         const all = sessions.list().filter(s => (isSecretary ? isSpecialist(s) : s.parent_id === callerId) && !!s.hidden === (args.hidden === true));
-        const nodes = sessions.nodes ?? [];
+        const nodes = sessions.nodes;
         if (remote) {
-          const children = all.filter(s => nodeOf(s) === nodeId).map(({ id, name, folder, harness, model, reasoning, status }) =>
+          const children = all.filter(s => s.node_id === nodeId).map(({ id, name, folder, harness, model, reasoning, status }) =>
             ({ id, name, folder, harness, model, reasoning, status, node_id: nodeId }));
           return { sessions: children, nodes: nodes.filter(n => n.id === nodeId), models: {} };
         }
-        return { sessions: all.map(s => ({ ...s, node_id: nodeOf(s) })), nodes, models: await availableModels() };
+        return { sessions: all, nodes, models: await availableModels() };
       },
     ],
     [
@@ -134,8 +128,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
         if (remote && args.worktree) throw new Error('worktree недоступен на Node');
         if (args.worktree === true && (isSecretary || args.id !== undefined || args.folder !== undefined)) throw new Error('worktree доступен только для нового Worker без folder');
         function status(session: ReturnType<Sessions['get']>) {
-          const id = nodeOf(session.info);
-          if (id && !sessions.nodes?.some(n => n.id === id && n.online)) return 'queued';
+          const id = session.info.node_id;
+          if (id && !sessions.nodes.some(n => n.id === id && n.online)) return 'queued';
           return session.info.status;
         }
         if (args.id !== undefined) {
@@ -147,7 +141,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
         const caller = sessions.get(callerId).info;
         let destination = nodeId;
         if (args.node !== undefined) {
-          const matches = (sessions.nodes ?? []).filter(n => n.name === args.node);
+          const matches = (sessions.nodes).filter(n => n.name === args.node);
           if (matches.length !== 1) throw new Error('Укажите уникальное имя Node из list');
           destination = matches[0].id;
         }
@@ -171,7 +165,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], nodeId: stri
         try {
           const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
           child = await sessions.create(settings);
-          if (nodeOf(child.info) !== destination) throw new Error('Неверная машина сессии');
+          if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
           child.send(args.message);
         } catch (error) {
           if (child) sessions.delete(child.id);
@@ -320,7 +314,7 @@ export function toolsFor(isSecretary: boolean, harnesses: string[]) {
   return toolDefinitions(isSecretary, harnesses).map(({call, ...schema}) => schema);
 }
 
-export function serveMcp(sessions: Registry, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
+export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
   const { sudo, secrets, skills } = sessions.approvals;
 
   async function availableModels() {
@@ -336,8 +330,8 @@ export function serveMcp(sessions: Registry, { port = mcpPort, listModels = mode
 
   function resolveTarget(callerId: number, isSecretary: boolean, id: unknown, allowSelf = false) {
     const target = sessions.get(id);
-    const nodeId = nodeOf(sessions.get(callerId).info);
-    if (nodeId !== null && nodeOf(target.info) !== nodeId) throw new Error('Нет доступа к Session');
+    const nodeId = sessions.get(callerId).info.node_id;
+    if (nodeId !== null && target.info.node_id !== nodeId) throw new Error('Нет доступа к Session');
     if (!allowSelf && target.id === callerId) throw new Error('Нельзя выполнить это действие для самой себя');
     if (target.id === SECRETARY_ID && !allowSelf) throw new Error('Нельзя выполнить это действие для Secretary Agent');
     if (!isSecretary && target.info.parent_id !== callerId) throw new Error('Нет доступа к чужой сессии');
@@ -373,8 +367,8 @@ export function serveMcp(sessions: Registry, { port = mcpPort, listModels = mode
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
-      const nodeId = nodeOf(caller);
-      const nodes = sessions.nodes ?? [];
+      const nodeId = caller.node_id;
+      const nodes = sessions.nodes;
       const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
         : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
       const definitions = toolDefinitions(isSecretary, harnesses, nodeId);
