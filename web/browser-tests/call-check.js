@@ -46,7 +46,7 @@ async function check(sheet, width, scenario, transcript) {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
       if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest.resolve(cmd.requestId); return; }
-      if (cmd.type === 'send') { messages.push(cmd); submitted.resolve(cmd); }
+      if (cmd.type === 'send' || cmd.type === 'callDelegate') { messages.push(cmd); submitted.resolve(cmd); }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -138,6 +138,19 @@ async function check(sheet, width, scenario, transcript) {
       assert.equal(await dialog.locator('option').count(), 3);
       assert.match(await dialog.locator('option').nth(1).textContent(), /Studio.*\/studio.*remote/);
       assert.equal(await dialog.locator('textarea').inputValue(), 'Привет!');
+      if (scenario === 'delegate') {
+        await dialog.getByRole('checkbox').check();
+        assert.equal(await dialog.locator('select').isDisabled(), true);
+        await dialog.getByText('Поручить',{exact:true}).click();
+        await dialog.waitFor({state:'hidden'});
+        assert.equal(messages.length,1);
+        const {key,requestId,...cmd}=messages[0];
+        assert.match(key,/^[0-9a-f-]{36}$/);
+        assert.deepEqual(cmd,{type:'callDelegate',id:1,callId:calls[0].callId,text:'Привет!'});
+        assert.deepEqual(errors, []);
+        await page.close();
+        return;
+      }
       if (scenario !== 'send') {
         if (scenario === 'disconnect') await socket.close();
         else await dialog.getByText('Отмена').click();
@@ -336,6 +349,7 @@ async function check(sheet, width, scenario, transcript) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(true, 320, 'delegate', 'Передай в чат: Привет!');
   await check(true, 390, 'send', 'Передай в чат: Привет!');
   await check(true, 390, 'cancel', 'В чат Привет!');
   await check(true, 390, 'disconnect', 'В чат: Привет!');
