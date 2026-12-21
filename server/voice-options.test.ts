@@ -35,3 +35,66 @@ test('voice options reflect installed engines and persist only available choices
     expect(failures).toEqual(['rejected','rejected']);
   } finally { await rm(home,{recursive:true,force:true}); }
 });
+
+test('голос сохраняется для движка, не меняется внутри ответа, 429 останавливает очередь', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'tts-voice-'));
+  try {
+    const child = Bun.spawn([process.execPath, '-e', String.raw`
+      import { expect } from 'bun:test';
+      import https from 'node:https';
+      import { Readable } from 'node:stream';
+      import { chmod } from 'node:fs/promises';
+      const requests = [];
+      let statusCode = 200;
+      const original = https.request;
+      https.request = (_, respond) => ({
+        on() {},
+        async end(body) {
+          requests.push(JSON.parse(body).voiceId);
+          if (requests.length === 1) await setTtsVoice('Timofey');
+          respond(Object.assign(Readable.from(['{"result":{"audioContent":"YQ=="}}']), {statusCode}));
+        }
+      });
+      expect((await import('node:https')).default.request).not.toBe(original);
+      const { Speech, ttsOptions, setTtsVoice, setTtsEngine } = await import('./speech');
+      const root = process.env.HOME + '/.secretary/';
+      const initial = await ttsOptions();
+      expect(initial.voice).toBe('Timofey');
+      expect(initial.options.every(o => !o.available)).toBe(true);
+      expect(initial.options.find(o => o.id === 'piper').voices).toEqual([]);
+      await expect(setTtsVoice('Alyona')).rejects.toThrow();
+      await Bun.write(root + 'inworld-key', 'fixture');
+      await setTtsVoice('Alyona');
+      await expect(setTtsVoice('unknown')).rejects.toThrow();
+      await Bun.write(root + 'tts/piper/piper', '#!/bin/sh\nexit 1');
+      await chmod(root + 'tts/piper/piper', 0o700);
+      for (const suffix of ['', '.json']) await Bun.write(root + 'tts/ru_RU-dmitri-medium.onnx' + suffix, 'fixture');
+      await setTtsEngine('piper');
+      const piper = await ttsOptions();
+      expect(piper.options.find(o => o.id === 'piper').voices).toEqual([{id:piper.voice,label:'Дмитрий'}]);
+      await expect(setTtsVoice('Alyona')).rejects.toThrow();
+      await setTtsVoice(piper.voice);
+      await setTtsEngine('inworld');
+      const options = await ttsOptions();
+      expect(options.voice).toBe('Alyona');
+      expect(options.options.find(o => o.id === 'inworld').voices.map(v => v.id)).toEqual(['Timofey','Alyona']);
+      function answer() {
+        return new Promise(resolve => {
+          const speech = new Speech(event => {
+            if (event.type !== 'speech_audio') resolve(event);
+          });
+          speech.start();
+          speech.event({type:'call_summary', text:'Первое предложение. Второе предложение.'});
+          speech.end(false);
+        });
+      }
+      expect((await answer()).type).toBe('speech_done');
+      expect(requests).toEqual(['Alyona','Alyona']);
+      statusCode = 429;
+      expect(await answer()).toMatchObject({type:'speech_error', message:expect.stringMatching(/лимит.*429/i)});
+      expect(requests).toEqual(['Alyona','Alyona','Timofey']);
+      expect((await ttsOptions()).selected).toBe('inworld');
+    `], {cwd:import.meta.dir, env:{HOME:home, HTTPS_PROXY:'http://127.0.0.1:1'}, stderr:'inherit'});
+    expect(await child.exited).toBe(0);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});

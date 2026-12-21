@@ -1,6 +1,6 @@
 import { access, constants } from 'node:fs/promises';
 import { speechAnswer, visibleAnswer } from './chat';
-import { Agent, request } from 'node:https';
+import https from 'node:https';
 import { join } from 'node:path';
 import { secretaryFolder } from './config';
 import { speechText, splitSentences } from './speech-text';
@@ -8,7 +8,7 @@ import { speechText, splitSentences } from './speech-text';
 const settingsFile = join(secretaryFolder, 'tts-engine');
 const keyFile = join(secretaryFolder, 'inworld-key');
 const piperFolder = join(secretaryFolder, 'tts');
-const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+const agent = new https.Agent({ keepAlive: true, maxSockets: 1 });
 type Engine = 'inworld' | 'piper';
 
 export async function ttsEngine(): Promise<Engine> {
@@ -21,17 +21,39 @@ async function available(engine: Engine) {
   try {
     if (engine === 'inworld') return !!(await Bun.file(keyFile).text()).trim();
     await access(join(piperFolder, 'piper/piper'), constants.X_OK);
-    await access(join(piperFolder, 'ru_RU-dmitri-medium.onnx'), constants.R_OK);
-    await access(join(piperFolder, 'ru_RU-dmitri-medium.onnx.json'), constants.R_OK);
+    await access(join(piperFolder, voices.piper[0].id + '.onnx'), constants.R_OK);
+    await access(join(piperFolder, voices.piper[0].id + '.onnx.json'), constants.R_OK);
     return true;
   } catch { return false; }
 }
 
+const voices = {
+  inworld: [{id:'Timofey', label:'Тимофей'}, {id:'Alyona', label:'Алёна'}],
+  piper: [{id:'ru_RU-dmitri-medium', label:'Дмитрий'}],
+};
+const voiceFile = (engine: Engine) => join(secretaryFolder, 'tts-voice-' + engine);
+
+async function selection() {
+  const engine = await ttsEngine();
+  const file = Bun.file(voiceFile(engine));
+  const saved = await file.exists() ? (await file.text()).trim() : '';
+  const voice = voices[engine].find(v => v.id === saved) ?? voices[engine][0];
+  return {engine, voice:voice.id};
+}
+
 export async function ttsOptions() {
-  return {selected: await ttsEngine(), options: [
-    {id:'piper', label:'Piper · Дмитрий', available: await available('piper')},
-    {id:'inworld', label:'Inworld · Тимофей', available: await available('inworld')},
+  const {engine:selected, voice} = await selection();
+  const piper = await available('piper');
+  return {selected, voice, options: [
+    {id:'piper', label:'Piper', available:piper, voices:piper ? voices.piper : []},
+    {id:'inworld', label:'Inworld', available:await available('inworld'), voices:voices.inworld},
   ]};
+}
+
+export async function setTtsVoice(id: string) {
+  const engine = await ttsEngine();
+  if (!voices[engine].some(v => v.id === id) || !await available(engine)) throw new Error('Голос недоступен');
+  await Bun.write(voiceFile(engine), id);
 }
 
 export async function setTtsEngine(value: string) {
@@ -43,30 +65,39 @@ export async function setTtsEngine(value: string) {
 async function inworld(path: string, body?: object, signal?: AbortSignal) {
   const key = (await Bun.file(keyFile).text()).trim();
   return new Promise<import('node:http').IncomingMessage>((resolve, reject) => {
-    const req = request({hostname:'api.inworld.ai', path, method:body ? 'POST' : 'GET', agent, signal,
+    const req = https.request({hostname:'api.inworld.ai', path, method:body ? 'POST' : 'GET', agent, signal,
       headers:{Authorization:`Basic ${key}`, ...(body ? {'Content-Type':'application/json'} : {})}}, resolve);
     req.on('error', reject);
     req.end(body ? JSON.stringify(body) : undefined);
   });
 }
+class InworldLimit extends Error {
+  constructor() { super('Исчерпан лимит запросов Inworld (429). Попробуйте позже.'); }
+}
+
+function inworldError(status?: number) {
+  return status === 429 ? new InworldLimit() : new Error(`Inworld: HTTP ${status}`);
+}
+
 let warming: Promise<void> | undefined;
 export function warmSpeech() {
   warming = ttsEngine().then(async engine => {
     if (engine !== 'inworld') return;
     const response = await inworld('/tts/v1/voices?filter=language%3Dru');
     for await (const _ of response) {};
-    if (response.statusCode !== 200) throw new Error(`Inworld: HTTP ${response.statusCode}`);
+    if (response.statusCode !== 200) throw inworldError(response.statusCode);
   });
   warming.catch(error => console.error('Прогрев синтеза:', error));
   return warming;
 }
 
-async function synthesize(text: string, signal: AbortSignal, send: (data: string, rate: number) => void) {
-  const engine = await ttsEngine();
+type Selection = Awaited<ReturnType<typeof selection>>;
+
+async function synthesize(text: string, signal: AbortSignal, send: (data: string, rate: number) => void, {engine, voice}: Selection) {
   if (signal.aborted) return;
   if (engine === 'piper') {
-    const model = join(piperFolder, 'ru_RU-dmitri-medium.onnx');
-    if (!await Bun.file(join(piperFolder, 'piper/piper')).exists() || !await Bun.file(model).exists()) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
+    const model = join(piperFolder, voice + '.onnx');
+    if (!await available(engine)) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
     const child = Bun.spawn([join(piperFolder, 'piper/piper'), '--model', model, '--output_raw'], {stdin:'pipe', stdout:'pipe', stderr:'pipe'});
     const abort = () => child.kill();
     signal.addEventListener('abort', abort, {once:true});
@@ -79,14 +110,17 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
     } finally { signal.removeEventListener('abort', abort); }
     return;
   }
-  if (warming) { await warming.catch(() => {}); warming = undefined; }
+  const warmup = warming;
+  warming = undefined;
+  await warmup?.catch(error => { if (error instanceof InworldLimit) throw error; });
   if (signal.aborted) return;
-  const response = await inworld('/tts/v1/voice:stream', {text, voiceId:'Timofey', modelId:'inworld-tts-2-flash', audioConfig:{audioEncoding:'LINEAR16', sampleRateHertz:24000}}, signal);
-  if (response.statusCode !== 200) { response.resume(); throw new Error(`Inworld: HTTP ${response.statusCode}`); }
+  const response = await inworld('/tts/v1/voice:stream', {text, voiceId:voice, modelId:'inworld-tts-2-flash', audioConfig:{audioEncoding:'LINEAR16', sampleRateHertz:24000}}, signal);
+  if (response.statusCode !== 200) { response.resume(); throw inworldError(response.statusCode); }
   let buffer = '';
   const parse = (line: string) => {
     if (!line.trim()) return;
     const message = JSON.parse(line);
+    if (message.error?.code === 429) throw new InworldLimit();
     if (message.error) throw new Error(message.error.message || 'Ошибка Inworld');
     if (!message.result?.audioContent) return;
     let bytes = Buffer.from(message.result.audioContent, 'base64');
@@ -104,12 +138,22 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
 // A turn owns its synthesis queue, independently of the lifetime of the harness process.
 export class Speech {
   private controller?: AbortController;
-  private queue = Promise.resolve();
+  private queue: Promise<Selection | void> = Promise.resolve();
   private prefix = '';
   private spoken = '';
   constructor(private publish: (message: object) => void, private speak = synthesize) {}
   stop() { this.controller?.abort(); this.controller = undefined; this.prefix = this.spoken = ''; }
-  start() { this.stop(); this.controller = new AbortController(); this.queue = Promise.resolve(); }
+  start() {
+    this.stop();
+    this.controller = new AbortController();
+    const {signal} = this.controller;
+    this.queue = selection().catch(error => this.fail(signal, error));
+  }
+  private fail(signal: AbortSignal, error: unknown) {
+    if (signal.aborted) return;
+    this.publish({type:'speech_error', message:String(error)});
+    this.stop();
+  }
   event(event: any) {
     if (!this.controller) return;
     let text = speechAnswer(event);
@@ -130,11 +174,13 @@ export class Speech {
     const signal = this.controller.signal;
     const sentences = splitSentences(speechText(text));
     for (const sentence of sentences) {
-      this.queue = this.queue.then(async () => {
-        if (!signal.aborted) await this.speak(sentence, signal, (data, rate) => {
+      this.queue = this.queue.then(async choice => {
+        if (!choice || signal.aborted) return;
+        await this.speak(sentence, signal, (data, rate) => {
           if (!signal.aborted) this.publish({type:'speech_audio', data, rate});
-        });
-      }).catch(error => { if (!signal.aborted) { this.publish({type:'speech_error', message:String(error)}); this.stop(); } });
+        }, choice);
+        return choice;
+      }).catch(error => this.fail(signal, error));
     }
   }
   end(interrupted: boolean) {
