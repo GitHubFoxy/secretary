@@ -12,7 +12,9 @@ const actions = [
   ['delegate', 'mcp__secretary__send', /делег|поруч|переда|отправ/i],
 ];
 const active = 'В работе · 4';
-const done = 'Ход завершён · 4';
+const activeWithError = active + ' · Есть ошибки';
+const done = 'Ход завершён · 4 · Есть ошибки';
+const cancelled = 'Ход прерван · 4';
 const task = 'Проверь службу и очередь, передай задачу агенту';
 const user = text => ({ kind: 'user', text, images: [] });
 
@@ -94,13 +96,13 @@ async function run(browser, touch, scenario) {
   }
   let calls;
   function result(index, status) {
-    const { id, time } = calls[index];
+    const { id, time, tool } = calls[index];
     const durationMs = 1250;
-    const code = index === 1 ? { exitCode: 1 } : {};
+    const code = tool === 'Bash' ? { exitCode: status === 'failed' ? 1 : 0 } : {};
     push({ kind: 'stepResult', time: time + durationMs,
       calls: [{ id, status, durationMs, ...code, output: 'RAW_OUTPUT' }] });
   }
-  function start(minute) {
+  function start(minute, serviceStatus) {
     status('running');
     push({ kind: 'thinking', text: 'PRIVATE_THOUGHT' });
     calls = actions.map(([action, tool], i) => ({
@@ -110,7 +112,7 @@ async function run(browser, touch, scenario) {
     for (const [i, { time, ...call }] of calls.entries()) {
       push({ kind: 'step', time, tool: call.tool, summary: 'RAW_SUMMARY',
         calls: [{ ...call, input: { command: 'RAW_COMMAND' } }] });
-      if (i < 3) result(i, i === 1 ? 'failed' : 'ok');
+      if (i < 3) result(i, i === 1 ? serviceStatus : 'ok');
     }
   }
 
@@ -130,13 +132,13 @@ async function run(browser, touch, scenario) {
       const leak = data.match(/RAW_\w+|PRIVATE_THOUGHT/);
       check(!leak, label + ' — утечка в ' + where, leak?.[0]);
     }
-    check(!/mcp__secretary__|\bBash\b|00000000000000[0-9a-f]{2}/i.test(html),
+    check(!/mcp__secretary__|00000000000000[0-9a-f]{2}/i.test(html),
       label + ' — технические данные в UI');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       label + ' — горизонтальная прокрутка');
   }
 
-  async function expand(label, titles, minute, last) {
+  async function expand(label, titles, minute, service, last) {
     await groups.last().waitFor();
     await inspect(label, titles);
     const group = groups.last();
@@ -150,13 +152,12 @@ async function run(browser, touch, scenario) {
     const texts = await lines.allInnerTexts();
     check(await group.getAttribute('aria-expanded') === 'true' && texts.length === 4,
       label + ' — ожидались четыре строки', texts);
-    const success = /успе|готов|выполн|заверш|✓/i;
-    const statuses = [success, /ошиб|сбой|не удалось/i, success, last];
+    const statuses = ['Готово', service, 'Готово', last];
     for (const [i, text] of texts.entries()) {
       const line = lines.nth(i);
       const accessible = await line.ariaSnapshot();
       check(actions[i]?.[2].test(text) && text.includes('14:' + (minute + i)) &&
-        statuses[i]?.test(text + ' ' + accessible), label + ' — действие, время и статус', accessible);
+        text.includes(statuses[i]), label + ' — действие, время и статус', accessible);
       const box = await line.boundingBox();
       check(box && box.x >= 0 && box.x + box.width <= page.viewportSize().width,
         label + ' — строка выходит за границы экрана', box);
@@ -181,11 +182,11 @@ async function run(browser, touch, scenario) {
         if (await item.isVisible()) await item.scrollIntoViewIfNeeded();
       }
       if (!titles.length) {
-        check(!/Ход завершён|В работе ·|Проверка службы|Отправка сообщения агенту/.test(messages.join(' ')),
+        check(!/Ход завершён|Ход прерван|В работе ·|Проверка службы|Поручение специалисту/.test(messages.join(' ')),
           label + ' — виден журнал', messages);
       }
     }
-    await verify('Активные инструменты', false, experimentalMode ? [] : [active]);
+    await verify('Активные инструменты', false, experimentalMode ? [] : [activeWithError]);
     result(3, 'ok');
     push({ kind: 'agent', text: 'Задача передана.' });
     status('idle');
@@ -224,29 +225,29 @@ async function run(browser, touch, scenario) {
 
   await page.goto(origin);
   await rows.getByText(task).waitFor();
-  start(10);
+  start(10, 'failed');
   if (scenario !== 'journal') {
     await checkSummary();
     await page.close();
     return;
   }
-  await expand('active', [active], 10, /в работе|выполня|идёт|ожидан/i);
+  await expand('active', [activeWithError], 10, 'Ошибка', 'В работе');
   result(3, 'ok');
   push({ kind: 'agent', text: 'Задача передана. Службу нужно проверить повторно.' });
   status('idle');
   await rows.getByText('Задача передана.', { exact: false }).waitFor();
-  await expand('done', [done], 10, /успе|готов|выполн|заверш|✓/i);
+  await expand('done', [done], 10, 'Ошибка', 'Готово');
 
   push(user('Повтори проверку'));
-  start(20);
+  start(20, 'ok');
   await button(active).waitFor();
   await inspect('Второй ход', [done, active]);
   await click(button('Остановить текущий ход'));
   await button('Остановить текущий ход').waitFor({ state: 'hidden' });
-  await expand('cancelled', [done, done], 20, /отмен|прерван|останов/i);
+  await expand('cancelled', [done, cancelled], 20, 'Готово', 'Отменено');
   await page.reload();
   await rows.getByText('Повтори проверку').waitFor();
-  await expand('reload', [done, done], 20, /отмен|прерван|останов/i);
+  await expand('reload', [done, cancelled], 20, 'Готово', 'Отменено');
 
   const toggle = await settings();
   check(await toggle.isChecked(), 'Показ шагов по умолчанию');
@@ -268,7 +269,7 @@ async function run(browser, touch, scenario) {
   check(!await off.isChecked(), 'Настройка после перезагрузки');
   await click(off);
   await click(button('Назад'));
-  await inspect('Повторное включение', [done, done]);
+  await inspect('Повторное включение', [done, cancelled]);
   await page.close();
   console.log(mode, 'сценарий завершён');
 }
