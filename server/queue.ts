@@ -123,15 +123,17 @@ export class MessageQueue {
   }
 
   accept(batch: Message[], commit: () => void) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), commit);
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
-  drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {
+  drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
     const outcomeOf = typeof outcome === 'function' ? outcome : () => outcome;
-    return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }));
+    return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }), { afterCommit });
   }
 
-  dropAll(outcome: (item: Message) => Unsent) { return this.drop(this.items, outcome); }
+  dropAll(outcome: (item: Message) => Unsent, afterCommit: (() => void)[]) {
+    this.drop(this.items, outcome, afterCommit);
+  }
 
   // The Session is being deleted together with its history: no events.
   discard() {
@@ -139,7 +141,7 @@ export class MessageQueue {
     this.items = [];
   }
 
-  private resolve(batch: Message[], eventOf: (item: Message) => object, commit?: () => void) {
+  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
     const events = live.map(item => ({ ...eventOf(item), queueId: item.id, clientMessageId: item.clientMessageId }));
@@ -152,9 +154,13 @@ export class MessageQueue {
       });
       commit?.();
     })();
-    this.items = this.items.filter(item => !live.includes(item));
-    events.forEach((event, i) => this.publish(event, cursors[i]));
-    this.publishQueue();
+    const apply = () => {
+      this.items = this.items.filter(item => !live.includes(item));
+      events.forEach((event, i) => this.publish(event, cursors[i]));
+      this.publishQueue();
+    };
+    if (afterCommit) afterCommit.push(apply);
+    else apply();
     return live.length;
   }
 

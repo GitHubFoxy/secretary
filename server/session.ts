@@ -266,11 +266,16 @@ export class Session {
   }
 
   interrupt(requestId?: string) {
-    if (!this.turn || this.turn.userInterrupt) return false;
-    this.clearCheckpoint();
-    if (this.turn.delivery === 'waiting') this.queue.drop(this.turn.items, 'cancelled');
-    this.turn.userInterrupt = { requestId };
-    this.turn.interrupt.abort();
+    const turn = this.turn;
+    if (!turn || turn.userInterrupt) return false;
+    const afterCommit: (() => void)[] = [];
+    this.db.transaction(() => {
+      this.clearCheckpoint();
+      if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
+    })();
+    turn.userInterrupt = { requestId };
+    for (const apply of afterCommit) apply();
+    turn.interrupt.abort();
     return true;
   }
 
@@ -278,18 +283,30 @@ export class Session {
     this.send(text, [], false, false, undefined, [], messageId, undefined, true);
   }
 
-  // Stopping cancels messages that have not reached the harness. They stay in history as not sent.
-  stop() {
-    this.cancelRetry();
-    this.clearCheckpoint();
-    this.stopped = true;
-    const turn = this.turn;
-    this.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item) ? 'delivery_uncertain' : 'cancelled');
-    if (turn) {
-      // A restart while the harness is shutting down must not resume a cancelled turn.
-      this.db.query('INSERT OR IGNORE INTO stopping_sessions VALUES (?)').run(this.id);
-      turn.stop.abort();
-    } else this.setStatus('stopped');
+  // No signal or queue notification may escape before the whole tree is committed.
+  stop(descendants: Session[] = []) {
+    const tree = [this, ...descendants];
+    const signals: AbortController[] = [];
+    const afterCommit: (() => void)[] = [];
+    this.db.transaction(() => {
+      for (const session of tree) {
+        session.clearCheckpoint();
+        const turn = session.turn;
+        session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
+          ? 'delivery_uncertain' : 'cancelled', afterCommit);
+        if (turn) {
+          this.db.query('INSERT OR IGNORE INTO stopping_sessions VALUES (?)').run(session.id);
+          signals.push(turn.stop);
+        }
+        else session.setStatus('stopped', false, afterCommit);
+      }
+    })();
+    for (const session of tree) {
+      session.cancelRetry();
+      session.stopped = true;
+    }
+    for (const apply of afterCommit) apply();
+    for (const signal of signals) signal.abort();
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
@@ -361,7 +378,7 @@ export class Session {
 
   runningSince?: number;
 
-  private setStatus(status: Status, launchFailed = false) {
+  private setStatus(status: Status, launchFailed = false, afterCommit?: (() => void)[]) {
     if (this.info.status === status) return;
     const event = {
       type: 'status', status,
@@ -373,8 +390,12 @@ export class Session {
       this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
       return writeEvent(this.db, this.id, event);
     })();
-    this.runningSince = status === 'running' ? cursor : undefined;
-    this.publish(event, cursor);
+    const apply = () => {
+      this.runningSince = status === 'running' ? cursor : undefined;
+      this.publish(event, cursor);
+    };
+    if (afterCommit) afterCommit.push(apply);
+    else apply();
   }
 
   private async next(resuming = false) {
