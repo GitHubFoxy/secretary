@@ -55,10 +55,10 @@ async function check(browser, mobile, scenario) {
   await page.goto('http://localhost:38971/');
   const press = locator => mobile ? locator.tap() : locator.click();
   const menu = page.getByRole('button', {name:'Список сессий'});
-  const steps = page.getByRole('button', {name:/Шаги завершены/});
+  const steps = page.getByRole('button', {name:/Ход завершён/});
   const thinking = page.getByText('Сверяю интервалы', {exact:true});
   const details = page.getByText('Read: calendar', {exact:true});
-  const live = page.getByRole('button', {name:/В работе · Чтение файла/});
+  const live = page.getByRole('button', {name:/В работе · 1/});
 
   async function checkChat(hidden, running = false) {
     await page.getByText(answer, {exact:true}).waitFor();

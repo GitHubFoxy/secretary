@@ -72,3 +72,19 @@ export function toolLabel(tool) {
   if (tool === 'mcp__secretary__read') return 'Чтение переписки';
   return Object.hasOwn(labels, name) ? labels[name] : 'Вызов инструмента';
 }
+
+const actions = {
+  pythonQueue:'Чтение состояния очереди', pythonSessions:'Чтение списка сессий',
+  pythonSchema:'Проверка структуры базы', pythonDatabase:'Запрос к базе Secretary',
+  agents:'Список агентов', conversation:'Чтение переписки агента', assign:'Поручение агенту',
+  delegate:'Поручение специалисту', worker:'Поручение воркеру', apps:'Список приложений',
+  service:'Проверка службы', secretaryService:'Проверка службы Secretary', logs:'Чтение журнала служб',
+  queue:'Проверка состояния очереди', database:'Запрос к SQLite', gitStatus:'Состояние репозитория',
+  diff:'Сравнение изменений', log:'История коммитов', ci:'Проверка CI', pr:'Просмотр PR',
+  tests:'Запуск проверок', grep:'Поиск по тексту', file:'Чтение файла', directory:'Просмотр каталога',
+  health:'Проверка доступности локального сервера',
+};
+
+export function actionLabel(code) {
+  if (typeof code === 'string' && Object.hasOwn(actions, code)) return actions[code];
+}

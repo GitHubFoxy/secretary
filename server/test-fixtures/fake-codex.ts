@@ -38,7 +38,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'turn/start') {
     const text: string = params.input[0].text;
-    appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model }) + '\n');
+    appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model, summary:params.summary }) + '\n');
     if (text.includes('HANG')) return;
     const turn = { id: 'turn-1' };
     send({ id, result: { turn } });

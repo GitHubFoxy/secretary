@@ -47,6 +47,7 @@ for (const [name, turn, resumeKey] of [['claude', claudeTurn, 'resume'], ['codex
     const t = run(turn, 'привет', { resumeId: `${name}-old` });
     expect(await t.result).toBe(true);
     expect(t.log.filter(entry => !entry.startsWith('session'))).toEqual(['dispatching', 'accepted', 'ANSWER привет']);
+    if (name === 'codex') expect(t.calls()[0].summary).toBe('auto');
     expect(t.calls()[0][resumeKey]).toBe(name === 'claude' ? 'claude-old' : 'codex-thread');
   });
 
