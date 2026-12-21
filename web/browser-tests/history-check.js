@@ -65,6 +65,12 @@ await send("Emulation.setDeviceMetricsOverride", {
 });
 
 // --- Открытие: сразу окно ~30+ (две страницы), кнопок нет ---
+const offlineHint = await send("Page.addScriptToEvaluateOnNewDocument", {
+  source: "Object.defineProperty(navigator, 'onLine', {value:false})",
+});
+await reset("ok");
+await until(`!navigator.onLine && document.body.innerText.includes('synthetic 60')`, "reachable Host while browser reports offline");
+await send('Page.removeScriptToEvaluateOnNewDocument', {identifier:offlineHint.result.identifier});
 await reset("ok");
 await until(`document.body.innerText.includes('synthetic 60')`, "initial page");
 await until(
@@ -287,15 +293,11 @@ await until(
   "legacy Secretary URL canonicalizes with replaceState",
 );
 await ev(`localStorage.setItem('last-chat', JSON.stringify({selected:2, sessions:[{id:1,secretary:true,name:'Secretary'},{id:2,name:'Other'}], history:[], hasMore:false}))`);
-const offlineHint = await send("Page.addScriptToEvaluateOnNewDocument", {
-  source: "Object.defineProperty(navigator, 'onLine', {value:false})",
-});
 await send("Page.navigate", {url: server + "/"});
 await until(
-  `!navigator.onLine && location.search === '' && document.body.innerText.includes('synthetic 60')`,
+  `location.search === '' && document.body.innerText.includes('synthetic 60')`,
   "clean root opens Secretary despite cached Specialist",
 );
-await send('Page.removeScriptToEvaluateOnNewDocument', {identifier:offlineHint.result.identifier});
 // Back/forward must retain ordinary Session URLs and restore the corresponding chat.
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
 await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
