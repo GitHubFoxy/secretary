@@ -1,4 +1,4 @@
-import {liveTestClock} from './live-test-clock';
+import {liveTestClock} from './test-fixtures/live-test-clock';
 import { setSpecialistModel } from './persona';
 import { chatTranscript } from './chat';
 import { LiveChat } from './live-chat';

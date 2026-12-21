@@ -63,6 +63,8 @@ function sessionUpdate(voice: string) {
 
 // The provider can outlive the logical call. Keep the closing socket reserved
 // across calls until the WebSocket closes or the five-second deadline expires.
+type LiveClosed = {usage?:{seconds?:unknown}};
+
 class LiveShutdown {
   private socket?: WebSocket;
   seconds?: number;
@@ -71,7 +73,7 @@ class LiveShutdown {
 
   get busy() { return !!this.socket; }
 
-  begin(ws: WebSocket) {
+  begin(ws: WebSocket, closed?: LiveClosed) {
     this.socket = ws;
     this.seconds = undefined;
     const finish = () => {
@@ -90,6 +92,12 @@ class LiveShutdown {
     const timer = setTimeout(force, 5000);
     ws.onclose = finish;
     ws.onerror = force;
+    const complete = (seconds:unknown) => {
+      if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds >= 0) this.seconds = seconds;
+      ws.close();
+      if (ws.readyState === 3) finish();
+    };
+    if (closed) return complete(closed.usage?.seconds);
     ws.onmessage = ({data}) => {
       if (this.socket !== ws || this.seconds !== undefined || typeof data !== 'string' || data.length > 2_000_000) return;
       let event;
@@ -97,9 +105,7 @@ class LiveShutdown {
       catch { return; }
       const seconds = event?.usage?.seconds;
       if (event?.type !== 'session.closed' || !Number.isFinite(seconds) || seconds < 0) return;
-      this.seconds = seconds;
-      ws.close();
-      if (ws.readyState === 3) finish();
+      complete(seconds);
     };
     if (ws.readyState === 2) return;
     try { ws.send(JSON.stringify({type:'session.close'})); }
@@ -305,7 +311,7 @@ class Stream {
     }, waiting ? 45000 : 15000);
   }
 
-  private disconnect() {
+  private disconnect(closed?: LiveClosed) {
     const ws = this.ws;
     if (this.listeningSince !== undefined) {
       this.unconfirmedMs += performance.now() - this.listeningSince;
@@ -317,17 +323,17 @@ class Stream {
     clearTimeout(this.timer);
     clearTimeout(this.idle);
     if (!ws) return;
-    if (this.live && (ws.readyState === 1 || ws.readyState === 2)) return this.live.shutdown.begin(ws);
+    if (this.live && (ws.readyState === 1 || ws.readyState === 2)) return this.live.shutdown.begin(ws, closed);
     if (this.live && ws.readyState === 0 && ws.terminate) ws.terminate();
     else ws.close();
   }
 
-  close(message?: string) {
+  close(message?: string, closed?: LiveClosed) {
     if (this.closed) return;
     this.closed = true;
     try { this.bridge?.close(); }
     finally {
-      this.disconnect();
+      this.disconnect(closed);
       this.release();
     }
     if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
@@ -480,7 +486,7 @@ class Stream {
       return;
     }
     if (this.bridge) {
-      if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт');
+      if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт', e);
       if (!this.started) return;
       if (e.type === 'session.output_audio.delta') {
         const pcm = pcmBytes(e.delta);
