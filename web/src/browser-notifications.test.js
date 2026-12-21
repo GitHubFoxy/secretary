@@ -115,7 +115,9 @@ test('граница переживает перезагрузку, страни
   reply = () => page(9,[]);
   b.receive(hello(9));
   await tick();
-  expect(commands.at(-1).after).toBe(8);
+  // Reconciliation starts just before the oldest still visible card.
+  expect(commands.at(-1).after).toBe(0);
+  expect(shown.every(card => card.closed)).toBe(true);
 });
 
 test('ошибка страницы не даёт live перескочить пропущенный ответ', async () => {
@@ -342,6 +344,48 @@ test('при переходе на IndexedDB старую границу и по
   await tick();
   c.receive(hello(19));
   await tick();
-  expect(commands).toEqual([{type:'replies',after:4}]);
+  expect(commands).toEqual([{type:'replies',after:4},{type:'replies',after:8}]);
   expect(shown.map(x => x.body)).toEqual(['Ответ 9','Ответ 19']);
+});
+
+test('после реконнекта снимается только прочитанная в другом клиенте карточка', async () => {
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  c.receive(live(6));
+  await tick();
+  c.disconnect();
+  reply = () => page(6,[6]);
+  c.receive(hello(6));
+  await tick();
+  expect(shown).toHaveLength(2);
+  expect(shown[0].closed).toBe(true);
+  expect(shown[1].closed).toBeFalsy();
+});
+
+test.each(['A','B'])('клик без связи ждёт подтверждения исходного Host, подключение к %s', async host => {
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  await tick();
+  c.disconnect();
+  shown[0].onclick();
+  expect(opened).toEqual([]);
+  c.receive(hello(5,host));
+  await tick();
+  expect(opened).toEqual(host === 'A' ? [5] : []);
+});
+
+test('сверка старых карточек проходит все страницы до новых ответов', async () => {
+  const c = client();
+  c.receive(hello(1));
+  for (const id of [2,3,4]) c.receive(live(id));
+  await tick();
+  c.disconnect();
+  reply = after => after === 1 ? page(2,[2],true) : page(5,[4,5]);
+  c.receive(hello(5));
+  for (let i=0;i<3;i++) await tick();
+  expect(commands.map(c => c.after)).toEqual([1,2]);
+  expect(shown.map(c => c.body)).toEqual(['Ответ 2','Ответ 3','Ответ 4','Ответ 5']);
+  expect(shown.map(c => !!c.closed)).toEqual([false,true,false,false]);
 });

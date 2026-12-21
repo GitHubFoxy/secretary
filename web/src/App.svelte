@@ -83,6 +83,7 @@
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
+  let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
@@ -349,12 +350,23 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
-    if (['hello', 'secretary_reply', 'replySeen'].includes(msg.type)) replies.receive(msg);
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
       experimentalMode = msg.experimentalMode === true;
+      if (historyHost !== msg.replyHost) {
+        // Cursors are local to a database. Never merge cached rows into another Host.
+        if (historyHost !== undefined) replyTarget = null;
+        historyHost = msg.replyHost;
+        history = [];
+        historyLoaded = historyHasMore = false;
+        historyVersion++;
+        setQueue([]);
+        try { localStorage.removeItem('last-chat'); } catch {}
+      }
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
+      replies.receive(msg);
       messageReceipts = msg.messageReceipts === 1;
       return;
     }
@@ -550,7 +562,7 @@
   const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
