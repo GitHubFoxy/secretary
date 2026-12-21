@@ -1,23 +1,88 @@
-import {test, expect} from 'bun:test';
-import {realtimeCall} from './realtime-call.js';
+import { test, expect } from 'bun:test';
+import { realtimeCall } from './realtime-call.js';
 
-test('closed and replaced calls cannot send or receive audio', async () => {
-  let call = {id:1,callId:'a',ready:Promise.resolve(true)};
-  const commands = [], events = [];
-  const rt = realtimeCall(async command => { commands.push(command); }, () => call);
-  await rt.start('model','voice', event => events.push(event));
-  rt.event({callId:'b',kind:'audio'});
-  rt.event({callId:'a',kind:'audio'});
-  await rt.audio('AQI=');
-  await rt.commit();
-  await rt.cancel(80);
-  await rt.stop();
-  rt.event({callId:'a',kind:'done'});
-  await rt.audio('ignored');
-  expect(events).toEqual([{callId:'a',kind:'audio'}]);
-  expect(commands.map(c => c.type)).toEqual(['realtimeStart','realtimeAudio','realtimeCommit','realtimeCancel','realtimeStop']);
-  const start = rt.start('model','voice', () => {});
-  call = {...call,callId:'b'};
-  await expect(start).rejects.toThrow();
-  expect(commands).toHaveLength(5);
+const silence = new Float32Array(600);
+const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
+
+function mock() {
+  const sent = [], cancelled = [], sources = [], updates = [], errors = [];
+  let receive, commits = 0;
+  const api = {
+    async start(model, voice, callback) { receive = callback; },
+    audio(data) { sent.push(atob(data)); },
+    commit() { commits++; },
+    cancel(ms) { cancelled.push(ms); },
+    stop() {},
+  };
+  const context = {
+    currentTime:0,
+    createBuffer(channels, length, rate) {
+      expect([channels, rate]).toEqual([1, 24000]);
+      const samples = new Float32Array(length);
+      return {duration:length / rate, getChannelData:() => samples};
+    },
+    createBufferSource() {
+      const source = {connect() {}, start(at) { this.at = at; }, stop() { this.stopped = true; }};
+      sources.push(source);
+      return source;
+    },
+  };
+  const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
+  call.start('model', 'voice');
+  const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
+  return {call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
+}
+
+test('PCM16 LE с прероллом, поток до паузы и один commit', () => {
+  const m = mock();
+  m.feed(silence, 60);
+  m.feed(speech, 11);
+  expect(m.sent).toHaveLength(0);
+  m.feed(speech, 1);
+  expect(m.sent).toHaveLength(28);
+  expect(m.sent[0]).toBe('\0'.repeat(1200));
+  expect(m.sent[16].slice(60, 62)).toBe('\xcd\x0c');
+  m.feed(silence, 31);
+  expect(m.commits).toBe(0);
+  m.feed(silence, 60);
+  expect(m.commits).toBe(1);
+  expect(m.sent).toHaveLength(60);
+});
+
+test('done оставляет очередь звука, эхо не перебивает, cancel учитывает только прослушанное', () => {
+  const m = mock();
+  m.feed(speech, 16);
+  m.feed(silence, 32);
+  const audio = btoa('\0\xc0'.repeat(24000));
+  m.receive({kind:'audio', audio});
+  m.receive({kind:'audio', audio});
+  m.receive({kind:'done'});
+  expect(m.sources.map(s => s.at)).toEqual([0, 1]);
+  expect(m.sources[0].buffer.getChannelData(0)[0]).toBe(-0.5);
+  expect(m.updates.filter(u => u.latency)).toHaveLength(1);
+  m.feed(speech.map(x => x / 5), 16);
+  m.feed(speech, 9);
+  expect(m.cancelled).toEqual([]);
+  m.context.currentTime = 0.65;
+  m.feed(speech, 1);
+  expect(m.cancelled).toEqual([650]);
+  expect(m.sources.every(s => s.stopped)).toBe(true);
+  m.feed(silence, 32);
+  expect(m.commits).toBe(2);
+});
+
+test('сброс микрофона очищает преролл, после остановки старые события игнорируются', () => {
+  const m = mock();
+  m.feed(speech, 10);
+  m.call.resetInput();
+  m.feed(speech, 12);
+  expect(m.sent).toHaveLength(12);
+  m.feed(silence, 32);
+  m.call.stop();
+  m.receive({kind:'audio', audio:'AAAA'});
+  m.receive({kind:'error', message:'late'});
+  m.feed(speech, 16);
+  expect(m.sources).toHaveLength(0);
+  expect(m.errors).toEqual([]);
+  expect(m.sent).toHaveLength(44);
 });

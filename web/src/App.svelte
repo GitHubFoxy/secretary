@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
   import { createStreamAsr } from './stream-asr.js';
-  import { realtimeCall } from './realtime-call.js';
+  import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
@@ -69,7 +69,7 @@
     if (connected) command({type:'voiceTiming', values});
   }
   let activeCall = null;
-  const realtime = realtimeCall((...args) => connection.request(...args), () => activeCall);
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
 
   const streamAsr = createStreamAsr(async (command, timeout) => {
     const call = activeCall;

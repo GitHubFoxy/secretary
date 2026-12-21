@@ -1,53 +1,114 @@
-export function realtimeCall(request, current) {
-  let stream;
+import { VAD, hasVoice, initialVoiceActivity, voiceActivity } from './voice-vad.js';
 
-  function send(call, type, fields) {
-    return request({type, id:call.id, callId:call.callId, ...fields}, 15000);
+export const rate = 24000;
+
+function encode(samples) {
+  const pcm = new DataView(new ArrayBuffer(samples.length * 2));
+  samples.forEach((value, i) => pcm.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true));
+  return btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)));
+}
+
+export function realtimeCall(api, context, update, fail) {
+  let closed = false, pending = false, streaming = false;
+  let vad = initialVoiceActivity(), preroll = [], lastVoice, ended, committed;
+  let first, until = 0, duration = 0, echoUntil = 0;
+  const sources = new Set();
+
+  function state() {
+    update({phase:sources.size ? 'Озвучиваю' : pending ? 'Готовлю ответ' : ''});
   }
 
-  function stop() {
-    const old = stream;
-    stream = undefined;
-    if (old?.started && current() === old.call) {
-      return send(old.call, 'realtimeStop').catch(() => {});
+  function cancel() {
+    if (!pending && !sources.size) return;
+    pending = false;
+    for (const source of sources) source.stop();
+    sources.clear();
+    state();
+    echoUntil = context.currentTime + 0.2;
+    api.cancel(Math.round((duration - Math.max(0, until - context.currentTime)) * 1000));
+  }
+
+  function play(data) {
+    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    if (!bytes.length) return;
+    if (bytes.length % 2) throw new Error('PCM16');
+    const pcm = new DataView(bytes.buffer);
+    const buffer = context.createBuffer(1, bytes.length / 2, rate);
+    const channel = buffer.getChannelData(0);
+    for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    const now = context.currentTime;
+    const start = Math.max(now, until);
+    source.onended = () => {
+      if (sources.delete(source) && !sources.size) state();
+    };
+    sources.add(source);
+    source.start(start);
+    until = start + buffer.duration;
+    duration += buffer.duration;
+    echoUntil = until + 0.2;
+    if (first) {
+      first = false;
+      const sound = performance.now() + 1000 * (start - now + (context.baseLatency || 0) + (context.outputLatency || 0));
+      update({latency:[Math.round(sound - ended), Math.round(sound - committed)]});
+    }
+    state();
+  }
+
+  function event({kind, audio, message}) {
+    if (closed) return;
+    if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
+    if (!pending) return;
+    if (kind === 'audio') {
+      try { play(audio); }
+      catch { fail('Не удалось воспроизвести ответ'); }
+    }
+    if (kind === 'done') {
+      pending = false;
+      state();
     }
   }
 
-  function transmit(type, fields) {
-    const active = stream;
-    if (!active?.started || current() !== active.call) return;
-    return send(active.call, type, fields).catch(() => {
-      if (stream !== active) return;
-      stop();
-      active.receive({kind:'error', message:'Передача звука прервалась. Подключитесь снова.'});
-    });
+  function frame(samples) {
+    if (closed) return;
+    const rms = Math.sqrt(samples.reduce((sum, x) => sum + x*x, 0) / samples.length);
+    update({rms});
+    const echo = !streaming && (sources.size > 0 || context.currentTime < echoUntil);
+    vad = voiceActivity(vad, rms, echo, rms >= VAD.floor && hasVoice(samples, rate));
+    if (!vad.silence) lastVoice = performance.now();
+    if (!streaming) {
+      preroll.push(samples);
+      if (preroll.length > (400 + VAD.speech) / VAD.window) preroll.shift();
+      if (!vad.interrupt && vad.speech < VAD.speech) return;
+      cancel();
+      streaming = true;
+      for (const chunk of preroll) api.audio(encode(chunk));
+      preroll = [];
+    } else api.audio(encode(samples));
+    if (vad.silence < VAD.silence && vad.speech < 60000) return;
+    streaming = false;
+    vad = initialVoiceActivity();
+    pending = first = true;
+    until = duration = 0;
+    ended = lastVoice;
+    committed = performance.now();
+    state();
+    api.commit();
   }
 
   return {
-    async models() {
-      const result = await request({type:'realtimeModels', id:1}, 8000);
-      return result.models ?? [];
+    start(model, voice) {
+      return api.start(model, voice, event);
     },
-    async start(model, voice, receive) {
-      stop();
-      const call = current();
-      const pending = stream = {call, receive};
-      if (!call || !await call.ready || current() !== call || stream !== pending) throw new Error('Звонок прерван');
-      pending.started = true;
-      try {
-        await send(call, 'realtimeStart', {model, voice});
-        if (stream !== pending || current() !== call) throw new Error('Звонок прерван');
-      } catch (error) {
-        if (stream === pending) stop();
-        throw error;
-      }
+    frame, cancel,
+    get streaming() { return streaming; },
+    resetInput() { preroll = []; vad = initialVoiceActivity(); },
+    stop() {
+      closed = true;
+      sources.clear();
+      api.stop();
     },
-    event(message) {
-      if (stream?.started && stream.call === current() && stream.call.callId === message.callId) stream.receive(message);
-    },
-    audio: audio => transmit('realtimeAudio', {audio}),
-    commit: () => transmit('realtimeCommit'),
-    cancel: playedMs => transmit('realtimeCancel', {playedMs}),
-    stop,
   };
 }
