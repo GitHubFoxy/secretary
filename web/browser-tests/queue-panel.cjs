@@ -235,6 +235,8 @@ async function scenario(browser, width) {
     ]);
     assert.deepEqual([retry.type, retry.id, retry.messageId], ['sendQueued', 1, incoming.id]);
     queue({ ...incoming, urgent: true });
+    await send(incomingCard).waitFor({state:"visible"});
+    emit({type:"sessions", sessions});
     await send(incomingCard).waitFor({ state: 'detached' });
     queue({ ...pending(74, '[report #2 codex /tmp] Отчёт в доставке'), delivering: true });
     const inFlight = history.filter({ hasText: 'Отчёт в доставке' });
