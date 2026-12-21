@@ -29,6 +29,8 @@ type Options = {
   mcpUrl?: string;
 };
 
+export class SessionCreationRejected extends Error {}
+
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => this.insert(settings));
   readonly schedules: Schedules;
@@ -152,15 +154,20 @@ export class Sessions {
   }
 
   async create(settings: NewSession) {
-    if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
-    const parent = settings.parentId == null ? null : this.get(settings.parentId).info;
-    const nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
-    if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
-      throw new Error('Worker должен работать на машине своего Specialist');
-    await this.check(settings, nodeId);
-    if (nodeId !== null) this.requireNode(nodeId);
-    if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
-    const folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
+    let nodeId: string | null, folder: string;
+    try {
+      if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
+      const parent = settings.parentId == null ? null : this.get(settings.parentId).info;
+      nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
+      if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
+        throw new Error('Worker должен работать на машине своего Specialist');
+      await this.check(settings, nodeId);
+      if (nodeId !== null) this.requireNode(nodeId);
+      if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
+      folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
+    } catch (cause) {
+      throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
+    }
     const session = this.insert({ ...settings, nodeId, folder });
     this.options.onChange();
     return session;
@@ -248,6 +255,7 @@ export class Sessions {
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }, source) => {
+      if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;

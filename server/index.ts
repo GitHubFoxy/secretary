@@ -1,3 +1,5 @@
+import { LiveChat } from './live-chat';
+import { LiveTasks } from './live-tasks';
 import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
@@ -70,6 +72,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor) {
+    if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply') { publish(event); return; }
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
@@ -101,7 +104,8 @@ function stopRecognition(send: Client) {
   recognition.get(send)?.asr.stop();
   recognition.delete(send);
 }
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event));
+const liveTasks = new LiveTasks(sessions, db);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), process.env, undefined, liveTasks, new LiveChat(sessions, db));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
@@ -145,6 +149,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
+  realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
   realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
   realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),
@@ -153,6 +158,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callStart: (cmd, send) => { calls.start(cmd, send);
     if (recognition.get(send)?.callId !== cmd.callId) stopRecognition(send);
     realtime.close(send, cmd.callId); },
+  callDelegate: (cmd, send) => {
+    calls.requireActive(cmd, send);
+    if (typeof cmd.key !== 'string' || !/^[a-f0-9-]{36}$/.test(cmd.key) || typeof cmd.text !== 'string' || cmd.text.length > 4000)
+      throw new Error('Проверьте поручение');
+    return liveTasks.run('start', 0, cmd.text.trim(), 'confirmed:' + cmd.key);
+  },
   callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),

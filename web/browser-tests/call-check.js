@@ -27,23 +27,26 @@ async function checkSignal(page) {
   await page.emulateMedia({reducedMotion:'no-preference'});
 }
 
-async function check(sheet, width) {
+async function check(sheet, width, scenario, transcript) {
   const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
+  const messages = [], submitted = Promise.withResolvers();
   const writes = [], calls = [];
   const draftRequest = Promise.withResolvers();
   let requests = 0, socket, settings, photo, engine = 'piper';
   const send = message => socket.send(JSON.stringify(message));
-  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio'}]});
+  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio', folder:'/studio', node_id:'remote', parent_id:1},
+    {id:3, parent_id:2}, {id:4, parent_id:null, orphaned_worker:1}, {id:5, parent_id:null, name:'Local'}]});
   await page.routeWebSocket('**/*', ws => {
     socket = ws;
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
-      if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest.resolve(cmd.requestId); return; }
+      if (sheet && width === 1280 && cmd.type === 'draftSave') { if (cmd.text) draftRequest.resolve(cmd.requestId); else send({type:'reply',requestId:cmd.requestId}); return; }
+      if (cmd.type === 'send' || cmd.type === 'callDelegate') { messages.push(cmd); submitted.resolve(cmd); }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -71,6 +74,13 @@ async function check(sheet, width) {
       writes.push([request.method(), path, request.postData()]);
       return route.fulfill({status:request.postData() === 'piper' ? (width === 320 ? 200 : 400) : 204});
     }
+    if (path === '/voice' && scenario) {
+      if (!Array.isArray(transcript)) return route.fulfill({json:{text:transcript}});
+      const text = transcript.shift();
+      if (text === 'Передай в чат.') await recognition.promise;
+      else recognition.resolve();
+      return route.fulfill({json:{text}});
+    }
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
       requests++;
@@ -79,7 +89,7 @@ async function check(sheet, width) {
     }
     return route.fulfill({json:{}});
   });
-  await page.addInitScript(({sheet, width}) => {
+  await page.addInitScript(({sheet, width, split}) => {
     if (width !== 320) window.SecretaryOverlay = {close:() => window.overlayClosed = true};
     window.tracks = [];
     const media = navigator.mediaDevices;
@@ -87,7 +97,7 @@ async function check(sheet, width) {
     media.getUserMedia = async options => {
       if (window.deny) throw new DOMException('private-script', 'NotAllowedError');
       let stream;
-      if (sheet && !window.tone) {
+      if (sheet && (!window.tone || (split && tracks.length === 1))) {
         const context = window.tone = new AudioContext();
         const output = context.createMediaStreamDestination();
         const tone = context.createOscillator();
@@ -101,7 +111,7 @@ async function check(sheet, width) {
       if (window.delayMedia) await new Promise(resolve => window.releaseMedia = resolve);
       return stream;
     };
-  }, {sheet, width});
+  }, {sheet, width, split:Array.isArray(transcript)});
   const button = name => page.getByRole('button', {name, exact:true});
   const visible = text => page.getByText(text, {exact:true}).waitFor();
   const stopped = () => page.waitForFunction(() => tracks.length && tracks.every(t => t.readyState === 'ended'));
@@ -121,6 +131,57 @@ async function check(sheet, width) {
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
   assert.equal(await call.getByRole('combobox').count(), 0);
   assert.equal(requests, 0);
+  if (scenario) {
+    const dialog = page.getByRole('dialog', {name:'Передать в чат'});
+    if (scenario === 'speech') {
+      const cmd = await Promise.race([submitted.promise, dialog.waitFor()]);
+      assert.equal(cmd.voice, true);
+      assert.equal(cmd.callId, calls[0].callId);
+      assert.equal(cmd.id, 1);
+    } else {
+      await dialog.waitFor();
+      assert.equal(messages.length, 0);
+      assert.equal(await dialog.locator('option').count(), 3);
+      assert.match(await dialog.locator('option').nth(1).textContent(), /Studio.*\/studio.*remote/);
+      assert.equal(await dialog.locator('textarea').inputValue(), 'Привет!');
+      if (scenario === 'delegate') {
+        await dialog.getByRole('checkbox').check();
+        assert.equal(await dialog.locator('select').isDisabled(), true);
+        await dialog.getByText('Поручить',{exact:true}).click();
+        await dialog.waitFor({state:'hidden'});
+        assert.equal(messages.length,1);
+        const {key,requestId,...cmd}=messages[0];
+        assert.match(key,/^[0-9a-f-]{36}$/);
+        assert.deepEqual(cmd,{type:'callDelegate',id:1,callId:calls[0].callId,text:'Привет!'});
+        assert.deepEqual(errors, []);
+        await page.close();
+        return;
+      }
+      if (scenario !== 'send') {
+        if (scenario === 'disconnect') await socket.close();
+        else await dialog.getByText('Отмена').click();
+        await dialog.waitFor({state:'hidden'});
+        await expand.click();
+        await exit.click();
+        await stopped();
+        assert.equal(messages.length, 0);
+        assert.deepEqual(errors, []);
+        await page.close();
+        return;
+      }
+      await dialog.locator('select').selectOption({index:1});
+      await dialog.locator('textarea').fill('Изменено');
+      await dialog.getByText('Отправить').click();
+      await dialog.waitFor({state:'hidden'});
+      assert.equal(messages.length, 1);
+      const {requestId, clientMessageId, ...command} = messages[0];
+      assert.match(clientMessageId, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(command, {type:'send', id:2, text:'Изменено', immediate:false});
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+    return;
+  }
   if (sheet) {
     await expand.waitFor();
     await visible('Распознаю речь');
@@ -136,13 +197,13 @@ async function check(sheet, width) {
     const draft = page.getByRole('textbox',{name:/Инструкции/});
     await draft.fill('Черновик без сохранения');
     await button('Открыть панель Secretary').click();
-    await button('Свернуть в шар · демо').click();
+    await button('Свернуть в шар').click();
     assert.equal(await draft.inputValue(), 'Черновик без сохранения');
     if (width !== 390) await draft.fill('');
     if (width === 1280) {
       await button('Назад').click();
       await button('Назад').click();
-      await button('Свернуть в шар · демо').click();
+      await button('Свернуть в шар').click();
       await page.locator('#message').fill('Без подтверждения');
     }
     await button('Открыть панель Secretary').click();
@@ -165,8 +226,21 @@ async function check(sheet, width) {
       assert(!await page.evaluate(() => window.overlayClosed));
       assert.equal(await back(), false);
       const requestId = await Promise.race([draftRequest.promise, new Promise((_, reject) => setTimeout(() => reject(Error("draftSave")), 5000).unref())]);
+      const warning = page.getByText('Звонок завершён. Сохраните изменения перед закрытием.');
+      await warning.waitFor();
       send({type:'reply', requestId});
+      await warning.waitFor({state:'hidden'});
       await page.waitForFunction(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+      await page.locator('#message').fill('');
+      await warning.waitFor();
+      await warning.waitFor({state:'hidden'});
+      await button('Голосовое сообщение').press('Enter');
+      const recording = page.getByText('Завершите запись сообщения перед закрытием.');
+      await recording.waitFor();
+      assert.equal(await back(), false);
+      await button('Удалить запись').click();
+      await recording.waitFor({state:'hidden'});
+      assert.equal(await back(), true);
       assert.equal(calls.filter(c => c.type === 'callEnd' && c.callId === lastCallId).length, 1);
     } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
     else await page.waitForFunction(() => window.overlayClosed);
@@ -178,7 +252,7 @@ async function check(sheet, width) {
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await face.evaluate(el => el.getAnimations({subtree:true}).length), 0);
     await page.emulateMedia({reducedMotion:'no-preference'});
-    await button('Свернуть в шар · демо').click();
+    await button('Свернуть в шар').click();
     await button('Список сессий').click();
     await page.getByText('Studio',{exact:true}).click();
     await button('Открыть панель Secretary').click();
@@ -205,12 +279,10 @@ async function check(sheet, width) {
     assert.equal(photo.images[0].type, 'image/jpeg');
     assert.equal(photo.id, 1);
     assert(photo.images[0].data.length > 0);
-    const demo = button('Видео (демо)');
-    await demo.click();
-    await visible('Видео · демо');
+    assert(await button('Видео недоступно').isDisabled());
+    assert(!/демо|смахните вверх|тап по фону/i.test(await call.innerText()));
+    await button('Выключить камеру').click();
     await stopped();
-    await demo.click();
-    assert.equal(await demo.getAttribute('aria-pressed'), 'false');
 
     await button('Открыть профиль').click();
     const profile = page.getByTitle('Настройки', {exact:true});
@@ -294,6 +366,12 @@ async function check(sheet, width) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(true, 320, 'delegate', ['Передай в чат.', 'Привет!']);
+  await check(true, 320, 'delegate', 'Передай в чат: Привет!');
+  await check(true, 390, 'send', 'Передай в чат: Привет!');
+  await check(true, 390, 'cancel', 'В чат Привет!');
+  await check(true, 390, 'disconnect', 'В чат: Привет!');
+  await check(true, 390, 'speech', 'Расскажи про вход в чат');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
     await check(true, width);

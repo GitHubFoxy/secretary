@@ -84,7 +84,7 @@ test('голос сохраняется для движка, не меняетс
             if (event.type !== 'speech_audio') resolve(event);
           });
           speech.start();
-          speech.event({type:'call_summary', text:'Первое предложение. Второе предложение.'});
+          speech.event({type:'opencode_result', text:'Первое предложение. Второе предложение.'});
           speech.end(false);
         });
       }

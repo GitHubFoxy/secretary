@@ -30,8 +30,21 @@ export function nextCron(expression: string, after: number) {
 type Schedule = { id: number; session_id: number; text: string; cron: string | null; next_run: number | null; last_run: number | null };
 export class Schedules {
   constructor(private db: Database, private sessions: Sessions) {}
+  cancelled(sessionId: number) {
+    // The dispatcher can run without LiveTasks, including on an existing Host.
+    if (!this.db.query("SELECT 1 FROM sqlite_schema WHERE name = 'live_task_requests'").get()) return false;
+    return !!this.db.query(`WITH RECURSIVE ancestors(id) AS (
+      VALUES (?) UNION SELECT parent_id FROM sessions JOIN ancestors ON sessions.id = ancestors.id
+    ) SELECT 1 FROM live_task_requests WHERE action = 'cancel' AND task IN ancestors LIMIT 1`).get(sessionId);
+  }
+  removeTree(sessionId: number) {
+    this.db.query(`WITH RECURSIVE tree(id) AS (
+      VALUES (?) UNION SELECT sessions.id FROM sessions JOIN tree ON sessions.parent_id = tree.id
+    ) DELETE FROM schedules WHERE session_id IN tree`).run(sessionId);
+  }
   add(sessionId: number, text: unknown, cron: unknown, at: unknown, now = Date.now()) {
     this.sessions.get(sessionId).requireAccess();
+    if (this.cancelled(sessionId)) throw new Error('Поручение отменено');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Укажите текст');
     if ((cron === undefined) === (at === undefined)) throw new Error('Укажите cron или at');
     let next: number;
@@ -60,6 +73,12 @@ export class Schedules {
   tick(now = Date.now()) {
     const due = this.db.query('SELECT * FROM schedules WHERE next_run <= ? ORDER BY next_run, id').all(now) as Schedule[];
     for (const row of due) {
+      // Dispatching an earlier row can synchronously cancel another due task.
+      if (!this.db.query('SELECT 1 FROM schedules WHERE id = ? AND next_run = ?').get(row.id, row.next_run)) continue;
+      if (this.cancelled(row.session_id)) {
+        this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
+        continue;
+      }
       const session = this.sessions.get(row.session_id);
       if (session.revoked) {
         this.disable(row.session_id);

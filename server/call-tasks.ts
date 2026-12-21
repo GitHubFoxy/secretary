@@ -3,12 +3,12 @@ import { join } from 'node:path';
 import { specialistModel } from './persona';
 import { SECRETARY_ID, type Session } from './session';
 import type { NewSession, Sessions } from './sessions';
-import type { Message, SpeechTarget } from './queue';
+import type { Message } from './queue';
 import { reportText, visibleAnswer } from './chat';
 
 type Task = {
   session: Session;
-  target: SpeechTarget;
+  signal: AbortSignal;
   revision: string;
   cancelled: boolean;
   report?: Message;
@@ -65,13 +65,13 @@ export class CallTasks {
       const concurrent = replay();
       if (concurrent) return concurrent;
       const session = this.insert({harness, model, reasoning, folder:mkdtempSync(join(root, 'call-')), name:'Поручение из звонка', parentId:SECRETARY_ID});
-      task = {session, target, revision:crypto.randomUUID(), cancelled:false};
+      task = {session, signal, revision:crypto.randomUUID(), cancelled:false};
       this.tasks.set(session, task);
       signal.addEventListener('abort', () => this.tasks.delete(session), {once:true});
     } else {
       const session = this.sessions.get(taskId);
       const owned = this.tasks.get(session);
-      if (!owned || owned.target.signal !== signal || session.info.parent_id !== SECRETARY_ID) throw new Error('Нет доступа к поручению');
+      if (!owned || owned.signal !== signal || session.info.parent_id !== SECRETARY_ID) throw new Error('Нет доступа к поручению');
       task = owned;
       if (action === 'status') return this.status(task);
       if (task.cancelled) {
@@ -105,7 +105,7 @@ export class CallTasks {
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
     if (!task.cancelled && !task.report && visibleAnswer(answer)) {
-      task.report = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), task.target);
+      task.report = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer));
     }
     return true;
   }

@@ -11,7 +11,8 @@ import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
-import { chatMessage, chatPage, chatTranscript } from './chat';
+import { VoiceContext } from './voice-context';
+import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
@@ -55,6 +56,29 @@ test('событие ответа публикуется только после
   specialist.send('задача'); calls[1].start(); calls[1].answer('готово'); await tick();
   secretary.send('ещё'); calls[2].start(); calls[2].options.onEvent({type:'result', result:'черновик'}); calls[2].end(false); await tick();
   expect(published.filter(e => e.type === 'secretary_reply')).toHaveLength(1);
+});
+
+test('sendQueued не делает старый отчёт последним ни до, ни после его доставки', async () => {
+  const {db, calls, sessions} = setup();
+  const secretary = sessions.get(1);
+  const voice = new VoiceContext(db);
+  const agent = {id:3, harness:'claude', folder:'/private'};
+  secretary.send('ход');
+  calls[0].start();
+  secretary.send(reportText(agent, 'A'));
+  secretary.send(reportText(agent, 'B'));
+  secretary.sendQueued(secretary.queue.list()[1].id);
+  calls[0].end(false);
+  await tick();
+  calls[1].start();
+  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
+  expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
+  calls[1].answer('ok');
+  await tick();
+  calls[2].start();
+  expect(voice.latestReport()).toBe('Отчёт #3: B');
+  calls[2].answer('ok');
+  await tick();
 });
 
 test('выбранное сообщение из очереди прерывает ход, остальные сохраняют порядок', async () => {
@@ -1522,4 +1546,30 @@ test('смена модели Secretary заблокирована и между
   expect(change).toThrow('Сначала завершите звонок');
   voice.close(socket);
   expect(change).not.toThrow();
+});
+
+test('срочный отчёт через Worker и Specialist не смешивается с голосовой очередью', async () => {
+  const { sessions, calls, create, published } = setup();
+  const secretary = sessions.get(1);
+  const specialist = await create({ parentId: 1 });
+  const worker = await create({ parentId: specialist.id });
+  secretary.send('разговор', [], false, true, () => {});
+  calls[0].start();
+  worker.send('проверь');
+  calls[1].start(); calls[1].answer('проверено'); await tick();
+  expect(calls[2].text).toContain('проверено');
+  calls[2].start(); calls[2].answer('готово'); await tick();
+  const speech = () => published.filter(event => event.type.startsWith('speech_')).map(event => event.type);
+  expect(speech()).toEqual(['speech_start']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  secretary.sendQueued(secretary.queue.list()[0].id);
+  secretary.send('вопрос', [], true, true, () => {});
+  calls[0].end(false); await tick();
+  expect(calls[3].text).toBe(`[report #${specialist.id} claude /tmp] готово`);
+  calls[3].start();
+  expect(speech()).toEqual(['speech_start', 'speech_end']);
+  calls[3].answer('Нужно решение'); await tick();
+  expect(calls[4].text).toBe('вопрос');
+  expect(speech()).toEqual(['speech_start', 'speech_end', 'speech_start']);
+  calls[4].start(); calls[4].end(true); await tick();
 });

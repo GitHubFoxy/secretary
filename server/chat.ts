@@ -39,13 +39,8 @@ export function visibleAnswer(text: string | null | undefined): text is string {
   return !!text && !text.startsWith('NO_REPLY');
 }
 
-export function isCallSummary(answer: string, report: string) {
-  const raw = reportPattern.exec(report)?.[4];
-  return visibleAnswer(answer.trim()) && !answer.includes('[report #') && answer.trim() !== raw?.trim();
-}
 
 export function speechAnswer(event: any) {
-  if (event?.type === 'call_summary') return event.text;
   return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
     : event?.type === 'assistant'
     ? (event.message?.content || []).filter((block: any) => block.type === 'text').map((block: any) => block.text).join('\n')
@@ -243,6 +238,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
+      if (view !== 'chat' && event.liveTranscript) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
         yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};

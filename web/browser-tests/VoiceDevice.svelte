@@ -33,7 +33,7 @@
       <button onclick={() => go('weather')} aria-label="Погода">☀　Погода　 +12°</button>
       <button onclick={() => go('chat')}>Secretary</button>
     {:else}
-      <p>Погода · Демо</p>
+      <p>Погода</p>
       <strong>+12°</strong>
       <p>Ясно　↑ 14°　↓ 7°</p>
       <div class="sun"></div>
@@ -43,7 +43,7 @@
   </section>
 {/if}
 <nav>
-  <small>ДЕМО · ОС</small>
+  <small>Макет ОС</small>
   <button onclick={back}>Назад</button>
   <button onclick={() => go('home')}>Домой</button>
   <button onpointerdown={hold} onpointerup={release} onpointercancel={release}

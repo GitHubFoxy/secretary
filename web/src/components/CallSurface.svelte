@@ -93,10 +93,7 @@
 <section bind:this={viewport} aria-label="Звонок" class={view} class:dragging={progress !== null} use:gestures
   style:--p={progress ?? Number(full)} style:--footer="{footerHeight}px" style:--clearance="{clearance}px">
   <button class="shade" aria-label="Завершить звонок касанием фона" inert={view !== 'panel'} onclick={() => onclose()}></button>
-  <div class="hint" aria-hidden="true">
-    <strong>Смахните вверх, чтобы раскрыть</strong>
-    Тап по фону завершит звонок
-  </div>
+  <svg class="hint" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 15l7-7 7 7"/></svg>
   <div class="surface" bind:this={surface}>
     <header inert={ball}>
       <button class="menu" inert={!full} aria-label="Открыть профиль" onclick={() => onprofile()}>
@@ -106,7 +103,7 @@
         Secretary
         <time>{pad(Math.floor(seconds / 60))}:{pad(seconds % 60)}</time>
       </button>
-      <button aria-label="Свернуть в шар · демо" title="Шар · демо" onclick={() => onview('ball')}>
+      <button aria-label="Свернуть в шар" title="Свернуть в шар" onclick={() => onview('ball')}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/></svg>
       </button>
     </header>
@@ -142,10 +139,9 @@
   .shade { position: absolute; inset: 0; background: #100b0855; backdrop-filter: blur(2px); opacity: 0; transition: opacity var(--motion); }
   .panel .shade { pointer-events: auto; opacity: 1; touch-action: none; }
   .hint {
-    position: absolute; width: 100%; text-align: center; bottom: calc(var(--b) + var(--height) + 17px);
-    font-size: 12px; line-height: 1.55; text-shadow: 0 1px 5px #000; opacity: 0; transition: opacity .2s;
+    position: absolute; left: calc(50% - 11px); bottom: calc(var(--b) + var(--height) + 6px);
+    opacity: 0; color: #fff7; transition: opacity .2s;
   }
-  strong { display: block; font-size: 14px; font-weight: 600; }
   .surface {
     position: absolute; overflow: hidden; pointer-events: auto; touch-action: none;
     inset-inline: calc(10px * (1 - var(--p)));
