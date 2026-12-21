@@ -10,6 +10,7 @@ test('уведомление только для непустого ответа
 const hello = (replyCursor, replyHost = 'A') => ({type:'hello', replyHost, replyCursor});
 const live = cursor => ({type:'secretary_reply', cursor, text:'Ответ ' + cursor});
 const page = (through, cursors, hasMore = false) => ({through, items:cursors.map(live), hasMore});
+let inTransaction = false;
 let storage, shown, commands, opened, clients, timers, restore, reply;
 function client(native = false) {
   const c = createReplyNotifications({native, open:id => opened.push(id), request:async command => {
@@ -37,6 +38,24 @@ beforeEach(async () => {
       constructor(_, options) { this.body = options.body; shown.push(this); }
       close() { this.closed = true; }
     },
+    indexedDB:{open() {
+      const db = {
+        close() {},
+        transaction() {
+          const tx = {objectStore:() => ({get:() => request})};
+          const request = {};
+          lock = lock.then(() => {
+            inTransaction = true;
+            try { request.onsuccess(); } finally { inTransaction = false; }
+            tx.oncomplete?.();
+          });
+          return tx;
+        },
+      };
+      const opening = {result:db};
+      queueMicrotask(() => opening.onsuccess());
+      return opening;
+    }},
     navigator:{locks:{request:(_, fn) => lock = lock.then(fn, fn)}},
     document:{visibilityState:'visible'},
     setTimeout:fn => timers.push(fn),
@@ -257,4 +276,54 @@ test('включение в открытой вкладке сохраняет �
   await tick();
   expect(commands).toEqual([{type:'replies',after:5}]);
   expect(shown.map(x => x.body)).toEqual(['Ответ 6']);
+});
+
+test.each(['Web Locks','IndexedDB'])('после включения ошибка первой карточки оставляет пробел до переподключения (%s)', async mode => {
+  if (mode === 'IndexedDB') navigator.locks = undefined;
+  await setNotificationsEnabled(false);
+  const c = client();
+  c.receive(hello(4));
+  await setNotificationsEnabled(true);
+  const original = Notification;
+  globalThis.Notification = class extends original {
+    constructor(title, options) {
+      if (options.body === 'Ответ 7') throw Error('failed');
+      super(title, options);
+    }
+  };
+  c.receive(live(7));
+  c.receive(live(11));
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 11']);
+  globalThis.Notification = original;
+  reply = () => page(11,[7,11]);
+  c.receive(hello(11));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:4}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 11','Ответ 7']);
+});
+
+test('после отката базы новый ответ может повторно использовать старый курсор', async () => {
+  const c = client();
+  c.receive(hello(12));
+  await tick();
+  c.receive(hello(3));
+  c.receive(live(12));
+  await tick();
+  expect(commands).toEqual([]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 12']);
+});
+
+test('без Web Locks две вкладки показывают одну карточку при одновременном чтении', async () => {
+  navigator.locks = undefined;
+  const a = client(), b = client();
+  for (const c of [a,b]) c.receive(hello(1));
+  await tick();
+  // Без транзакции обе вкладки видят один и тот же снимок до записи соседа.
+  const snapshot = new Map(storage);
+  const read = localStorage.getItem;
+  localStorage.getItem = k => inTransaction ? read(k) : snapshot.get(k) ?? null;
+  for (const c of [a,b]) c.receive(live(3));
+  await tick();
+  expect(shown.map(x => x.body)).toEqual(['Ответ 3']);
 });

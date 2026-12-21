@@ -33,6 +33,30 @@ const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item
 // Give the visible chat time to render and broadcast replySeen.
 const grace = 1200;
 
+function exclusive(name, commit) {
+  if (globalThis.navigator?.locks) return navigator.locks.request(name, commit);
+  // Overlapping readwrite transactions run serially across tabs. The first
+  // request succeeds only once the transaction actually owns the store.
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(key, 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('locks');
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      try {
+        const tx = db.transaction('locks', 'readwrite');
+        let result;
+        tx.onabort = () => reject(tx.error);
+        tx.oncomplete = () => resolve(result);
+        tx.objectStore('locks').get(name).onsuccess = () => {
+          try { result = commit(); } catch (error) { reject(error); }
+        };
+      } catch (error) { reject(error); }
+      finally { db.close(); }
+    };
+  });
+}
+
 export function createReplyNotifications({request, open, native}) {
   let current, destroyed = false;
   const cards = new Map();
@@ -98,7 +122,7 @@ export function createReplyNotifications({request, open, native}) {
 
     let latest = maximum;
     const name = key + ':' + host;
-    let blocked = true;
+
     function epoch() {
       try {
         if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
@@ -108,9 +132,9 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     // Only the synchronous read/modify/write needs a lock. Never block seen on network or timers.
-    async function update(version, change) {
+    async function update(version, change, {persistOnDisconnect = false} = {}) {
       function commit() {
-        if (current !== session || version === null || epoch() !== version) return;
+        if ((!persistOnDisconnect && current !== session) || version === null || epoch() !== version) return;
         let state;
         try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
         if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
@@ -126,7 +150,7 @@ export function createReplyNotifications({request, open, native}) {
         }
         return state.through;
       }
-      return globalThis.navigator?.locks ? navigator.locks.request(name, commit) : commit();
+      return exclusive(name, commit);
     }
 
     session.read = cursor => {
@@ -143,8 +167,12 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     async function replay(version) {
-      let after = await update(version, state => { state.through ??= maximum; });
-      if (after >= maximum) { blocked = false; return; }
+      let after = await update(version, state => {
+        // A restored database can reuse cursors beyond the new maximum.
+        state.through = Math.min(state.through ?? maximum, maximum);
+        state.ids = state.ids.filter(id => id <= maximum);
+      });
+      if (after >= maximum) return;
       while (current === session && epoch() === version && valid(after)) {
         const {items, through, hasMore} = await request({type:'replies', after});
         if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
@@ -157,36 +185,32 @@ export function createReplyNotifications({request, open, native}) {
         });
         if (!hasMore) break;
       }
-      blocked = !(after >= maximum);
     }
 
     // A user can enable notifications after hello and disconnect before any live reply.
     session.enable = () => {
       const version = epoch();
       if (version === null) return;
-      let state;
-      try { state = JSON.parse(localStorage.getItem(name)); } catch {}
-      if (state?.version !== version) {
-        localStorage.setItem(name, JSON.stringify({version, through:latest, ids:[]}));
-      }
+      const baseline = latest;
+      update(version, state => { state.through ??= baseline; }, {persistOnDisconnect:true}).catch(() => {});
     };
     const initial = epoch();
     const ready = replay(initial).catch(() => {});
     session.live = item => {
       if (!validReply(item)) return;
+      const previous = latest;
       latest = Math.max(latest, item.cursor);
       const version = epoch();
       if (version === null) return;
       waitForSeen().then(async () => {
         if (current !== session) return;
         if (version === initial) await ready;
-        try {
-          await update(version, state => {
-            process(state, item);
-            // After a failed page keep the gap for reconnect, even if live delivery succeeds.
-            if (!blocked || version !== initial) state.through = Math.max(state.through, item.cursor);
-          });
-        } catch { blocked = true; }
+        await update(version, state => {
+          process(state, item);
+          // Only advance from a confirmed predecessor. A failed card or page
+          // leaves a gap for replay, including when enabled after hello.
+          if (state.through >= previous) state.through = Math.max(state.through, item.cursor);
+        }).catch(() => {});
       });
     };
   }
