@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
+  import { realtimeCall } from './realtime-call.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
@@ -67,6 +68,7 @@
     if (connected) command({type:'voiceTiming', values});
   }
   let activeCall = null;
+  const realtime = realtimeCall((...args) => connection.request(...args), () => activeCall);
 
   function startCall() {
     if (activeCall || !connected || !current?.secretary) return;
@@ -83,6 +85,7 @@
   function finishCall() {
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
+    realtime.stop();
     activeCall = null;
     controller.abort(connected ? 'closed' : 'offline');
     // On disconnect the server closes this UUID. Never replay callEnd on another socket.
@@ -359,6 +362,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'realtime') return realtime.event(msg);
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') {
       optimisticMessages = msg.optimisticMessages === 1;
@@ -472,11 +476,11 @@
           if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
-          if (item.timing) {
-            item.timing.recognized = performance.now();
-            voiceTimings.set(item.key, item.timing);
-          }
           update({transcript});
+        }
+        if (item.timing) {
+          item.timing.recognized = performance.now();
+          voiceTimings.set(item.key, item.timing);
         }
         const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
@@ -680,7 +684,7 @@
   }
   $: if (voiceMode && !current?.secretary) voiceMode = false;
   $: voiceProps = {
-    voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
+    realtime, voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
     speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),

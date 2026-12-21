@@ -1,0 +1,53 @@
+export function realtimeCall(request, current) {
+  let stream;
+
+  function send(call, type, fields) {
+    return request({type, id:call.id, callId:call.callId, ...fields}, 15000);
+  }
+
+  function stop() {
+    const old = stream;
+    stream = undefined;
+    if (old?.started && current() === old.call) {
+      return send(old.call, 'realtimeStop').catch(() => {});
+    }
+  }
+
+  function transmit(type, fields) {
+    const active = stream;
+    if (!active?.started || current() !== active.call) return;
+    return send(active.call, type, fields).catch(() => {
+      if (stream !== active) return;
+      stop();
+      active.receive({kind:'error', message:'Передача звука прервалась. Подключитесь снова.'});
+    });
+  }
+
+  return {
+    async models() {
+      const result = await request({type:'realtimeModels', id:1}, 8000);
+      return result.models ?? [];
+    },
+    async start(model, voice, receive) {
+      stop();
+      const call = current();
+      const pending = stream = {call, receive};
+      if (!call || !await call.ready || current() !== call || stream !== pending) throw new Error('Звонок прерван');
+      pending.started = true;
+      try {
+        await send(call, 'realtimeStart', {model, voice});
+        if (stream !== pending || current() !== call) throw new Error('Звонок прерван');
+      } catch (error) {
+        if (stream === pending) stop();
+        throw error;
+      }
+    },
+    event(message) {
+      if (stream?.started && stream.call === current() && stream.call.callId === message.callId) stream.receive(message);
+    },
+    audio: audio => transmit('realtimeAudio', {audio}),
+    commit: () => transmit('realtimeCommit'),
+    cancel: playedMs => transmit('realtimeCancel', {playedMs}),
+    stop,
+  };
+}
