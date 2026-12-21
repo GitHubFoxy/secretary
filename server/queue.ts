@@ -3,7 +3,7 @@ import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
-export type Message = { id: number; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; speechTarget?: (message: object) => void };
+export type Message = { retrying?: boolean; id: number; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; speechTarget?: (message: object) => void };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
@@ -25,7 +25,22 @@ export class MessageQueue {
   }
 
   get length() { return this.items.length; }
-  list() { return this.items.filter(item => !item.system).map(({ speechTarget, ...item }) => item); }
+  private visible(item: Message) {
+    return !item.system || this.launchFailures(item) !== 0;
+  }
+
+  list() {
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, ...item }) =>
+      item.system ? {...item, text:'Продолжить прерванную работу'} : item);
+  }
+
+  retrying(batch: Message[]) {
+    for (const item of this.items) {
+      if (batch.includes(item)) item.retrying = true;
+      else delete item.retrying;
+    }
+    this.publishQueue();
+  }
   has(item: Message) { return this.items.includes(item); }
 
   launchFailures(item: Message) {
@@ -58,7 +73,7 @@ export class MessageQueue {
   }
 
   private waiting(id: unknown, active: Message[]) {
-    const item = this.items.find(item => item.id === id && !item.system && !active.includes(item));
+    const item = this.items.find(item => item.id === id && this.visible(item) && !active.includes(item));
     if (!item) throw new Error('Сообщение уже отправляется или отсутствует в очереди');
     return item;
   }

@@ -1331,6 +1331,7 @@ test('temporary launch failure before dispatch retries once and stop cancels the
     calls.at(-1)!.fail(new Error('CLI_MISSING'));
     await tick();
   }
+  expect(active.queue.list()[0].retrying).toBe(true);
   stopped.stop();
   await Bun.sleep(2200);
   expect(calls.map(c=>c.text)).toEqual(['review '+active.id,'review '+stopped.id,'review '+active.id]);
@@ -1400,4 +1401,39 @@ test('срочная группа сохраняет отдельный бюдж
   worker.sendQueued(b.id);
   expect(calls[2].text).toBe('второе');
   worker.stop();
+});
+
+test('приостановленное продолжение можно повторить вручную после возврата папки', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('проверить');
+  first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  second.calls[0].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  const restored = third.sessions.get(worker.id);
+  const [item] = restored.queue.list();
+  expect(item?.text).toBe('Продолжить прерванную работу');
+  expect(third.calls).toHaveLength(0);
+  restored.sendQueued(item.id);
+  expect(third.calls[0].text).toContain('Secretary перезапустился');
+  third.calls[0].start(); third.calls[0].answer('готово'); await tick();
+  expect(restored.queue.list()).toHaveLength(0);
+});
+
+test('явный повтор одной срочной задачи не возобновляет соседнюю с отказом запуска', async () => {
+  const {create, calls} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первая', undefined, true);
+  worker.send('вторая', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[2].text).toBe('вторая');
+  calls[2].start(); calls[2].answer('готово'); await tick();
+  expect(calls).toHaveLength(3);
+  expect(worker.queue.list().map(item=>item.text)).toEqual(['первая']);
 });

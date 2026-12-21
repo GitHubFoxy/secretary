@@ -5,7 +5,7 @@ export function splitQueue(items, status) {
   const reports = [], waiting = [];
   for (const item of items) {
     const paused = status === 'interrupted' && !item.delivering;
-    const sendNow = paused || shouldShowSendNow(item);
+    const sendNow = !item.retrying && (paused || shouldShowSendNow(item));
     const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
     if (report) {
@@ -19,7 +19,7 @@ export function splitQueue(items, status) {
     waiting.push({
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
       sendNow,
-      caption:paused ? 'Отправка приостановлена' : item.urgent || item.delivering || status === 'running'
+      caption:item.retrying ? 'Автоматический повтор…' : paused ? 'Отправка приостановлена' : item.urgent || item.delivering || status === 'running'
         ? queuedCaption(item.urgent, item.delivering)
         : 'Ожидает отправки',
     });

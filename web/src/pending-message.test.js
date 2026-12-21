@@ -47,3 +47,8 @@ test('после сбоя запуска срочная задача и отчё
   expect(waiting[0]).toMatchObject({id:4, sendNow:true, caption:'Отправка приостановлена'});
   expect(reports[0].queueId).toBe(5);
 });
+
+test('во время задержки до автоматического повтора ручная отправка недоступна', () => {
+  const {waiting} = splitQueue([{id:1,text:'задача',retrying:true}], 'interrupted');
+  expect(waiting[0]).toMatchObject({sendNow:false,caption:'Автоматический повтор…'});
+});
