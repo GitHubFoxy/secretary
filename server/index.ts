@@ -31,7 +31,7 @@ import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine } from './speech';
-import { transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
+import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
@@ -88,6 +88,12 @@ function sameOrigin(request: Request, url: URL) {
 }
 
 // The browser adapter. Every command gets exactly one answer with its requestId: `reply` with the result or `error`.
+type Client = (message: object) => void;
+const recognition = new WeakMap<Client, {callId:string; asr:StreamAsr}>();
+function stopRecognition(send: Client) {
+  recognition.get(send)?.asr.stop();
+  recognition.delete(send);
+}
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
@@ -119,14 +125,25 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const session = sessions.get(cmd.id);
     return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined), queue: session.queue.list()};
   },
+  streamAsr: (cmd, send) => {
+    calls.requireActive(cmd, send);
+    let stream = recognition.get(send);
+    if (!stream) {
+      stream = {callId:cmd.callId, asr:new StreamAsr()};
+      recognition.set(send, stream);
+    }
+    return stream.asr.handle(cmd);
+  },
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(),
   realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs),
   realtimeStop: (cmd, send) => { calls.requireActive(cmd, send); realtime.close(send); },
-  callStart: (cmd, send) => { calls.start(cmd, send); realtime.close(send, cmd.callId); },
-  callEnd: (cmd, send) => { calls.end(cmd, send); realtime.close(send); },
+  callStart: (cmd, send) => { calls.start(cmd, send);
+    if (recognition.get(send)?.callId !== cmd.callId) stopRecognition(send);
+    realtime.close(send, cmd.callId); },
+  callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
@@ -173,6 +190,7 @@ const server = Bun.serve({
     close(socket) {
       const send = socket.data as (message: object) => void;
       camera.remove(send);
+      stopRecognition(send);
       realtime.close(send);
       calls.close(send);
     },

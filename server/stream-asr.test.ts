@@ -34,7 +34,7 @@ test('GA transcription, selection and local fallback in an isolated Host', async
         }
         close() { this.readyState = 3; }
       };
-      const model = 'openai-realtime';
+      const model = 'realtime';
       delete process.env.SECRETARY_OPENAI_ASR_KEY;
       assert.equal((await voiceOptions()).options.length, 2);
       await assert.rejects(setVoiceModel(model));

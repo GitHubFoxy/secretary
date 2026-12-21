@@ -1,6 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
+  import { createStreamAsr } from './stream-asr.js';
   import { realtimeCall } from './realtime-call.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
@@ -70,6 +71,12 @@
   let activeCall = null;
   const realtime = realtimeCall((...args) => connection.request(...args), () => activeCall);
 
+  const streamAsr = createStreamAsr(async (command, timeout) => {
+    const call = activeCall;
+    if (!call || !await call.ready || activeCall !== call) throw new Error('Звонок прерван');
+    return connection.request({...command, id:call.id, callId:call.callId}, timeout);
+  });
+
   function startCall() {
     if (activeCall || !connected || !current?.secretary) return;
     const callId = crypto.randomUUID(), id = selected;
@@ -85,6 +92,7 @@
   function finishCall() {
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
+    streamAsr.stop();
     realtime.stop();
     activeCall = null;
     controller.abort(connected ? 'closed' : 'offline');
@@ -684,7 +692,7 @@
   }
   $: if (voiceMode && !current?.secretary) voiceMode = false;
   $: voiceProps = {
-    realtime, voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
+    realtime, streamAsr, voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
     speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),

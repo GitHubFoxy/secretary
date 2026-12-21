@@ -1,4 +1,4 @@
-export const realtimeModel = 'openai-realtime';
+export const realtimeModel = 'realtime';
 
 export function realtimeKey() {
   return process.env.SECRETARY_OPENAI_ASR_KEY?.trim();
