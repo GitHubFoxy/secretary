@@ -1,6 +1,6 @@
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
-import { LiveBridge, liveStart, type Decision } from './live-bridge';
+import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
 import { DIALOGUE_PROMPT } from './persona';
 import type { VoiceCalls } from './calls';
@@ -35,7 +35,19 @@ function pcmBytes(audio: string) {
   if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
   const bytes = Buffer.from(audio, 'base64');
   if (bytes.length % 2 || bytes.toString('base64') !== audio) throw new Error('Ожидается PCM16 в base64');
-  return bytes.length;
+  return bytes;
+}
+
+function microphoneSpeech(data: Buffer) {
+  let energy = 0, sum = 0;
+  const samples = data.length / 2;
+  for (let i = 0; i < data.length; i += 2) {
+    const sample = data.readInt16LE(i);
+    energy += sample * sample;
+    sum += sample;
+  }
+  // Remove DC offset before comparing RMS with the noise floor.
+  return energy / samples - (sum / samples) ** 2 > 262 ** 2;
 }
 
 function sessionUpdate(voice: string) {
@@ -108,10 +120,8 @@ export class Realtime {
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     if (this.active) throw new Error('Realtime уже занят');
-    let socket;
-    try { socket = this.connect(config.url, config.key); }
-    catch { throw new Error('Не удалось подключить Realtime'); }
-    const stream = new Stream(socket, send, cmd.callId, cmd.streamId, this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat} : undefined);
+    const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
+      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -154,7 +164,14 @@ class Stream {
   private turns: Turn[] = [];
   private current?: Turn;
 
-  constructor(private ws: WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
+  private ws?: WebSocket;
+  private started = false;
+  private idle?: ReturnType<typeof setTimeout>;
+  private preroll = Buffer.alloc(0);
+  private loud = 0;
+  private waiting = false;
+
+  constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
     private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>this.send({type:'realtime',callId,streamId,...e}),e=>this.emit({...e,callId}),live.chat);
@@ -175,32 +192,72 @@ class Stream {
   }
 
   start(voice: string) {
-    this.timer = setTimeout(() => this.close('Таймаут подключения Realtime'), 15000);
-    this.ws.onopen = () => {
-      if (this.closed) return;
-      this.write(this.live ? liveStart(this.live.model) : sessionUpdate(voice));
+    if (this.live) this.markReady();
+    else this.open(voice);
+    return this.pending.promise;
+  }
+
+  private markReady() {
+    this.ready = true;
+    this.event('ready');
+    this.pending.resolve();
+  }
+
+  private open(voice?: string) {
+    let ws: WebSocket;
+    try { ws = this.ws = this.connect(); }
+    catch { return this.close('Не удалось подключить Realtime'); }
+    this.timer = setTimeout(() => {
+      if (this.ws === ws && !this.started) this.close('Таймаут подключения Realtime');
+    }, 15000);
+    ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.write(this.live ? liveStart(this.live.model, this.bridge!.context()) : sessionUpdate(voice!));
     };
-    this.ws.onmessage = ({data}) => {
-      if (this.closed) return;
+    ws.onmessage = ({data}) => {
+      if (this.ws !== ws) return;
       try {
         if (typeof data !== 'string' || data.length > 2_000_000) throw new Error();
         this.receive(JSON.parse(data));
       } catch { this.close('Ошибка обработки ответа Realtime'); }
     };
-    this.ws.onerror = this.ws.onclose = () => this.close('Соединение с Realtime потеряно');
-    return this.pending.promise;
+    ws.onerror = ws.onclose = () => {
+      if (this.ws === ws) this.close('Соединение с Realtime потеряно');
+    };
+  }
+
+  private activity(waiting = this.waiting) {
+    this.waiting = waiting;
+    const ws = this.ws;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      if (this.ws !== ws) return;
+      this.disconnect();
+      this.bridge!.pause();
+    }, waiting ? 45000 : 15000);
+  }
+
+  private disconnect() {
+    const ws = this.ws;
+    this.ws = undefined;
+    this.started = false;
+    this.loud = 0;
+    clearTimeout(this.timer);
+    clearTimeout(this.idle);
+    if (!ws) return;
+    if (this.live && ws.readyState === 1) {
+      try { ws.send(JSON.stringify({type:'session.close'})); } catch { /* disconnected */ }
+    }
+    if (this.live && ws.terminate) ws.terminate();
+    else ws.close();
   }
 
   close(message?: string) {
     if (this.closed) return;
-    if (this.live && this.ws.readyState === 1) {
-      try { this.ws.send(JSON.stringify({type:'session.close'})); } catch { /* disconnected */ }
-    }
     this.closed = true;
+    this.disconnect();
     this.bridge?.close();
-    clearTimeout(this.timer);
     this.release();
-    this.ws.close();
     if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
     if (message) this.event('error', {message, closed:true});
     this.flush(true);
@@ -209,14 +266,17 @@ class Stream {
   private write(event: object) {
     if (this.closed) return;
     try {
-      if (this.ws.readyState !== 1 || this.ws.bufferedAmount > 256000) throw new Error();
+      if (!this.ws || this.ws.readyState !== 1 || this.ws.bufferedAmount > 256000) throw new Error();
       this.ws.send(JSON.stringify(event));
+      if ('type' in event && event.type === 'session.commentary.append') this.activity(true);
     } catch { this.close('Ошибка отправки в Realtime'); }
   }
 
   audio(audio: string) {
     if (!this.ready) throw new Error('Realtime ещё не готов');
-    const size = pcmBytes(audio);
+    if (this.closed) throw new Error('Realtime остановлен');
+    const data = pcmBytes(audio);
+    const size = data.length;
     const now = performance.now();
     const available = Math.min(3 * bytesPerSecond, this.credit + (now - this.lastAudio) * bytesPerSecond / 1000);
     // Charge at least 5 ms per packet to bound the number of tiny frames.
@@ -224,10 +284,36 @@ class Stream {
     if (cost > available || this.buffered + size > 60 * bytesPerSecond)
       throw new Error('Превышен лимит аудио');
     this.credit = available - cost;
+    if (!this.ws && now - this.lastAudio > 300) {
+      this.preroll = Buffer.alloc(0);
+      this.loud = 0;
+    }
     this.lastAudio = now;
-    if (this.bridge) return this.bridge.audio(audio);
+    if (this.bridge) {
+      try { this.liveAudio(data); }
+      catch { this.close('Переполнение буфера GPT-Live'); }
+      return;
+    }
     this.buffered += size;
     this.write({type:'input_audio_buffer.append', audio});
+  }
+
+  private liveAudio(data: Buffer) {
+    // Require 50 ms above the noise floor. Keep 300 ms before the trigger.
+    const speech = microphoneSpeech(data);
+    this.loud = speech ? this.loud + data.length : 0;
+    if (!this.ws) {
+      if (this.loud < bytesPerSecond / 20) {
+        this.preroll = Buffer.concat([this.preroll,data]).subarray(-14400);
+        return;
+      }
+      this.open();
+      if (!this.ws) return;
+      this.bridge!.audio(this.preroll);
+      this.preroll = Buffer.alloc(0);
+    }
+    if (speech && this.started) this.activity();
+    this.bridge!.audio(data);
   }
 
   commit(turnId?: string) {
@@ -301,19 +387,27 @@ class Stream {
       return this.close(serviceError(e.error, 'Ошибка сервиса Realtime'));
     }
     if (this.closed) return;
-    if (e.type === (this.live ? 'session.started' : 'session.updated') && !this.ready) {
-      this.bridge?.start();
-      this.ready = true;
+    if (e.type === (this.live ? 'session.started' : 'session.updated') && !this.started) {
+      this.started = true;
       clearTimeout(this.timer);
-      this.timer = setTimeout(() => this.close('Истекло время Realtime'), 15 * 60_000);
-      this.event('ready');
-      this.pending.resolve();
+      if (this.bridge) {
+        this.bridge.start();
+        this.activity(false);
+      } else {
+        this.timer = setTimeout(() => this.close('Истекло время Realtime'), 15 * 60_000);
+        this.markReady();
+      }
       return;
     }
     if (this.bridge) {
-      if (!this.ready) return;
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт');
-      if (e.type === 'session.output_audio.delta') pcmBytes(e.delta);
+      if (!this.started) return;
+      if (e.type === 'session.output_audio.delta') {
+        const pcm = pcmBytes(e.delta);
+        if (audible(pcm)) this.activity(false);
+      }
+      if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) this.activity(true);
+      if (e.type === 'session.output_transcript.delta' && e.delta?.trim()) this.activity(false);
       return this.bridge.receive(e);
     }
     const turn = this.current;
@@ -344,7 +438,7 @@ class Stream {
         turn.itemId = e.item_id;
         if (turn.cancelled) this.truncate(turn, 0);
       }
-      turn.outputBytes += pcmBytes(e.delta);
+      turn.outputBytes += pcmBytes(e.delta).length;
       if (turn.cancelled) return;
       this.event('audio', {turnId:turn.turnId, audio:e.delta});
     } else if (e.type === 'response.output_text.done') {

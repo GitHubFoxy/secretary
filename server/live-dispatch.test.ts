@@ -47,11 +47,14 @@ test('GPT-Live → подтверждение владельца → насто�
   async function connect(){
     const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'default'};
     calls.start(cmd,owner);
-    const started=rt.start(cmd,owner);
+    await rt.start(cmd,owner);
+    expect(client.at(-1).kind).toBe('ready');
+    const speech = Buffer.alloc(4800);
+    for (let i=0; i<2400; i++) speech.writeInt16LE(Math.round(4000*Math.sin(i/15)),2*i);
+    rt.stream(cmd,owner).audio(speech.toString('base64'));
     ws.onopen!(new Event('open'));
     expect(provider.at(-1)).toMatchObject({type:'session.start',session:{model,store:false,delegation:{type:'client'}}});
     receive('session.started');
-    await started;
     return rt.stream(cmd,owner);
   }
   function propose(id:string,text:string){
