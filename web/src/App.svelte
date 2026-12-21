@@ -573,7 +573,9 @@
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
         resumeCursor = undefined;
-        if (resumed && historyHost === resumed.replyHost) {
+        // A saved draft still belongs to the previous Host. Clear before enabling
+        // sends, even if the new Host never answers the draft request.
+        if (historyHost !== undefined || (resumed && historyHost === resumed.replyHost)) {
           message = '';
           reportState = new Map();
         }

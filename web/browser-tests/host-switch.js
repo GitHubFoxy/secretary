@@ -6,18 +6,19 @@ const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
 try {
   const page = await browser.newPage({serviceWorkers:'block'});
   const writes = [], sockets = [];
-  let active = 'A';
+  let active = 'A', saved = false;
   await page.routeWebSocket('**/*', ws => {
     const host = active;
     sockets.push(ws);
     ws.onMessage(raw => {
       const command = JSON.parse(raw);
+      if (saved && host === 'B' && command.type === 'draft') return;
       if (['send','draftSave'].includes(command.type)) {
         writes.push({host,...command});
         if (sockets.length === 1) return; // lost ACK
       }
       ws.send(JSON.stringify({type:'reply',requestId:command.requestId,
-        messages:[{cursor:2,kind:'agent',text:'Account '+host}],queue:[],apps:[],notes:[],text:''}));
+        messages:[{cursor:2,kind:'agent',text:'Account '+host}],queue:[],apps:[],notes:[],text: saved && command.type === 'draft' ? 'Saved on A' : ''}));
     });
   });
   await page.route('**/*', route => {
@@ -53,6 +54,21 @@ try {
   assert(writes.every(w=>w.host==='A'));
   assert.equal(new Set(writes.filter(w=>w.type==='send').map(w=>w.clientMessageId)).size,1);
   assert.equal(await input.inputValue(),'Private draft');
+  // Start with a clean delivery queue and a draft already committed on A.
+  saved = true;
+  await page.reload();
+  await hello(4);
+  await page.waitForFunction(()=>document.querySelector('#message')?.value === 'Saved on A');
+  active = 'B';
+  await sockets[3].close();
+  await hello(5);
+  const locked = page.getByText('Подключён другой Host');
+  await locked.or(page.getByText('Account B',{exact:true})).first().waitFor({timeout:4000});
+  if (!await locked.isVisible()) {
+    assert.equal(await input.inputValue(),'');
+    await input.press('Enter');
+  }
+  assert(!writes.some(w=>w.host==='B'));
   console.log('Host switch protected');
 } finally { await browser.close(); }
 
