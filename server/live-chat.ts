@@ -14,7 +14,7 @@ export class LiveChat {
   }
 
   threads() {
-    return this.sessions.list().filter(row=>row.secretary || (!row.hidden && isSpecialist(row)))
+    return this.sessions.list().filter(row=>row.secretary || (!row.internal && !row.hidden && isSpecialist(row)))
       .map(row=>({id:row.id,name:row.secretary?'Secretary':row.name || 'Специалист №'+row.id,
         folder:row.folder, node:'node_id' in row ? row.node_id : null}));
   }
@@ -32,7 +32,14 @@ export class LiveChat {
     bytes[6] = (bytes[6] & 15) | 64;
     bytes[8] = (bytes[8] & 63) | 128;
     const clientId = bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
-    this.sessions.get(thread).send(text, [], false, false, undefined, [], clientId);
+    if (thread !== SECRETARY_ID && 'sendToSpecialist' in this.sessions && typeof this.sessions.sendToSpecialist === 'function') {
+      const receipt = this.sessions.sendToSpecialist(thread, text, {clientMessageId:clientId});
+      if (receipt.status === 'queued') return 'Запрос в очереди чата №'+thread+'. Выполнение пока не подтверждено.';
+    } else {
+      const target = this.sessions.get(thread);
+      if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
+      target.send(text, [], false, false, undefined, [], clientId);
+    }
     return 'Запрос принят в чат №'+thread+'. О выполнении пока данных нет.';
   }
 

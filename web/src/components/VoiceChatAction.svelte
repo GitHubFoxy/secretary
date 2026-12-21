@@ -5,7 +5,7 @@
 
   export function chatTargets(sessions) {
     const secretary = sessions.find(s => s.secretary);
-    return sessions.filter(s => s.secretary || (!s.hidden && !s.orphaned_worker &&
+    return sessions.filter(s => s.secretary || (!s.internal && !s.hidden && !s.orphaned_worker &&
       (s.parent_id === null || (secretary && s.parent_id === secretary.id))));
   }
 </script>
