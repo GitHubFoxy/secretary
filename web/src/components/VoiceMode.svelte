@@ -355,7 +355,7 @@
   <section aria-label="Звонок" class="fixed inset-x-0 top-0 z-50 flex items-center gap-2 bg-teal-950 px-3 text-white" style:padding-top="env(safe-area-inset-top)">
     <button class="flex h-16 min-w-0 flex-1 items-center gap-3 text-left" use:focusControl aria-label="Развернуть звонок" onclick={ontoggle}>
       <Icon name="expand" />
-      <span class="min-w-0" role="status"><span class="block truncate">{!connected ? status : issue ? 'Ошибка звонка' : status}</span>
+      <span class="min-w-0" role="status"><span class="block truncate">{connected && issue ? 'Ошибка звонка' : status === micStatus ? (model ? 'Прямой голос' : 'Каскад') : status}</span>
         <span class="block truncate text-xs text-teal-100">{listening ? 'Микрофон включён' : 'Микрофон выключен'}</span>
       </span>
     </button>
@@ -395,7 +395,7 @@
         {#if session}
           {#key session.harness}
             <CallModel onasr={selectAsr} {session} {connected} busy={running || processing || speaking}
-              {onchangeModel} {catalog} {model} {voice} onchoose={choose} {routeBusy} />
+              {onchangeModel} {catalog} {checked} {model} {voice} onchoose={choose} {routeBusy} />
           {/key}
         {/if}
         <div class="mt-1 justify-center flex flex-wrap gap-2">

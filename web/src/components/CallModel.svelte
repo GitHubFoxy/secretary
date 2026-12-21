@@ -20,7 +20,7 @@
 <script>
   import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
-  let {session, connected, busy, onasr, onchangeModel, catalog = [], model = '', voice = '', onchoose, routeBusy = false} = $props();
+  let {session, connected, busy, onasr, onchangeModel, catalog = [], checked = false, model = '', voice = '', onchoose, routeBusy = false} = $props();
   let open = $state(false), voiceSaving = $state(false), saving = $state(false), notice = $state('');
   const selected = $derived(catalog.find(item => item.id === model));
   const locked = $derived(!connected || routeBusy || saving || voiceSaving || !onchoose);
@@ -61,6 +61,9 @@
   </button>
   {#if open}
     <div class="border-t border-white/10 p-3 pb-0">
+      {#if connected && !catalog.length}
+        <p role="status" class="mb-2 text-xs text-amber-200">{checked ? 'На этом сервере нет доступных моделей с прямым голосом.' : 'Проверяю доступность прямого голоса…'}</p>
+      {/if}
       <div class="grid grid-cols-2 gap-1 text-xs">
         <span class="rounded-lg bg-teal-300/10 p-2 text-teal-200">✓ Ручной</span>
         {#each ['Баланс', 'Максимум качества', 'Минимум задержки'] as profile}
@@ -75,7 +78,6 @@
       </div>
       {#if !connected}<p role="status">Нет подключения</p>
       {:else if routeBusy}<p role="status">Сейчас нельзя сменить режим и голос.</p>{/if}
-      {#if !catalog.length}<p class="py-2 text-xs text-neutral-400">На этом сервере нет доступных моделей с прямым голосом.</p>{/if}
       {#if model}
         <p class="py-2 text-xs text-neutral-300">Прямой голос поддерживает разговор без доступа к файлам и поручениям Secretary.</p>
         <label>Модель
