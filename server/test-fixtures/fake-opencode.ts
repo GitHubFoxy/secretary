@@ -70,7 +70,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       pending = { id, sessionId: params.sessionId };
       return;
     }
-    const chunks = text === 'silent' ? ['NO_', 'REPLY secret'] : ['ANSWER ', text];
+    const chunks = text === 'fragments' ? Array(512).fill('abcd') : text === 'silent' ? ['NO_', 'REPLY secret'] : ['ANSWER ', text];
     for (const chunk of chunks) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } } } });
     send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 }, _meta: {} } });
   }

@@ -48,7 +48,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
   const servers = acpServers(options, prepared);
   const harness = spawnHarness(args, options.folder, options, env);
   let dispatched = false, accepted = false, answer = '', sessionId = '';
-  let prompting = false, previewing = false;
+  let prompting = false, previewLength = 0;
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure(spec.name); },
@@ -62,8 +62,11 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
         const chunk = update?.sessionUpdate === 'agent_message_chunk' ? update.content?.text : null;
         if (typeof chunk === 'string' && chunk) {
           answer += chunk;
-          if (!options.compact && !aborted() && visibleAnswer(answer) && !'NO_REPLY'.startsWith(answer)) {
-            previewing = true;
+          // Each preview replaces the previous snapshot. Geometric growth bounds
+          // their combined length to 33 times the answer, even for one-byte chunks.
+          if (answer.length >= previewLength * (33 / 32) && !options.compact && !aborted()
+              && visibleAnswer(answer) && !'NO_REPLY'.startsWith(answer)) {
+            previewLength = answer.length;
             options.onPreview?.(answer);
           }
         }
@@ -97,7 +100,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
         return result;
       } finally {
         prompting = false;
-        if (previewing) options.onPreview?.(null);
+        if (previewLength) options.onPreview?.(null);
       }
     };
     if (options.compact) {

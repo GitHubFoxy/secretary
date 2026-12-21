@@ -262,3 +262,15 @@ for (const [name, turn] of [['claude', claudeTurn], ['codex', codexTurn], ['open
     expect(t.calls()).toEqual([]);
   });
 }
+
+test('opencode: длинный ответ не пересылается полностью с каждым токеном', async () => {
+  const t = run(opencodeTurn, 'fragments');
+  expect(await t.result).toBe(true);
+  const answer = 'abcd'.repeat(512);
+  expect(t.log.at(-1)).toBe(answer);
+  expect(t.previews[0]).toBe('abcd');
+  expect(t.previews.at(-1)).toBeNull();
+  const snapshots = t.previews.filter((text): text is string => text !== null);
+  expect(snapshots.at(-1)!.length).toBeGreaterThan(answer.length * 0.95);
+  expect(snapshots.reduce((size, text) => size + text.length, 0)).toBeLessThan(34 * answer.length);
+});
