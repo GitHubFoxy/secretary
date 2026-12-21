@@ -135,7 +135,7 @@ test('подпись меняется только после отправки �
   expect(deliveryCaption(row, true)).toBe('Подготовка вложений…');
   await started.promise;
   expect(deliveryCaption(row, true)).toBe('Жду подтверждения…');
-  expect(deliveryCaption(row, false)).toBe('Нет связи');
+  expect(deliveryCaption(row, false)).toBe('Проверю доставку после подключения');
   ack.resolve();
   await result;
   expect(deliveryCaption(row, false)).toBe('Принято сервером');

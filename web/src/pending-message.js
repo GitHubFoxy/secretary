@@ -55,7 +55,7 @@ export function deliveryCaption(item, online) {
   if (item.error && item.uncertain && item.canRetry) return 'Нет подтверждения. Можно повторить без дубля.';
   if (item.error) return item.error;
   if (item.acknowledged) return 'Принято сервером';
-  if (!online) return item.dispatching ? 'Нет связи' : 'В очереди на устройстве';
+  if (!online) return item.dispatching ? 'Проверю доставку после подключения' : 'В очереди на устройстве';
   if (item.dispatching) return 'Жду подтверждения…';
   return item.images?.length ? 'Подготовка вложений…' : 'Ожидает отправки…';
 }
