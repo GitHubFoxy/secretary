@@ -4,6 +4,7 @@ import { SECRETARY_ID } from './session';
 
 type Send = (message: object) => void;
 type Call = {id:number; callId:string; streamId:string};
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
@@ -89,7 +90,7 @@ export class Realtime {
 
   start(cmd: Call & {model:string; voice:string}, send: Send) {
     this.calls.requireActive(cmd, send);
-    if (typeof cmd.streamId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(cmd.streamId))
+    if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     const config = this.config;
     if (!config || cmd.model !== config.model || !voices.includes(cmd.voice)) throw new Error('Модель или голос недоступны');
@@ -115,8 +116,13 @@ export class Realtime {
   }
 }
 
-type Turn = {inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
+type Turn = {turnId?:string; played?:boolean; completed?:boolean;
+  inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; unplayedAudio:boolean; done:boolean};
+
+function awaitingPlayback(turn: Turn) {
+  return !!turn.turnId && turn.outputBytes > 0 && !turn.played && !turn.cancelled;
+}
 
 class Stream {
   private closed = false;
@@ -126,6 +132,7 @@ class Stream {
   private lastAudio = performance.now();
   private credit = 3 * bytesPerSecond;
   private buffered = 0;
+  private turnIds = new Set<string>();
   private commits = 0;
   private turns: Turn[] = [];
   private current?: Turn;
@@ -188,27 +195,42 @@ class Stream {
     this.write({type:'input_audio_buffer.append', audio});
   }
 
-  commit() {
+  commit(turnId?: string) {
     if (!this.ready || this.buffered < bytesPerSecond / 10) throw new Error('Нужно минимум 100 мс аудио');
     if (this.current && !this.current.done) throw new Error('Ответ ещё не завершён');
     if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
+    if (this.current && awaitingPlayback(this.current))
+      throw new Error('Воспроизведение ещё не завершено');
+    if (turnId !== undefined) {
+      if (typeof turnId !== 'string' || !uuid.test(turnId) || this.turnIds.has(turnId))
+        throw new Error('Некорректный turnId');
+      this.turnIds.add(turnId);
+    }
     this.commits++;
     this.buffered = 0;
-    this.current = {outputBytes:0, cancelled:false, unplayedAudio:false, done:false};
+    this.current = {turnId, outputBytes:0, cancelled:false, unplayedAudio:false, done:false};
     this.turns.push(this.current);
     this.write({type:'input_audio_buffer.commit'});
     this.write({type:'response.create'});
-    if (!this.closed) this.event('thinking');
+    if (!this.closed) this.event('thinking', {turnId});
   }
 
-  cancel(playedMs: number) {
+  played(turnId: string) {
+    const turn = this.current;
+    if (!turnId || !turn?.done || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
+    turn.played = true;
+    this.flush();
+  }
+
+  cancel(playedMs: number, turnId?: string) {
     if (!Number.isSafeInteger(playedMs) || playedMs < 0) throw new Error('Некорректная длительность');
     const turn = this.current;
-    if (!turn || turn.cancelled) return;
+    if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.cancelled = true;
     turn.unplayedAudio = !turn.outputBytes || !playedMs || playedMs < Math.round(turn.outputBytes * 1000 / bytesPerSecond);
     if (!turn.done && turn.responseId) this.write({type:'response.cancel', response_id:turn.responseId});
     if (turn.itemId) this.truncate(turn, playedMs);
+    this.flush();
   }
 
   private truncate(turn: Turn, playedMs: number) {
@@ -226,7 +248,12 @@ class Stream {
         turn.user = '';
       }
       if (!final && !turn.done) return;
-      if (turn.assistant && !turn.unplayedAudio) this.emit({type:'result', callId:this.callId, result:turn.assistant});
+      if (!final && awaitingPlayback(turn)) return;
+      // A transcript has no word timings. Only a complete audio turn confirms its text.
+      let result = turn.unplayedAudio ? undefined : turn.assistant;
+      if (turn.turnId && (!turn.played || !turn.completed || !turn.outputBytes))
+        result = turn.outputBytes || turn.assistant ? '[Ответ воспроизведён не полностью]' : undefined;
+      if (result) this.emit({type:'result', callId:this.callId, result});
       this.turns.shift();
     }
   }
@@ -277,14 +304,15 @@ class Stream {
         return;
       }
       turn.outputBytes += pcmBytes(e.delta);
-      this.event('audio', {audio:e.delta});
+      this.event('audio', {turnId:turn.turnId, audio:e.delta});
     } else if (e.type === 'response.output_audio_transcript.done') {
       turn.assistant = e.transcript.trim();
     } else if (e.type === 'response.done') {
       turn.done = true;
+      turn.completed = e.response.status === 'completed';
       this.flush();
       if (e.response.status === 'failed') return this.close('Не удалось получить ответ Realtime');
-      this.event('done');
+      this.event('done', {turnId:turn.turnId});
     }
   }
 }

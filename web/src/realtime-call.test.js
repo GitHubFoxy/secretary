@@ -5,12 +5,13 @@ const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
 
 function mock() {
-  const sent = [], cancelled = [], sources = [], updates = [], errors = [];
+  const turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
   let receive, commits = 0;
   const api = {
     async start(model, voice, callback) { receive = callback; },
     audio(data) { sent.push(atob(data)); },
-    commit() { commits++; },
+    commit(id) { turns.push(id); commits++; },
+    played(id) { played.push(id); },
     cancel(ms) { cancelled.push(ms); },
     stop() {},
   };
@@ -30,7 +31,7 @@ function mock() {
   const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
   call.start('model', 'voice');
   const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
-  return {call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
+  return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
 
 test('PCM16 LE с прероллом, поток до паузы и один commit', () => {
@@ -113,4 +114,42 @@ test('ложный кандидат и mute возвращают хвост и �
     m.call.stop();
     expect(m.sources[1].stopped).toBe(true);
   }
+});
+
+for (const doneFirst of [true, false]) {
+  test(`подтверждение один раз после done и последнего onended, done первым: ${doneFirst}`, () => {
+    const m = mock();
+    m.feed(speech, 12);
+    m.feed(silence, 32);
+    const [turnId] = m.turns;
+    expect(turnId).toBeString();
+    const chunk = {kind:'audio', audio:btoa('\0\0'.repeat(2400)), turnId};
+    m.receive(chunk);
+    m.sources[0].onended();
+    expect(m.played).toEqual([]);
+    m.receive(chunk);
+    m.receive({kind:'done', turnId:crypto.randomUUID()});
+    const done = () => m.receive({kind:'done', turnId});
+    const end = () => m.sources[1].onended();
+    if (doneFirst) done(); else end();
+    expect(m.played).toEqual([]);
+    if (doneFirst) end(); else done();
+    done();
+    end();
+    expect(m.played).toEqual([turnId]);
+  });
+}
+
+test('остановка после done отменяет остаток без подтверждения из старого onended', () => {
+  const m = mock();
+  m.feed(speech, 12);
+  m.feed(silence, 32);
+  const [turnId] = m.turns;
+  m.receive({kind:'audio', audio:btoa('\0\0'.repeat(2400)), turnId});
+  m.receive({kind:'done', turnId});
+  m.context.currentTime = 0.04;
+  m.call.stop();
+  m.sources[0].onended();
+  expect(m.cancelled).toEqual([40]);
+  expect(m.played).toEqual([]);
 });

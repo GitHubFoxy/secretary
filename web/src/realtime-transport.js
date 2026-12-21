@@ -5,7 +5,8 @@ export function realtimeTransport(request, current) {
     return request({type, id:call.id, callId:call.callId, streamId, ...fields}, 15000);
   }
 
-  function stop() {
+  function stop(receive) {
+    if (receive && stream?.receive !== receive) return;
     const old = stream;
     stream = undefined;
     if (old?.started && current() === old.call) {
@@ -47,8 +48,17 @@ export function realtimeTransport(request, current) {
           stream.streamId === message.streamId) stream.receive(message);
     },
     audio: audio => transmit('realtimeAudio', {audio}),
-    commit: () => transmit('realtimeCommit'),
-    cancel: playedMs => transmit('realtimeCancel', {playedMs}),
+    commit(turnId) {
+      if (!stream?.started) return;
+      stream.turnId = turnId;
+      return transmit('realtimeCommit', {turnId});
+    },
+    played(turnId) {
+      if (turnId && turnId === stream?.turnId) return transmit('realtimePlayed', {turnId});
+    },
+    cancel(playedMs, turnId) {
+      if (turnId === stream?.turnId) return transmit('realtimeCancel', {playedMs, turnId});
+    },
     stop,
   };
 }

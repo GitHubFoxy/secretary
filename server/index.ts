@@ -137,8 +137,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
-  realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(),
-  realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs),
+  realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
+  realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),
+  realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs, cmd.turnId),
   realtimeStop: (cmd, send) => realtime.stream(cmd, send).close(),
   callStart: (cmd, send) => { calls.start(cmd, send);
     if (recognition.get(send)?.callId !== cmd.callId) stopRecognition(send);
