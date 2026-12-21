@@ -1,18 +1,20 @@
 <script>
   import Icon from './Icon.svelte';
   import { harnesses, modelLabel } from '../agents.js';
-  let { harness = $bindable(), model = $bindable(), reasoning = $bindable(), current = null } = $props();
+  let { valid = $bindable(true), remoteHarnesses = null, harness = $bindable(), model = $bindable(), reasoning = $bindable(), current = null } = $props();
 
   let details = $state([]);
   // Hosted может отключать harness через SECRETARY_HARNESSES: лишние показываем Disabled.
   let available = $state(harnesses.map(h => h.value));
   $effect(() => {
+    if (remoteHarnesses) return;
     fetch('/harnesses').then(r => r.json()).then(
       result => { if (Array.isArray(result.harnesses) && result.harnesses.length) available = result.harnesses; },
       () => {},
     );
   });
-  const isAvailable = h => available.includes(h.value);
+  const isAvailable = h => (remoteHarnesses ?? available).includes(h.value);
+  $effect(() => { valid = (remoteHarnesses ?? available).includes(harness) && !!model?.trim() && !loading; });
   // Сессия может хранить псевдоним Claude Code («opus»): он остаётся значением своей модели в списке.
   const matches = m => m.id === model || m.aliases?.includes(model);
   let levels = $derived(details.find(matches)?.supportedReasoningEfforts.map(e => e.reasoningEffort) ?? []);
@@ -40,7 +42,7 @@
     }
   }
 
-  $effect(() => { loadModels(harness); });
+  $effect(() => { if (harness) loadModels(harness); });
   $effect(() => { if (details.length && reasoning && !levels.includes(reasoning)) reasoning = null; });
 </script>
 
@@ -53,9 +55,9 @@
         type="button"
         aria-pressed={on}
         disabled={off}
-        title={off ? 'Отключено на этом Host' : undefined}
+        title={off ? 'Недоступно на этой машине' : undefined}
         class="rounded-2xl p-3 text-left transition-colors {on ? 'border-2 bg-neutral-800/50 ' + (item.value === 'claude' ? 'border-[#D97757]' : 'border-neutral-200') : 'border border-neutral-800 hover:bg-neutral-900'} {off ? 'cursor-not-allowed opacity-40 hover:bg-transparent' : 'cursor-pointer'}"
-        onclick={() => { if (!off) harness = item.value; }}
+        onclick={() => { if (!off && !on) { harness = item.value; if (remoteHarnesses) { model = ''; reasoning = null; } } }}
       >
         <Icon name={item.value} class="mb-2 size-6 {item.accent}" />
         <span class="block text-sm font-medium text-neutral-100">{item.title}</span>
@@ -68,6 +70,9 @@
     <div class="flex items-center justify-between gap-2 px-3.5 py-2">
       <label for="picker-model" class="shrink-0 text-xs text-neutral-400">Модель</label>
       <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
+        {#if remoteHarnesses && !loading && !details.length}
+          <input id="picker-model" class="field min-w-0" placeholder="ID модели" bind:value={model} />
+        {:else}
         <select
           id="picker-model"
           class="min-w-0 max-w-full cursor-pointer truncate bg-transparent py-1 text-right text-sm text-neutral-100 focus:outline-none disabled:opacity-40"
@@ -76,6 +81,7 @@
         >
           {#each details as m (m.id)}<option class="bg-neutral-900 text-neutral-100" value={matches(m) ? model : m.id}>{modelLabel(m.id)}</option>{/each}
         </select>
+        {/if}
         <button
           type="button"
           class="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-800 hover:text-neutral-200 disabled:opacity-40"
