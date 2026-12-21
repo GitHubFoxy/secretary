@@ -530,6 +530,10 @@ test('после закрытия отчёт остаётся в чате, то�
   const next = p.say();
   next.start();
   expect((await p.task({action:'cancel', taskId})).isError).toBe(true);
+  for (const name of ['read', 'stop', 'send']) {
+    expect(await p.callTool(1, name, {id:taskId, message:'замена'})).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
+  }
+  expect(p.calls[1].options.stop.aborted).toBe(false);
   p.calls[1].answer('отчёт');
   next.answer('ок');
   await flush();
@@ -656,4 +660,78 @@ test('для call_task нужны UUID исходной реплики и сво
   await flush();
   p.say().start();
   expect((await p.task(startTask)).data.taskId).toBeGreaterThan(taskId);
+});
+
+test('голосовой ход разрешает только call_task даже до принятия и после потери связи', async () => {
+  await using p = await phone();
+  const names = async () => (await p.rpc(1, 'tools/list')).body.result.tools.map((t:any) => t.name);
+  const chat = await names();
+  const turn = p.say();
+  expect(await names()).toEqual(['call_task']);
+  turn.start();
+  expect(await names()).toEqual(['call_task']);
+  for (const name of chat.filter((name:string) => name !== 'call_task')) {
+    expect(await p.callTool(1, name)).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
+  }
+  p.voice.close(p.socket);
+  expect(p.parent.callSource).toBeUndefined();
+  expect(await names()).toEqual(['call_task']);
+  expect((await p.callTool(1, 'list')).isError).toBe(true);
+  expect((await p.task(startTask)).isError).toBe(true);
+  turn.answer('ок');
+  await flush();
+  expect((await p.callTool(1, 'list')).isError).toBe(true);
+  p.parent.send('текст');
+  p.calls.at(-1)!.start();
+  expect(await names()).toEqual(chat);
+  expect((await p.callTool(1, 'list')).isError).toBe(false);
+});
+
+test('MCP повторно проверяет токен и источник после чтения тела запроса', async () => {
+  await using p = await phone();
+  const first = p.say();
+  first.start();
+  const headers = {host:p.server.url.host, authorization:'Bearer ' + first.options.mcpToken};
+  const url = p.server.url + 'mcp/1';
+  function delayed(method:string, name?:string) {
+    let stream!: ReadableStreamDefaultController;
+    const body = new ReadableStream({start(controller) { stream = controller; }});
+    const req = new Request(url, {method:'POST', headers, body});
+    const response = p.server.fetch(req);
+    return async () => {
+      stream.enqueue(Buffer.from(JSON.stringify({id:1, method, params:{name, arguments:startTask}})));
+      stream.close();
+      return await response;
+    };
+  }
+  const list = delayed('tools/list');
+  const stop = delayed('tools/call', 'stop');
+  const task = delayed('tools/call', 'call_task');
+  const read = delayed('tools/call', 'list');
+  first.answer('ок');
+  await flush();
+  p.parent.send('текст');
+  const chat = p.calls.at(-1)!;
+  chat.start();
+  expect((await (await read()).json()).result.isError).toBe(true);
+  chat.answer('ок');
+  await flush();
+  p.say().start();
+  for (const finish of [list, stop, task]) expect((await finish()).status).toBe(401);
+  for (const method of ['tools/list', 'tools/call']) {
+    const res = await fetch(url, {method:'POST', headers, body:JSON.stringify({id:1, method, params:{name:'list'}})});
+    expect(res.status).toBe(401);
+  }
+});
+
+test('срочное текстовое сообщение возвращает инструменты чата после голосового хода', async () => {
+  await using p = await phone();
+  const turn = p.say();
+  turn.start();
+  p.parent.send('текст', [], true);
+  expect((await p.callTool(1, 'list')).isError).toBe(true);
+  turn.end(false);
+  await flush();
+  p.calls[1].start();
+  expect((await p.callTool(1, 'list')).isError).toBe(false);
 });
