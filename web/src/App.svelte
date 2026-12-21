@@ -242,12 +242,23 @@
         historyVersion++;
         historyRetryAttempt = 0;
       } else {
-        const lastCursor = history.at(-1)?.cursor;
+        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
         const page = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
-        const merged = mergeHistory(history, page.messages, lastCursor);
-        history = merged.messages; setQueue(page.queue);
-        if (!merged.overlap) { historyHasMore = page.hasMore; historyVersion++; }
+        // While reading an older row, bridge the gap left by a full page of new messages.
+        let batch = page;
+        const pages = [page.messages];
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        history = merged.messages; setQueue(batch.queue);
+        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
@@ -275,7 +286,7 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
-  let workingSheet, messageList, returnToChat, reportState = new Map();
+  let workingSheet, messageList, returnToChat, resumeCursor, reportState = new Map();
   $: working = sessions.filter(s => !s.secretary && s.status === 'running');
   function openWorkingThread(id) {
     if (selected === id) return;
@@ -300,11 +311,13 @@
       drafts.select(id);
     }
     historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    resumeCursor = undefined;
     if (returnToChat?.id === id) {
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
       history = saved.history;
+      if (saved.position) resumeCursor = history.at(-1)?.cursor;
       historyVersion++;
       historyHasMore = saved.historyHasMore;
       historyLoaded = true;

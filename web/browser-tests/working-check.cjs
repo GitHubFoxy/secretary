@@ -77,6 +77,14 @@ async function check(browser, width) {
     input.addEventListener('blur', resize);
   });
   await input.fill(draft);
+  const photo = page.getByRole('button', {name:'Разметить изображение'});
+  await input.evaluate(field => {
+    const data = new DataTransfer();
+    const png = document.createElement('canvas').toDataURL().split(',')[1];
+    data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'draft.png', {type:'image/png'}));
+    field.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data}));
+  });
+  await photo.waitFor();
   const top = await chat.evaluate(el => el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight)/2));
   assert(top > 100);
   await page.getByLabel('К последнему сообщению').waitFor();
@@ -150,11 +158,13 @@ async function check(browser, width) {
   await chat.getByText('Чат 7', {exact:true}).waitFor();
   await header.getByText(names[1], {exact:true}).waitFor();
   assert.equal(await input.inputValue(), '');
+  assert.equal(await photo.count(), 0);
   await shot('worker');
   await page.goBack();
   await chat.getByText('Сообщение 30', {exact:true}).waitFor();
   await header.getByText('Secretary', {exact:true}).waitFor();
   await preserved();
+  await photo.waitFor();
   await shot('return');
   assert.deepEqual(errors, []);
   await page.close();
