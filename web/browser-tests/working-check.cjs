@@ -66,7 +66,7 @@ async function check(browser, width) {
   await page.goto('http://localhost/');
   const press = button => mobile ? button.tap() : button.click();
   const header = page.locator('header');
-  const counter = n => header.locator('button').filter({hasText:new RegExp('^' + n + ' working\\.\\.\\.$')});
+  const counter = n => header.getByRole('button', { name: n + ' working...', exact: true });
   const dialog = page.getByRole('dialog', {name:'Сейчас работают', exact:true});
   const row = name => dialog.getByRole('button', {name:new RegExp('^' + name)});
   const closed = () => dialog.waitFor({state:'hidden'});
