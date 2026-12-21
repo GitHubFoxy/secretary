@@ -15,7 +15,12 @@ class Socket {
   onopen!:()=>void;
   onclose!:()=>void;
   onmessage!:(event:{data:string})=>void;
-  send(data:string) { this.sent.push(JSON.parse(data)); }
+  acknowledge = true;
+  send(data:string) {
+    const event = JSON.parse(data);
+    this.sent.push(event);
+    if (this.acknowledge && event.type === 'session.close') this.receive('session.closed');
+  }
   close() { this.readyState = 3; this.onclose(); }
   receive(type:string, fields = {}) { this.onmessage({data:JSON.stringify({type,...fields})}); }
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
@@ -213,4 +218,34 @@ scenario('ошибка провайдера останавливает ауди�
   expect(()=>speak()).toThrow();
   expect(sockets).toHaveLength(1);
   expect(events.map(e=>e.kind)).toEqual(['ready','error']);
+});
+
+scenario('новая речь ждёт подтверждения закрытия, старый сокет не принимает звук',async({speak,sockets},advance)=>{
+  speak();
+  const first = sockets[0];
+  first.acknowledge = false;
+  first.start();
+  advance(15000);
+  expect(first.sent.at(-1).type).toBe('session.close');
+  speak();
+  advance(100);
+  expect(sockets).toHaveLength(1);
+  first.receive('session.closed');
+  expect(first.readyState).toBe(3);
+  expect(sockets).toHaveLength(2);
+  sockets[1].start();
+  advance(100);
+  expect(Buffer.concat(sockets[1].sent.slice(1).map(e=>Buffer.from(e.audio,'base64'))).subarray(0,2400)).toEqual(Buffer.concat([pcm,pcm]));
+});
+
+scenario('без подтверждения закрытия соединение живёт ещё не больше 5 секунд',async({speak,sockets},advance)=>{
+  speak();
+  const first = sockets[0];
+  first.acknowledge = false;
+  first.start();
+  advance(19999);
+  expect(first.readyState).toBe(1);
+  advance(1);
+  expect(first.readyState).toBe(3);
+  expect(first.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
 });

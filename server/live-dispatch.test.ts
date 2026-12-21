@@ -39,7 +39,11 @@ test('GPT-Live → подтверждение владельца → насто�
     SECRETARY_REALTIME_MODEL:model,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/live/sessions',SECRETARY_REALTIME_KEY:'test',
   },url=>{
     expect(url.search).toBe('');
-    return ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(JSON.parse(s)),close(){}} as unknown as WebSocket;
+    return ws = {readyState:1,bufferedAmount:0,send(s:string){
+      const event = JSON.parse(s);
+      provider.push(event);
+      if (event.type === 'session.close') queueMicrotask(() => receive('session.closed'));
+    },close(){ ws.onclose?.(new CloseEvent('close')); }} as unknown as WebSocket;
   },tasks,new LiveChat(sessions, db));
   function receive(type:string,fields={}) {
     ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type,...fields})}));

@@ -9,6 +9,7 @@ import type { LiveTasks } from '../../server/live-tasks';
 const epoch = performance.now();
 const log = (event:string) => console.log(Math.round(performance.now()-epoch),event);
 const packets: Buffer[][] = [];
+let acknowledged = 0;
 let opened = 0, closed = 0, concurrent = 0, peak = 0, requests = 0;
 const provider = Bun.serve<{index:number}>({
   hostname:'127.0.0.1', port:0,
@@ -37,11 +38,12 @@ const provider = Bun.serve<{index:number}>({
         requests++;
         setTimeout(()=>{
           send('session.closed',{usage:{seconds:17}});
+          acknowledged++;
           log('session.closed (synthetic usage)');
         },100);
       }
     },
-    close() { concurrent--; closed++; log('WS closed ' + closed); },
+    close() { assert.equal(acknowledged,closed+1); concurrent--; closed++; log('WS closed ' + closed); },
   },
 });
 
