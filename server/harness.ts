@@ -17,6 +17,7 @@ export type TurnOptions = {
   stop: AbortSignal;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
+  onPreview?: (text: string | null) => void;
   onDispatching: () => void;
   onAccepted: () => void;
 };

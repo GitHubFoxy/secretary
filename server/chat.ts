@@ -4,12 +4,12 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'user' | 'cancelled' | 'uncertain'; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
-  | { kind: 'error'; text: string }
+  | { kind: 'error'; text: string; clientMessageIds?: string[] }
   | { kind: 'step'; tool: string; summary: string }
   | { kind: 'thinking'; text: string }
   | { kind: 'writing' }
@@ -209,15 +209,16 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
   const images: Image[] = event?.images || [];
   const files: FileAttachment[] = event?.files || [];
+  const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
-    const report = reportPattern.exec(text);
+    const report = !event.clientMessageId && reportPattern.exec(text);
     if (report) return { kind: 'report', text: report[4], report: { id: Number(report[1]), harness: report[2], folder: report[3] } };
-    return text || images.length || files.length ? { kind: 'user', text, images, ...(files.length ? {files} : {}) } : null;
+    return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
-  if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message) } : null;
+  if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
+    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
   return null;
 }
 
