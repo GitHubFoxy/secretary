@@ -300,7 +300,7 @@ export class Session {
       try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`); } catch (error) { console.error('Report failed', error); }
     }
     if (completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length) {
-      try { this.onComplete?.(turn.answer, turn.restarting ? undefined : turn.reply); } catch (error) { console.error('Report failed', error); }
+      try { this.onComplete?.(turn.answer, turn.reply); } catch (error) { console.error('Report failed', error); }
     }
   }
 }
