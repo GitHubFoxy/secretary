@@ -50,7 +50,7 @@ export class Session {
     private db: Database,
     private row: SessionRow,
     private turns: Record<string, Turn>,
-    private turnContext: (row: SessionRow, voice?: boolean) => TurnContext = () => ({}),
+    private turnContext: (row: SessionRow, voice?: boolean, restrictTools?: boolean) => TurnContext = () => ({}),
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
@@ -301,7 +301,7 @@ export class Session {
       const text = compact ? '/compact' : history + instruction + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       completed = await this.turns[this.row.harness]({
-        ...this.turnContext(this.info, !!(callId && speechTarget)),
+        ...this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.reportTarget)),
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,

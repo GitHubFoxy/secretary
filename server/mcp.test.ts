@@ -713,7 +713,8 @@ test('MCP повторно проверяет токен и источник п�
   p.parent.send('текст');
   const chat = p.calls.at(-1)!;
   chat.start();
-  expect((await (await read()).json()).result.isError).toBe(true);
+  expect((await read()).status).toBe(401);
+  expect(p.sessions.authorizeMcp(1, headers.authorization)).toBe(false);
   chat.answer('ок');
   await flush();
   p.say().start();

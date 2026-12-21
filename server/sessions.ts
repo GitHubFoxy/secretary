@@ -30,6 +30,8 @@ export class Sessions {
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
   private all = new Map<number, Session>();
   private folder = '';
+  private restricted = false;
+  get voiceMcp() { return this.restricted; }
   private tokens = new Map<number, string>();
 
   authorizeMcp(id: number, authorization: string | null) {
@@ -146,8 +148,10 @@ export class Sessions {
     const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     let token = newToken();
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, this.options.turns, (r, voice) => {
-      if (voice && r.id === SECRETARY_ID) {
+    const session = new Session(this.db, row, this.options.turns, (r, voice, restrictTools) => {
+      // Reading Session.context must not change the active token or its scope.
+      if (r.id === SECRETARY_ID && restrictTools !== undefined && (restrictTools || this.restricted)) {
+        this.restricted = restrictTools;
         // A delayed MCP request from a previous turn cannot act on a new utterance.
         token = newToken();
         this.tokens.set(r.id, token);

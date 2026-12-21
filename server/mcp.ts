@@ -292,16 +292,6 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
   const { sudo, secrets, skills } = sessions.approvals;
 
   const secretary = sessions.get(SECRETARY_ID);
-  // callSource exists only during accepted, connected speech. Keep the restriction
-  // through disconnect and idle until the next turn starts.
-  let voice = !!secretary.callSource;
-  secretary.onEvent(event => {
-    if (event.type === 'status' && event.status === 'running') voice = false;
-    // Immediate messages can replace a turn without a status change.
-    if (event.type === 'queue' && event.items.some((item: {delivering:boolean; voice:boolean}) => item.delivering && !item.voice)) voice = false;
-    if (event.type === 'speech_start') voice = true;
-  });
-
   async function availableModels() {
     const result: Record<string, { id: string; reasoning: string[] }[]> = {};
     await Promise.all(sessions.harnesses.map(async harness => {
@@ -348,13 +338,13 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
       const source = isSecretary ? secretary.callSource : undefined;
-      const restricted = isSecretary && voice;
+      const restricted = isSecretary && sessions.voiceMcp;
       const msg = await req.json();
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
-      const changed = isSecretary && (source !== secretary.callSource || restricted !== voice);
+      const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const tools = changed ? [] : toolDefinitions(isSecretary, sessions.harnesses, restricted || !!source);
       if (msg.method === 'tools/list') return ok({ tools: schemas(tools) });
       if (msg.method === 'tools/call') {
