@@ -136,3 +136,22 @@ end_to_POST включает VAD и WAV, ASR_HTTP включает сеть, WS_
 Vercel AI Gateway вернул deepseek/deepseek-v4.1-flash-1017-ultrafast через Fireworks во всех шести запросах. Модель и провайдер соответствуют [карточке Artificial Analysis](https://artificialanalysis.ai/providers/fireworks), но там указан max. Здесь для всех моделей запрашивали low и ограничили выход 192 токенами. Маршрут DeepSeek шёл напрямую через Vercel, без PAG.
 
 Оба плана дня исчерпали 192 токена на reasoning без видимого текста. В двух расчётах первый видимый текст появился через 597 и 522 мс, оба оборвались до ответа о нехватке 10 минут. Во всех четырёх случаях finish_reason=length. Время до полезной речи отсутствует, эти пробы нельзя считать быстрыми ответами. Синтез оборванных фраз не запускали. Два корректных вызова set_timer сформированы за 567 и 501 мс без выполнения. Медиана 280 токенов/с включает reasoning. Для этого бюджета и сценария Gemini остаётся более надёжным кандидатом. Стоимость в таблице взята из usage и относится только к LLM.
+
+### Проверка маршрутов 21 декабря 2026 года
+
+После 24 запросов проверены только каталоги. В персональном списке OpenRouter у deepseek/deepseek-v4.1-flash-1017 reasoning необязателен, по умолчанию high, поддерживается none. [Каталог маршрутов](https://openrouter.ai/api/v1/models/deepseek/deepseek-v4.1-flash-1017/endpoints) указывает Fireworks, deepseek/deepseek-v4.1-flash-20261017 и тег fireworks/ultrafast. Настройки для проверки без подмены провайдера по [правилам маршрутизации](https://openrouter.ai/docs/guides/routing/provider-selection) и [схеме reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens):
+
+```json
+{
+  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "provider": {"only": ["fireworks/ultrafast"], "allow_fallbacks": false, "require_parameters": true},
+  "reasoning": {"effort": "none"},
+  "stream": true
+}
+```
+
+Это параметры для будущего запроса. Для подтверждения нужны фактические model, provider, маршрут генерации и usage с reasoning_tokens. Скрытие reasoning через exclude не отключает вычисления. Предыдущие шесть проб Fireworks шли через Vercel с low. Версия 1214 не тестировалась.
+
+Cerebras API вернул qwen-3.8-27b и gpt-oss-120b. OpenRouter показывает cerebras/fp16 для qwen/qwen3.8-27b (none) и openai/gpt-oss-120b (low). Также в каталоге anthropic/claude-haiku-5.5 (поддерживает none) и google/gemini-3.5-flash-lite (минимум minimal). Вызовы с этими параметрами не проверялись.
+
+[Speko](https://benchmarks.speko.ai/llm) разделяет задержку и ошибки выполнения, [MTVA-Bench](https://github.com/smallest-inc/mtva-bench) оценивает целые диалоги. В собственной серии независимых запросов нет проверки русских поправок между репликами. Для такого теста в изолированном черновике сказать «Подготовь письмо Анне на пятницу», затем «Нет, Анне не отправляй, замени её на Олега, пока только черновик». Успех требует одного обновлённого черновика для Олега на пятницу, нуля отправок и точного устного подтверждения. Отсчёт вести от конца поправки до первой содержательной фразы с верным адресатом и статусом.
