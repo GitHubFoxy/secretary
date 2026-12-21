@@ -255,7 +255,7 @@ async function check(sheet, width) {
     const before = calls.at(-1).callId;
     await socket.close();
     await stopped();
-    await button('Включить микрофон').waitFor();
+    await page.getByRole('button',{name:'Включить микрофон',exact:true,disabled:false}).waitFor();
     assert.notEqual(calls.at(-1).callId, before);
     assert.equal(await call.locator('time').textContent(), '00:00');
   }
