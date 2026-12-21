@@ -58,7 +58,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = false, voiceMini = false, speechError = '', voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -100,9 +100,23 @@
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
       .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
   }
-  $: if (!voiceMode && !overlay && activeCall) finishCall();
+  $: if (!voiceMode && activeCall) finishCall();
+  function setCallView(view) {
+    callView = view;
+    if (view !== 'ball') drawerOpen = false;
+  }
+  function callProfile() {
+    setCallView('ball');
+    if (overlay) openProfile();
+    else drawerOpen = true;
+  }
+  function endVoiceMode() {
+    voiceMode = false;
+    finishCall();
+    if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
+  }
   function openVoiceMode() {
-    voiceMini = false;
+    setCallView('full');
     if (voiceMode) return;
     speechError = '';
     voiceOpenedAt = performance.now();
@@ -384,7 +398,7 @@
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
-      if (voiceMode || overlay) startCall();
+      if (voiceMode) startCall();
       for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
       apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
       return;
@@ -706,21 +720,21 @@
   }
   $: current = sessions.find(s => s.id === selected);
   async function changeCallModel(model) {
-    if (!connected || !current?.secretary || current.status === 'running') throw new Error();
-    const {id, harness, reasoning} = current;
+    const secretary = sessions.find(s => s.secretary);
+    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
+    const {id, harness, reasoning} = secretary;
     const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
     await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
     // configure публикует sessions до reply.
     if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
   }
-  $: if (voiceMode && !current?.secretary) voiceMode = false;
+  $: if (voiceMode && !overlay && !current?.secretary) voiceMode = false;
   $: voiceProps = {
-    realtime, streamAsr, voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
+    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
     speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
-    onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
@@ -768,18 +782,24 @@
 
 <svelte:head><title>Secretary</title></svelte:head>
 
-{#if overlay}
-  <VoiceMode variant="sheet" {...voiceProps} onclose={() => { finishCall(); overlayBridge?.close ? overlayBridge.close() : location.replace('/'); }} onopenapp={() => { finishCall(); overlayBridge?.openApp ? overlayBridge.openApp() : location.replace('/'); }} />
-{:else if voiceMode}
-  <VoiceMode variant="full" {...voiceProps} mini={voiceMini} ontoggle={() => (voiceMini = !voiceMini)} onclose={() => (voiceMode = false)} />
+{#if voiceMode}
+  <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {#if import.meta.env.MODE === 'voice-preview' && !overlay}
+    {#await import('../browser-tests/VoiceDevice.svelte') then device}
+      <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
+    {/await}
+  {/if}
 {/if}
-{#if !overlay && (!voiceMode || voiceMini)}
+{#if !overlay || profileOpen}
+<div class="contents" inert={voiceMode && callView !== 'ball'}>
 {#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen
+    callSession={sessions.find(s => s.secretary)} {realtime} {connected}
+    onchangeModel={changeCallModel} callActive={voiceMode}
     request={value => connection.request(value)}
     {ttsEngine}
     {voiceModel}
@@ -790,7 +810,7 @@
     {ownerName}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => (profileOpen = false)}
+    onback={() => { profileOpen = false; if (overlay) setCallView("full"); }}
     onownerchange={name => (ownerName = name)}
     onsaveTtsEngine={saveTtsEngine}
     onsaveVoiceModel={saveVoiceModel}
@@ -799,7 +819,7 @@
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
 {:else}
-  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-top={voiceMode ? "calc(4rem + env(safe-area-inset-top))" : null}>
+  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
     <TopBar
       {title}
       status={current?.status}
@@ -884,4 +904,5 @@
     <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}
+</div>
 {/if}

@@ -3,22 +3,24 @@
   import { streamRecognition } from '../stream-recognition.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
   import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
-  import CallModel from './CallModel.svelte';
+  import CallSurface from './CallSurface.svelte';
+  import CallFace from './CallFace.svelte';
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { wavFromRecording } from '../voice.js';
   import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    realtime, streamAsr, mini = false, ontoggle, session, onchangeModel, speechError = '',
+    realtime, streamAsr, view, onview, onprofile, speechError = '',
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
-    onscreenshot, onpausespeech, onstopspeech, onclose, onopenapp,
+    onpausespeech, onstopspeech, onclose,
   } = $props();
 
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
+  let demoVideo = $state(false);
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
 
   const saved = savedRoute();
@@ -38,6 +40,22 @@
     if (live?.busy || recording?.startSeconds != null) pendingAsr = true;
     else finish(false, true);
   }
+  $effect(() => {
+    if (!connected || !streamAsr || model) return;
+    const controller = new AbortController();
+    async function refresh() {
+      try {
+        const response = await fetch('/voice/options', {signal:controller.signal});
+        if (!response.ok) return;
+        const {asr} = await response.json();
+        if (!controller.signal.aborted) selectAsr(asr.options.find(o => o.id === asr.selected && o.available));
+      } catch {
+        // Keep the existing recorded-audio fallback if streaming options are unavailable.
+      }
+    }
+    refresh();
+    return () => controller.abort();
+  });
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
 
   $effect(() => {
@@ -145,18 +163,22 @@
       untrack(() => { onstart?.(); if (!unavailable) listen(openedAt); });
     }
   });
-  $effect(() => { if (mini) untrack(stopCamera); });
+  // Don't leave a camera capturing out of sight, even while permission is pending.
+  $effect(() => { if (view === 'ball') untrack(stopCamera); });
   onDestroy(shutdown);
   $effect(() => { oncamera?.(connected && camera ? capture : null); });
 
   function stopCamera() { cameraRequest++; camera?.getTracks().forEach(track => track.stop()); camera = null; }
   async function openCamera() {
-    stopCamera(); cameraStatus = '';
+    stopCamera(); demoVideo = false; cameraStatus = '';
     const request = cameraRequest;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}, audio:false});
       if (disposed || request !== cameraRequest) { stream.getTracks().forEach(track => track.stop()); return; }
       camera = stream;
+      for (const track of stream.getVideoTracks()) track.onended = () => {
+        if (camera === stream) stopCamera();
+      };
     } catch (error) { if (request === cameraRequest) cameraStatus = 'Разрешите доступ к камере в настройках.'; }
   }
   $effect(() => { if (video && camera) video.srcObject = camera; });
@@ -314,9 +336,7 @@
     oncamera?.(null);
     onstopspeech?.();
   }
-  function focusControl(node) { node.focus({preventScroll:true}); }
   function close() { shutdown(); onclose?.(); }
-  function chat() { shutdown(); if (onopenapp) onopenapp(); else onclose?.(); }
 
   const questionError = $derived(voiceMessages.find(item => item.key === lastKey)?.error);
   const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || (model ? '' : questionError || speechError));
@@ -331,92 +351,81 @@
   });
   const micLabel = $derived(starting ? 'Отменить включение микрофона' : listening ? 'Выключить микрофон' : 'Включить микрофон');
 
+  const mood = $derived(talking ? 'speak' : !connected || starting || issue ? 'idle'
+    : status === 'Распознаю речь' ? 'recognize' : status === 'Готовлю ответ' ? 'think'
+    : listening ? 'listen' : 'idle');
+
+  function toggleCamera() {
+    cameraStatus = '';
+    if (camera) stopCamera();
+    else openCamera();
+  }
+  function toggleVideoDemo() {
+    stopCamera();
+    cameraStatus = '';
+    demoVideo = !demoVideo;
+  }
 </script>
 
-{#snippet wave(color)}
-  <span class="mic-level flex h-5 items-center gap-[3px]" style:--level={level} aria-hidden="true">{#each [6, 12, 18, 12, 6] as height}<span class="w-[3px] rounded-full {color}" style:height="{height}px"></span>{/each}</span>
-{/snippet}
-{#snippet speakingWave()}
-  <span class="flex h-5 items-center gap-[3px]" aria-hidden="true">{#each [0, 1, 2, 3, 4] as i}<span class="speaking-bar w-[3px] rounded-full bg-neutral-200" style:animation-delay="{i * 0.13}s"></span>{/each}</span>
-{/snippet}
-<svelte:window onpagehide={() => { finish(false); stopCamera(); }} onkeydown={e => { if (e.key === 'Escape' && !mini) close(); }} />
+<svelte:window onpagehide={() => { finish(false); stopCamera(); }}
+  onkeydown={e => { if (e.key === 'Escape' && view !== 'ball') onview('ball'); }} />
 
-{#snippet controls()}
-  <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
-    aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected || unavailable}
-    onclick={toggleMic}>
-    <Icon name={listening ? 'microphone' : 'microphone-off'} class="size-6" />
-  </button>
-  {#if model ? phase : speaking}<button class="icon-btn size-11 bg-white/10" aria-label="Остановить озвучку" onclick={() => model ? live.cancel() : onstopspeech?.()}><Icon name="stop" /></button>{/if}
-  <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} bg-red-600 text-white" aria-label="Завершить звонок" title="Завершить звонок" onclick={close}><Icon name="phone" class="size-5 rotate-[135deg]" /></button>
-{/snippet}
-
-{#if mini}
-  <section aria-label="Звонок" class="fixed inset-x-0 top-0 z-50 flex items-center gap-2 bg-teal-950 px-3 text-white" style:padding-top="env(safe-area-inset-top)">
-    <button class="flex h-16 min-w-0 flex-1 items-center gap-3 text-left" use:focusControl aria-label="Развернуть звонок" onclick={ontoggle}>
-      <Icon name="expand" />
-      <span class="min-w-0" role="status"><span class="block truncate">{connected && issue ? 'Ошибка звонка' : status === micStatus ? (model ? 'Прямой голос' : 'Каскад') : status}</span>
-        <span class="block truncate text-xs text-teal-100">{listening ? 'Микрофон включён' : 'Микрофон выключен'}</span>
-      </span>
-    </button>
-    {@render controls()}
-  </section>
-{/if}
-
-<div class:hidden={mini} class="fixed inset-0 z-50 bg-neutral-950">
-  <section aria-label="Звонок с Secretary" class="flex h-full flex-col overflow-hidden text-center text-white"
-    style:padding-top="env(safe-area-inset-top)" style:padding-bottom="max(env(safe-area-inset-bottom), 12px)">
-    <header class="flex items-center justify-between px-4">
-      {#if ontoggle && !mini}<button use:focusControl class="icon-btn size-11" aria-label="Свернуть звонок" onclick={ontoggle}><Icon name="chevron" /></button>{/if}
-      <h1 class="flex items-center gap-2 text-sm font-semibold">{#if connected}<span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>{/if}Secretary</h1>
-      <button class="min-h-11 px-2 text-sm text-teal-200" aria-label="Завершить звонок и открыть чат" onclick={chat}>В чат</button>
-    </header>
-    <div class="min-h-0 flex-1 overflow-y-auto px-3">
-      <div class="mx-auto flex min-h-full max-w-lg flex-col justify-center py-1">
-        <div class="mx-auto mb-2 grid size-[clamp(3rem,15dvh,8rem)] place-items-center rounded-full border border-white/15 {listening || talking ? 'signal bg-teal-400/20 shadow-[0_0_70px_#2dd4bf33]' : 'bg-white/5'}">
-          {#if talking}{@render speakingWave()}{:else if listening}{@render wave('bg-teal-200')}{:else}<Icon name="phone" />{/if}
-        </div>
-        <h2 role="status" class="text-2xl font-medium">{status}</h2>
-        <p class="mb-3 text-xs text-neutral-300">{listening ? 'Микрофон включён · Отправлю после паузы' : starting ? 'Разрешите доступ к микрофону' : connected ? 'Запись остановлена' : ''}</p>
-        {#if pendingAsr}<p role="status" class="mb-2 text-xs text-teal-200">Новое распознавание — со следующей фразы</p>{/if}
-        {#if issue}<p role="alert" class="mb-3 text-sm text-amber-200">{issue}</p>{/if}
-        {#if connected && unavailable}
-          {#if checked}
-            <p role="alert" class="text-sm text-amber-200">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
-            <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
-          {:else}
-            <p role="status">Проверяю голосовую модель…</p>
-          {/if}
-        {/if}
-        {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
-        {#if model && latency}
-          <p class="text-xs text-neutral-300">До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>
-        {/if}
-        {#if session}
-          {#key session.harness}
-            <CallModel onasr={selectAsr} {session} {connected} busy={running || processing || speaking}
-              {onchangeModel} {catalog} {checked} {model} {voice} onchoose={choose} {routeBusy} />
-          {/key}
-        {/if}
-        <div class="mt-1 justify-center flex flex-wrap gap-2">
-          {#if onscreenshot}<button class="btn-ghost" onclick={async () => { try { await onscreenshot(); cameraStatus = 'Снимок экрана отправлен'; } catch (error) { cameraStatus = 'Не удалось отправить экран'; } }}>Отправить экран при нажатии Power</button>{/if}
-          <button class="btn-ghost" disabled={!connected} onclick={() => camera ? stopCamera() : openCamera()}>{camera ? 'Выключить камеру' : 'Камера'}</button>
-          {#if camera}
-            <button class="btn-ghost" onclick={() => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }}>Переключить камеру</button>
-            <button class="btn-ghost" disabled={!connected} onclick={snapshot}>Снимок</button>
-          {/if}
-        </div>
-        {#if camera}<video bind:this={video} autoplay playsinline muted class="mb-3 max-h-[18dvh] w-full rounded-lg object-contain"></video>{/if}
-        {#if cameraStatus}<p role="status" class="mb-3 text-sm text-neutral-400">{cameraStatus}</p>{/if}
-      </div>
+<CallSurface camera={cameraPreview} {view} {onview} {onprofile} {openedAt} onclose={close}>
+  {#snippet face()}
+    <CallFace {mood} muted={!listening && !starting} {level} />
+  {/snippet}
+  {#snippet controls()}
+    <div class="flex items-center justify-center gap-5">
+      <button class="control" disabled={!connected} aria-label={camera ? 'Выключить камеру' : 'Камера'}
+        aria-pressed={!!camera} onclick={toggleCamera}><Icon name="camera" /></button>
+      <button class="control mic" aria-label={micLabel} title={micLabel}
+        aria-pressed={listening} disabled={!connected || unavailable} onclick={toggleMic}>
+        <Icon name={listening || starting ? 'microphone' : 'microphone-off'} class="size-6" />
+      </button>
+      <button class="control relative" aria-label="Видео (демо)" aria-pressed={demoVideo} onclick={toggleVideoDemo}>
+        <Icon name="video" /><span class="absolute -bottom-1 text-[10px]">демо</span>
+      </button>
     </div>
-    <footer class="flex items-center justify-center gap-3 pt-1">{#if !mini}{@render controls()}{/if}</footer>
-  </section>
-</div>
+  {/snippet}
+  {#snippet details()}
+    <div class="text-center text-xs text-neutral-300">
+      <span role="status">{status}</span>
+      {#if pendingAsr}<p>Новое распознавание — со следующей фразы</p>{/if}
+      {#if issue}<p role="alert" class="text-amber-200">{issue}</p>{/if}
+      {#if connected && unavailable && checked}
+        <p role="alert">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
+        <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
+      {/if}
+      {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
+      {#if model && latency}<p>До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>{/if}
+      {#if cameraStatus}<p role="status">{cameraStatus}</p>{/if}
+    </div>
+  {/snippet}
+</CallSurface>
+
+{#snippet cameraPreview()}
+    {#if camera}
+      <div class="camera">
+        <video bind:this={video} autoplay playsinline muted></video>
+        <button aria-label="Переключить камеру" onclick={() => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }}>↻</button>
+        <button aria-label="Снимок" title="Отправить снимок в чат" disabled={!connected} onclick={snapshot}><Icon name="camera" /></button>
+      </div>
+    {:else if demoVideo}
+      <div class="mock">Видео · демо</div>
+    {/if}
+{/snippet}
 
 <style>
-  button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
-  @media (prefers-reduced-motion: no-preference) {
-    .mic-level { filter: brightness(calc(.6 + var(--level) * .8)); }
-  }
+  .control { display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#ffffff14;color:white }
+  .control[aria-pressed=true] { background:#ffd58b;color:#211912 }
+  .control.mic {width:60px;height:60px}
+  .mic[aria-pressed=false] {background:#ff9684;color:#34150e}
+  .control:disabled {opacity:.55}
+  .camera,.mock {width:96px;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
+  .camera video {width:100%;height:clamp(54px,12dvh,120px);object-fit:cover}
+  .camera button {width:50%;height:44px;display:grid;place-items:center;font-size:22px}
+  .mock {position:relative;isolation:isolate;padding:8px;font-size:11px;height:110px;background:linear-gradient(#804735,#f1b58b 70%,#412523 70%)}
+  .mock::after {content:"";position:absolute;z-index:-1;top:38%;left:10%;width:40px;height:40px;border-radius:50%;background:#ffdd91;animation:sunset 3s ease-in-out infinite alternate}
+  @keyframes sunset {to{transform:translate(38px,12px)}}
+  @media(prefers-reduced-motion:reduce){.mock::after{animation:none}}
 </style>
