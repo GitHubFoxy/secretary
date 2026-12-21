@@ -20,11 +20,19 @@ export class Nodes {
   private codes = new Map<string,{name:string,expiresAt:number}>();
   private links = new Map<string,Link>();
 
+  onRevoke?: (id:string) => void;
+
   constructor(private db:Database, private changed:(connectedId?:string)=>void) {
     db.exec(`CREATE TABLE IF NOT EXISTS nodes(
       id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE,
       platform TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', harnesses TEXT NOT NULL DEFAULT '[]'
     )`);
+    if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
+      db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
+  }
+
+  revoked() {
+    return this.db.query('SELECT id,COALESCE(revoked_name,name) AS name FROM nodes WHERE token_hash IS NULL ORDER BY name,id').all() as {id:string; name:string}[];
   }
 
   list() {
@@ -58,10 +66,16 @@ export class Nodes {
   }
 
   revoke(id:string) {
-    this.db.query("UPDATE nodes SET token_hash=NULL,name='revoked/'||id WHERE id=?").run(id);
-    const link = this.links.get(id);
-    if (link) this.close(link);
-    if (!link?.ready) this.changed();
+    if (typeof id !== 'string') throw new Error('Некорректный id Node');
+    const result = this.db.query("UPDATE nodes SET token_hash=NULL,revoked_name=name,name='revoked/'||id WHERE id=? AND token_hash IS NOT NULL").run(id);
+    if (!result.changes) return;
+    try {
+      this.onRevoke?.(id);
+    } finally {
+      const link = this.links.get(id);
+      if (link) this.close(link);
+      if (!link?.ready) this.changed();
+    }
   }
 
   authorize(req:Request) {

@@ -51,6 +51,7 @@ export class Session {
     private row: SessionRow,
     private resolveTurn: (row: SessionRow) => Turn | undefined,
     private turnContext: (row: SessionRow) => TurnContext = () => ({}),
+    private nodeAvailable: () => boolean = () => true,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
@@ -127,6 +128,7 @@ export class Session {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
       return;
     }
+    this.requireAccess();
     const urgent = immediate && !!this.turn;
     this.queue.add(text, images, urgent, voice, speechTarget, files, false, digest === undefined ? undefined : () => {
       this.db.query('INSERT INTO message_receipts VALUES (?, ?, ?)').run(clientMessageId as string, this.id, digest);
@@ -148,7 +150,19 @@ export class Session {
     this.emit({ type: 'agent_files', text, files });
   }
 
+  get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
+
+  requireAccess() {
+    if (this.revoked) throw new Error('Доступ к Node отозван');
+  }
+
+  cancelQueued(id: unknown) {
+    if (this.row.node_id === null) throw new Error('Отмена доступна только на Node');
+    this.queue.cancel(id, this.turn?.items ?? []);
+  }
+
   sendQueued(id: unknown) {
+    this.requireAccess();
     this.queue.promote(id, this.turn?.items ?? []);
     this.stopped = false;
     this.startOrInterrupt(true);
@@ -178,6 +192,7 @@ export class Session {
   // Advancing the schedule and persisting its message must be one transaction.
   enqueueScheduled(text: string, commit: () => void) {
     if (this.deleted) throw new Error('Сессия удалена');
+    this.requireAccess();
     this.queue.add(text, [], false, false, undefined, [], false, commit);
     this.stopped = false;
     this.resumePending();

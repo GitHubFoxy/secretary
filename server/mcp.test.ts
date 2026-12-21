@@ -464,3 +464,15 @@ test('Node выбирается по имени только при создан
   expect((await callTool(1, 'send', { ...task, node: 'Mac' })).isError).toBe(true);
   expect(calls.length).toBe(before);
 });
+
+test('MCP не ставит задание на отозванную Node по id старого треда', async () => {
+  const nodes = [{ id: 'n', name: 'Mac', home: '/', platform: 'linux', harnesses: ['claude'], online: false }];
+  const { server, callTool, sessions } = setup(undefined, undefined, undefined, nodes);
+  servers.push(server);
+  const task = { name: 'Project', message: 'go', node: 'Mac' };
+  expect((await callTool(1, 'send', { ...task, folder: '' })).isError).toBe(true);
+  const { id } = (await callTool(1, 'send', { ...task, folder: '/work' })).data;
+  nodes.pop();
+  expect((await callTool(1, 'send', { id, message: 'again' })).isError).toBe(true);
+  expect(sessions.get(id).queue.length).toBe(1);
+});
