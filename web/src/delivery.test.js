@@ -140,3 +140,30 @@ test('подпись меняется только после отправки �
   await result;
   expect(deliveryCaption(row, false)).toBe('Принято сервером');
 });
+
+test('повтор запускает обработку заново и сохраняет успешно загруженные оригиналы', async () => {
+  const uploads = [], requests = [], changes = [];
+  const result = name => ({file:{name}, frames:[{data:name}]});
+  const delivery = createDelivery({
+    request: async command => requests.push(command),
+    fetch: async (_, {body}) => {
+      uploads.push(body.name);
+      if (body.name === 'b' && uploads.length === 2) return new Response('Нет места', {status:507});
+      return Response.json({id:body.name});
+    },
+    onChange: items => changes.push(items), revoke: () => {},
+  });
+  await delivery.send({id:'m', sessionId:1, text:'текст', images:[
+    {ready:Promise.resolve(result('a'))},
+    {name:'b', ready:Promise.resolve({error:'Ошибка чтения'}), prepare:async () => result('b')},
+  ]});
+  expect(changes.at(-1)[0].error).toContain('Ошибка чтения');
+  await delivery.retry('m');
+  expect(changes.at(-1)[0].error).toContain('Нет места');
+  expect(requests).toHaveLength(0);
+  await delivery.retry('m');
+  expect(uploads).toEqual(['a','b','b']);
+  expect(changes.some(items => items[0]?.uploadedCount === 1)).toBe(true);
+  expect(requests[0].images.map(frame => frame.originalId)).toEqual(['a','b']);
+  expect(requests[0].text).toBe('текст');
+});
