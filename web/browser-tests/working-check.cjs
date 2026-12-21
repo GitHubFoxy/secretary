@@ -76,6 +76,17 @@ async function check(browser, width) {
   const input = page.locator('textarea:visible');
   await chat.getByText('Сообщение 30', {exact:true}).waitFor();
   assert.equal(await counter(8).count(), 1, await header.innerText());
+  update(2);
+  await counter(2).waitFor();
+  const chevron = counter(2).locator('svg[aria-hidden="true"]');
+  assert.equal(await chevron.count(), 1);
+  await shot('counter');
+  await press(chevron);
+  await dialog.waitFor();
+  await press(dialog.getByRole('button', {name:/Закрыть/i}));
+  await closed();
+  update(8);
+  await counter(8).waitFor();
   const draft = 'А кто проверяет билеты?';
   // В мобильном Chromium без экранной клавиатуры эмулируем её влияние на visualViewport.
   if (mobile) await page.evaluate(() => {
