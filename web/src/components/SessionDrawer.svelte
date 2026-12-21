@@ -1,5 +1,5 @@
 <script>
-  import { machineLabel } from '../nodes.js';
+  import { machineInfo } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
@@ -86,16 +86,21 @@
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
       </span>
-      {#if s.node_id != null || nodes.length}
-        <span class="block truncate pl-3.5 text-xs text-neutral-400">{machineLabel(s.node_id, nodes, connected, revoked)}</span>
+      {#if active || s.node_id != null || nodes.length}
+        <span class="flex items-baseline gap-1 whitespace-nowrap pl-3.5 text-xs text-neutral-400">
+          {#if s.node_id != null || nodes.length}
+            {@const {name, label} = machineInfo(s.node_id, nodes, connected, revoked)}
+            <span class="max-w-[55%] shrink-0 truncate" title={label}>
+              <span aria-hidden="true">{name}</span>
+              <span class="sr-only">{label}</span>
+            </span>
+            <span aria-hidden="true">·</span>
+          {/if}
+          <span class="truncate font-mono text-[11px]" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
+        </span>
       {/if}
       {#if active}
         <span class="mt-0.5 block truncate pl-3.5 text-xs text-neutral-500">{statusText[s.status] ?? s.status} · {modelLabel(s.model)}{#if s.reasoning}{' · '}{s.reasoning}{/if}</span>
-      {/if}
-      {#if active || s.node_id != null || (nodes.length && !s.secretary)}
-        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-400" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
-      {/if}
-      {#if active}
         {#if s.branch}<span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.branch}</span>{/if}
       {/if}
     </a>
