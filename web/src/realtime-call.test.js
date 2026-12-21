@@ -153,3 +153,13 @@ test('остановка после done отменяет остаток без 
   expect(m.cancelled).toEqual([40]);
   expect(m.played).toEqual([]);
 });
+
+test('короткое «да» в тишине отправляется один раз без перебивания', () => {
+  const m = mock();
+  for (const gain of [0.5, 0.9, 1.4, 1.5]) m.feed(speech.map(x => x * gain), 1);
+  m.feed(silence, 31);
+  expect(m.commits).toBe(0);
+  m.feed(silence, 40);
+  expect(m.commits).toBe(1);
+  expect(m.cancelled).toEqual([]);
+});
