@@ -50,6 +50,7 @@
   } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
+  const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
@@ -768,8 +769,8 @@
 
 {#if voiceMode}
   <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
-  {#if import.meta.env.MODE === 'voice-preview' && !overlay}
-    {#await import('../browser-tests/VoiceDevice.svelte') then device}
+  {#if loadDevice && !overlay}
+    {#await loadDevice() then device}
       <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
     {/await}
   {/if}
