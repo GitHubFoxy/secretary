@@ -356,11 +356,10 @@ export class Session {
         onAccepted: () => {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
-          this.db.transaction(() => {
-            this.queue.accept(items);
+          this.queue.accept(items, () => {
             if (items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns VALUES (?)').run(this.id);
-          })();
+          });
           turn.delivery = 'accepted';
         },
         onEvent: event => {
