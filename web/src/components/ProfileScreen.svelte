@@ -19,7 +19,7 @@
     voiceStatus = '',
     assistantStatus = '',
     secretary = null,
-    sessions = [], nodes, connected,
+    sessions = [], nodes, connected, initialMachines = false, onthread,
     ownerName = '',
     dirty = $bindable(false),
     onback,
@@ -43,7 +43,7 @@
     browserNotifications = notificationsEnabled();
     event.target.checked = browserNotifications;
   }
-  let screen = $state('main');
+  let screen = $state(initialMachines ? 'nodes' : 'main');
   let specialistModel = $state(undefined);
   let editedOwner = $state(ownerName);
   let ownerStatus = $state('');
@@ -96,7 +96,7 @@
 {/snippet}
 
 {#if screen === 'nodes'}
-  <Nodes {nodes} {connected} {request} onback={() => (screen = 'main')} />
+  <Nodes {onthread} {nodes} {connected} {request} onback={() => (screen = 'main')} />
 {:else if screen === 'schedules'}
   <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
 {:else if screen === 'agent-view'}

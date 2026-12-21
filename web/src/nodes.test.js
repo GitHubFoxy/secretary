@@ -12,5 +12,16 @@ test('пропавшая машина не становится Host, потер
   const nodes = [{id:'n1', name:'Laptop', online:true}];
   expect(machineLabel(null, nodes)).toBe('Host');
   expect(machineLabel('n1', nodes, false)).toBe('Laptop · Статус неизвестен');
-  expect(machineLabel('n1', [])).toBe('n1 · Не в сети');
+  expect(machineLabel('n1', [])).toBe('Машина · Статус неизвестен');
+});
+
+test('повторное подключение с тем же именем не меняет статус старого треда', () => {
+  const revoked = [{id:'old', name:'Laptop'}];
+  const nodes = [{id:'new', name:'Laptop', online:false}];
+  expect(machineLabel('old', nodes, true, revoked)).toBe('Laptop · Доступ отозван');
+  expect(machineLabel('new', nodes, true, revoked)).toBe('Laptop · Не в сети');
+  nodes[0].online = true;
+  expect(machineLabel('old', nodes, true, revoked)).toBe('Laptop · Доступ отозван');
+  expect(machineLabel('new', nodes, true, revoked)).toBe('Laptop · В сети');
+  expect(machineLabel('old', [], true, [{id:'old', name:''}])).toBe('Машина · Доступ отозван');
 });

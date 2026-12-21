@@ -5,7 +5,7 @@
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { open = false, sessions = [], nodes = [], selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   let hiddenOpen = $state(false);
   let offset = $state(0), dragging = $state(false);
@@ -81,7 +81,7 @@
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
       </span>
       {#if s.node_id != null || nodes.length}
-        <span class="block truncate pl-3.5 text-xs text-neutral-400">{machineLabel(s.node_id, nodes, connected)}</span>
+        <span class="block truncate pl-3.5 text-xs text-neutral-400">{machineLabel(s.node_id, nodes, connected, revoked)}</span>
       {/if}
       {#if active}
         <span class="mt-0.5 block truncate pl-3.5 text-xs text-neutral-500">{statusText[s.status] ?? s.status} · {modelLabel(s.model)}{#if s.reasoning}{' · '}{s.reasoning}{/if}</span>
@@ -154,6 +154,7 @@
         </button>
       </div>
     {/snippet}
+    {@render menuItem('machine', 'Подключить машину', onmachines)}
     {@render menuItem('apps', 'Приложения', onapps)}
     {#if Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Downloads')}
       {@render menuItem('download', 'Загрузки', ondownloads)}

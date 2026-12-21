@@ -16,7 +16,9 @@
 </script>
 
 <svg class={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  {#if name === 'apps'}
+  {#if name === 'machine'}
+    <rect x="2" y="4" width="20" height="13" rx="2" /><path d="M8 21h8m-4-4v4m-3-10h6m-3-3v6" />
+  {:else if name === 'apps'}
     <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
   {:else if name === 'notes'}
     <rect x="4" y="3" width="16" height="18" rx="2" /><path d="M8 8h8M8 12h8M8 16h5" />
