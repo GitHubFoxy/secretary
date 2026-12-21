@@ -57,6 +57,7 @@ export function openDatabase(path: string) {
   addColumn('pending_messages', 'voice INTEGER NOT NULL DEFAULT 0');
   // Stable client message identities survive queue resolution and process restarts.
   db.run('CREATE TABLE IF NOT EXISTS message_receipts (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, digest TEXT NOT NULL)');
+  addColumn('message_receipts', 'pending_id INTEGER');
   db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');

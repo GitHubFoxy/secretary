@@ -5,6 +5,7 @@ import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { onAbort, spawnHarness, type Turn, type TurnOptions } from './harness';
 import type { Image } from './images';
+import { visibleAnswer } from './chat';
 import { jsonRpc } from './json-rpc';
 
 export type McpServer = { name: string } & (
@@ -47,15 +48,25 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
   const servers = acpServers(options, prepared);
   const harness = spawnHarness(args, options.folder, options, env);
   let dispatched = false, accepted = false, answer = '', sessionId = '';
+  let prompting = false, previewing = false;
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure(spec.name); },
     onMessage: message => {
       spec.onMessage?.(message, harness);
       if (message.method === 'session/update') {
-        if (dispatched && !accepted) { accepted = true; options.onAccepted(); }
-        const chunk = message.params?.update?.sessionUpdate === 'agent_message_chunk' ? message.params.update.content?.text : null;
-        if (typeof chunk === 'string') answer += chunk;
+        // Resume can replay old updates before the current prompt.
+        if (!prompting || message.params?.sessionId !== sessionId) return;
+        if (!accepted) { accepted = true; options.onAccepted(); }
+        const update = message.params.update;
+        const chunk = update?.sessionUpdate === 'agent_message_chunk' ? update.content?.text : null;
+        if (typeof chunk === 'string' && chunk) {
+          answer += chunk;
+          if (!options.compact && !aborted() && visibleAnswer(answer) && !'NO_REPLY'.startsWith(answer)) {
+            previewing = true;
+            options.onPreview?.(answer);
+          }
+        }
       }
       if (message.method) options.onEvent(message);
     },
@@ -79,9 +90,15 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       dispatched = true;
       options.onDispatching();
       onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
-      const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
-      if (!accepted) { accepted = true; options.onAccepted(); }
-      return result;
+      prompting = true;
+      try {
+        const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
+        if (!accepted) { accepted = true; options.onAccepted(); }
+        return result;
+      } finally {
+        prompting = false;
+        if (previewing) options.onPreview?.(null);
+      }
     };
     if (options.compact) {
       const result = await prompt('/compact', []);

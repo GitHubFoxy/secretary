@@ -119,14 +119,18 @@ export class Session {
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
     const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice])).digest('hex');
-    const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string} | null;
+    const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
+      if (this.queue.peek().some(item => item.id === receipt.pending_id)) this.resumePending();
       return;
     }
-    const urgent = immediate && !!this.turn;
-    this.queue.add(text, images, urgent, voice, speechTarget, files, false, digest === undefined ? undefined : () => {
-      this.db.query('INSERT INTO message_receipts VALUES (?, ?, ?)').run(clientMessageId as string, this.id, digest);
+    const urgent = immediate && (!!this.turn || this.queue.length > 0);
+    this.queue.add(text, images, urgent, voice, speechTarget, files, {
+      clientMessageId,
+      commit: digest === undefined ? undefined : pendingId => {
+        this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
+      },
     });
     this.stopped = false;
     this.startOrInterrupt(urgent);
@@ -149,8 +153,9 @@ export class Session {
   }
 
   private startOrInterrupt(urgent: boolean) {
-    if (!this.turn) void this.next();
-    else if (urgent) { this.turn.restarting = true; this.turn.interrupt.abort(); }
+    if (!this.turn) { void this.next(); return; }
+    this.queue.publishQueue();
+    if (urgent) { this.turn.restarting = true; this.turn.interrupt.abort(); }
   }
 
   interrupt(requestId?: string) {
@@ -172,20 +177,48 @@ export class Session {
   // Advancing the schedule and persisting its message must be one transaction.
   enqueueScheduled(text: string, commit: () => void) {
     if (this.deleted) throw new Error('Сессия удалена');
-    this.queue.add(text, [], false, false, undefined, [], false, commit);
+    this.queue.add(text, [], false, false, undefined, [], { commit });
     this.stopped = false;
-    this.resumePending();
+    this.startOrInterrupt(false);
   }
 
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      if (hadHarnessSession) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
+      if (hadHarnessSession) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true });
     })();
   }
 
+  // Only startup is passive. A new request, a schedule or an explicit retry can restart the queue.
+  launchFailed(): boolean {
+    if (!this.queue.length || this.info.status !== 'interrupted') return false;
+    using events = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
+    // A single legacy failure can be /compact with unrelated work queued.
+    let failures = 0;
+    let interrupted = false;
+    let error = false;
+    for (const row of events.iterate(this.id)) {
+      const event = JSON.parse(row.json);
+      if (event.type === 'status') {
+        if (!interrupted) {
+          if (event.status !== 'interrupted') return false;
+          if (event.launchFailed !== undefined) return event.launchFailed;
+          interrupted = true;
+        } else {
+          if (event.status !== 'running' || !error) return false;
+          if (++failures === 2) return true;
+          interrupted = false;
+          error = false;
+        }
+      } else if (event.type === 'user' || event.type === 'delivery_uncertain' || event.type === 'cancelled' ||
+                 (event.type === 'system' && (event.message || event.text))) return false;
+      else if (interrupted && event.type === 'error') error = true;
+    }
+    return false;
+  }
+
   resumePending() {
-    if (!this.turn && !this.deleted && this.queue.length) void this.next();
+    if (!this.turn && !this.deleted && !this.stopped && this.queue.length) void this.next();
   }
 
   emit(event: unknown) {
@@ -194,9 +227,9 @@ export class Session {
   }
   private publish(event: unknown, cursor?: number) { for (const listener of this.listeners) listener(event, cursor); }
 
-  private setStatus(status: Status) {
+  private setStatus(status: Status, launchFailed = false) {
     if (this.info.status === status) return;
-    const event = { type: 'status', status };
+    const event = { type: 'status', status, ...(status === 'interrupted' && { launchFailed }) };
     const cursor = this.db.transaction(() => {
       this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
       return writeEvent(this.db, this.id, event);
@@ -213,10 +246,13 @@ export class Session {
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
   private async runTurn(items: Message[], compact: boolean) {
     const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    this.queue.begin(items);
     this.setStatus('running');
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
+    const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
+    const delivery = clientMessageIds.length ? { clientMessageIds } : {};
     let failure: string | undefined;
     try {
       // Several urgent messages go as one turn but stay separate in history.
@@ -244,6 +280,7 @@ export class Session {
           this.queue.accept(items);
           turn.delivery = 'accepted';
         },
+        onPreview: text => this.publish({ type: 'agent_preview', text }),
         onEvent: event => {
           if (!compact) {
             turn.limit = usageLimit(event) ?? turn.limit;
@@ -256,13 +293,13 @@ export class Session {
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
       if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
-        else if (turn.delivery !== 'accepted') this.emit({type:'error', message:'Агент завершился без подтверждения сообщения'});
+        else if (turn.delivery !== 'accepted') this.emit({type:'error', ...delivery, message:'Агент завершился без подтверждения сообщения'});
       }
     } catch (error) {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (compact || !turn.restarting) {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
-        const event = { type: 'error', message: String(error) };
+        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery), message: String(error) };
         if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
         this.emit(event);
       }
@@ -274,19 +311,22 @@ export class Session {
   private finish(turn: ActiveTurn, completed: boolean, failure?: string) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
     if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
+    // Anything still pending after the turn ended did not reach the harness and goes back to waiting.
+    this.queue.release(turn.items);
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
     this.turn = undefined;
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
     if (!this.stopped && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
-    this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted');
+    const launchFailed = turn.items.some(item => this.queue.has(item));
+    this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted', launchFailed);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
       try { this.onUsageLimit?.(turn.limit); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.
-    if (!this.stopped && !turn.items.some(item => this.queue.has(item)) && this.queue.length) void this.next();
+    if (!this.stopped && !launchFailed && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
     if (failure && !completed && !turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped && !turn.restarting) {
       try { this.onComplete?.(`Ход упал: ${friendlyErrorMessage(failure)}`); } catch (error) { console.error('Report failed', error); }
