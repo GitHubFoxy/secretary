@@ -136,13 +136,13 @@ async function check(sheet, width) {
     const draft = page.getByRole('textbox',{name:/Инструкции/});
     await draft.fill('Черновик без сохранения');
     await button('Открыть панель Secretary').click();
-    await button('Свернуть в шар · демо').click();
+    await button('Свернуть в шар').click();
     assert.equal(await draft.inputValue(), 'Черновик без сохранения');
     if (width !== 390) await draft.fill('');
     if (width === 1280) {
       await button('Назад').click();
       await button('Назад').click();
-      await button('Свернуть в шар · демо').click();
+      await button('Свернуть в шар').click();
       await page.locator('#message').fill('Без подтверждения');
     }
     await button('Открыть панель Secretary').click();
@@ -165,7 +165,10 @@ async function check(sheet, width) {
       assert(!await page.evaluate(() => window.overlayClosed));
       assert.equal(await back(), false);
       const requestId = await Promise.race([draftRequest.promise, new Promise((_, reject) => setTimeout(() => reject(Error("draftSave")), 5000).unref())]);
+      const warning = page.getByText('Звонок завершён. Сохраните изменения перед закрытием.');
+      await warning.waitFor();
       send({type:'reply', requestId});
+      await warning.waitFor({state:'hidden'});
       await page.waitForFunction(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
       assert.equal(calls.filter(c => c.type === 'callEnd' && c.callId === lastCallId).length, 1);
     } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
@@ -178,7 +181,7 @@ async function check(sheet, width) {
     await page.emulateMedia({reducedMotion:'reduce'});
     assert.equal(await face.evaluate(el => el.getAnimations({subtree:true}).length), 0);
     await page.emulateMedia({reducedMotion:'no-preference'});
-    await button('Свернуть в шар · демо').click();
+    await button('Свернуть в шар').click();
     await button('Список сессий').click();
     await page.getByText('Studio',{exact:true}).click();
     await button('Открыть панель Secretary').click();
@@ -205,12 +208,10 @@ async function check(sheet, width) {
     assert.equal(photo.images[0].type, 'image/jpeg');
     assert.equal(photo.id, 1);
     assert(photo.images[0].data.length > 0);
-    const demo = button('Видео (демо)');
-    await demo.click();
-    await visible('Видео · демо');
+    assert(await button('Видео недоступно').isDisabled());
+    assert(!/демо|смахните вверх|тап по фону/i.test(await call.innerText()));
+    await button('Выключить камеру').click();
     await stopped();
-    await demo.click();
-    assert.equal(await demo.getAttribute('aria-pressed'), 'false');
 
     await button('Открыть профиль').click();
     const profile = page.getByTitle('Настройки', {exact:true});
