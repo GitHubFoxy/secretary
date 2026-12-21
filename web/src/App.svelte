@@ -136,17 +136,8 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
-  let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false;
+  let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
-  async function loadTtsEngine() {
-    try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveTtsEngine(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/tts', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); ttsEngine = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = ttsEngine; }
-  }
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
   let smartTurn = true;
@@ -165,15 +156,6 @@
     const value = event.target.value;
     try { const response = await fetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
     catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = videoInterval; }
-  }
-  async function loadVoiceModel() {
-    try { const response = await fetch('/settings/voice'); if (!response.ok) throw new Error(await response.text()); voiceModel = (await response.json()).model; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveVoiceModel(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/voice', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); voiceModel = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = voiceModel; }
   }
   let assistantStatus = '';
   async function requestAssistant() {
@@ -592,7 +574,7 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile() { drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
+  function openProfile() { drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -806,11 +788,9 @@
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen
-    callSession={sessions.find(s => s.secretary)} {realtime} {connected}
+    {realtime} {connected}
     onchangeModel={changeCallModel} callActive={voiceMode}
     request={value => connection.request(value)}
-    {ttsEngine}
-    {voiceModel}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
@@ -820,8 +800,6 @@
     bind:dirty={instructionsDirty}
     onback={() => { profileOpen = false; if (overlay) setCallView("full"); }}
     onownerchange={name => (ownerName = name)}
-    onsaveTtsEngine={saveTtsEngine}
-    onsaveVoiceModel={saveVoiceModel}
     onsaveVideoInterval={saveVideoInterval}
     onrequestAssistant={requestAssistant}
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}

@@ -2,7 +2,7 @@
   import CallModel from './CallModel.svelte';
   import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
 
-  let {session, realtime, onchangeModel, callActive} = $props();
+  let {session, realtime, onchangeModel, callActive, connected = true} = $props();
   let route = $state(savedRoute());
   let catalog = $state([]), checked = $state(false), catalogError = $state(false);
   let storageError = $state(false);
@@ -12,6 +12,7 @@
     let stale = false;
     catalog = [];
     checked = catalogError = false;
+    if (!connected) return;
     async function refresh() {
       try {
         const list = directModels(await api.models());
@@ -36,7 +37,7 @@
 {#if callActive}
   <p role="status" class="text-sm text-teal-200">Идёт звонок. Изменить настройки можно после его завершения.</p>
 {/if}
-<CallModel {session} connected readOnly={callActive} busy={session.status === 'running'}
+<CallModel {session} {connected} readOnly={callActive} busy={session.status === 'running'}
   {onchangeModel} {catalog} {checked} {catalogError} model={route.id} voice={route.voice} onchoose={choose} />
 {#if storageError}
   <p role="alert" class="text-sm text-amber-200">Не удалось сохранить режим и голос на этом устройстве.</p>

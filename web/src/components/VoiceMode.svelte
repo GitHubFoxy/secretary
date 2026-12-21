@@ -3,6 +3,7 @@
   import { streamRecognition } from '../stream-recognition.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
   import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
+  import { activeAsr, loadVoiceOptions } from '../call-voice.js';
   import CallSurface from './CallSurface.svelte';
   import CallFace from './CallFace.svelte';
   import { onDestroy, untrack } from 'svelte';
@@ -45,10 +46,8 @@
     const controller = new AbortController();
     async function refresh() {
       try {
-        const response = await fetch('/voice/options', {signal:controller.signal});
-        if (!response.ok) return;
-        const {asr} = await response.json();
-        if (!controller.signal.aborted) selectAsr(asr.options.find(o => o.id === asr.selected && o.available));
+        const options = await loadVoiceOptions(controller.signal);
+        if (!controller.signal.aborted) selectAsr(activeAsr(options));
       } catch {
         // Keep the existing recorded-audio fallback if streaming options are unavailable.
       }

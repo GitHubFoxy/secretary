@@ -13,7 +13,7 @@
   import { harnessInfo, modelLabel } from '../agents.js';
 
   let {
-    callSession,
+    connected = false,
     realtime,
     onchangeModel,
     callActive = false,
@@ -146,8 +146,8 @@
 
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Звонки</h2>
-        {#if callSession}
-          <CallSettings session={callSession} {realtime} {onchangeModel} {callActive} />
+        {#if secretary}
+          <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
         {:else}
           <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>
         {/if}
