@@ -58,13 +58,18 @@ test('Inworld opt-in, availability and streaming on an isolated Host', async () 
       const send = (action,audio) => server.handle({callId:'a',streamId:'s',action,audio});
       await send('start');
       await send('audio','AQI=');
-      socket.text('П',false);
-      socket.text('Привет,',true);
-      socket.text('ми',false);
+      const active = socket;
+      active.text('П',false);
+      const refreshed = await voiceOptions();
+      assert.deepEqual(refreshed.options.filter(o => o.streaming === true).map(o => o.id), [id]);
+      assert.equal(active.readyState,1);
+      await send('audio','AwQ=');
+      active.text('Привет,',true);
+      active.text('ми',false);
       assert.deepEqual(await send('commit'),{text:'Привет, мир!'});
-      assert.deepEqual(socket.frames,[
+      assert.deepEqual(active.frames,[
         {transcribeConfig:{modelId:'inworld/inworld-stt-1',language:'ru',audioEncoding:'LINEAR16',sampleRateHertz:24000,numberOfChannels:1}},
-        {audioChunk:{content:'AQI='}}, {closeStream:{}}
+        {audioChunk:{content:'AQI='}}, {audioChunk:{content:'AwQ='}}, {closeStream:{}}
       ]);
       await send('start');
       await assert.rejects(send('audio','AQ=='));
