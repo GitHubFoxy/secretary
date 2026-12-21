@@ -1,0 +1,243 @@
+import type { VoiceCalls } from './calls';
+import { SECRETARY_ID } from './session';
+
+type Send = (message: object) => void;
+type Call = {id:number; callId:string};
+const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
+const format = {type:'audio/pcm', rate:24000};
+const bytesPerSecond = 48000;
+
+function configuration(env: Record<string, string | undefined>) {
+  const endpoint = env.SECRETARY_REALTIME_ENDPOINT?.trim();
+  const key = env.SECRETARY_REALTIME_KEY?.trim();
+  const model = env.SECRETARY_REALTIME_MODEL?.trim();
+  if (!endpoint || !key || !model || !URL.canParse(endpoint)) return;
+  const url = new URL(endpoint);
+  if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
+  url.searchParams.set('model', model);
+  return {url, key, model};
+}
+
+function pcmBytes(audio: string) {
+  if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
+  const bytes = Buffer.from(audio, 'base64');
+  if (bytes.length % 2 || bytes.toString('base64') !== audio) throw new Error('Ожидается PCM16 в base64');
+  return bytes.length;
+}
+
+export class Realtime {
+  private config;
+  private active?: Stream;
+
+  constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = process.env,
+    private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}})) {
+    this.config = configuration(env);
+  }
+
+  models({id}: {id:number}) {
+    if (id !== SECRETARY_ID) throw new Error('Только для Secretary');
+    const model = this.config?.model;
+    return {models:model ? [{id:model, name:model, voices}] : []};
+  }
+
+  start(cmd: Call & {model:string; voice:string}, send: Send) {
+    this.calls.requireActive(cmd, send);
+    const config = this.config;
+    if (!config || cmd.model !== config.model || !voices.includes(cmd.voice)) throw new Error('Модель или голос недоступны');
+    if (this.active) throw new Error('Realtime уже занят');
+    let socket;
+    try { socket = this.connect(config.url, config.key); }
+    catch { throw new Error('Не удалось подключить Realtime'); }
+    const stream = new Stream(socket, send, cmd.callId, this.emit, () => { this.active = undefined; });
+    this.active = stream;
+    return stream.start(cmd.voice);
+  }
+
+  stream(cmd: Call, send: Send) {
+    this.calls.requireActive(cmd, send);
+    if (!this.active || this.active.send !== send || this.active.callId !== cmd.callId)
+      throw new Error('Realtime не подключён');
+    return this.active;
+  }
+
+  close(send: Send, keepCallId?: string) {
+    if (this.active?.send === send && this.active.callId !== keepCallId) this.active.close();
+  }
+}
+
+type Turn = {inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
+  outputBytes:number; cancelled:boolean; done:boolean};
+
+class Stream {
+  private closed = false;
+  private ready = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private pending = Promise.withResolvers<void>();
+  private lastAudio = performance.now();
+  private credit = 3 * bytesPerSecond;
+  private buffered = 0;
+  private commits = 0;
+  private turns: Turn[] = [];
+  private current?: Turn;
+
+  constructor(private ws: WebSocket, readonly send: Send, readonly callId: string,
+    private emit: Send, private release: () => void) {}
+
+  private event(kind: string, fields = {}) {
+    this.send({type:'realtime', callId:this.callId, kind, ...fields});
+  }
+
+  start(voice: string) {
+    this.timer = setTimeout(() => this.close('Таймаут подключения Realtime'), 15000);
+    this.ws.onopen = () => {
+      if (this.closed) return;
+      this.write({type:'session.update', session:{
+        type:'realtime', output_modalities:['audio'], max_output_tokens:1024,
+        instructions:'Ты голосовой помощник Secretary. Говори по-русски, кратко и естественно. У тебя нет доступа к файлам и инструментам.',
+        audio:{
+          input:{format, turn_detection:null, transcription:{model:'gpt-4o-mini-transcribe', language:'ru'}},
+          output:{format, voice},
+        },
+      }});
+    };
+    this.ws.onmessage = ({data}) => {
+      if (this.closed) return;
+      try {
+        if (typeof data !== 'string' || data.length > 2_000_000) throw new Error();
+        this.receive(JSON.parse(data));
+      } catch { this.close('Ошибка обработки ответа Realtime'); }
+    };
+    this.ws.onerror = this.ws.onclose = () => this.close('Соединение с Realtime потеряно');
+    return this.pending.promise;
+  }
+
+  close(message?: string) {
+    if (this.closed) return;
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.release();
+    this.ws.close();
+    if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
+    if (message) this.event('error', {message});
+    this.flush(true);
+  }
+
+  private write(event: object) {
+    if (this.closed) return;
+    try {
+      if (this.ws.readyState !== 1 || this.ws.bufferedAmount > 256000) throw new Error();
+      this.ws.send(JSON.stringify(event));
+    } catch { this.close('Ошибка отправки в Realtime'); }
+  }
+
+  audio(audio: string) {
+    if (!this.ready) throw new Error('Realtime ещё не готов');
+    const size = pcmBytes(audio);
+    const now = performance.now();
+    const available = Math.min(3 * bytesPerSecond, this.credit + (now - this.lastAudio) * bytesPerSecond / 1000);
+    // Charge at least 5 ms per packet to bound the number of tiny frames.
+    const cost = Math.max(size, bytesPerSecond / 200);
+    if (cost > available || this.buffered + size > 60 * bytesPerSecond)
+      throw new Error('Превышен лимит аудио');
+    this.credit = available - cost;
+    this.lastAudio = now;
+    this.buffered += size;
+    this.write({type:'input_audio_buffer.append', audio});
+  }
+
+  commit() {
+    if (!this.ready || this.buffered < bytesPerSecond / 10) throw new Error('Нужно минимум 100 мс аудио');
+    if (this.current && !this.current.done) throw new Error('Ответ ещё не завершён');
+    if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
+    this.commits++;
+    this.buffered = 0;
+    this.current = {outputBytes:0, cancelled:false, done:false};
+    this.turns.push(this.current);
+    this.write({type:'input_audio_buffer.commit'});
+    this.write({type:'response.create'});
+    if (!this.closed) this.event('thinking');
+  }
+
+  cancel(playedMs: number) {
+    if (!Number.isSafeInteger(playedMs) || playedMs < 0) throw new Error('Некорректная длительность');
+    const turn = this.current;
+    if (!turn || turn.cancelled) return;
+    turn.cancelled = true;
+    if (!turn.done && turn.responseId) this.write({type:'response.cancel', response_id:turn.responseId});
+    if (turn.itemId) this.truncate(turn, playedMs);
+  }
+
+  private truncate(turn: Turn, playedMs: number) {
+    this.write({type:'conversation.item.truncate', item_id:turn.itemId, content_index:0,
+      audio_end_ms:Math.min(playedMs, Math.floor(turn.outputBytes * 1000 / bytesPerSecond))});
+  }
+
+  // Input transcription can finish after the response, even during the next turn.
+  private flush(final = false) {
+    while (this.turns.length) {
+      const turn = this.turns[0];
+      if (!final && turn.user === undefined) return;
+      if (turn.user) {
+        this.emit({type:'user', callId:this.callId, message:{content:turn.user}});
+        turn.user = '';
+      }
+      if (!final && !turn.done) return;
+      if (turn.assistant) this.emit({type:'result', callId:this.callId, result:turn.assistant});
+      this.turns.shift();
+    }
+  }
+
+  private receive(e: any) {
+    if (e.type === 'error') {
+      if (e.error?.code === 'response_cancel_not_active' && this.current?.cancelled) return;
+      return this.close('Ошибка сервиса Realtime');
+    }
+    if (e.type === 'session.updated' && !this.ready) {
+      this.ready = true;
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.close('Истекло время Realtime'), 15 * 60_000);
+      this.event('ready');
+      this.pending.resolve();
+      return;
+    }
+    const turn = this.current;
+    if (!turn) return;
+    if (e.type === 'input_audio_buffer.committed') {
+      turn.inputId = e.item_id;
+      return;
+    }
+    if (e.type === 'conversation.item.input_audio_transcription.completed' ||
+        e.type === 'conversation.item.input_audio_transcription.failed') {
+      const input = this.turns.find(t => t.inputId && t.inputId === e.item_id);
+      if (input && input.user === undefined) {
+        input.user = e.transcript?.trim() ?? '';
+        this.flush();
+        if (e.type.endsWith('.failed')) this.event('error', {message:'Не удалось распознать речь'});
+      }
+      return;
+    }
+    if (turn.done) return;
+    if (e.type === 'response.created') {
+      turn.responseId = e.response.id;
+      if (turn.cancelled) this.write({type:'response.cancel', response_id:turn.responseId});
+      return;
+    }
+    if (!turn.responseId || (e.response_id ?? e.response?.id) !== turn.responseId) return;
+    if (e.type === 'response.output_audio.delta') {
+      if (!turn.itemId) {
+        turn.itemId = e.item_id;
+        if (turn.cancelled) this.truncate(turn, 0);
+      }
+      if (turn.cancelled) return;
+      turn.outputBytes += pcmBytes(e.delta);
+      this.event('audio', {audio:e.delta});
+    } else if (e.type === 'response.output_audio_transcript.done') {
+      turn.assistant = e.transcript.trim();
+    } else if (e.type === 'response.done') {
+      turn.done = true;
+      this.flush();
+      if (e.response.status === 'failed') return this.close('Не удалось получить ответ Realtime');
+      this.event('done');
+    }
+  }
+}
