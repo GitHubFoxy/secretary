@@ -352,7 +352,7 @@
   function sessionHref(id) {
     const url = new URL(location.href);
     for (const key of ['overlay', 'secretary', 'reply', 'replyHost']) url.searchParams.delete(key);
-    if (id == null || id === secretarySession?.id) url.searchParams.delete('session');
+    if (id == null || sessions.find(s => s.id === id)?.secretary) url.searchParams.delete('session');
     else url.searchParams.set('session', id);
     return url.href;
   }
