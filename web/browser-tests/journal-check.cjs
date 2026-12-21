@@ -70,7 +70,7 @@ async function run(browser, touch, scenario) {
       if (type === 'interrupt') {
         send({ ...reply, accepted: true });
         send({ type: 'interrupt_result', sessionId: id, requestId, outcome: 'ended' });
-        result(3, 'cancelled');
+        push({ kind: 'stepEnd', since: sessions[0].runningSince });
         status('interrupted');
       } else send(reply);
     });
@@ -98,7 +98,7 @@ async function run(browser, touch, scenario) {
   function result(index, status) {
     const { id, time, tool } = calls[index];
     const durationMs = 1250;
-    const code = tool === 'Bash' ? { exitCode: status === 'failed' ? 1 : 0 } : {};
+    const code = tool === 'Bash' && status !== 'cancelled' ? { exitCode: status === 'failed' ? 1 : 0 } : {};
     push({ kind: 'stepResult', time: time + durationMs,
       calls: [{ id, status, durationMs, ...code, output: 'RAW_OUTPUT' }] });
   }
@@ -228,6 +228,22 @@ async function run(browser, touch, scenario) {
 
   await page.goto(origin);
   await rows.getByText(task).waitFor();
+  if (scenario === 'single-cancel') {
+    start(10, 'cancelled');
+    const text = 'Проверяю состояние очереди';
+    push({ kind: 'progress', source: 'codex', text });
+    await rows.getByText(text, { exact: false }).waitFor();
+    await expand('summary-active', [active], 10, 'Отменено', 'В работе');
+    push({ kind: 'agent', progress: true, text });
+    await inspect('Дубль сводки во время работы', [active]);
+    result(3, 'ok');
+    push({ kind: 'agent', text: 'Проверку службы отменили. Задача передана.' });
+    status('idle');
+    await rows.getByText('Проверку службы отменили.', { exact: false }).waitFor();
+    await expand('single-cancel', ['Ход завершён · 4'], 10, 'Отменено', 'Готово');
+    await page.close();
+    return;
+  }
   start(10, 'failed');
   if (scenario !== 'journal') {
     await checkSummary();
@@ -282,7 +298,7 @@ async function run(browser, touch, scenario) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' });
   try {
     for (const touch of [false, true]) {
-      for (const scenario of ['normal', 'experimental', 'journal']) {
+      for (const scenario of ['single-cancel', 'normal', 'experimental', 'journal']) {
         await run(browser, touch, scenario);
       }
     }
