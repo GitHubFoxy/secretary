@@ -50,8 +50,8 @@ const retryDelays = [2000, 10000];
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
-  private cancelRetry() {
-    if (this.retry) this.queue.retrying([]);
+  private cancelRetry(publish = true) {
+    if (publish && this.retry) this.queue.retrying([]);
     clearTimeout(this.retry);
     this.retry = undefined;
   }
@@ -93,6 +93,10 @@ export class Session {
     private turnContext: (row: SessionRow, compact: boolean) => TurnContext = () => ({}),
     private nodeAvailable: () => boolean = () => true,
   ) {
+    // A legacy interrupted queue has no receipt proving why launch stopped.
+    if (row.node_id === null && row.status === 'interrupted') {
+      db.query('UPDATE pending_messages SET launch_failures = -1 WHERE session_id = ? AND launch_failures IS NULL').run(row.id);
+    }
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
 
@@ -278,7 +282,7 @@ export class Session {
       for (const session of tree) {
         session.clearCheckpoint();
         const turn = session.turn;
-        if (turn) session.saveReport(turn, '');
+        this.db.query('DELETE FROM pending_reports WHERE child_id = ? OR parent_id = ?').run(session.id, session.id);
         session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) signals.push(turn.stop);
@@ -286,11 +290,14 @@ export class Session {
       }
     })();
     for (const session of tree) {
-      session.cancelRetry();
+      session.cancelRetry(false);
       session.stopped = true;
     }
-    for (const apply of afterCommit) apply();
-    for (const signal of signals) signal.abort();
+    try {
+      for (const apply of afterCommit) apply();
+    } finally {
+      for (const signal of signals) signal.abort();
+    }
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
@@ -313,11 +320,6 @@ export class Session {
   resumePending(automatic = false) {
     if (this.turn || this.deleted || this.stopped || this.retry || !this.queue.length) return;
     if (automatic && (this.info.orphaned_worker || this.revoked)) return;
-    if (automatic && this.row.node_id === null) {
-      const failures = this.queue.peek().map(item => this.queue.launchFailures(item));
-      // Legacy interrupted queues have no receipt proving why launch stopped.
-      if (failures.includes(null) && this.row.status === 'interrupted') return;
-    }
     void this.next(!automatic);
   }
 
