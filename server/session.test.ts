@@ -1365,3 +1365,39 @@ test('exhausted retry budget survives restart, manual delivery still works', asy
   next.calls[0].start(); next.calls[0].answer('ok'); await tick();
   expect(next.calls.map(c=>c.text)).toEqual(['one','two']);
 });
+
+test('новая работа и расписание не обходят лимит автоматических повторов', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('первая');
+  const id = worker.queue.list()[0].id;
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  calls[0].fail(new Error('CLI_MISSING')); await tick();
+  worker.send('вторая');
+  worker.enqueueScheduled('напоминание', () => {});
+  expect(calls).toHaveLength(1);
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[1].text).toBe('вторая');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(calls).toHaveLength(2);
+  expect(worker.info.status).toBe('interrupted');
+  worker.sendQueued(id);
+  expect(calls[2].text).toBe('первая');
+});
+
+test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  calls[0].end(false); await tick();
+  const [a,b] = worker.queue.list();
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
+  calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.launchFailures(a)).toBe(3);
+  expect(worker.queue.launchFailures(b)).toBe(1);
+  worker.sendQueued(b.id);
+  expect(calls[2].text).toBe('второе');
+  worker.stop();
+});

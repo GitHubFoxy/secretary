@@ -227,6 +227,7 @@ export class Session {
   }
 
   private startOrInterrupt(urgent: boolean) {
+    if (this.retry && !urgent) return;
     if (!this.turn) void this.next();
     else if (urgent) { this.clearCheckpoint(); this.turn.restarting = true; this.turn.interrupt.abort(); }
   }
@@ -275,7 +276,7 @@ export class Session {
       const failures = this.queue.peek().map(item => this.queue.launchFailures(item));
       // Legacy interrupted queues have no receipt proving why launch stopped.
       if (failures.includes(null) && this.row.status === 'interrupted') return;
-      if (failures.some(count => count !== null && (count < 0 || count > retryDelays.length))) return;
+      if (failures.some(count => count !== null && count < 0)) return;
     }
     void this.next();
   }
@@ -304,8 +305,14 @@ export class Session {
 
   private async next() {
     this.cancelRetry();
-    const items = this.queue.peek();
-    if (!items.length) return;
+    const batch = this.queue.peek();
+    if (!batch.length) return;
+    // A schedule, a new message or completion of a different turn cannot renew a spent budget.
+    const items = batch.filter(item => (this.queue.launchFailures(item) ?? 0) <= retryDelays.length);
+    if (!items.length) {
+      if (this.info.status !== 'interrupted') this.setStatus('interrupted');
+      return;
+    }
     await this.runTurn(items, false);
   }
 

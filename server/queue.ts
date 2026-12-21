@@ -34,11 +34,15 @@ export class MessageQueue {
   }
 
   recordFailure(batch: Message[], transient: boolean) {
-    const attempts = Math.max(0, ...batch.map(item => this.launchFailures(item) ?? 0)) + 1;
-    this.db.transaction(() => {
-      for (const item of batch) this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
+    return this.db.transaction(() => {
+      let next = Infinity;
+      for (const item of batch) {
+        const attempts = Math.max(0, this.launchFailures(item) ?? 0) + 1;
+        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
+        next = Math.min(next, attempts);
+      }
+      return next;
     })();
-    return attempts;
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
@@ -65,7 +69,7 @@ export class MessageQueue {
 
   promote(id: unknown, active: Message[]) {
     const item = this.waiting(id, active);
-    this.db.query('UPDATE pending_messages SET urgent = 1 WHERE id = ?').run(item.id);
+    this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);
     this.publishQueue();
