@@ -82,7 +82,13 @@
       {#if !connected}<p role="status">Нет подключения</p>
       {:else if routeBusy}<p role="status">Сейчас нельзя сменить режим и голос.</p>{/if}
       {#if model}
-        <p class="py-2 text-xs text-neutral-300">Прямой голос поддерживает разговор без доступа к файлам и поручениям Secretary.</p>
+        <p class="py-2 text-xs text-neutral-300">
+          {#if model === 'openai/gpt-live-1' || model === 'gpt-live-1'}
+            GPT-Live может предложить поручение для Secretary. Вы подтверждаете каждое действие. Secretary передаёт в GPT-Live данные подтверждённого запроса и его статус. Отчёты приходят без звука. Чтобы обсудить результат, спросите о нём GPT-Live.
+          {:else}
+            Прямой голос поддерживает разговор без доступа к файлам и поручениям Secretary.
+          {/if}
+        </p>
         <label>Модель
           <select disabled={locked || !catalog.length} value={model}
             onchange={e => selectDirect(e.currentTarget, true)}>

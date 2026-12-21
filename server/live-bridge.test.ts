@@ -1,0 +1,119 @@
+import {expect, test} from 'bun:test';
+import {LiveBridge} from './live-bridge';
+import type {LiveTasks} from './live-tasks';
+
+function fixture() {
+  const events:any[] = [], sent:any[] = [], turns:any[] = [], runs:any[] = [];
+  const tasks = {
+    list:()=>[{id:43,name:'Календарь'}],
+    run(...args:any[]) { runs.push(args); return {task:43,status:'running'}; },
+  } as unknown as LiveTasks;
+  const bridge = new LiveBridge(tasks,e=>sent.push(e),e=>events.push(e),e=>turns.push(e));
+  const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+  const delegate = (id:string,target='client')=>bridge.receive({type:'session.delegation.created',delegation:{id,target}});
+  return {bridge,events,sent,turns,runs,say,delegate};
+}
+
+test('нельзя выполнить команду модели без одобрения, повторно или после закрытия',async()=>{
+  const {bridge,events,runs,say,delegate} = fixture();
+  delegate('empty');
+  say('Отмени задачу ');
+  say('43');
+  delegate('foreign','other');
+  expect(events).toHaveLength(0);
+  delegate('ok');
+  delegate('ok');
+  expect(events).toHaveLength(1);
+  const proposal = events[0];
+  expect(proposal).toMatchObject({text:'Отмени задачу 43',action:'cancel',task:43});
+  await expect(bridge.decide({...proposal,task:999})).rejects.toThrow();
+  await expect(bridge.decide({...proposal,token:'wrong'})).rejects.toThrow();
+  expect(runs).toHaveLength(0);
+  await bridge.decide({...proposal,action:'reject'});
+  await expect(bridge.decide(proposal)).rejects.toThrow();
+  say('Новая задача');
+  delegate('later');
+  const late = events.at(-1);
+  bridge.close();
+  await expect(bridge.decide(late)).rejects.toThrow();
+  expect(runs).toHaveLength(0);
+});
+
+test('прямой голос передаёт ровно разрешённое действие и сохраняет обе стороны разговора',async()=>{
+  const {bridge,events,runs,say,delegate,turns} = fixture();
+  say('Уточни формулировку');
+  delegate('follow');
+  const proposal = events[0];
+  await bridge.decide({...proposal,task:43,text:'Только за вчера'});
+  expect(runs).toHaveLength(1);
+  expect(runs[0].slice(0,3)).toEqual(['followup',43,'Только за вчера']);
+  bridge.receive({type:'session.output_transcript.delta',delta:'Принято'});
+  bridge.close();
+  expect(turns[0].message.content).toBe('Уточни формулировку');
+  expect(turns.at(-1).result).toBe('Принято');
+});
+
+test('изменения статуса не запускают ответ модели ни в тишине, ни в разговоре, ни после закрытия',()=>{
+  const {bridge,events,sent,turns} = fixture();
+  bridge.progress(43,'running');
+  expect(events.at(-1)).toMatchObject({kind:'task'});
+  bridge.receive({type:'session.output_transcript.delta',delta:'Рассказываю'});
+  bridge.progress(43,'idle');
+  bridge.progress(99,'idle');
+  expect(events).toHaveLength(2);
+  expect(sent).toHaveLength(0);
+  expect(turns).toHaveLength(0);
+  bridge.close();
+  bridge.progress(43,'stopped');
+  expect(events).toHaveLength(2);
+  expect(sent).toHaveLength(0);
+  expect(turns).toEqual([{type:'result',result:'Рассказываю'}]);
+});
+
+test('подтверждение статуса не передаёт технические данные и секреты', async () => {
+  const sent:any[] = [], events:any[] = [];
+  let result = 'token=synthetic';
+  const tasks = {
+    list:()=>[{id:43,name:'Задача'}],
+    run:()=>({task:43,status:'completed',progress:'internal',error:'private',result}),
+  } as unknown as LiveTasks;
+  const bridge = new LiveBridge(tasks,e=>sent.push(e),e=>events.push(e),()=>{});
+  async function ask(id:string) {
+    bridge.receive({type:'session.input_transcript.delta',delta:'Статус 43'});
+    bridge.receive({type:'session.delegation.created',delegation:{id,target:'client'}});
+    await bridge.decide(events.at(-1));
+    return JSON.parse(sent.at(-1).content);
+  }
+  expect(await ask('s1')).toEqual({task:43,status:'completed',withheld:true});
+  result = 'ответ '.repeat(500);
+  expect(await ask('s2')).toEqual({task:43,status:'completed',result:result.slice(0,2000),truncated:true});
+  bridge.close();
+});
+
+test('подтверждение закреплено за тредом, папкой и машиной без подстановки Host',async()=>{
+  const events:any[] = [], sends:any[] = [];
+  let node='mac';
+  let folder='/demo';
+  const chat = {
+    threads:()=>[{id:1,node:null,folder:'/host'},{id:4,node,folder}],
+    claim:()=>true,
+    send:(...args:any[])=>{ sends.push(args); return 'OK'; },
+  };
+  const bridge = new LiveBridge({list:()=>[]} as unknown as LiveTasks,()=>{},e=>events.push(e),()=>{},chat as any);
+  bridge.receive({type:'session.input_transcript.delta',delta:'В чат: проверь версию'});
+  bridge.receive({type:'session.delegation.created',delegation:{id:'req',target:'client'}});
+  const {token,text,action} = events[0];
+  const cmd={token,text,action,task:0,thread:4};
+  for (const thread of [undefined,99]) await expect(bridge.decide({...cmd,thread})).rejects.toThrow();
+  await expect(bridge.decide({...cmd,action:'start'})).rejects.toThrow();
+  node='other';
+  await expect(bridge.decide(cmd)).rejects.toThrow();
+  node='mac';
+  folder='/other';
+  await expect(bridge.decide(cmd)).rejects.toThrow();
+  expect(sends).toHaveLength(0);
+  folder='/demo';
+  await bridge.decide(cmd);
+  expect(sends).toEqual([[text,'req',4]]);
+  bridge.close();
+});

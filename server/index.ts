@@ -1,3 +1,5 @@
+import { LiveChat } from './live-chat';
+import { LiveTasks } from './live-tasks';
 import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
@@ -63,6 +65,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor) {
+    if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply') { publish(event); return; }
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
@@ -94,7 +97,7 @@ function stopRecognition(send: Client) {
   recognition.get(send)?.asr.stop();
   recognition.delete(send);
 }
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event));
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), process.env, undefined, new LiveTasks(sessions, db), new LiveChat(sessions, db));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   mcpList: () => ({ servers: externalMcp.list() }),
@@ -136,6 +139,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
+  realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
   realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
   realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),

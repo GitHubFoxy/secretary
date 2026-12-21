@@ -82,7 +82,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[]) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {

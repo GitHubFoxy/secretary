@@ -1,0 +1,43 @@
+import { createHash } from 'node:crypto';
+import type { Database } from 'bun:sqlite';
+import { isSpecialist, SECRETARY_ID } from './session';
+import type { Sessions } from './sessions';
+import { VoiceContext } from './voice-context';
+
+// A confirmed text request goes through precisely the same queue and receipt
+// checks as the composer. Never give the provider an MCP token or a file path.
+export class LiveChat {
+  private history: VoiceContext;
+  constructor(private sessions:Sessions, private db:Database) {
+    db.run('CREATE TABLE IF NOT EXISTS live_decisions (key TEXT PRIMARY KEY, created_at INTEGER NOT NULL)');
+    this.history = new VoiceContext(db);
+  }
+
+  threads() {
+    return this.sessions.list().filter(row=>row.secretary || (!row.hidden && isSpecialist(row)))
+      .map(row=>({id:row.id,name:row.secretary?'Secretary':row.name || 'Специалист №'+row.id,
+        folder:row.folder, node:'node_id' in row ? row.node_id : null}));
+  }
+
+  claim(key:string) {
+    // At-most-once across *different* actions as well. A crash after claiming
+    // requires reconciliation in chat, never an automatic second submission.
+    const digest = createHash('sha256').update(key).digest('hex');
+    return this.db.query('INSERT OR IGNORE INTO live_decisions VALUES (?,?)').run(digest,Date.now()).changes === 1;
+  }
+
+  send(text:string, key:string, thread:number) {
+    if (!this.threads().some(t=>t.id===thread)) throw new Error('Тред недоступен');
+    const bytes = createHash('sha256').update('secretary-live-chat\0'+key).digest();
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const clientId = bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
+    this.sessions.get(thread).send(text, [], false, false, undefined, [], clientId);
+    return 'Запрос принят в чат №'+thread+'. О выполнении пока данных нет.';
+  }
+
+  read(action:'context'|'report') {
+    const data = action === 'report' ? this.history.publicReport(this.sessions.get(SECRETARY_ID).queue.list()) : this.history.publicContext();
+    return data || (action === 'report' ? 'Нет доступного отчёта.' : 'Нет доступной истории.');
+  }
+}

@@ -92,6 +92,7 @@
     if (resume) listen();
   }
 
+  let taskNotice = $state('');
   function toggleMic() {
     if (!model || !live || starting || live.streaming) {
       if (listening || starting) finish(false);
@@ -121,6 +122,7 @@
     try {
       const call = live = model ? realtimeCall(realtime, context, change => {
         if ('phase' in change) phase = change.phase;
+        if ('task' in change) taskNotice = change.task;
         if (change.latency) latency = change.latency;
         if ('rms' in change) onLevel(change.rms);
       }, fail) : streamRecognition(streamAsr, media, {
@@ -311,6 +313,7 @@
     microphone?.getTracks().forEach(track => track.stop());
     microphone = null;
     if (!model) onpausespeech?.(false);
+    taskNotice = '';
     live?.stop();
     live = null;
     phase = '';
@@ -389,6 +392,7 @@
   {#snippet details()}
     <div class="text-center text-xs text-neutral-300">
       <span role="status">{status}</span>
+      {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
       {#if pendingAsr}<p>Новое распознавание — со следующей фразы</p>{/if}
       {#if issue}<p role="alert" class="text-amber-200">{issue}</p>{/if}
       {#if connected && unavailable && checked}

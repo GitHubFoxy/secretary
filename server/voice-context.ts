@@ -1,8 +1,10 @@
 import type { Database } from 'bun:sqlite';
 import { chatMessage, visibleAnswer } from './chat';
 import { filePath, validateFiles, type FileAttachment } from './files';
+import type { Message } from './queue';
 import { SECRETARY_ID } from './session';
 
+type Pending = Pick<Message,'text'|'clientMessageId'|'callId'|'id'>[];
 const budget = 6000;
 
 // Reject the entire message before truncation, including multiline credentials.
@@ -10,7 +12,7 @@ const pathPattern = /[/\\]|%2f|%5c/i;
 const credential = /password|passwd|secret(?!ary)|token|authorization|bearer|cookie|api[ _-]?key|private[ _-]?key|парол|секрет|токен|ключ|код доступа|номер аккаунта|код подтверждения|\bpin\b|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA)/iu;
 const opaqueValue = /[a-z0-9_+-]{24,}|(?:\d[ -]?){6,}|\b\w+\s*=|\[report #|NO_REPLY/iu;
 
-function sensitive(text: string) {
+export function sensitive(text: string) {
   const normalized = text.normalize('NFKC').replace(/\p{Cf}/gu, '');
   return pathPattern.test(normalized) || credential.test(normalized) || opaqueValue.test(normalized);
 }
@@ -46,16 +48,29 @@ export class VoiceContext {
         const label = (call ? 'Звонок · ' : '') + (owner ? 'Владелец' : 'Secretary');
         const text = (message.text ?? '').trim();
         if (!owner && text && !visibleAnswer(text)) continue;
-        yield {label, text, call, files:owner ? message.files : undefined, report:false};
+        yield {label, text, call:call && !event.cascade, files:owner ? message.files : undefined, report:false};
       }
     }
   }
 
-  latestReport(): string {
+  latestReport(pending: Pending = []): string {
+    // Reports wait in the queue while Secretary is answering. Acceptance moves
+    // them into events atomically. Use arrival order even for urgent messages.
+    for (const item of pending.toSorted((a,b)=>b.id-a.id)) {
+      const row = chatMessage({type:'user',clientMessageId:item.clientMessageId,callId:item.callId,message:{content:item.text}});
+      if (row?.kind === 'report' && visibleAnswer(row.text.trim())) return `Отчёт #${row.report.id}: ${row.text.trim()}`;
+    }
     for (const message of this.messages()) {
       if (message.report) return `${message.label}: ${message.text}`;
     }
     return '';
+  }
+
+  publicReport(pending?: Pending): string {
+    const report = this.latestReport(pending);
+    if (!report) return '';
+    if (sensitive(report)) return 'Последний отчёт доступен только в чате.';
+    return report.length > budget ? report.slice(0,budget-1) + '…' : report;
   }
 
   context(): string { return this.history('local'); }

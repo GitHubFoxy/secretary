@@ -23,6 +23,7 @@
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
+  import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
@@ -69,7 +70,21 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let activeCall = null;
+  let activeCall = null, proposal = null;
+  const seenProposals = new Set();
+
+  async function decideProposal(item, decision) {
+    if (proposal !== item) return;
+    proposal = null;
+    if (!realtime.matches(item)) return;
+    const {callId, streamId, token} = item;
+    try {
+      await connection.request({type:'realtimeDecision', id:1, callId, streamId, token, ...decision});
+    } catch (err) {
+      if (realtime.matches(item)) error = err.message;
+    }
+  }
+
   const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
 
   const streamAsr = createStreamAsr(async (command, timeout) => {
@@ -95,6 +110,8 @@
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
     streamAsr.stop();
+    proposal = null;
+    seenProposals.clear();
     realtime.stop();
     activeCall = null;
     controller.abort(connected ? 'closed' : 'offline');
@@ -387,7 +404,21 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
-    if (msg.type === 'realtime') return realtime.event(msg);
+    if (msg.type === 'realtime') {
+      if (msg.kind === 'proposal') {
+        if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
+          seenProposals.add(msg.token);
+          proposal = msg;
+        }
+        return;
+      }
+      if (msg.kind === 'dismiss') {
+        if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
+        return;
+      }
+      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      return realtime.event(msg);
+    }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'hello') {
       if (connected) return;
@@ -784,6 +815,11 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
+  {#if proposal}
+    {#key proposal.token}
+      <LiveProposal {proposal} ondecide={decideProposal} />
+    {/key}
+  {/if}
   <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}

@@ -112,3 +112,12 @@ test('даёт локальному агенту только доступные
     expect({status:child.exitCode, error:child.stderr.toString()}).toEqual({status:0, error:''});
   } finally { rmSync(root, {recursive:true, force:true}); }
 });
+
+test('явный вопрос про последний отчёт не передаёт секреты и не выбирает старый вместо него', () => {
+  const agent = {id:3,harness:'claude',folder:'/private'};
+  user(reportText(agent,'Отправлено'));
+  expect(voice.publicReport()).toBe('Отчёт #3: Отправлено');
+  user(reportText(agent,'token=example'));
+  expect(voice.publicReport()).toBe('Последний отчёт доступен только в чате.');
+  expect(voice.latestReport()).toContain('token=example');
+});
