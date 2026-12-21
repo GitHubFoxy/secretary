@@ -328,3 +328,18 @@ scenario('отмена ожидающего звонка не открывает
   expect(sockets).toHaveLength(1);
   expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
 });
+
+scenario('шум без распознанной речи ограничен суммарно даже при повторных пробуждениях',async({speak,sockets,events},advance)=>{
+  for (let i=0;i<2;i++) {
+    speak();
+    sockets[i].start();
+    advance(15000);
+    sockets[i].acknowledge();
+  }
+  speak();
+  const ws = sockets[2];
+  ws.start();
+  for(let i=0;i<6;i++) { speak(); advance(10000); }
+  ws.acknowledge(60);
+  expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
+});
