@@ -181,6 +181,7 @@ export class Sessions {
       if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
         throw new Error('Worker должен работать на машине своего Specialist');
       await this.check(settings, nodeId);
+      if (parent && this.schedules.cancelled(parent.id)) throw new Error('Поручение отменено');
       if (nodeId !== null) this.requireNode(nodeId);
       if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
       folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
@@ -291,7 +292,7 @@ export class Sessions {
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reply) => {
-      if (this.callTasks.report(session, source, answer)) return;
+      if (this.schedules.cancelled(session.id) || this.callTasks.report(session, source, answer)) return;
       const info = session.info;
       if (reply) {
         const { cursor, seen } = reply;

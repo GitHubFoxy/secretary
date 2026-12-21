@@ -94,11 +94,14 @@ export class LiveTasks {
     const { id: task, status } = session.info;
     if (status !== 'running' && status !== 'idle' && status !== 'interrupted' && status !== 'stopped')
       throw new Error('Неизвестный статус сессии');
-    if (this.cancelled(task)) return { task, status: status === 'running' ? 'cancelling' : 'cancelled' };
+    const work = this.sessions.schedules.workInTree(task);
+    if (this.cancelled(task)) return { task, status: work.running || work.queued ? 'cancelling' : 'cancelled' };
     const last = this.sessions.chatHistory(task, 1).at(-1);
     if (status === 'interrupted') return { task, status, error: last?.kind === 'error' ? last.text : undefined };
     if (session.queue.length) return { task, status: session.queue.list().some(item => !item.delivering) ? 'queued' : status };
     if (status === 'running' && last?.kind === 'step') return { task, status, progress: last.tool };
+    if (status === 'idle' && work.running) return {task,status:'running'};
+    if (status === 'idle' && work.queued) return {task,status:'queued'};
     if (status === 'idle' && last?.kind === 'agent') return { task, status: 'completed', result: last.text };
     if (status === 'running' && last?.kind === 'agent') return { task, status, progress: last.text };
     return { task, status };

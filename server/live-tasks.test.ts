@@ -360,3 +360,45 @@ test('сбой уведомления после создания не счит�
   expect(statSync(created.info.folder).isDirectory()).toBe(true);
   db.close();
 });
+
+test.each(['schedule','worker','worker-schedule'])('ответ Specialist не завершает фоновое поручение: %s', async mode => {
+  const {db,live,sessions,calls,folder} = setup();
+  const {task} = await live.run('start',0,'проверка','a');
+  const worker = await sessions.create({folder,harness:'claude',model:'opus',reasoning:null,parentId:task});
+  if (mode === 'worker') worker.send('часть');
+  else sessions.schedules.add(mode === 'schedule' ? task : worker.id,'продолжить','* * * * *',undefined);
+  calls[0].options.onEvent({type:'result',result:'Принято'});
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  expect(sessions.get(task).info.status).toBe('idle');
+  expect((await live.run('status',task,'','')).status).toBe(mode === 'worker' ? 'running' : 'queued');
+  await live.run('cancel',task,'','c');
+  expect(sessions.schedules.list([task,worker.id])).toHaveLength(0);
+  if (mode === 'worker') {
+    expect(calls[1].options.stop.aborted).toBe(true);
+    calls[1].finish(false);
+  }
+  calls.at(-1)!.finish(true);
+  await Bun.sleep(0);
+  const count = calls.length;
+  sessions.schedules.tick(Date.now()+120000);
+  expect(calls).toHaveLength(count);
+  expect((await live.run('status',task,'','')).status).toBe('cancelled');
+  db.close();
+});
+
+test('отмена во время проверки модели не позволяет создать запоздалый Worker', async () => {
+  const gate = Promise.withResolvers<void>();
+  let block = false;
+  const {db,live,sessions,calls,folder} = setup(undefined, async () => { if (block) await gate.promise; });
+  const {task} = await live.run('start',0,'проверка','a');
+  block = true;
+  const pending = sessions.create({folder,harness:'claude',model:'opus',reasoning:null,parentId:task});
+  await live.run('cancel',task,'','c');
+  gate.resolve();
+  await expect(pending).rejects.toThrow('Поручение отменено');
+  expect(sessions.children(task)).toHaveLength(0);
+  calls[0].finish(false);
+  await Bun.sleep(0);
+  db.close();
+});

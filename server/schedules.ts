@@ -28,6 +28,10 @@ export function nextCron(expression: string, after: number) {
 }
 
 type Schedule = { id: number; session_id: number; text: string; cron: string | null; next_run: number | null; last_run: number | null };
+const tree = `WITH RECURSIVE tree(id) AS (
+  VALUES (?) UNION SELECT sessions.id FROM sessions JOIN tree ON sessions.parent_id = tree.id
+)`;
+
 export class Schedules {
   constructor(private db: Database, private sessions: Sessions) {}
   cancelled(sessionId: number) {
@@ -38,9 +42,13 @@ export class Schedules {
     ) SELECT 1 FROM live_task_requests WHERE action = 'cancel' AND task IN ancestors LIMIT 1`).get(sessionId);
   }
   removeTree(sessionId: number) {
-    this.db.query(`WITH RECURSIVE tree(id) AS (
-      VALUES (?) UNION SELECT sessions.id FROM sessions JOIN tree ON sessions.parent_id = tree.id
-    ) DELETE FROM schedules WHERE session_id IN tree`).run(sessionId);
+    this.db.query(`${tree} DELETE FROM schedules WHERE session_id IN tree`).run(sessionId);
+  }
+  workInTree(sessionId: number) {
+    return this.db.query(`${tree} SELECT
+      EXISTS(SELECT 1 FROM sessions WHERE id IN tree AND status = 'running') AS running,
+      EXISTS(SELECT 1 FROM schedules WHERE session_id IN tree AND next_run IS NOT NULL)
+        OR EXISTS(SELECT 1 FROM pending_messages WHERE session_id IN tree) AS queued`).get(sessionId) as {running:number;queued:number};
   }
   add(sessionId: number, text: unknown, cron: unknown, at: unknown, now = Date.now()) {
     this.sessions.get(sessionId).requireAccess();
