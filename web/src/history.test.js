@@ -114,3 +114,13 @@ test('голосовое до ACK замещается своей записью
   expect(insertVoices(accepted, local, new Set(['v1']))).toEqual([...accepted, local[1]]);
   expect(insertVoices([], local, new Set(['v2']))).toEqual([local[0]]);
 });
+
+test('завершение звонка обновляет строку на месте и сохраняет остальные сообщения', () => {
+  const call = {kind:'call', cursor:2, callId:'a'};
+  const other = {kind:'call', cursor:4, callId:'b'};
+  const end = {...call, durationMs:90000};
+  const initial = [call, ...messages(3), other];
+  const updated = receiveMessage(initial, end);
+  expect(receiveMessage(updated, end)).toEqual([end, ...messages(3), other]);
+  expect(mergeHistory(updated, [end, ...messages(3), other], 4).messages).toEqual(updated);
+});

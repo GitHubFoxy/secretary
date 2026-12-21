@@ -1,4 +1,5 @@
 <script>
+  import CallRecord from './CallRecord.svelte';
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
   import { tick } from 'svelte';
@@ -6,7 +7,7 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { scrollRequest = 0, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { loadTranscript, scrollRequest = 0, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);
@@ -78,7 +79,11 @@
       {/if}
     {/if}
     {#each messages as m (m.key)}
-      <MessageItem {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onsendQueued} {onretryVoice} {oncancelVoice} />
+      {#if m.kind === 'call'}
+        <CallRecord call={m} {loadTranscript} />
+      {:else}
+        <MessageItem {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onsendQueued} {onretryVoice} {oncancelVoice} />
+      {/if}
     {/each}
   </div>
 </div>

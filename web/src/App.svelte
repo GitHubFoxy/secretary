@@ -66,6 +66,39 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
+  let activeCall = null;
+  const endingCalls = new Map();
+  function startCall() {
+    if (activeCall) return;
+    const callId = crypto.randomUUID(), id = selected;
+    const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
+      if (activeCall?.callId === callId) {
+        error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
+        voiceMode = false;
+      }
+      return false;
+    });
+    activeCall = {id, callId, ready, started:performance.now(), controller:new AbortController()};
+  }
+  function finishCall() {
+    if (!activeCall) return;
+    const {id, callId, started, controller} = activeCall;
+    activeCall = null;
+    controller.abort();
+    endingCalls.set(callId, {type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)});
+    if (connected) flushCalls();
+  }
+  function flushCalls() {
+    for (const [key, request] of endingCalls) {
+      connection.request(request, 15000).then(() => endingCalls.delete(key), err => {
+        if (!err.disconnected) {
+          endingCalls.delete(key);
+          error = 'Не удалось подтвердить завершение звонка.';
+        }
+      });
+    }
+  }
+  $: if (!voiceMode && !overlay && activeCall) finishCall();
   function openVoiceMode() {
     voiceMini = false;
     if (voiceMode) return;
@@ -207,7 +240,7 @@
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
+    onOpen: () => { connected = true; flushCalls(); apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
     onClose: () => { connected = false; messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
@@ -403,24 +436,33 @@
   }
   // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
   async function sendVoice(item) {
+    const call = item.speech ? activeCall : null;
+    if (item.speech && !call) return;
+    const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
     if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
     else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
+      if (call && !await call.ready) throw new Error('Звонок не начался');
       const wav = await item.wav;
       if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
+      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
       if (!response.ok) throw new Error(await response.text());
       const {text} = await response.json();
       if (!text) throw new Error('Речь не распознана');
       if (item.timing) item.timing.recognized = performance.now();
       if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), voice:item.speech === true && (voiceMode || overlay), immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
-      });
+      return {text:voiceText(text, item.seconds), callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+      }, () => { signal.throwIfAborted(); return true; });
       if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
+      if (call && (call.controller.signal.aborted || item.signal?.aborted)) {
+        delivery.forget(item.key);
+        voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+        return;
+      }
       let reason = deliveryError(err);
       if (item.speech) {
         if (err.disconnected || err.uncertain) reason = 'Доставка не подтверждена. Проверьте чат.';
@@ -542,10 +584,10 @@
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
   $: showActivity = connected && !agentPreview && !interruptStates[selected]?.pending;
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(history), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected), confirmed), current?.status === 'running' && showActivity);
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(history), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), current?.status === 'running' && showActivity);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
-  $: queueHere = queue.map(item => {
+  $: queueHere = queue.filter(item => !item.callId).map(item => {
     const retry = current?.status === 'interrupted' && !item.delivering;
     let caption = queuedCaption(item.urgent || item.delivering);
     if (retry) caption = failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена';
@@ -591,7 +633,7 @@
     voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
     speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
-    onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined,
     onstopspeech:stopSpeech,
@@ -605,6 +647,7 @@
     loadVideoInterval();
     loadOwner();
     connection.connect();
+    window.addEventListener('pagehide', finishCall);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
@@ -634,14 +677,14 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('offline', connection.disconnect); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('offline', connection.disconnect); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if overlay}
-  <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close ? overlayBridge.close() : location.replace('/')} onopenapp={() => overlayBridge?.openApp ? overlayBridge.openApp() : location.replace('/')} />
+  <VoiceMode variant="sheet" {...voiceProps} onclose={() => { finishCall(); overlayBridge?.close ? overlayBridge.close() : location.replace('/'); }} onopenapp={() => { finishCall(); overlayBridge?.openApp ? overlayBridge.openApp() : location.replace('/'); }} />
 {:else if voiceMode}
   <VoiceMode variant="full" {...voiceProps} mini={voiceMini} ontoggle={() => (voiceMini = !voiceMini)} onclose={() => (voiceMode = false)} />
 {/if}
@@ -738,7 +781,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
