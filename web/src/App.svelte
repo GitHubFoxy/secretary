@@ -11,7 +11,7 @@
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker } from './updates.js';
   import QueuePanel from './components/QueuePanel.svelte';
-  import { queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
+  import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import TopBar from './components/TopBar.svelte';
   import { activityStatus } from './activity-status.js';
@@ -494,14 +494,11 @@
   }
   $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: queueHere = queue.map(item => ({
-    id:item.id, key:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
-    sendNow:shouldShowSendNow(item),
-    caption:current?.status === 'running' || item.urgent ? queuedCaption(item.urgent, item.delivering) : 'Ожидает отправки',
-  }));
-  $: pendingHere = queueHere.length + preparingHere.length;
+  $: pending = splitQueue(queue, current?.status);
+  $: pendingHere = pending.waiting.length + preparingHere.length;
   $: messages = [
     ...groupedHistory,
+    ...pending.reports,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
     ...(shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
   ];
@@ -648,9 +645,9 @@
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
           {/if}
-          {#if queueHere.length}
+          {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel items={queueHere} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
+              <QueuePanel items={pending.waiting} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
             {/key}
           {/if}
           <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

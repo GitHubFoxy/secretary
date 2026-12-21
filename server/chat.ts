@@ -1,3 +1,4 @@
+import { reportPattern } from './report';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -20,7 +21,6 @@ export type ChatMessage =
 export type AgentSettings = { harness: string; model: string; reasoning: string | null };
 
 type Child = { id: number; harness: string; folder: string };
-const reportPattern = /^\[report #(\d+) (\S+) ([^\]\n]+)\] ([\s\S]*)$/;
 
 export function reportText(child: Child, answer: string) {
   return `[report #${child.id} ${child.harness} ${child.folder}] ${answer}`;

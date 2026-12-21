@@ -1,8 +1,26 @@
-// Очередь видна на самом сообщении: обычное ждёт конца хода, срочное уходит сразу.
-// Кнопка «Отправить сейчас» — явный способ продвинуть обычное сообщение, доступный без задержки.
+import { reportPattern } from '../../server/report.js';
 
-// Подпись на сообщении в очереди: срочное уже прерывает ход, обычное ждёт ответа.
-// Сообщение текущего хода (delivering) уже отправляется и не ждёт ответа.
+// Host queues incoming worker reports alongside outgoing messages.
+export function splitQueue(items, status) {
+  const reports = [], waiting = [];
+  for (const item of items) {
+    const report = reportPattern.exec(item.text);
+    const key = 'pending:' + item.id;
+    if (report) {
+      reports.push({key, kind:'report', text:report[4], report:{id:Number(report[1]), harness:report[2], folder:report[3]}});
+      continue;
+    }
+    waiting.push({
+      key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
+      sendNow:shouldShowSendNow(item),
+      caption:item.urgent || item.delivering || status === 'running'
+        ? queuedCaption(item.urgent, item.delivering)
+        : 'Ожидает отправки',
+    });
+  }
+  return { reports, waiting };
+}
+
 export function queuedCaption(urgent, delivering = false) {
   return urgent || delivering ? 'Отправляется…' : 'После текущего ответа';
 }

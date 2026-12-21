@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
+import { splitQueue, queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
 
 test('обычное сообщение при ходе честно показывает, что ждёт конца ответа', () => {
   expect(queuedCaption(false)).toBe('После текущего ответа');
@@ -26,4 +26,15 @@ test('общий индикатор хода не дублирует ожида�
 
 test('обычное ожидающее сообщение можно отправить сразу', () => {
   expect(shouldShowSendNow({urgent:false, delivering:false})).toBe(true);
+});
+
+test('отчёт остаётся в чате, одинаковые сообщения сохраняют порядок Host и отдельные ID', () => {
+  const {reports, waiting} = splitQueue([
+    {id:8, text:'Повтор', urgent:true},
+    {id:2, text:'[report #4 codex /tmp/demo] Готово'},
+    {id:5, text:'Повтор', files:[{name:'план.pdf'}]},
+  ], 'running');
+  expect(reports).toMatchObject([{kind:'report', text:'Готово', report:{id:4}}]);
+  expect(waiting.map(item => [item.id, item.sendNow])).toEqual([[8,false], [5,true]]);
+  expect(waiting[1].images[0].name).toBe('план.pdf');
 });
