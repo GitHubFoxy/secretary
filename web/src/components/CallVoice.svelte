@@ -2,8 +2,8 @@
   import { onMount } from 'svelte';
   let {connected} = $props();
   const fields = [
-    {key:'asr', label:'Распознавание', path:'/settings/voice', field:'model'},
-    {key:'tts', label:'Озвучка', path:'/settings/tts', field:'engine'},
+    {key:'asr', label:'Распознавание', path:'/settings/voice'},
+    {key:'tts', label:'Озвучка', path:'/settings/tts'},
   ];
   let stack = $state(), pending = $state(false), error = $state('');
 
@@ -22,17 +22,14 @@
   }
   onMount(load);
 
-  async function save({key, path, field}, select) {
+  async function save({key, path}, select) {
     const id = select.value;
     select.value = stack[key].selected;
     pending = true;
     error = '';
     try {
-      const signal = AbortSignal.timeout(15000);
-      let response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({[field]:id}), signal});
-      // На старых Host эти маршруты принимают только PUT с текстовым телом.
-      if (response.status === 405) response = await fetch(path, {method:'PUT', body:id, signal});
-      if (!response.ok) throw new Error();
+      const response = await fetch(path, {method:'PUT', body:id, signal:AbortSignal.timeout(15000)});
+      if (response.status !== 204) throw new Error();
       stack[key].selected = id;
     } catch {
       error = 'Смена настройки не подтверждена.';

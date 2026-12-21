@@ -58,17 +58,10 @@ async function check(sheet, width) {
       asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
       tts:{selected:'piper', options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
     }});
-    if (path === '/settings/voice' && width === 320) {
-      if (route.request().method() === 'POST') return route.fulfill({status:405});
-      if (route.request().method() === 'PUT') {
-        writes.push([path, route.request().postData()]);
-        return route.fulfill({status:204});
-      }
-    }
-    if (['/settings/voice', '/settings/tts'].includes(path) && route.request().method() === 'POST') {
-      const data = route.request().postDataJSON();
-      writes.push([path, data]);
-      return route.fulfill({status:data.engine === 'other' ? 400 : 204});
+    if (['/settings/voice', '/settings/tts'].includes(path)) {
+      const request = route.request();
+      writes.push([request.method(), path, request.postData()]);
+      return route.fulfill({status:request.postData() === 'piper' ? 400 : 204});
     }
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
@@ -150,9 +143,15 @@ async function check(sheet, width) {
     await asr.selectOption('whisper');
     await page.waitForFunction(() => document.querySelector('select').value === 'whisper');
     await tts.selectOption('other');
+    await page.waitForFunction(() => document.querySelectorAll('select')[1].value === 'other');
+    await tts.selectOption('piper');
     await visible('Смена настройки не подтверждена.');
-    assert.equal(await tts.inputValue(), 'piper');
-    assert.deepEqual(writes, [['/settings/voice', width === 320 ? 'whisper' : {model:'whisper'}], ['/settings/tts', {engine:'other'}]]);
+    assert.equal(await tts.inputValue(), 'other');
+    assert.deepEqual(writes, [
+      ['PUT', '/settings/voice', 'whisper'],
+      ['PUT', '/settings/tts', 'other'],
+      ['PUT', '/settings/tts', 'piper'],
+    ]);
     await button('Обновить').click();
   }
   if (!sheet) {
