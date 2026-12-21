@@ -116,7 +116,11 @@
   function endVoiceMode() {
     voiceMode = false;
     finishCall();
-    if (overlay && profileOpen && instructionsDirty) return;
+    if (overlay && (drafts.busy || notesBusy || (profileOpen && instructionsDirty) ||
+      images.length || preparing.length || voiceMessages.length || composer?.recordingMedia())) {
+      error = 'Звонок завершён. Сохраните изменения перед закрытием.';
+      return;
+    }
     if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
@@ -779,13 +783,6 @@
     {/await}
   {/if}
 {/if}
-{#if overlay && !voiceMode && !profileOpen}
-  <div class="fixed inset-x-0 bottom-0 rounded-t-3xl bg-neutral-900 p-6 text-white">
-    <p role="alert">{error || 'Звонок завершён'}</p>
-    <button class="btn" onclick={endVoiceMode}>Закрыть</button>
-  </div>
-{/if}
-{#if !overlay || voiceMode || profileOpen}
 <div class={overlay && voiceMode && callView !== 'ball' ? 'hidden' : 'contents'} inert={voiceMode && callView !== 'ball'}>
 {#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
@@ -811,6 +808,9 @@
   />
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
+    {#if overlay && !voiceMode}
+      <button class="btn" onclick={endVoiceMode}>Закрыть окно</button>
+    {/if}
     <TopBar
       {title}
       status={current?.status}
@@ -898,4 +898,3 @@
   </div>
 {/if}
 </div>
-{/if}

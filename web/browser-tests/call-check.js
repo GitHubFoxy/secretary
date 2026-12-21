@@ -42,6 +42,7 @@ async function check(sheet, width) {
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
+      if (sheet && width === 1280 && cmd.type === 'draftSave') return;
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -136,11 +137,29 @@ async function check(sheet, width) {
     await button('Открыть панель Secretary').click();
     await button('Свернуть в шар · демо').click();
     assert.equal(await draft.inputValue(), 'Черновик без сохранения');
-    await draft.fill('');
+    if (width !== 390) await draft.fill('');
+    if (width === 1280) {
+      await button('Назад').click();
+      await button('Назад').click();
+      await button('Свернуть в шар · демо').click();
+      await page.locator('#message').fill('Без подтверждения');
+    }
     await button('Открыть панель Secretary').click();
     await expand.click();
     await exit.click();
-    if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
+    if (width === 390) {
+      await stopped();
+      assert.equal(await draft.inputValue(), 'Черновик без сохранения');
+      await draft.fill('');
+      await button('Назад').click();
+      await button('Назад').click();
+    }
+    if (width === 1280) {
+      await stopped();
+      await button('Закрыть окно').click();
+      assert.equal(await page.locator('#message').inputValue(), 'Без подтверждения');
+      assert(!await page.evaluate(() => window.overlayClosed));
+    } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
     else await page.waitForFunction(() => window.overlayClosed);
   } else {
     await visible('Слушаю');
