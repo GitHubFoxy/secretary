@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
+import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
 
 const step = {kind:'step', key:'a', cursor:4, tool:'mcp__secretary__send', summary:'secret'};
 const thought = {kind:'thinking', cursor:3, text:'secret'};
@@ -37,4 +37,21 @@ test('настройка сохраняет оба значения незави
     }
     expect([...data.keys()]).toEqual(['secretary-show-progress']);
   } finally { globalThis.localStorage = storage; }
+});
+
+test('после делегирования подготовка ответа завершает активный шаг', () => {
+  const events = [step, {kind:'writing', cursor:5}];
+  expect(groupSteps(events, true, true, 2)[0].live).toBeFalsy();
+  expect(activityStatus(events, 2)).toBe('Готовлю ответ…');
+  expect(groupSteps([...events, {...step, cursor:6}], true, true, 2).at(-1).live).toBe(true);
+});
+
+test('старый кэш и новые события не сохраняют рассуждения, параметры и неизвестные имена', () => {
+  const cleaned = cacheHistory([thought, step, {...step, cursor:5, tool:'secret'}, answer]);
+  expect(cleaned).toEqual([
+    {kind:'step', cursor:4, tool:step.tool},
+    {kind:'step', cursor:5, tool:'tool'},
+    answer,
+  ]);
+  expect(cacheHistory(cleaned)).toEqual(cleaned);
 });

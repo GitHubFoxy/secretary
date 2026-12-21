@@ -13,7 +13,7 @@
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import TopBar from './components/TopBar.svelte';
-  import { activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
+  import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -37,7 +37,16 @@
   const share = registerPlugin('Share');
 
   let cached;
-  try { cached = JSON.parse(localStorage.getItem('last-chat')); } catch {}
+  try {
+    cached = JSON.parse(localStorage.getItem('last-chat'));
+    if (cached) {
+      cached.history = cacheHistory(cached.history);
+      localStorage.setItem('last-chat', JSON.stringify(cached));
+    }
+  } catch {
+    cached = null;
+    try { localStorage.removeItem('last-chat'); } catch {}
+  }
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
@@ -503,7 +512,7 @@
   const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};

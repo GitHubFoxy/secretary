@@ -1,4 +1,4 @@
-import { toolLabel } from '../../server/tool-label.js';
+import { publicTool, toolLabel } from '../../server/tool-label.js';
 
 const preference = 'secretary-show-progress';
 export function progressEnabled() {
@@ -6,6 +6,14 @@ export function progressEnabled() {
 }
 export function saveProgress(enabled) {
   try { localStorage.setItem(preference, enabled ? '1' : '0'); return true; } catch { return false; }
+}
+
+export function cacheHistory(history) {
+  return history.filter(item => item.kind !== 'thinking').map(item => {
+    if (item.kind === 'step') return {kind:'step', cursor:item.cursor, tool:publicTool(item.tool)};
+    if (item.kind === 'writing') return {kind:'writing', cursor:item.cursor};
+    return item;
+  });
 }
 
 export function groupSteps(items, enabled, running, since = 0) {
@@ -24,7 +32,7 @@ export function groupSteps(items, enabled, running, since = 0) {
     group.steps.push(toolLabel(item.tool));
   }
   const last = grouped.at(-1);
-  if (running && last?.kind === 'steps' && last.current) {
+  if (running && items.at(-1)?.kind === 'step' && last?.kind === 'steps' && last.current) {
     last.live = true;
     last.key += ':live';
   }
