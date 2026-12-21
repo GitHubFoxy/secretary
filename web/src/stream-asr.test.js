@@ -1,0 +1,82 @@
+import { test, expect, afterEach } from 'bun:test';
+import { streamRecognition } from './stream-asr.js';
+
+const globals = ['MediaRecorder', 'AudioContext', 'OfflineAudioContext'];
+const original = globals.map(name => globalThis[name]);
+afterEach(() => globals.forEach((name, i) => {
+  if (original[i] === undefined) delete globalThis[name];
+  else globalThis[name] = original[i];
+}));
+
+function turn() {
+  const result = [], packets = [], pending = Promise.withResolvers();
+  let active = true, commits = 0;
+  globalThis.MediaRecorder = class {
+    start() { this.state = 'recording'; }
+    stop() {
+      this.state = 'inactive';
+      this.ondataavailable({data:new Blob(['mock'])});
+      this.onstop();
+    }
+  };
+  globalThis.AudioContext = class {
+    async decodeAudioData() { return {duration:1}; }
+    close() {}
+  };
+  globalThis.OfflineAudioContext = class {
+    createBufferSource() { return {connect() {}, start() {}}; }
+    async startRendering() { return {getChannelData:() => new Float32Array(16000).fill(0.5)}; }
+  };
+  const call = streamRecognition({
+    start() {}, audio(data) { packets.push(atob(data)); },
+    commit() { commits++; return pending.promise; }, stop() {},
+  }, {}, {
+    active:() => active, speaking:() => false, onLevel() {}, recognizing() {},
+    deliver:item => result.push(item), fail:message => { throw Error(message); },
+  });
+  return {
+    result, packets, pending, call, disconnect() { active = false; },
+    async speak() {
+      await call.start();
+      const tone = Float32Array.from({length:600}, (_, i) => Math.sin(i * Math.PI / 60) * 0.1);
+      for (let i = 0; i < 16; i++) call.frame(tone);
+      for (let i = 0; i < 40; i++) call.frame(new Float32Array(600));
+      expect(commits).toBe(1);
+    },
+  };
+}
+
+test('ASR передаёт PCM и отдаёт текст без WAV', async () => {
+  const t = turn();
+  await t.speak();
+  expect(t.packets).toHaveLength(48);
+  expect(t.packets[0]).toHaveLength(1200);
+  t.pending.resolve('Привет');
+  await t.pending.promise;
+  expect(t.result[0].transcript).toBe('Привет');
+  expect(t.result[0].wav).toBeUndefined();
+});
+
+test('после ошибки commit активный звонок получает WAV 16 кГц', async () => {
+  const t = turn();
+  await t.speak();
+  t.pending.reject(Error());
+  await new Promise(setImmediate);
+  expect(t.result).toHaveLength(1);
+  const wav = new DataView(t.result[0].wav);
+  expect(wav.getUint32(0)).toBe(0x52494646);
+  expect(wav.getUint32(24, true)).toBe(16000);
+});
+
+test('mute и потеря связи блокируют запоздалый текст и WAV', async () => {
+  for (const mute of [true, false]) for (const error of [true, false]) {
+    const t = turn();
+    await t.speak();
+    if (mute) t.call.stop();
+    else t.disconnect();
+    if (error) t.pending.reject(Error());
+    else t.pending.resolve('Привет');
+    await new Promise(setImmediate);
+    expect(t.result).toEqual([]);
+  }
+});
