@@ -27,6 +27,7 @@ import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
+import { Nodes } from './nodes';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
 import { transcribe, voiceModel, setVoiceModel } from './voice';
@@ -54,7 +55,12 @@ const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, 
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
+const nodes = new Nodes(db, () => {
+  publish({type:'nodes', nodes:nodes.list()});
+  sessions.resumePending();
+});
 const sessions = new Sessions(db, {
+  nodes,
   turns,
   checkModel: checkReasoning,
   onChange: publishSessions,
@@ -81,6 +87,8 @@ function sameOrigin(request: Request, url: URL) {
 
 // The browser adapter. Every command gets exactly one answer with its requestId: `reply` with the result or `error`.
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  pairNode: cmd => nodes.issue(cmd.name),
+  revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -90,11 +98,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   references: async cmd => {
     const session = sessions.get(cmd.id);
     const query = cmd.query;
-    const files = await findFiles(session.info.folder, query);
+    const files = session.info.node_id ? [] : await findFiles(session.info.folder, query);
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder} = sessions.get(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
+  slashCommands: async cmd => { const {harness, folder, node_id} = sessions.get(cmd.id).info; return {commands: node_id ? [] : await slashCommands(harness, folder)}; },
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),
@@ -128,7 +136,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
-  create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder })).id }),
+  create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
   settings: cmd => sessions.configure(cmd.id, { harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null }),
 };
 
@@ -146,9 +154,14 @@ const server = Bun.serve({
   },
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
-    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
-    close(socket) { camera.remove(socket.data as (message: object) => void); },
+    open(socket) {
+      if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'nodes', nodes:nodes.list()})); socket.send(JSON.stringify({type:'hello', messageReceipts:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+    close(socket) {
+      if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
+      camera.remove(socket.data as (message: object) => void); },
     async message(socket, message) {
+      if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
       let cmd: any;
       try {
         cmd = JSON.parse(String(message));
@@ -177,6 +190,12 @@ const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' '
 
 function handleRequest(request: Request, server: any) {
     const url = new URL(request.url);
+    if (url.pathname === '/node/pair') return nodes.pair(request);
+    if (url.pathname === '/node') {
+      const nodeId = nodes.authorize(request);
+      if (!nodeId) return new Response(null, {status:401});
+      return server.upgrade(request, {data:{nodeId}}) ? undefined : new Response(null,{status:400});
+    }
     if (url.pathname === '/health' && request.method === 'GET')
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')
