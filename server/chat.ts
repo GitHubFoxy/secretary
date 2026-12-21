@@ -233,7 +233,7 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   return null;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' = 'transcript') {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   while (true) {
@@ -241,6 +241,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
     for (const row of rows) {
       cursor = row.rowid;
       const event = JSON.parse(row.json);
+      if (view === 'context' && event.type === 'context_reset') return;
       if (view === 'chat' && event.type === 'call_start') {
         const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
         yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};

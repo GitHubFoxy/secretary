@@ -1182,3 +1182,21 @@ test('после доставки отчёта замена явно откло�
   await expect(p.update()).rejects.toThrow('отчёт');
   expect(p.calls).toHaveLength(5);
 });
+
+test('после перезапуска замена в очереди не получает старый результат', async () => {
+  const { db, calls, create } = setup();
+  const child = await create();
+  child.send('первое задание');
+  calls[0].start();
+  calls[0].answer('OLDRESULT');
+  await tick();
+  child.send('ещё один ход');
+  calls[1].start();
+  child.stop();
+  child.sendReplacement('актуальное задание', crypto.randomUUID());
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  expect(restored.calls.map(c => c.text)).toEqual(['актуальное задание']);
+  expect(restored.calls[0].options.resumeId).toBeNull();
+  expect(chatPage(db, child.id).messages.some(m => m.text === 'OLDRESULT')).toBe(true);
+});
