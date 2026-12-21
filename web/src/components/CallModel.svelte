@@ -96,7 +96,7 @@
       {/if}
     </div>
   {/if}
-  <CallVoice bind:saving={voiceSaving} {onasr} {connected} {routeBusy} visible={open && !model}>
+  <CallVoice direct={!!model} bind:saving={voiceSaving} {onasr} {connected} {routeBusy} visible={open && !model}>
     {#await models(session.harness)}
       <p role="status">Загружаю модели…</p>
     {:then list}

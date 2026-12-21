@@ -1,7 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { ordered } from './call-order.js';
-  let {connected, onasr, visible, children, routeBusy, saving = $bindable(false)} = $props();
+  let {connected, onasr, visible, children, routeBusy, direct, saving = $bindable(false)} = $props();
   const fields = [
     {key:'asr', label:'Распознавание', path:'/settings/voice'},
     {key:'tts', label:'Озвучка', path:'/settings/tts'},
@@ -53,7 +53,7 @@
 
 {#if !visible && saving}
   <p role="status" class="px-3 py-2">Сохраняю настройки речи…</p>
-{:else if !visible && error}
+{:else if !visible && !direct && error}
   <p role="alert" class="px-3 py-2 text-amber-200">{error}</p>
 {/if}
 {#if visible}
