@@ -12,6 +12,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
+const missingTranscript = '[Расшифровка недоступна]';
 
 function configuration(env: Record<string, string | undefined>) {
   const endpoint = env.SECRETARY_REALTIME_ENDPOINT?.trim();
@@ -218,6 +219,7 @@ class Stream {
   private commits = 0;
   private turns: Turn[] = [];
   private current?: Turn;
+  private responding?: Turn;
 
   private ws?: WebSocket;
   private started = false;
@@ -404,7 +406,7 @@ class Stream {
   commit(turnId?: string) {
     if (this.bridge) throw new Error('В GPT-Live конец речи определяет сервер');
     if (!this.ready || this.buffered < bytesPerSecond / 10) throw new Error('Нужно минимум 100 мс аудио');
-    if (this.current && !this.current.done) throw new Error('Ответ ещё не завершён');
+    if (this.current && !this.current.done && !this.current.cancelled) throw new Error('Ответ ещё не завершён');
     if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
     if (this.current && awaitingPlayback(this.current))
       throw new Error('Воспроизведение ещё не завершено');
@@ -418,8 +420,15 @@ class Stream {
     this.current = {turnId, outputBytes:0, cancelled:false, done:false};
     this.turns.push(this.current);
     this.write({type:'input_audio_buffer.commit'});
-    this.write({type:'response.create'});
+    this.requestResponse();
     if (!this.closed) this.event('thinking', {turnId});
+  }
+
+  private requestResponse() {
+    // Commit PCM immediately, but GA allows only one active response.
+    if (this.responding || !this.current || this.current.done || this.closed) return;
+    this.responding = this.current;
+    this.write({type:'response.create'});
   }
 
   played(turnId: string) {
@@ -434,6 +443,10 @@ class Stream {
     const turn = this.current;
     if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.cancelled = true;
+    if (turn !== this.responding && !turn.done) {
+      turn.done = true;
+      this.event('done', {turnId});
+    }
     if (!turn.done && turn.responseId) this.write({type:'response.cancel', response_id:turn.responseId});
     if (turn.itemId) this.truncate(turn, playedMs);
     this.flush();
@@ -449,6 +462,7 @@ class Stream {
     while (this.turns.length) {
       const turn = this.turns[0];
       if (!final && turn.user === undefined) return;
+      if (turn.user === undefined) turn.user = missingTranscript;
       if (turn.user) {
         this.emit({type:'user', callId:this.callId, message:{content:turn.user}});
         turn.user = '';
@@ -468,7 +482,7 @@ class Stream {
 
   private receive(e: any) {
     if (e.type === 'error') {
-      if (e.error?.code === 'response_cancel_not_active' && this.current?.cancelled) return;
+      if (e.error?.code === 'response_cancel_not_active' && !this.live) return;
       return this.close(serviceError(e.error, 'Ошибка сервиса Realtime'));
     }
     if (this.closed) return;
@@ -496,24 +510,25 @@ class Stream {
       if (e.type === 'session.output_transcript.delta' && e.delta?.trim()) this.activity(false);
       return this.bridge.receive(e);
     }
-    const turn = this.current;
-    if (!turn) return;
     if (e.type === 'input_audio_buffer.committed') {
-      turn.inputId = e.item_id;
+      const input = this.turns.find(t => !t.inputId);
+      if (input) input.inputId = e.item_id;
       return;
     }
     if (e.type === 'conversation.item.input_audio_transcription.completed' ||
         e.type === 'conversation.item.input_audio_transcription.failed') {
       const input = this.turns.find(t => t.inputId && t.inputId === e.item_id);
       if (input && input.user === undefined) {
-        input.user = e.transcript?.trim() ?? '';
+        input.user = e.transcript?.trim() || missingTranscript;
         this.flush();
         if (e.type.endsWith('.failed')) this.event('error', {message:'Не удалось распознать речь'});
       }
       return;
     }
-    if (turn.done) return;
+    const turn = this.responding;
+    if (!turn) return;
     if (e.type === 'response.created') {
+      if (turn.responseId) return;
       turn.responseId = e.response.id;
       if (turn.cancelled) this.write({type:'response.cancel', response_id:turn.responseId});
       return;
@@ -533,10 +548,12 @@ class Stream {
       turn.assistant = e.transcript.trim();
     } else if (e.type === 'response.done') {
       turn.done = true;
+      this.responding = undefined;
       turn.completed = e.response.status === 'completed';
       this.flush();
       if (e.response.status === 'failed') return this.close(serviceError(e.response.status_details?.error, 'Не удалось получить ответ Realtime'));
       this.event('done', {turnId:turn.turnId});
+      this.requestResponse();
     }
   }
 }
