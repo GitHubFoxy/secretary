@@ -185,8 +185,8 @@
   }
   [inert] { pointer-events: none; }
   .ball .face { --diameter: 66px; top: 50%; }
-  .camera { top: 64px; right: 14px; width: 72px; }
-  .full .camera { top: calc(var(--t) + 52px); right: 20px; width: min(13dvh, 90px); }
+  .camera { top: 64px; right: 14px; width: 88px; }
+  .full .camera { top: calc(var(--t) + 52px); right: 20px; width: 90px; }
   section:has(.camera > :global(*)) { --size: min(65vw, 260px, 34dvh); }
   .footer {
     inset-inline: 6px; bottom: calc(15px + (51px + var(--b)) * var(--p));

@@ -420,7 +420,7 @@
   .control.mic {width:60px;height:60px}
   .mic[aria-pressed=false] {background:#ff9684;color:#34150e}
   .control:disabled {opacity:.55}
-  .camera,.mock {width:96px;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
+  .camera,.mock {width:100%;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
   .camera video {width:100%;height:clamp(54px,12dvh,120px);object-fit:cover}
   .camera button {width:50%;height:44px;display:grid;place-items:center;font-size:22px}
   .mock {position:relative;isolation:isolate;padding:8px;font-size:11px;height:110px;background:linear-gradient(#804735,#f1b58b 70%,#412523 70%)}
