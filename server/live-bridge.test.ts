@@ -199,3 +199,19 @@ test('ответ об отчёте не пропускает соседние ф
   expect(JSON.stringify(turns)).not.toMatch(/Рим|120/);
   expect(turns.filter(t=>t.result===chat.read())).toHaveLength(3);
 });
+
+test('GPT-Live может завершить список из отчёта точкой', async () => {
+  const events:any[]=[];
+  const chat={threads:()=>[],read:()=> 'Отчёт #2: Парк Победы, Парк Горького'};
+  const bridge=new LiveBridge({list:()=>[]} as unknown as LiveTasks,()=>{},e=>events.push(e),()=>{},chat as any);
+  bridge.receive({type:'session.input_transcript.delta',delta:'Что в последнем отчёте'});
+  bridge.receive({type:'session.delegation.created',delegation:{id:'parks',target:'client'}});
+  await bridge.decide(events.at(-1));
+  await bridge.decide(events.at(-1));
+  bridge.receive({type:'session.output_audio.delta',delta:Buffer.alloc(960,10).toString('base64')});
+  for (const delta of [' Парк',' Победы',',',' Парк',' Горь','кого.'])
+    bridge.receive({type:'session.output_transcript.delta',delta});
+  await Bun.sleep(850);
+  bridge.close();
+  expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
+});

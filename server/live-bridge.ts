@@ -292,7 +292,11 @@ class ReportPlayback {
     this.timer = setTimeout(()=> {
       const expected = this.source.replace(/^Отчёт #\d+:\s*/, '');
       const normalize = (s:string)=>s.trim().replace(/\s+/gu,' ').normalize('NFC');
-      this.finish(!!this.frames.length && !!expected && normalize(this.transcript) === normalize(expected));
+      const text = normalize(expected);
+      const spoken = normalize(this.transcript);
+      // Live adds a sentence terminator to unpunctuated names and lists.
+      const matches = spoken === text || (/\p{L}$/u.test(text) && spoken === text + '.');
+      this.finish(!!this.frames.length && !!text && matches);
     },700);
   }
 
