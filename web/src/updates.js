@@ -1,20 +1,57 @@
-export function createUpdateChecker({currentVersion, fetchVersion, isBusy, reload, onAvailable = () => {}}) {
-  let checking = false, available = false, stopped = false;
+const handoff = 'secretary-update';
+const lastAttempt = 'secretary-update-attempt';
+
+// A fetch of index.html alone cannot guarantee that the next document will boot.
+// Only navigate once the controlling worker has committed the complete build.
+export function prepareUpdate(version) {
+  const worker = navigator.serviceWorker?.controller;
+  if (!worker) return false;
+  return new Promise(resolve => {
+    const {port1, port2} = new MessageChannel();
+    const timeout = setTimeout(() => finish(false), 30000);
+    function finish(ready) {
+      clearTimeout(timeout);
+      port1.close();
+      resolve(ready && worker === navigator.serviceWorker.controller);
+    }
+    port1.onmessage = ({data}) => finish(data?.ready === true && data.version === version);
+    try { worker.postMessage({type:'prepareUpdate', version}, [port2]); }
+    catch { finish(false); }
+  });
+}
+
+export function takeUpdate(version, url, getStorage) {
+  try {
+    const storage = getStorage();
+    const saved = JSON.parse(storage.getItem(handoff));
+    storage.removeItem(handoff);
+    if (saved && url.searchParams.get('update') === version && saved.version === version &&
+        Date.now() - saved.time < 60000) return saved.state;
+  } catch { /* The normal chat loader works without session storage. */ }
+}
+
+export function createUpdateChecker({currentVersion, fetchVersion, isBusy, prepare, snapshot, replace, storage}) {
+  let checking = false, stopped = false;
   return {
     async check() {
       if (checking || stopped) return;
       checking = true;
       try {
         const version = await fetchVersion();
-        if (stopped || typeof version !== 'string' || !version) return;
-        available = version !== currentVersion;
-        onAvailable(available);
-        if (available && !isBusy()) { stopped = true; reload(); }
-      } catch { /* Keep using the current version while offline. */ }
+        if (stopped || typeof version !== 'string' || !version || version === currentVersion || isBusy()) return;
+        const store = storage();
+        const previous = JSON.parse(store.getItem(lastAttempt));
+        // A stale document or alternating deployments must not bounce the tab.
+        if (previous && ((previous.from === currentVersion && previous.version === version) || Date.now() - previous.time < 30000)) return;
+        if (!await prepare(version) || stopped || isBusy()) return;
+        const time = Date.now();
+        store.setItem(handoff, JSON.stringify({version, time, state:snapshot()}));
+        store.setItem(lastAttempt, JSON.stringify({from:currentVersion, version, time}));
+        replace(version);
+        stopped = true;
+      } catch { /* Offline, incomplete build or storage full: keep this document. */ }
       finally { checking = false; }
     },
-    apply() { if (available && !stopped) { stopped = true; reload(); } },
     stop() { stopped = true; },
-    get available() { return available; },
   };
 }

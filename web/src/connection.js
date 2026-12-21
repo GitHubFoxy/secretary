@@ -34,6 +34,7 @@ export function createConnection({url, onOpen, onClose, onMessage, WebSocketImpl
   function clearTimer() { if (timer != null) { cancel(timer); timer = null; } }
   return {
     connect,
+    get pending() { return waiting.size > 0; },
     request(command, timeout = 0) {
       if (!socket || socket.readyState !== 1) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();

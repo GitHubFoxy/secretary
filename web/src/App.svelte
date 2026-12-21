@@ -9,7 +9,7 @@
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
-  import { createUpdateChecker } from './updates.js';
+  import { createUpdateChecker, prepareUpdate, takeUpdate } from './updates.js';
   import QueuePanel from './components/QueuePanel.svelte';
   import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
@@ -92,12 +92,14 @@
   } else if (initialSession !== null && initialSession !== String(cached?.selected)) {
     cached = null;
   }
+  const resumed = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
-  let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
+  let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
@@ -188,20 +190,46 @@
   let messageReceipts = false;
   const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
-  let updateAvailable = false;
+  let lastInteraction = performance.now();
+  function updateBlocked() {
+    if (!connected || connection.pending || !sessionsReceived || !current || sessionUnavailable || !historyLoaded ||
+        historyLoading || historyLoadingOlder || historyRetryTimer || !messageList || replyTarget) return true;
+    if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
+        drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
+        Object.values(interruptStates).some(state => state?.pending)) return true;
+    if (overlay || notesBusy || notesOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
+        appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
+    return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
+      document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
+      window.getSelection()?.type === 'Range' ||
+      document.querySelector('iframe, dialog[open], [aria-modal="true"], input[type=password], button:active') ||
+      [...document.querySelectorAll('audio,video')].some(media => !media.paused);
+  }
+  function updateSnapshot() {
+    const position = messageList.readingPosition();
+    return {
+      selected, sessions, replyHost:historyHost, queue, draft:message, position,
+      history:cacheHistory(position ? history : history.slice(-30)),
+      hasMore:historyHasMore || (!position && history.length > 30),
+      reports:[...reportState],
+      back:returnToChat && {...returnToChat, history:cacheHistory(returnToChat.history), reportState:[...returnToChat.reportState]},
+    };
+  }
   const updates = createUpdateChecker({
-    onAvailable: value => updateAvailable = value,
+    storage: () => sessionStorage,
+    isBusy: updateBlocked,
+    snapshot: updateSnapshot,
+    prepare: prepareUpdate,
     currentVersion: __SECRETARY_BUILD_ID__,
     fetchVersion: async () => {
-      const response = await fetch('/build-version.json', {cache:'no-store'});
+      const response = await fetch('/build-version.json', {cache:'no-store', signal:AbortSignal.timeout(10000)});
       if (response.status === 401) { localStorage.removeItem('last-chat'); location.assign('/?login'); }
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || attachmentDrafts.size || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
-    reload: () => {
-      const url = new URL(useSessionUrl ? location.href : '/', location.origin);
-      url.searchParams.set('update', '');
+    replace: version => {
+      const url = new URL(location.href);
+      url.searchParams.set('update', version);
       location.replace(url);
     },
   });
@@ -325,7 +353,10 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
-  let workingSheet, sheetOpen = false, messageList, returnToChat, resumeCursor, reportState = new Map();
+  let workingSheet, sheetOpen = false, messageList;
+  let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
+  let resumeCursor = resumed?.position ? history.at(-1)?.cursor : undefined;
+  let reportState = new Map(resumed?.reports);
   $: working = sessions.filter(s => !s.secretary && s.status === 'running');
   function openWorkingThread(id) {
     if (selected === id) return;
@@ -408,6 +439,10 @@
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
         resumeCursor = undefined;
+        if (resumed && historyHost === resumed.replyHost) {
+          message = '';
+          reportState = new Map();
+        }
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -652,6 +687,10 @@
   onMount(() => {
     loadVideoInterval();
     loadOwner();
+    if (resumed?.position) messageList?.restorePosition(resumed.position);
+    const interaction = () => { lastInteraction = performance.now(); };
+    const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
+    for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
     connection.connect();
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
@@ -672,7 +711,9 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => {
+      for (const name of events) document.removeEventListener(name, interaction, true);
+      replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -793,12 +834,6 @@
       </div>
     </Modal>
 
-    {#if updateAvailable}
-      <div class="flex items-center justify-between gap-2 px-3 py-1 text-xs text-neutral-300">
-        <span>Доступно обновление. Сохраните изменения перед перезагрузкой.</span>
-        <button class="btn-ghost" onclick={() => { if (confirm('Перезагрузить приложение? Несохранённые сообщения и заметки могут быть потеряны.')) updates.apply(); }}>Обновить</button>
-      </div>
-    {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
