@@ -257,6 +257,8 @@ export class Session {
   }
   private publish(event: unknown, cursor?: number) { for (const listener of this.listeners) listener(event, cursor); }
 
+  runningSince?: number;
+
   private setStatus(status: Status) {
     if (this.info.status === status) return;
     const event = { type: 'status', status };
@@ -264,6 +266,7 @@ export class Session {
       this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
       return writeEvent(this.db, this.id, event);
     })();
+    this.runningSince = status === 'running' ? cursor : undefined;
     this.publish(event, cursor);
   }
 

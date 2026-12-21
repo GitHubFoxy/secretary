@@ -11,7 +11,7 @@
   import { fileSize } from '../file-size.js';
   import { harnessInfo, modelLabel } from '../agents.js';
 
-  let { ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, oncancelQueued, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+  let { ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
@@ -44,12 +44,12 @@
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
   {:else if m.kind === 'steps'}
     <div class="max-w-[85%] text-sm text-neutral-400">
-      <p class="truncate">{m.live ? m.activity : 'Рассуждения и шаги'}</p>
-      {#if m.thinking}<p class="mt-1 line-clamp-3 whitespace-pre-wrap text-neutral-500">{m.thinking}</p>{/if}
-      {#if m.steps.length}
-        {@const last = m.steps[m.steps.length - 1]}
-        <button type="button" class="mt-1 max-w-full break-words text-left" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>{stepsOpen ? '▾' : '▸'} {m.steps.length} шагов · {last.tool}{last.summary ? `: ${last.summary}` : ''}</button>
-        {#if stepsOpen}<ul class="mt-1 space-y-1 pl-4">{#each m.steps as step}<li class="break-words">{step.tool}{step.summary ? `: ${step.summary}` : ''}</li>{/each}</ul>{/if}
+      <button type="button" class="rounded-xl border border-neutral-800 px-3 py-2 hover:text-neutral-200" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>
+        <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
+        {m.live ? 'В работе · ' + m.steps.at(-1) : 'Шаги завершены'} · {m.steps.length}
+      </button>
+      {#if stepsOpen}
+        <ol class="mt-1 list-decimal space-y-1 pl-7">{#each m.steps as label}<li>{label}</li>{/each}</ol>
       {/if}
     </div>
   {:else if m.kind === 'compaction'}
@@ -82,12 +82,11 @@
         </p>
       {/if}
     </div>
-  {:else if m.kind === 'user' || m.kind === 'queued' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
+  {:else if m.kind === 'user' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
       {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? m.error : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
-      {#if m.kind === 'queued'}<span class="text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
       {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отменено до запуска'}</span>{/if}
       {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.images.some(image => image.video?.note)}
@@ -102,7 +101,7 @@
         {/if}
         {#if video.transcript}<span class="flex max-w-[80%] gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
       {:else}
-        <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'queued' ? 'opacity-60' : ''} {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
+        <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
           {#each shown(m.images).filter(image => !image.video || image.video === true || image.video.time === 0) as image}
             {#if image.file}
               <span class="my-2 flex items-center gap-2 rounded bg-neutral-700 px-3 py-2">
@@ -145,10 +144,6 @@
         {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>{m.transcribe ? 'Вернуть без записи' : 'Вернуть в поле ввода'}</button>{/if}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>{m.transcribe ? 'Удалить вместе с записью' : 'Убрать из списка'}</button>
       {/if}
-      {#if m.kind === 'queued' && m.canCancel}
-        <button class="min-h-11 px-3 text-sm text-amber-200 disabled:opacity-50" disabled={!connected} onclick={() => oncancelQueued(m.id)}>Отменить</button>
-      {/if}
-      {#if m.kind === 'queued' && m.sendNow}<button class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-neutral-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected} onclick={() => onsendQueued(m.id)}><Icon name="send" class="size-3.5" />Отправить сейчас</button>{/if}
     </div>
   {:else if m.kind === 'error'}
     <div class="flex justify-start">

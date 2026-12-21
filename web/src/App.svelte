@@ -10,12 +10,13 @@
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker } from './updates.js';
-  import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
+  import QueuePanel from './components/QueuePanel.svelte';
+  import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import { machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
-  import { activityStatus } from './activity-status.js';
+  import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -39,7 +40,16 @@
   const share = registerPlugin('Share');
 
   let cached;
-  try { cached = JSON.parse(localStorage.getItem('last-chat')); } catch {}
+  try {
+    cached = JSON.parse(localStorage.getItem('last-chat'));
+    if (cached) {
+      cached.history = cacheHistory(cached.history);
+      localStorage.setItem('last-chat', JSON.stringify(cached));
+    }
+  } catch {
+    cached = null;
+    try { localStorage.removeItem('last-chat'); } catch {}
+  }
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
@@ -174,14 +184,7 @@
   }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
-  // nowMs тикает для порога долгого ожидания, queueFirstSeen помнит первое появление каждого id.
-  // Все присвоения очереди идут через setQueue, чтобы штампы не расползались по коду.
-  let nowMs = Date.now(), queueFirstSeen = new Map();
-  function setQueue(items) {
-    queue = Array.isArray(items) ? items : [];
-    const next = trackQueueSeen(queueFirstSeen, queue, Date.now());
-    if (next !== queueFirstSeen) queueFirstSeen = next;
-  }
+  function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let messageReceipts = false;
   const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
@@ -205,7 +208,7 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { replies.disconnect(); connected = nodesReady = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { replies.disconnect(); connected = nodesReady = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   const replies = createReplyNotifications({
@@ -597,41 +600,41 @@
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
-  function groupSteps(items, running) {
-    const grouped = [];
-    for (const item of items) {
-      if (item.kind === 'writing') continue;
-      if (item.kind !== 'step' && item.kind !== 'thinking') { grouped.push(item); continue; }
-      let group = grouped[grouped.length - 1];
-      if (group?.kind !== 'steps') {
-        group = {kind:'steps', key:item.key, steps:[], thinking:''};
-        grouped.push(group);
-      }
-      if (item.kind === 'step') group.steps.push(item);
-      else if (item.kind === 'thinking') group.thinking = item.text;
+  let showProgress = progressEnabled();
+  let resumedProgress;
+  function changeProgress(value) {
+    // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
+    if (value && current?.status === 'running') {
+      resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
-    // Only the last group of a running turn is live; finished turns show what the agent did, not «thinks».
-    const last = grouped.at(-1);
-    if (last?.kind === 'steps' && running) grouped[grouped.length - 1] = {...last, live:true, activity:activityStatus('running', history)};
-    return grouped;
+    showProgress = value;
+    if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
+  $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
+  $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
+    ? resumedProgress.through : 0;
+  $: visibleHistory = resumeThrough ? history.filter(item =>
+    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+    !['step', 'writing', 'thinking'].includes(item.kind)) : history;
+  $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(visibleHistory, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, canCancel:remote && !readOnly && !ready, sendNow:(!remote || ready) && shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:remote && !ready ? 'В очереди на Host' : queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
-  $: pendingHere = queueHere.length + preparingHere.length;
+  $: pending = splitQueue(queue, current?.status);
+  $: pendingHere = pending.waiting.length + preparingHere.length;
   $: messages = [
+
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
-    ...queueHere,
+    ...pending.reports,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
-    ...(shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
+    ...(progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
-  const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
+  const userKinds = ['user', 'voice', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: remote = current?.node_id != null;
@@ -656,8 +659,6 @@
     }
     const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
-    // Тихий тик для порога fallback-кнопки зависшей очереди.
-    const pendingTimer = setInterval(() => { if (queue.length) nowMs = Date.now(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
@@ -671,7 +672,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -686,7 +687,9 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread} {connected}
+  <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
+    {showProgress} onchangeprogress={changeProgress}
+    {connected}
     request={value => connection.request(value)}
     {ttsEngine}
     {voiceModel}
@@ -803,7 +806,7 @@
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
-          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -818,6 +821,11 @@
               <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
             </div>
           {:else}
+          {#if pending.waiting.length}
+            {#key selected}
+              <QueuePanel items={pending.waiting} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
+            {/key}
+          {/if}
           <Composer {remote} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected || !current || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
