@@ -1225,6 +1225,14 @@ test('миграция звонка сохраняет порядок и пов�
     ]);
     expect(chatPage(db, 1).messages).toMatchObject([{kind:'call', callId, durationMs:5000}]);
     expect(db.query('SELECT count(*) AS n FROM events').get()).toEqual({n:5});
+    // A previous release writes only events, even when call_turns exists.
+    db.run("CREATE INDEX events_call ON events(json_extract(json, '$.callId')) WHERE json_extract(json, '$.callId') IS NOT NULL");
+    db.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({...question, callId}), new Date().toISOString());
+    db.close();
+    db = openDatabase(path);
+    const turns = new VoiceCalls(db, () => {}).transcript({id:1, callId}).messages;
+    expect(turns).toHaveLength(5);
+    expect(turns.at(-1)).toEqual({role:'user', text:'Алло'});
   } finally {
     db.close();
     rmSync(folder, {recursive:true});

@@ -56,8 +56,10 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
   db.transaction(() => {
-    if (db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_turns'").get()) return;
-    db.run(`CREATE TABLE call_turns (
+    // #162 recreates events_call on startup. After a rollback it may have written more turns.
+    const migrated = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_turns'").get();
+    if (migrated && !db.query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='events_call'").get()) return;
+    db.run(`CREATE TABLE IF NOT EXISTS call_turns (
       session_id INTEGER NOT NULL, call_id TEXT NOT NULL, event_id INTEGER NOT NULL,
       role TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (session_id, call_id, event_id)
@@ -90,7 +92,7 @@ function saveCallTurn(db: Database, sessionId: number, id: number, event: unknow
   if (message?.kind !== 'user' && message?.kind !== 'agent') return;
   const user = message.kind === 'user';
   const text = user ? message.text.replace(/^\[Голосовое \d+:\d\d\] /, '') : message.text;
-  if (text) db.query('INSERT INTO call_turns VALUES (?, ?, ?, ?, ?)').run(sessionId, event.callId, id, user ? 'user' : 'assistant', text);
+  if (text) db.query('INSERT INTO call_turns VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id, event_id) DO NOTHING').run(sessionId, event.callId, id, user ? 'user' : 'assistant', text);
 }
 
 export function writeEvent(db: Database, sessionId: number, event: unknown, time = new Date().toISOString()) {
