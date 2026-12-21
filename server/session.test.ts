@@ -1238,3 +1238,14 @@ test('миграция звонка сохраняет порядок и пов�
     rmSync(folder, {recursive:true});
   }
 });
+
+test('смена модели Secretary заблокирована и между репликами до завершения звонка', () => {
+  const {db, sessions} = setup();
+  const voice = new VoiceCalls(db, () => {});
+  const socket = () => {};
+  const change = () => sessions.get(1).configure('claude', 'sonnet-new', null);
+  voice.start({id:1, callId:crypto.randomUUID()}, socket);
+  expect(change).toThrow('Сначала завершите звонок');
+  voice.close(socket);
+  expect(change).not.toThrow();
+});

@@ -50,7 +50,7 @@
       if (event.button !== 0) return;
       suppress = false;
       const target = event.target.closest('button') ?? event.target;
-      const travel = view === 'panel' && surface.contains(target) ? surface.offsetTop : 0;
+      const travel = view === 'panel' ? Math.max(180, surface.offsetTop) : 0;
       drag = callGesture(event, travel);
       target.setPointerCapture(event.pointerId);
     }, options);

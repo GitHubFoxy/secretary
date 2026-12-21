@@ -114,6 +114,7 @@
   function endVoiceMode() {
     voiceMode = false;
     finishCall();
+    if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
   function openVoiceMode() {
@@ -714,7 +715,7 @@
     // configure публикует sessions до reply.
     if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
   }
-  $: if (voiceMode && !overlay && !current?.secretary) voiceMode = false;
+  $: if (voiceMode && (!overlay || current) && !current?.secretary) voiceMode = false;
   $: voiceProps = {
     realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:selected,
     running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
@@ -782,7 +783,7 @@
     <button class="btn" onclick={endVoiceMode}>Закрыть</button>
   </div>
 {/if}
-{#if !overlay || profileOpen}
+{#if !overlay || (voiceMode && callView === 'ball')}
 <div class="contents" inert={voiceMode && callView !== 'ball'}>
 {#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
@@ -833,7 +834,9 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
+      {#if voiceMode}
+        <p>Изменить настройки чата можно после завершения звонка.</p>
+      {:else if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
     </Modal>
 
     <Modal open={limitsOpen} title="Лимиты" wide onrefresh={refreshLimits} onclose={() => (limitsOpen = false)}>
