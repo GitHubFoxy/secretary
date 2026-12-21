@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  let { title, status = '', connected = false, onmenu, onsettings, oncall, onnotes, notesCount = 0 } = $props();
+  let { title, status = '', connected = false, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
 </script>
 
 <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
@@ -18,7 +18,7 @@
     </p>
   </div>
   <button class="icon-btn relative" aria-label="Заметки: {notesCount}" onclick={onnotes}><Icon name="notes" /><span class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-neutral-100 px-1 text-[10px] font-semibold leading-none text-neutral-950">{notesCount}</span></button>
-  <button class="icon-btn" aria-label="Позвонить" onclick={oncall}>
+  <button class="icon-btn size-11 bg-teal-400/15 text-teal-300 disabled:opacity-40" disabled={!oncall || !connected} aria-label={calling ? 'Вернуться к звонку' : 'Позвонить'} title={calling ? 'Вернуться к звонку' : 'Позвонить Secretary'} onclick={oncall}>
     <Icon name="phone" />
   </button>
   <button class="icon-btn" aria-label="Настройки сессии" onclick={onsettings}>

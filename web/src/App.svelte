@@ -56,7 +56,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = false, voiceKey = 0, voiceOpenedAt = performance.now();
+  let voiceMode = false, voiceMini = false, speechError = false, voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -67,11 +67,14 @@
     if (connected) command({type:'voiceTiming', values});
   }
   function openVoiceMode() {
+    voiceMini = false;
+    if (voiceMode) return;
+    speechError = false;
     voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
-    voiceMode = true; voiceKey++;
+    voiceMode = true;
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
     if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
@@ -84,7 +87,7 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
-  let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
+  let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   async function loadTtsEngine() {
     try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
@@ -188,7 +191,7 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(voiceMode || overlay || speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => {
       const url = new URL(useSessionUrl ? location.href : '/', location.origin);
       url.searchParams.set('update', '');
@@ -344,16 +347,21 @@
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
-    if (msg.type === 'speech_start') speech.start();
+    if (msg.type.startsWith('speech_') && msg.voiceTimingId && !voiceMode && !overlay) {
+      finishVoiceTiming(msg.voiceTimingId);
+      if (msg.type === 'speech_start') stopSpeech();
+      return;
+    }
+    if (msg.type === 'speech_start') { speechError = false; speech.start(); }
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
     if (msg.type === 'speech_audio' && speech.audio(msg.data, msg.rate)) {
       const timing = voiceTimings.get(msg.voiceTimingId);
       if (timing) { timing.audio = performance.now(); finishVoiceTiming(msg.voiceTimingId); }
     }
-    if (['speech_done', 'speech_cancel', 'speech_error'].includes(msg.type)) { speechFinishedId = msg.voiceTimingId; finishVoiceTiming(msg.voiceTimingId); }
+    if (['speech_done', 'speech_cancel', 'speech_error'].includes(msg.type)) finishVoiceTiming(msg.voiceTimingId);
     if (msg.type === 'speech_done') speech.done();
     if (msg.type === 'speech_cancel') speech.stop();
-    if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
+    if (msg.type === 'speech_error') { speech.stop(); speechError = true; if (!voiceMode && !overlay) error = 'Озвучка недоступна. Ответ можно прочитать в чате.'; }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
       sessionsReceived = true;
@@ -397,16 +405,22 @@
       const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
       if (!response.ok) throw new Error(await response.text());
       const {text} = await response.json();
-      if (item.timing) item.timing.recognized = performance.now();
       if (!text) throw new Error('Речь не распознана');
+      if (item.timing) item.timing.recognized = performance.now();
       if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+      return {text:voiceText(text, item.seconds), voice:item.speech === true && (voiceMode || overlay), immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       });
       if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:deliveryError(err)} : v);
+      let reason = deliveryError(err);
+      if (item.speech) {
+        if (err.disconnected || err.uncertain) reason = 'Доставка не подтверждена. Проверьте чат.';
+        else if (item.timing?.recognized) reason = 'Не удалось отправить фразу. Проверьте чат.';
+        else reason = 'Не удалось распознать речь. Повторите или напишите в чат.';
+      }
+      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:reason} : v);
     }
   }
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
@@ -553,13 +567,28 @@
     ...pendingRows,
     ...(showActivity && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
   ];
-  const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
-  $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
-  $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
+  async function changeCallModel(model) {
+    if (!connected || !current?.secretary || current.status === 'running') throw new Error();
+    const {id, harness, reasoning} = current;
+    const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
+    await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
+    // configure публикует sessions до reply.
+    if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
+  }
+  $: if (voiceMode && !current?.secretary) voiceMode = false;
+  $: voiceProps = {
+    voiceMessages, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
+    running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
+    speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
+    onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
+    onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined,
+    onstopspeech:stopSpeech,
+  };
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -607,8 +636,10 @@
 {#if overlay}
   <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close()} onopenapp={() => overlayBridge?.openApp()} />
 {:else if voiceMode}
-  {#key voiceKey}<VoiceMode variant="full" {...voiceProps} onclose={() => (voiceMode = false)} />{/key}
-{:else if appsOpen}
+  <VoiceMode variant="full" {...voiceProps} mini={voiceMini} ontoggle={() => (voiceMini = !voiceMini)} onclose={() => (voiceMode = false)} />
+{/if}
+{#if !overlay && (!voiceMode || voiceMini)}
+{#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
@@ -633,13 +664,13 @@
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
 {:else}
-  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-top={voiceMode ? "calc(4rem + env(safe-area-inset-top))" : null}>
     <TopBar
       {title}
       status={current?.status}
       {connected}
       onmenu={() => (drawerOpen = true)}
-      oncall={openVoiceMode}
+      oncall={sessions.some(s => s.secretary) ? openVoiceMode : null} calling={voiceMode}
       {notesCount}
       onnotes={() => (notesOpen = !notesOpen)}
       onsettings={openSettings}
@@ -717,4 +748,5 @@
 
     <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
+{/if}
 {/if}
