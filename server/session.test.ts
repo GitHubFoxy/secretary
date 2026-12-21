@@ -1538,3 +1538,110 @@ test('interrupt до отправки сохраняет следующее со
   expect(next.calls.map(call => call.text)).toEqual(['later']);
   expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
 });
+
+test('сбой записи финала сохраняет checkpoint и не публикует ответ', async () => {
+  const {db, create, calls, published} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  db.run("CREATE TRIGGER reject_final BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  expect(() => calls[0].options.onEvent({type:'result', result:'готово'})).toThrow('disk full');
+  db.run('DROP TRIGGER reject_final');
+  expect(published.some(e => e.result)).toBe(false);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([expect.stringContaining('Продолжи работу')]);
+});
+
+test.each(['result','final_answer','turn/completed'])('после %s восстанавливается лишь один отчёт до finish', async kind => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'result') emit({type:'result', result:'готово'});
+  else {
+    emit(codexMessage('готово','final_answer'));
+    if (kind === 'turn/completed') emit({method:kind, params:{turn:{status:'completed'}}});
+  }
+  expect(setup(db).calls).toHaveLength(0);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
+  next.calls[0].start();
+  next.calls[0].answer('NO_REPLY');
+  await tick();
+  const again = setup(db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+});
+
+test.each(['stop','interrupt','NO_REPLY','failed','error'])('после перезапуска нет отчёта для %s', async kind => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'error') emit({type:'result', result:'raw', is_error:true});
+  else emit(codexMessage(kind,'final_answer'));
+  if (kind === 'failed') emit({method:'turn/completed',params:{turn:{status:'failed'}}});
+  if (kind === 'stop') child.stop();
+  if (kind === 'interrupt') child.interrupt();
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('сбой подтверждения отчёта откатывает постановку в очередь родителя', async () => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'готово'});
+  db.run("CREATE TRIGGER reject_ack BEFORE DELETE ON pending_reports BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  calls[0].end(true);
+  await tick();
+  expect(pending(db)).toBe(0);
+  db.run('DROP TRIGGER reject_ack');
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
+});
+
+test('при публикации ошибки принятого хода уже можно восстановить только безопасный отчёт', async () => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  let restored: string[] = [];
+  child.onEvent(event => {
+    if (event.type !== 'error') return;
+    const copy = new Database(db.serialize());
+    const next = setup(copy);
+    next.sessions.resumePending();
+    restored = next.calls.map(c => c.text);
+    copy.close();
+  });
+  child.send('задача');
+  calls[0].start();
+  calls[0].fail(new Error('private details'));
+  await tick();
+  expect(restored).toEqual([expect.stringContaining('Ход упал:')]);
+  expect(restored[0]).not.toContain('private details');
+});
+
+test.each(['child','parent','internal','commentary'])('скрытый результат не будит родителя после сбоя (%s)', async kind => {
+  const {db, create, calls} = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'commentary') {
+    emit(codexMessage('проверяю','commentary'));
+    emit({method:'turn/completed', params:{turn:{status:'completed'}}});
+  } else emit({type:'result', result:'готово', internalAnswer:kind === 'internal'});
+  if (kind === 'child') child.setHidden(true);
+  if (kind === 'parent') parent.setHidden(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
