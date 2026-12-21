@@ -239,7 +239,7 @@ test('спавн: setsid идёт абсолютным путём, пропав�
   try {
     spawnHarness(['echo', 'hi'], join(root, 'нет-такой-папки'), { interrupt: interrupt.signal, stop: stop.signal });
   } catch (error) {
-    expect(friendlyErrorMessage(error)).toBe('Не удалось запустить агента: нет папки Session или программы на Host. Проверьте папку и установку, затем повторите.');
+    expect(friendlyErrorMessage(error)).toBe('Папка сессии отсутствует. Восстановите её по прежнему пути и повторите отправку.');
   }
   const dir = join(root, 'spawn-ok');
   mkdirSync(dir, { recursive: true });

@@ -4,21 +4,22 @@ import { reportPattern } from '../../server/report.js';
 export function splitQueue(items, status, failedIds = new Set()) {
   const reports = [], waiting = [];
   for (const item of items) {
+    const retry = status === 'interrupted' && !item.delivering;
+    const sendNow = shouldShowSendNow({...item, sessionStatus:status});
     const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
     if (report) {
       reports.push({
         key, kind:'report', text:report[4],
         report:{id:Number(report[1]), harness:report[2], folder:report[3]},
-        queueId:shouldShowSendNow(item) ? item.id : null,
+        queueId:sendNow ? item.id : null,
       });
       continue;
     }
-    const retry = status === 'interrupted' && !item.delivering;
     waiting.push({
       retry, delivering:item.delivering,
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
-      sendNow:shouldShowSendNow({...item, sessionStatus:status}),
+      sendNow,
       caption:retry ? (failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена')
         : item.urgent || item.delivering || status === 'running'
         ? queuedCaption(item.urgent, item.delivering)

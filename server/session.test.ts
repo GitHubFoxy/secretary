@@ -16,7 +16,7 @@ import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
-type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
+type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"]) {
   const calls: Call[] = [];
@@ -1961,4 +1961,97 @@ test('сводка Codex доступна в обоих режимах, внут
     expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
     db.close();
   }
+});
+
+test('previous harness id is not a checkpoint for a new unaccepted request', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('old'); first.calls[0].start(); first.calls[0].answer('done'); await tick();
+  s.send('new'); first.calls[1].options.onDispatching();
+  s.send('later');
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual(['later']);
+  expect(history(next.sessions.get(s.id))).toEqual(['user old','delivery_uncertain new']);
+});
+
+test.each(['stop','interrupt','result'])('restart during %s must not revive the accepted request', async action => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  if (action === 'result') first.calls[0].options.onEvent({type:'result',result:'done'});
+  else if (action === 'stop') s.stop();
+  else s.interrupt();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('restart before dispatch of recovery keeps exactly one continuation', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  expect(third.calls[0].text).toBe(second.calls[0].text);
+});
+
+test('removed worker checkout pauses once and never falls back to the parent folder', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create({branch:'secretary/worker-removed',folder:'/tmp/removed-worker-checkout'});
+  worker.send('review');
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(worker.info.status).toBe('interrupted');
+  expect(worker.events().some(e => e.message === 'Error: SESSION_WORKTREE_MISSING')).toBe(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  const restored = next.sessions.get(worker.id);
+  expect(restored.queue.list().map(m => m.text)).toEqual(['review']);
+  expect(statuses(restored)).toEqual(['running','interrupted']);
+});
+
+test('temporary launch failure before dispatch retries once and stop cancels the timer', async () => {
+  const {create, calls} = setup();
+  const active = await create(), stopped = await create();
+  for (const session of [active,stopped]) {
+    session.send('review '+session.id);
+    calls.at(-1)!.fail(new Error('CLI_MISSING'));
+    await tick();
+  }
+  stopped.stop();
+  await Bun.sleep(2200);
+  expect(calls.map(c=>c.text)).toEqual(['review '+active.id,'review '+stopped.id,'review '+active.id]);
+  calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(history(active)).toEqual(['user review '+active.id]);
+});
+
+test('a continuation cannot become an unbounded chain after repeated crashes', async () => {
+  const a = setup();
+  const worker = await a.create();
+  worker.send('review'); a.calls[0].start();
+  const b = setup(a.db);
+  b.sessions.resumePending();
+  b.calls[0].start();
+  const c = setup(a.db);
+  c.sessions.resumePending();
+  expect(c.calls).toHaveLength(0);
+});
+
+test('exhausted retry budget survives restart, manual delivery still works', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('one'); s.send('two');
+  const id = s.queue.list()[0].id;
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  first.calls[0].fail(new Error('CLI_MISSING')); await tick();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const worker = next.sessions.get(s.id);
+  worker.sendQueued(id);
+  next.calls[0].start(); next.calls[0].answer('ok'); await tick();
+  expect(next.calls.map(c=>c.text)).toEqual(['one','two']);
 });

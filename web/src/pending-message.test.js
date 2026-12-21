@@ -56,3 +56,12 @@ test('после сбоя панель отличает неудачную от�
   expect(waiting[1]).toMatchObject({retry:true, caption:'Отправка приостановлена'});
   expect(waiting[2]).toMatchObject({retry:false, sendNow:false});
 });
+
+test('после сбоя запуска срочная задача и отчёт допускают повтор по исходному ID', () => {
+  const {waiting, reports} = splitQueue([
+    {id: 4, urgent:true, text:'Проверить'},
+    {id: 5, urgent:true, text:'[report #8 codex /tmp/demo] Готово'}
+  ], 'interrupted');
+  expect(waiting[0]).toMatchObject({id:4, sendNow:true, caption:'Отправка приостановлена'});
+  expect(reports[0].queueId).toBe(5);
+});

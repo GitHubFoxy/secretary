@@ -51,6 +51,8 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: P
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
   if (!existsSync(cwd)) throw new Error(`SESSION_FOLDER_MISSING: нет папки ${cwd}`);
+  // setsid itself can start even when the target CLI cannot. Detect that before dispatch.
+  if (!Bun.which(args[0], { cwd, PATH: safeEnv(env).PATH })) throw new Error('CLI_MISSING');
   let child: ReturnType<typeof Bun.spawn>;
   try {
     child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...args] : args, {

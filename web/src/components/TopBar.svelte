@@ -3,7 +3,7 @@
   let { title, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
 </script>
 
-<header class="flex items-center gap-1 sm:gap-2 border-b border-neutral-900 px-2 py-2">
+<header class="flex items-center gap-1 sm:gap-2 border-b border-neutral-900 px-2 py-1.5">
   <button class="icon-btn" aria-label="Список сессий" onclick={onmenu}>
     <Icon name="menu" />
   </button>
