@@ -1,0 +1,7 @@
+model,round,connect_ms,vad_ms,stt_ms,relay_ms,ttft_ms,sentence_ms,tts_ms,browser_transfer_ms,playback_ms,total_ms,max_input_lag_ms,tts_characters
+gpt-6.3-astra,0,948,763,302,6,3253,215,848,19,14,5421,3,78
+gpt-6.3-astra,1,755,762,275,3,3190,309,827,23,5,5395,2,82
+gpt-6.3-astra,2,789,762,264,4,3353,347,817,17,9,5573,3,77
+gpt-6-luna,0,1474,770,264,15,2106,215,1005,70,59,4503,47,81
+gpt-6-luna,1,875,792,349,18,1344,272,981,124,26,3906,39,128
+gpt-6-luna,2,993,771,291,9,1863,537,1234,84,29,4819,55,123

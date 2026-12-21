@@ -26,7 +26,7 @@ test('returns the recognizer text and reports recognizer failures', async () => 
     expect(await new Response(child.stdout).text()).toBe('Привет\n');
     expect(await child.exited).toBe(0);
     let args = await Bun.file(join(home, 'args')).text();
-    expect(args).toContain('--model-type=gigaam');
+    expect(args).toContain('--model-type=nemo_transducer');
     expect(args).toContain('/gigaam/gigaam_v3_e2e_rnnt_encoder_int8.onnx');
     await writeFile(join(home, '.secretary/voice-model'), 'parakeet');
     child = run();

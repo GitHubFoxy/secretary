@@ -1,7 +1,12 @@
-export function createDrafts({request, selected, setText, onError}) {
+export function createDrafts({request, selected, setText, onError, onBusy}) {
   const from = crypto.randomUUID();
   const pending = new Map();
   let token = 0;
+
+  function clear(id) {
+    pending.delete(id);
+    if (!pending.size) onBusy?.(false);
+  }
 
   function save(id) {
     const entry = pending.get(id);
@@ -9,7 +14,7 @@ export function createDrafts({request, selected, setText, onError}) {
     clearTimeout(entry.timer);
     entry.timer = null;
     request({type:'draftSave', id, text:entry.text, from}).then(() => {
-      if (pending.get(id) === entry) pending.delete(id);
+      if (pending.get(id) === entry) clear(id);
     }).catch(err => { if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`); });
   }
   function schedule(text) {
@@ -18,6 +23,7 @@ export function createDrafts({request, selected, setText, onError}) {
     clearTimeout(pending.get(id)?.timer);
     const entry = {text, timer:null};
     pending.set(id, entry);
+    onBusy?.(true);
     entry.timer = setTimeout(() => save(id), 500);
     token++;
   }
@@ -45,7 +51,7 @@ export function createDrafts({request, selected, setText, onError}) {
       if (msg.type !== 'draftChanged' || msg.sessionId !== selected() || msg.from === from || editing) return;
       token++;
       clearTimeout(pending.get(msg.sessionId)?.timer);
-      pending.delete(msg.sessionId);
+      clear(msg.sessionId);
       setText(msg.text);
     },
   };

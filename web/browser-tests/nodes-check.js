@@ -43,9 +43,10 @@ for (const mobile of [false, true]) {
           emit({type:'sessions', sessions});
         }
         emit(reply);
-        if (cmd.type === 'send') emit({type:'queue', sessionId:cmd.id, items:[{id:7, text:cmd.text, images:[]}]});
+        if (cmd.type === 'send') emit({type:'queue', sessionId:cmd.id, items:[{id:7, clientMessageId:cmd.clientMessageId, text:cmd.text, images:[]}]});
       });
       emit({type:'sessions', sessions});
+      emit({type:'hello', messageReceipts:1, optimisticMessages:1});
       emit({type:'nodes', nodes:[machine]});
     });
     const button = name => page.getByRole('button', {name});

@@ -151,3 +151,15 @@ test('после миграции отозванная машина без им�
            INSERT INTO nodes VALUES('old','revoked/old',NULL)`);
   expect(new Nodes(db, () => {}).revoked()).toEqual([{id:'old', name:''}]);
 });
+
+test('код, токен и отзыв действуют только на своём Host', async () => {
+  const a = fixture(), b = fixture();
+  const {code} = a.nodes.issue('Mac');
+  expect((await b.pair(code)).status).toBe(403);
+  const {id, token} = await (await a.pair(code)).json();
+  const request = new Request('http://localhost/node', {headers:{authorization:'Bearer '+token}});
+  expect(b.nodes.authorize(request)).toBeUndefined();
+  b.nodes.revoke(id);
+  expect(a.nodes.authorize(request)).toBe(id);
+  expect(b.nodes.list()).toEqual([]);
+});

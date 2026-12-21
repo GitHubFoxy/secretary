@@ -7,7 +7,7 @@ const script = '/assets/index-Abcd1234.js';
 const css = '/assets/index-Abcd1234.css';
 const worker = '/assets/prepare-image-worker-Abcd1234.js';
 
-function setup() {
+function setup(search = '') {
   const handlers = {};
   const origin = 'https://test.invalid';
   const network = new Map();
@@ -19,11 +19,11 @@ function setup() {
   };
   const fetch = async path => {
     requests.push(path);
-    const [body, type] = network.get(path);
+    const [body, type] = network.get(typeof path === 'string' ? path : new URL(path.url).pathname);
     return new Response(body, {headers:{'Content-Type':type}});
   };
   new Function('self', 'caches', 'fetch', sw)(
-    {location:{origin}, addEventListener(type, handler) { handlers[type] = handler; }},
+    {location:{origin, search}, addEventListener(type, handler) { handlers[type] = handler; }},
     {async open(name) { expect(name).toBe('secretary-shell'); return cache; }}, fetch,
   );
   function publish(version = randomUUID()) {
@@ -90,4 +90,11 @@ test('failed preparation leaves the previous shell active', async () => {
     expect([...app.cached.keys()]).toEqual(['/', '/assets/old-12345678.js']);
     expect(await app.read('/')).toBe('old');
   }
+});
+
+test('hosted проверяет сессию на сервере даже при наличии кэша', async () => {
+  const {network, read} = setup('?hosted');
+  network.set('/', ['login', 'text/html']);
+  expect(await read('/')).toBe('login');
+  expect(await read('/?update=' + randomUUID())).toBe('login');
 });

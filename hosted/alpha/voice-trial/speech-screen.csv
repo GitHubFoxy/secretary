@@ -1,0 +1,7 @@
+stage,gateway,model,voice,prompt_index,connect_ms,final_from_speech_end_ms,first_packet_ms,worklet_ms,estimated_usd,observation
+ASR,Inworld,inworld/inworld-stt-1.5,,0,687,573,,,,report_word_error
+ASR,Inworld,inworld/inworld-stt-1.5,,1,,578,,,,early_segment_and_negation_word_error
+ASR,Vercel,elevenlabs/scribe-v2-realtime,,0,708,,,,,no_independent_final
+ASR,Vercel,elevenlabs/scribe-v2-realtime,,1,,1258,,,,merged_turns_and_negation_word_error
+TTS,Inworld,inworld-tts-2-flash,Timofey,0,,,971,1035,0.000345,correct
+TTS,Vercel,elevenlabs/eleven-v4-turbo,hpp4J3VqNfWAUOO0d1Us,0,,,1120,1326,0.000920,correct

@@ -18,7 +18,7 @@ jobs:
       - run: bun run test
       - run: bun run --cwd web build
       - run: |
-          tar -czf secretary.tar.gz server web/dist secretary install.sh update.sh scripts
+          tar --exclude='server/test-fixtures' --exclude='server/*.test.ts' -czf secretary.tar.gz server web/dist secretary install.sh update.sh scripts
           sha256sum secretary.tar.gz > secretary.tar.gz.sha256
       - uses: softprops/action-gh-release@v2
         with:

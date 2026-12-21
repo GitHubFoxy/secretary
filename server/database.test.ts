@@ -33,10 +33,13 @@ test('обновляет старую базу без потери данных 
     old.run("CREATE TABLE sessions (id INTEGER PRIMARY KEY, parent_id INTEGER, harness TEXT NOT NULL, model TEXT NOT NULL, folder TEXT NOT NULL, harness_session_id TEXT, status TEXT NOT NULL)");
     old.run("INSERT INTO sessions VALUES (1, NULL, 'claude', 'opus', '/tmp', NULL, 'idle')");
     old.run("INSERT INTO sessions VALUES (42, 1, 'claude', 'opus', '/tmp/work', 'resume', 'idle')");
+    old.run("CREATE TABLE message_receipts (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, digest TEXT NOT NULL)");
+    old.run("INSERT INTO message_receipts VALUES ('old', 1, 'digest')");
     old.close();
     for (let i = 0; i < 2; i++) {
       const db = openDatabase(path);
       expect(db.query('SELECT model, hidden, node_id FROM sessions WHERE id = 1').get()).toEqual({ model: 'opus', hidden: 0, node_id: null });
+      expect(db.query('SELECT * FROM message_receipts').all()).toEqual([{ id: 'old', session_id: 1, digest: 'digest', pending_id: null }]);
       if (i === 0) {
         expect(db.query('SELECT parent_id,harness_session_id FROM sessions WHERE id=42').get()).toEqual({parent_id:1,harness_session_id:'resume'});
         db.run('DELETE FROM sessions WHERE id=42');

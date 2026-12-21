@@ -1,0 +1,29 @@
+gemini 0 end 6735.464372 offset WAV ms 5.0 render callback 1215.8686875476833 render clock 1218.118687428474 gaps 1
+audio-transcript-delta 1189.5 2
+packet 1206.6 7
+client 1208.1 7
+audio-done 2731.6 1
+response-done 2731.8 1
+gemini 1 end 16067.504027 offset WAV ms 9305.0 render callback 1184.2290324046317 render clock 1187.529032356948 gaps 0
+audio-transcript-delta 1151.9 4
+packet 1153.8 13
+client 1154.8 13
+audio-done 3993.7 1
+response-done 3993.9 1
+mini 0 end 7312.557472 offset WAV ms 15.0 render callback 1118.5220643092653 render clock 1122.5887310712988 gaps 0
+commit 346.6 1
+response-created 621.5 1
+audio-transcript-delta 750.2 7
+packet 1094.3 5
+client 1096.7 5
+audio-done 1361.1 1
+response-done 1361.5 1
+mini 1 end 16657.016446 offset WAV ms 9172.666666666666 render callback 925.4630904046317 render clock 935.1297570712995 gaps 0
+commit 346.3 1
+response-created 623.1 1
+audio-transcript-delta 783.8 18
+packet 916.2 11
+client 918.2 11
+audio-done 1293.4 1
+response-done 1298.0 1
+После вводного слова, мс WAV и задержка 10035 1797.4630904046353

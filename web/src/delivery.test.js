@@ -1,3 +1,4 @@
+import { deliveryCaption } from './pending-message.js';
 import { test, expect } from 'bun:test';
 import { createDelivery, deliveryError } from './delivery.js';
 
@@ -88,6 +89,163 @@ test('тайм-аут ACK освобождает очередь следующе
   }, fetch: async () => {}, onChange: () => {}, revoke: () => {}});
   await Promise.all([delivery.send({id:'a', sessionId:1, text:'first', images:[]}), delivery.send({id:'b', sessionId:1, text:'second', images:[]})]);
   expect(sent.map(c => c.text)).toEqual(['first','second']);
+});
+
+test('ACK оставляет реплику до появления на Host, повтор не отправляет её снова', async () => {
+  let items, requests = 0;
+  const delivery = createDelivery({request:async () => requests++, onChange:value => items = value, supportsOptimistic:() => true});
+  const sending = delivery.send({id:'a', sessionId:1, text:'тест', images:[]});
+  expect(items[0].text).toBe('тест');
+  await sending;
+  expect(items[0]?.acknowledged).toBe(true);
+  await delivery.retry('a');
+  expect(requests).toBe(1);
+  delivery.discard('a');
+  expect(items).toEqual([]);
+});
+
+test('текст можно отменить только до передачи команды в соединение', async () => {
+  const commands = [];
+  let release, items;
+  const started = Promise.withResolvers();
+  const delivery = createDelivery({
+    request:command => new Promise(resolve => { commands.push(command); release = resolve; started.resolve(); }),
+    onChange:value => items = value,
+  });
+  const first = delivery.send({id:'a', sessionId:1, text:'первое', images:[]});
+  await started.promise;
+  const second = delivery.send({id:'b', sessionId:1, text:'второе', images:[]});
+  delivery.discard('a');
+  delivery.discard('b');
+  expect(items.map(item => item.id)).toEqual(['a']);
+  release();
+  await Promise.all([first, second]);
+  expect(commands.map(command => command.text)).toEqual(['первое']);
+});
+
+test('подпись меняется только после отправки запроса и подтверждения Host', async () => {
+  const started = Promise.withResolvers(), ack = Promise.withResolvers();
+  let row;
+  const delivery = createDelivery({
+    supportsOptimistic: () => true,
+    onChange: items => { row = items[0]; },
+    request: () => { started.resolve(); return ack.promise; },
+  });
+  const result = delivery.send({id:'1', sessionId:'a', images:[{ready:Promise.resolve({frames:[]})}]});
+  expect(deliveryCaption(row, true)).toBe('Подготовка вложений…');
+  await started.promise;
+  expect(deliveryCaption(row, true)).toBe('Жду подтверждения…');
+  expect(deliveryCaption(row, false)).toBe('Проверю доставку после подключения');
+  ack.resolve();
+  await result;
+  expect(deliveryCaption(row, false)).toBe('Принято сервером');
+});
+
+test('повтор запускает обработку заново и сохраняет успешно загруженные оригиналы', async () => {
+  const uploads = [], requests = [], changes = [];
+  const result = name => ({file:{name}, frames:[{data:name}]});
+  const delivery = createDelivery({
+    request: async command => requests.push(command),
+    fetch: async (_, {body}) => {
+      uploads.push(body.name);
+      if (body.name === 'b' && uploads.length === 2) return new Response('Нет места', {status:507});
+      return Response.json({id:body.name});
+    },
+    onChange: items => changes.push(items), revoke: () => {},
+  });
+  await delivery.send({id:'m', sessionId:1, text:'текст', images:[
+    {ready:Promise.resolve(result('a'))},
+    {name:'b', ready:Promise.resolve({error:'Ошибка чтения'}), prepare:async () => result('b')},
+  ]});
+  expect(changes.at(-1)[0].error).toContain('Ошибка чтения');
+  await delivery.retry('m');
+  expect(changes.at(-1)[0].error).toContain('Нет места');
+  expect(requests).toHaveLength(0);
+  await delivery.retry('m');
+  expect(uploads).toEqual(['a','b','b']);
+  expect(changes.some(items => items[0]?.uploadedCount === 1)).toBe(true);
+  expect(requests[0].images.map(frame => frame.originalId)).toEqual(['a','b']);
+  expect(requests[0].text).toBe('текст');
+});
+
+test('подготовка фото для голосового комментария не отправляет сообщение и не меняет очередь', async () => {
+  const changes = [], requests = [];
+  const delivery = createDelivery({
+    request: command => requests.push(command), onChange: rows => changes.push(rows),
+    fetch: async () => Response.json({id:'photo'}), revoke: () => {},
+  });
+  const result = await delivery.prepareAttachments({
+    text:'Подпись', images:[{ready:Promise.resolve({file:{name:'a.png'}, frames:[{data:'a'}]})}],
+  });
+  expect(result.text).toBe('Подпись');
+  expect(result.images).toEqual([{data:'a', originalId:'photo'}]);
+  expect(result.files).toEqual([{id:'photo'}]);
+  expect(changes).toEqual([]);
+  expect(requests).toEqual([]);
+});
+
+test('до hello очередь ждёт, отмена исключает загрузку, голос сохраняет порядок', async () => {
+  const commands = [];
+  let rows;
+  const delivery = createDelivery({ready:false, onChange:items => rows = items,
+    request:async command => commands.push(command), fetch:() => { throw Error('upload'); }});
+  const id = crypto.randomUUID();
+  const first = delivery.send({sessionId:1, id, text:'текст', images:[]});
+  const cancelled = delivery.send({sessionId:1, id:'file', images:[{ready:Promise.resolve({frames:[], file:{name:'x'}})}]});
+  const voice = delivery.submit(1, 'voice', () => ({text:'голос'}));
+  await Bun.sleep(0);
+  expect(commands).toEqual([]);
+  expect(deliveryCaption(rows[0], false)).toContain('на устройстве');
+  delivery.discard('file');
+  expect(rows).toHaveLength(1);
+  delivery.setReady(true);
+  delivery.setReady(true);
+  await Promise.all([first, cancelled, voice]);
+  expect(commands.map(c => c.clientMessageId)).toEqual([id, 'voice']);
+});
+
+test('после обрыва защищённая команда ждёт нового hello и сохраняет UUID', async () => {
+  const commands = [], lost = Promise.withResolvers();
+  const delivery = createDelivery({supportsReceipts:() => true, onChange:() => {},
+    request:async command => {
+      commands.push(command);
+      if (commands.length === 1) {
+        delivery.setReady(false);
+        lost.resolve();
+        throw Object.assign(Error(), {disconnected:true});
+      }
+    }});
+  const send = delivery.send({id:crypto.randomUUID(), sessionId:1, images:[], text:'раз'});
+  await lost.promise;
+  await Bun.sleep(0);
+  expect(commands).toHaveLength(1);
+  delivery.setReady(true);
+  await send;
+  expect(commands).toEqual([commands[0], commands[0]]);
+});
+
+test('после потери ACK новый hello без receipts запрещает автоматический повтор', async () => {
+  let receipts = true, count = 0, row;
+  const lost = Promise.withResolvers();
+  const delivery = createDelivery({
+    supportsReceipts:() => receipts,
+    onChange:items => { row = items[0]; },
+    request:async () => {
+      count++;
+      delivery.setReady(false);
+      lost.resolve();
+      throw Object.assign(Error(), {disconnected:true});
+    },
+  });
+  const result = delivery.send({sessionId:1, id:crypto.randomUUID(), text:'раз', images:[]});
+  await lost.promise;
+  await Bun.sleep(0);
+  receipts = false;
+  delivery.setReady(true);
+  await result;
+  expect(count).toBe(1);
+  expect(row.uncertain).toBe(true);
+  expect(deliveryCaption(row, false)).toContain('Проверьте историю');
 });
 
 test('подпись не пропускает распознавание комментария, повтор загрузки использует готовый текст', async () => {

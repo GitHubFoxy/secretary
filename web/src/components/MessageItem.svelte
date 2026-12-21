@@ -1,4 +1,5 @@
 <script>
+  import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
   import Markdown from './Markdown.svelte';
@@ -6,6 +7,7 @@
   import MediaPlayer from './MediaPlayer.svelte';
   import Report from './Report.svelte';
   import Icon from './Icon.svelte';
+  import ImageViewer from './ImageViewer.svelte';
   import ChatImage from './ChatImage.svelte';
   import { duration, parseVoice } from '../voice.js';
   import { videoText } from '../prepare-video.js';
@@ -16,6 +18,7 @@
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
+  let viewed = $state(null);
   let htmlFile = $state(null);
   const isHtml = file => /\.html$/i.test(file.name);
   function openHtml(file) { htmlFile = file; }
@@ -81,24 +84,41 @@
     {/if}
   {:else if m.kind === 'voice'}
     <div class="flex flex-col items-end gap-1">
-      <div class="flex items-center gap-2 rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 text-sm text-neutral-400 {m.error ? 'border-red-900' : 'border-transparent'}">
-        <Icon name="microphone" class="size-4" />{duration(m.seconds)}{#if !m.error}<span class="animate-pulse">· распознаю…</span>{/if}
+      <div class="max-w-[85%] rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 {m.error ? 'border-red-900' : 'border-transparent'}">
+        {#if m.images?.length}
+          <div class="mb-2 flex flex-wrap gap-1">
+            {#each m.images as image}
+              {#if image.url && !image.video}
+                <button aria-label="Открыть фото к голосовому сообщению" onclick={() => viewed = {src:image.url, alt:image.name || 'Фото'}}>
+                  <img src={image.url} alt="Фото" class="size-20 rounded-xl object-cover" />
+                </button>
+              {/if}
+            {/each}
+          </div>
+        {/if}
+        {#if m.text || m.transcript}
+          <p class="mb-1 whitespace-pre-wrap text-[15px] leading-relaxed [overflow-wrap:anywhere]">{[m.text, m.transcript].filter(Boolean).join('\n\n')}</p>
+        {/if}
+        <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
+          <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
+          {#if !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
+        </div>
       </div>
+      {#if !connected && !m.error && !m.dispatching && !m.acknowledged}
+        <button class="btn-ghost text-xs" onclick={() => oncancelVoice(m)}>Отменить отправку</button>
+      {/if}
       {#if m.error}
-        <p class="max-w-[85%] text-right text-xs text-red-400">
-          {m.error}
-          <button class="text-neutral-200 underline" disabled={!connected} onclick={() => onretryVoice(m)}>Повторить</button>
-          <button class="text-neutral-200 underline" onclick={() => oncancelVoice(m)}>Отменить</button>
-        </p>
+        <p role="alert" class="max-w-[85%] text-right text-xs text-red-400 [overflow-wrap:anywhere]">{m.error}</p>
+        <div class="flex flex-wrap justify-end gap-1">
+          <button class="btn-ghost min-h-11 text-sm text-violet-300" disabled={!connected} onclick={() => onretryVoice(m)}>{m.checkCall ? 'Проверить доставку' : 'Повторить'}</button>
+          <button class="btn-ghost min-h-11 text-sm" onclick={() => oncancelVoice(m)}>Отменить</button>
+        </div>
       {/if}
     </div>
   {:else if m.kind === 'user' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
-      {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? m.error : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
-      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отменено до запуска'}</span>{/if}
-      {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}
         {@const video = videoText(m.text)}
@@ -111,46 +131,66 @@
         {/if}
         {#if video.transcript}<span class="flex max-w-[80%] gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
       {:else}
-        <div class="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
-          {#each shown(m.images).filter(image => !image.video || image.video === true || image.video.time === 0) as image}
-            {#if image.file}
-              {@render attachment(image)}
-            {:else if image.video}
-              {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
-              <span class="relative my-2 block w-fit">
-                {#if src}
-                  <MediaPlayer {src} video />
-                {:else}
-                  <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
-                {/if}
-                <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
-                  <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
+        {@const attachments = shown(m.images).filter(image => !image.video || image.video === true || image.video.time === 0)}
+        {@const album = attachments.filter(image => !image.file && !image.video).length > 1}
+        <div class="max-w-[85%] whitespace-normal break-words rounded-2xl rounded-br-md bg-neutral-800 px-4 py-2.5 text-[15px] leading-relaxed text-neutral-100 {m.kind === 'cancelled' ? 'line-through opacity-50' : ''}">
+          <div class={album ? 'flex max-w-96 flex-wrap gap-1' : 'contents'}>
+            {#each attachments as image}
+              {#if image.file}
+                {@render attachment(image)}
+              {:else if image.video}
+                {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
+                <span class="relative my-2 block w-fit">
+                  {#if src}
+                    <MediaPlayer {src} video />
+                  {:else}
+                    <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
+                  {/if}
+                  <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+                    <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
+                  </span>
                 </span>
-              </span>
-            {:else}
-              <ChatImage src={image.url || 'data:' + image.type + ';base64,' + image.data}
-                original={image.original?.id && fileUrl(image.original)} name={image.original?.name}>
-                {#snippet fallback()}
-                  {#if image.original}{@render attachment(image.original)}{:else}Нет превью{/if}
-                {/snippet}
-              </ChatImage>
-            {/if}
-          {/each}
+              {:else}
+                {@const thumbnail = image.url || 'data:' + image.type + ';base64,' + image.data}
+                <ChatImage src={thumbnail} original={image.original?.id && fileUrl(image.original)} name={image.original?.name || image.name} {album}>
+                  {#snippet fallback()}
+                    {#if image.original}{@render attachment(image.original)}{:else}Нет превью{/if}
+                  {/snippet}
+                </ChatImage>
+              {/if}
+            {/each}
+          </div>
           {#if voice}
-            <span class="mb-1 flex items-center gap-1.5 text-xs text-neutral-500"><Icon name="microphone" class="size-3.5" />{voice.duration}</span>{voice.text}
+            <span class="block whitespace-pre-wrap">{voice.text}</span>
+            <span class="mt-1 flex items-center gap-1 text-xs tabular-nums text-neutral-400"><Icon name="microphone" class="size-3.5" />{voice.duration}</span>
           {:else if m.images.some(image => image.video)}
-            {@const video = videoText(m.text)}{video.text}{#if video.transcript}<span class="mt-1 flex gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
+            {@const video = videoText(m.text)}<span class="whitespace-pre-wrap">{video.text}</span>{#if video.transcript}<span class="mt-1 flex gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
           {:else}
-            {m.text}
+            <span class="whitespace-pre-wrap">{m.text}</span>
           {/if}
         </div>
       {/if}
+      {#if m.kind === 'preparing'}
+        <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
+            <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
+            Загружено {m.uploadedCount} из {m.images.length}
+          {:else}{deliveryCaption(m, connected)}{/if}</span>
+      {/if}
+      {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
+      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
+      {#if m.kind === 'preparing' && m.cancellable}
+        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
+      {/if}
       {#if m.kind === 'preparing' && m.error}
-        <button class="btn-ghost text-xs" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>
-        {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>{m.transcribe ? 'Вернуть без записи' : 'Вернуть в поле ввода'}</button>{/if}
-        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>{m.transcribe ? 'Удалить вместе с записью' : 'Убрать из списка'}</button>
+        <div class="flex flex-wrap justify-end gap-1">
+          {#if m.canRetry}<button class="btn-ghost min-h-10 text-sm text-violet-300" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}
+          {#if !m.uncertain}<button class="btn-ghost min-h-10 text-sm" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>Вернуть в поле ввода</button>{/if}
+          <button class="btn-ghost min-h-10 text-sm" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
+        </div>
       {/if}
     </div>
+  {:else if m.kind === 'agent_preview'}
+    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
     <div class="flex justify-start">
       <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
@@ -199,6 +239,10 @@
     </div>
   {/if}
 </div>
+
+{#if viewed}
+  <ImageViewer {...viewed} onclose={() => viewed = null} />
+{/if}
 
 <svelte:window onkeydown={e => { if (htmlFile && e.key === 'Escape') htmlFile = null; }} />
 {#if htmlFile}

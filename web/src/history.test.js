@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
+import { uniqueMessages, deliveryRows, receiveMessage, mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
 
 const messages = (...ids) => ids.map(cursor => ({cursor, text:`сообщение ${cursor}`}));
 
@@ -82,4 +82,45 @@ test('pending карточка принадлежит только выбран�
   expect(mergeApprovals(selectedHistory, pending)).toHaveLength(1);
   expect(mergeApprovals([], pending)).toEqual([]); // другая выбранная Session
   expect(isNewLiveMessage(selectedHistory, request)).toBe(false);
+});
+
+test('локальная реплика, очередь и история заменяют друг друга только по id', () => {
+  const local = [{id:'a', text:'тест'}, {id:'b', text:'тест'}];
+  const queue = [{clientMessageId:'a', id:3, kind:'queued'}];
+  const history = [{clientMessageId:'a', cursor:4, kind:'cancelled'}];
+  expect(uniqueMessages([...history, {...history[0], cursor:5}])).toEqual(history);
+  expect(deliveryRows(new Set(), queue, local).map(m => m.kind)).toEqual(['queued','preparing']);
+  expect(deliveryRows(new Set([history[0].clientMessageId]), queue, local).map(m => m.key)).toEqual(['b']);
+  expect(deliveryRows(new Set(), queue, []).map(m => m.key)).toEqual(['a']);
+});
+
+test('обновления ответа с одним cursor заменяют текст без дублей', () => {
+  const first = {cursor:2, kind:'agent', text:'Да'};
+  const last = {...first, text:'Далее'};
+  expect(receiveMessage([first], last)).toEqual([last]);
+  expect(mergeHistory([first], [last], 2).messages).toEqual([last]);
+});
+
+test('пустая карточка без cursor не попадает в историю, ссылка приложения сохраняется', () => {
+  const empty = {kind:'agent', text:'', preview:{}};
+  expect(receiveMessage([], empty)).toEqual([]);
+  const app = {...empty, cursor:1, preview:{id:'app', url:'/app'}};
+  expect(receiveMessage([], app)).toEqual([app]);
+});
+
+test('голосовое до ACK замещается своей записью в очереди или истории только по UUID', () => {
+  const local = [{key:'v1', afterCursor:1}, {key:'v2', afterCursor:1}];
+  const accepted = [{cursor:1, clientMessageId:'v1'}];
+  expect(insertVoices(accepted, local, new Set(['v1']))).toEqual([...accepted, local[1]]);
+  expect(insertVoices([], local, new Set(['v2']))).toEqual([local[0]]);
+});
+
+test('завершение звонка обновляет строку на месте и сохраняет остальные сообщения', () => {
+  const call = {kind:'call', cursor:2, callId:'a'};
+  const other = {kind:'call', cursor:4, callId:'b'};
+  const end = {...call, durationMs:90000};
+  const initial = [call, ...messages(3), other];
+  const updated = receiveMessage(initial, end);
+  expect(receiveMessage(updated, end)).toEqual([end, ...messages(3), other]);
+  expect(mergeHistory(updated, [end, ...messages(3), other], 4).messages).toEqual(updated);
 });

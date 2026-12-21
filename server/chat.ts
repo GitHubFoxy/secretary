@@ -8,13 +8,14 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
-  | { kind: 'error'; text: string }
+  | { kind: 'error'; text: string; clientMessageIds?: string[] }
   | { kind: 'step'; tool: string; calls: Call[]; time?: number }
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
@@ -164,6 +165,10 @@ export function friendlyErrorMessage(raw: unknown): string {
   return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
 }
 
+export function isCallTurn(event: any, message: ChatMessage) {
+  return event.callId && ['user', 'agent', 'writing', 'progress', 'step', 'stepResult', 'stepEnd'].includes(message.kind);
+}
+
 export function chatMessage(event: any, time = '', sessionId?: number): ChatMessage | null {
   if (event?.internalAnswer) return null;
   if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
@@ -223,7 +228,7 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     return { kind: 'error', text: friendlyErrorMessage(event.params.turn.error.message || 'Неизвестная ошибка') };
   }
   if (event?.type === 'model_switch') return { kind: 'switch', from: event.from, to: event.to };
-  if (event?.type === 'agent_preview') {
+  if (event?.type === 'agent_preview' && typeof event.url === 'string') {
     const { id, name, url, pinned, expires_at } = event;
     const preview = id == null ? { url, expires_at } : { id, name, url, pinned, expires_at };
     return { kind: 'agent', text: '', preview };
@@ -233,35 +238,46 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
   const images: Image[] = event?.images || [];
   const files: FileAttachment[] = event?.files || [];
+  const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
-    const report = reportPattern.exec(text);
+    const report = !event.callId && !event.clientMessageId && reportPattern.exec(text);
     if (report) return { kind: 'report', text: report[4], report: { id: Number(report[1]), harness: report[2], folder: report[3] } };
-    return text || images.length || files.length ? { kind: 'user', text, images, ...(files.length ? {files} : {}) } : null;
+    return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
-  if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message) } : null;
+  if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
+    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
   return null;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER) {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   while (true) {
     const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
     for (const row of rows) {
       cursor = row.rowid;
-      const message = chatMessage(JSON.parse(row.json), row.time, sessionId);
-      if (message) yield {...message, cursor};
+      const event = JSON.parse(row.json);
+      if (view === 'context' && event.type === 'context_reset') return;
+      if (view !== 'chat' && event.liveTranscript) continue;
+      if (view === 'chat' && event.type === 'call_start') {
+        const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
+        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};
+        continue;
+      }
+      const message = chatMessage(event, row.time, sessionId);
+      if (!message) continue;
+      if (view === 'chat' && isCallTurn(event, message)) continue;
+      yield {...message, cursor};
     }
     if (rows.length < 200) return;
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, before?: number) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before)) {
+  for (const message of messagesBefore(db, sessionId, before, view)) {
     messages.push(message);
     if (messages.length >= limit) break;
   }
@@ -289,10 +305,10 @@ export function chatTranscript(db: Database, sessionId: number) {
 }
 
 export function chatHistory(db: Database, sessionId: number, limit: number) {
-  return recentMessages(db, sessionId, limit).map(({cursor, ...message}) => message);
+  return recentMessages(db, sessionId, limit, 'transcript').map(({cursor, ...message}) => message);
 }
 
 export function chatPage(db: Database, sessionId: number, before?: number) {
-  const messages = recentMessages(db, sessionId, 21, before);
+  const messages = recentMessages(db, sessionId, 21, 'chat', before);
   return {messages: messages.slice(-20), hasMore: messages.length > 20};
 }

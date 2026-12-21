@@ -1,6 +1,7 @@
-import { chatPage } from './chat';
-import { Nodes } from './nodes';
 import { publishUnread, replies, replyHello } from './replies';
+import { CALL_PROMPT } from './persona';
+import { VoiceCalls } from './calls';
+import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,11 +12,13 @@ import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
+import { VoiceContext } from './voice-context';
+import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
-function setup(db: Database = openDatabase(':memory:'), nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]['nodes']) {
+function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"]) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
@@ -28,12 +31,12 @@ function setup(db: Database = openDatabase(':memory:'), nodes?: (turn: Turn) => 
   }));
   const sessions = new Sessions(db, {
     nodes: nodes?.(turn),
-    turns: { claude: turn, codex: turn, agy: turn },
+    turns: { claude: turn, codex: turn, opencode: turn, agy: turn },
     checkModel: async (_, model) => { if (model === 'bad') throw new Error('Unsupported model'); },
     onEvent: (_, event) => published.push(event),
     onChange() {},
   });
-  sessions.load('/home/u/.secretary');
+  sessions.load(folder);
   const create = (extra = {}) => sessions.create({ harness: 'claude', model: 'm', reasoning: null, folder: '/tmp', ...extra });
   return { db, calls, published, sessions, create };
 }
@@ -107,6 +110,29 @@ for (const completed of [true, false]) {
     );
   });
 }
+
+test('sendQueued не делает старый отчёт последним ни до, ни после его доставки', async () => {
+  const {db, calls, sessions} = setup();
+  const secretary = sessions.get(1);
+  const voice = new VoiceContext(db);
+  const agent = {id:3, harness:'claude', folder:'/private'};
+  secretary.send('ход');
+  calls[0].start();
+  secretary.send(reportText(agent, 'A'));
+  secretary.send(reportText(agent, 'B'));
+  secretary.sendQueued(secretary.queue.list()[1].id);
+  calls[0].end(false);
+  await tick();
+  calls[1].start();
+  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
+  expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
+  calls[1].answer('ok');
+  await tick();
+  calls[2].start();
+  expect(voice.latestReport()).toBe('Отчёт #3: B');
+  calls[2].answer('ok');
+  await tick();
+});
 
 test('выбранное сообщение из очереди прерывает ход, остальные сохраняют порядок', async () => {
   const { db, calls, create } = setup();
@@ -683,6 +709,7 @@ test('идентификатор потерянного ACK не повторя�
   restored.send('задача', undefined, false, false, undefined, undefined, id);
   expect(after.calls).toHaveLength(0);
   expect(history(restored)).toEqual(['delivery_uncertain задача']);
+  expect(chatPage(before.db, s.id).messages).toMatchObject([{ kind: 'uncertain', clientMessageId: id }]);
 });
 
 test('после удаления родителя Worker не получает расширенные полномочия', async () => {
@@ -715,7 +742,7 @@ test('удалённый id Session не адресует новую Session д�
 function machines(db = openDatabase(':memory:')) {
   const node = { id: 'n', name: 'Mac', home: '/Users/u', platform: 'darwin', online: true, harnesses: ['claude'] };
   const routes: string[] = [];
-  const env = setup(db, turn => ({
+  const env = setup(db, undefined, turn => ({
     list: () => [node],
     turn(id, session, harness) {
       routes.push([id, session, harness].join('/'));
@@ -864,10 +891,57 @@ test('после закрытия SQLite сохраняются Node, квита
   }
 });
 
-test('список машин учитывает отключённые на Host агенты', () => {
-  const { sessions, node } = machines();
-  node.harnesses.push('opencode');
-  expect(sessions.nodes[0].harnesses).toEqual(['claude']);
+test('Hosted оставляет на Node только разрешённые harness и модели', async () => {
+  const turn: Turn = async () => true;
+  const node = { id:'n', name:'Mac', online:false, home:'/', harnesses:['claude','opencode'] };
+  const sessions = new Sessions(openDatabase(':memory:'), {
+    turns: { opencode:turn }, nodes:{ list:() => [node], turn:() => turn },
+    checkModel: async () => {}, onEvent() {}, onChange() {},
+  });
+  const old = process.env.SECRETARY_OPENCODE_MODELS;
+  try {
+    process.env.SECRETARY_OPENCODE_MODELS = 'allowed';
+    sessions.load('/home/u/.secretary');
+    expect(sessions.nodes[0].harnesses).toEqual(['opencode']);
+    const settings = { nodeId:'n', folder:'/work', harness:'opencode', model:'allowed', reasoning:null };
+    await expect(sessions.create({...settings, harness:'claude'})).rejects.toThrow();
+    await expect(sessions.create({...settings, model:'other'})).rejects.toThrow();
+    const target = await sessions.create(settings);
+    process.env.SECRETARY_OPENCODE_MODELS = 'other';
+    expect(() => sessions.sendToSpecialist(target.id, 'test')).toThrow();
+    expect(target.queue.length).toBe(0);
+  } finally {
+    if (old === undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+    else process.env.SECRETARY_OPENCODE_MODELS = old;
+  }
+});
+
+test('threadId выбирает только существующий видимый тред Specialist и сохраняет машину и папку', async () => {
+  const { sessions, node, create, calls, routes } = machines();
+  const local = await create({name:'Project'});
+  const target = await create({name:'Project', nodeId:node.id, folder:'/remote', parentId:1});
+  const worker = await create({parentId:target.id});
+  const internal = await create({folder:'/home/u/.secretary/call-123'});
+  const hidden = await create();
+  sessions.setHidden(hidden.id, true);
+  const removed = await create();
+  sessions.delete(removed.id);
+  const count = sessions.list().length;
+  for (const id of [1, worker.id, hidden.id, internal.id, removed.id, String(target.id), null, undefined]) {
+    expect(() => sessions.sendToSpecialist(id as number, 'wrong')).toThrow();
+  }
+  node.online = false;
+  const options = {clientMessageId:crypto.randomUUID()};
+  for (let i=0; i<2; i++) expect(sessions.sendToSpecialist(target.id, 'go', options)).toEqual({id:target.id, status:'queued'});
+  expect(target.queue.length).toBe(1);
+  expect(calls).toHaveLength(0);
+  expect(sessions.list()).toHaveLength(count);
+  expect(local.queue.length).toBe(0);
+  node.online = true;
+  sessions.resumePending(node.id);
+  expect(routes).toEqual(['n/' + target.id + '/claude']);
+  expect(calls[0].options.folder).toBe('/remote');
+  expect(calls[0].text).toBe('go');
 });
 
 test('cancelQueued отменяет только ожидающее пользовательское сообщение на Node', async () => {
@@ -901,7 +975,7 @@ test('revoke закрывает очередь, гонку создания и �
   const { id } = await (await nodes.pair(new Request('http://localhost/node/pair', {
     method: 'POST', body, headers: { 'content-length': String(body.length) },
   }))).json();
-  const { create, sessions } = setup(db, () => nodes);
+  const { create, sessions } = setup(db, undefined, () => nodes);
   const socket = { send: () => 1, close() {} };
   nodes.connect(id, socket);
   nodes.receive(id, socket, JSON.stringify({ type: 'hello', platform: 'linux', home: '/', harnesses: ['claude'] }));
@@ -930,11 +1004,627 @@ test('revoke закрывает очередь, гонку создания и �
   s.queue.add('старое', [], false);
   s.queue.add('без подтверждения', [], false);
   db.run('UPDATE pending_messages SET in_flight = 1 WHERE text = ?', ['без подтверждения']);
-  const after = setup(db, () => restored).sessions.get(s.id);
+  const after = setup(db, undefined, () => restored).sessions.get(s.id);
   expect(after.info.node_id).toBe(id);
   expect(history(after).slice(-2)).toEqual(['delivery_uncertain без подтверждения', 'cancelled старое']);
   expect(() => after.send('повтор')).toThrow();
   expect(pending(db)).toBe(0);
+});
+
+test('очередь показывает отправляемое сообщение отдельно от ожидающих и возвращает ожидание после сбоя запуска', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  s.send('ход');
+  expect(s.queue.list()[0].delivering).toBe(true);
+  s.send('после хода');
+  expect(s.queue.list().map(m => [m.text, m.delivering])).toEqual([['ход', true], ['после хода', false]]);
+  calls[0].start();
+  expect(s.queue.list().map(m => [m.text, m.delivering])).toEqual([['после хода', false]]);
+  calls[0].answer('ok'); await tick();
+  expect(calls[1].text).toBe('после хода');
+  expect(s.queue.list().map(m => [m.text, m.delivering])).toEqual([['после хода', true]]);
+  calls[1].fail(); await tick();
+  expect(s.info.status).toBe('interrupted');
+  expect(s.queue.list().map(m => [m.text, m.delivering])).toEqual([['после хода', false]]);
+  expect(s.queue.length).toBe(1);
+});
+
+test('Immediate message обходит застрявшую очередь без активного хода и не теряет её', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  s.send('застряло');
+  calls[0].fail(); await tick();
+  expect(s.queue.list().map(m => m.text)).toEqual(['застряло']);
+  s.send('срочно', undefined, true);
+  expect(calls[1].text).toBe('срочно');
+  calls[1].start(); calls[1].answer('ok'); await tick();
+  expect(calls[2].text).toBe('застряло');
+  calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(history(s)).toEqual(['user срочно', 'user застряло']);
+  expect(s.queue.length).toBe(0);
+});
+
+test('первый кадр очереди показывает запуск, следующее сообщение ждёт, прерывание сохраняет UUID', async () => {
+  const { calls, sessions, published, db } = setup();
+  const s = sessions.get(1);
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  s.send('ход', [], false, false, undefined, [], first);
+  const text = '[report #1 codex /tmp] текст';
+  s.send(text, [], false, false, undefined, [], second);
+  const active = { clientMessageId: first, delivering: true };
+  const waiting = { clientMessageId: second, delivering: false };
+  expect(published.filter(e => e.type === 'queue').map(e => e.items)).toMatchObject([[active], [active, waiting]]);
+  expect(calls).toHaveLength(1);
+  s.interrupt();
+  calls[0].end(false); await tick();
+  const cancelled = { kind: 'cancelled', clientMessageId: first };
+  expect(chatMessage(published.find(e => e.type === 'cancelled'))).toMatchObject(cancelled);
+  expect(s.queue.list()).toMatchObject([{ clientMessageId: second, delivering: true }]);
+  calls[1].start();
+  const accepted = { kind: 'user', clientMessageId: second, text };
+  expect(chatMessage(published.find(e => e.type === 'user'))).toMatchObject(accepted);
+  calls[1].end(true); await tick();
+  const restored = setup(db);
+  restored.sessions.get(1).send('ход', [], false, false, undefined, [], first);
+  expect(restored.calls).toHaveLength(0);
+  expect(chatPage(db, 1).messages).toMatchObject([cancelled, accepted]);
+});
+
+test('повтор потерянного ACK возобновляет застрявшую очередь', async () => {
+  const { calls, create, db } = setup();
+  const s = await create();
+  const id = crypto.randomUUID();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  calls[0].fail(); await tick();
+  const waiting = { clientMessageId: id, delivering: false };
+  expect(s.queue.list()).toMatchObject([waiting]);
+  expect(chatPage(db, s.id).messages).toMatchObject([{ kind: 'error', clientMessageIds: [id] }]);
+  const after = setup(db);
+  const restored = after.sessions.get(s.id);
+  expect(restored.queue.list()).toMatchObject([waiting]);
+  expect(calls).toHaveLength(1);
+  restored.send('задача', undefined, false, false, undefined, undefined, id);
+  expect(after.calls).toHaveLength(1);
+  expect(after.calls[0].text).toBe('задача');
+  after.calls[0].start(); after.calls[0].answer('ok'); await tick();
+  expect(history(restored)).toEqual(['user задача']);
+  expect(restored.queue.length).toBe(0);
+});
+
+test('повтор ACK принятого сообщения не запускает другую запись с тем же текстом', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  const send = (id: string) => s.send('ещё', undefined, false, false, undefined, undefined, id);
+  const old = crypto.randomUUID();
+  send(old);
+  calls[0].start();
+  send(crypto.randomUUID());
+  calls[0].answer('ok'); await tick();
+  calls[1].fail(); await tick();
+  const waiting = s.queue.list();
+  send(old);
+  expect(calls).toHaveLength(2);
+  expect(s.queue.list()).toEqual(waiting);
+  expect(s.info.status).toBe('interrupted');
+});
+
+test('после сбоя запуска срочное и обычное можно повторить по id очереди ровно один раз', async () => {
+  const { calls, create } = setup();
+  const s = await create();
+  s.send('обычное');
+  calls[0].fail(); await tick();
+  s.send('срочное', undefined, true);
+  calls[1].fail(); await tick();
+  expect(calls).toHaveLength(2);
+  const [urgent, ordinary] = s.queue.list();
+  s.sendQueued(urgent.id);
+  expect(() => s.sendQueued(urgent.id)).toThrow();
+  calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(calls[3].text).toBe('обычное');
+  calls[3].fail(); await tick();
+  s.sendQueued(ordinary.id);
+  calls[4].start(); calls[4].answer('ok'); await tick();
+  expect(history(s)).toEqual(['user срочное', 'user обычное']);
+  expect(s.queue.length).toBe(0);
+  expect(calls).toHaveLength(5);
+});
+
+function removeLaunchFlags(db: Database) {
+  db.run(`UPDATE events SET json = json_remove(json, '$.launchFailed')
+    WHERE json_extract(json, '$.status') = 'interrupted'`);
+}
+
+for (const legacy of [false, true]) {
+  test(`сбой срочного запуска после принятого сообщения (старая БД: ${legacy})`, async () => {
+    const { db, calls, create } = setup();
+    const s = await create();
+    s.send('первое');
+    calls[0].start();
+    s.send('срочно', undefined, true);
+    calls[0].end(false); await tick();
+    calls[1].fail(); await tick();
+    expect(s.events().at(-1)).toMatchObject({ status: 'interrupted', launchFailed: true });
+    if (legacy) removeLaunchFlags(db);
+    const first = setup(db);
+    first.sessions.resumePending();
+    expect(first.calls.map(c => c.text)).toEqual(legacy ? ['срочно'] : []);
+    if (legacy) {
+      first.calls[0].fail(); await tick();
+      const second = setup(db);
+      second.sessions.resumePending();
+      expect(second.calls).toHaveLength(0);
+
+      // Если оба хода старые, приём первого сообщения прерывает серию сбоев.
+      removeLaunchFlags(db);
+      const bothLegacy = setup(db);
+      bothLegacy.sessions.resumePending();
+      expect(bothLegacy.calls.map(c => c.text)).toEqual(['срочно']);
+    }
+  });
+
+  test(`после ошибки /compact обычная очередь продолжается (старая БД: ${legacy})`, async () => {
+    const { db, calls, create } = setup();
+    const s = await create();
+    s.send('первое');
+    calls[0].start(); calls[0].answer('ok'); await tick();
+    // Снимок в момент между записью interrupted и автоматическим запуском очереди.
+    let snapshot!: Buffer;
+    s.onEvent(event => {
+      if (event.type === 'status' && event.status === 'interrupted') snapshot = db.serialize();
+    });
+    const compact = s.compact();
+    s.send('обычное');
+    calls[1].fail(); await compact;
+    expect(calls[2].text).toBe('обычное');
+    const restored = Database.deserialize(snapshot);
+    const restart = setup(restored);
+    expect(restart.sessions.get(s.id).events().at(-1)).toMatchObject({ status: 'interrupted', launchFailed: false });
+    if (legacy) removeLaunchFlags(restored);
+    restart.sessions.resumePending();
+    expect(restart.calls.map(c => c.text)).toEqual(['обычное']);
+  });
+
+  test(`два рестарта не повторяют сбой запуска, но продолжают очередь после dispatch (старая БД: ${legacy})`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'secretary-restart-'));
+    const path = join(dir, 'test.sqlite');
+    try {
+      const { db, create, calls } = setup(openDatabase(path));
+      const child = await create({ parentId: 1, harness: 'opencode' });
+      child.send('задача');
+      calls[0].options.onSessionId('thread');
+      calls[0].fail(); await tick();
+      expect(calls[1].text).toContain(`[report #${child.id}`);
+      calls[1].start(); calls[1].answer('ok'); await tick();
+
+      const other = await create();
+      other.send('первое');
+      calls[2].options.onDispatching();
+      calls[2].fail(); await tick();
+      // Рестарт между сохранением следующего сообщения и началом его хода.
+      other.queue.add('следующее', [], false);
+      if (legacy) {
+        child.emit({ type: 'status', status: 'running' });
+        child.emit({ type: 'error', message: 'spawn failed' });
+        child.emit({ type: 'status', status: 'interrupted' });
+        removeLaunchFlags(db);
+      }
+
+      db.close();
+      const first = setup(openDatabase(path));
+      first.sessions.resumePending();
+      expect(first.calls.map(c => c.text)).toEqual(['следующее']);
+      first.calls[0].start(); first.calls[0].answer('ok'); await tick();
+      first.db.close();
+      const second = setup(openDatabase(path));
+      second.sessions.resumePending();
+      expect(second.calls).toHaveLength(0);
+      const restored = second.sessions.get(child.id);
+      expect(restored.queue.list().map(m => m.text)).toEqual(['задача']);
+      restored.sendQueued(restored.queue.list()[0].id);
+      expect(second.calls.map(c => c.text)).toEqual(['задача']);
+      second.calls[0].start();
+      expect(history(restored)).toEqual(['user задача']);
+      second.db.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test('предпросмотр ACP не сохраняется, в истории один ответ', async () => {
+  const { calls, create, published, db } = setup();
+  const s = await create({ harness: 'opencode' });
+  s.send('вопрос');
+  const call = calls[0];
+  call.start();
+  call.options.onPreview?.('начало');
+  call.options.onPreview?.(null);
+  call.options.onEvent({ type: 'opencode_result', text: 'начало и конец', stopReason: 'end_turn' });
+  call.end(true);
+  await tick();
+  expect(published.filter(e => e.type === 'agent_preview').map(e => e.text)).toEqual(['начало', null]);
+  expect(s.events().some(e => e.type === 'agent_preview')).toBe(false);
+  expect(chatPage(db, s.id).messages).toMatchObject([{ kind: 'user' }, { kind: 'agent', text: 'начало и конец' }]);
+});
+
+test('новая запись после сбоя возобновляет очередь при рестарте только до следующего сбоя', async () => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('первая');
+  s.send('уже ждала');
+  calls[0].fail(); await tick();
+  const paused = setup(db);
+  paused.sessions.resumePending();
+  expect(paused.calls).toHaveLength(0);
+
+  // Падение после commit очереди, до running.
+  paused.sessions.get(s.id).queue.add('новая', [], false);
+  const restart = setup(db);
+  restart.sessions.resumePending();
+  expect(restart.calls.map(c => c.text)).toEqual(['первая']);
+  restart.calls[0].start(); restart.calls[0].answer('ok'); await tick();
+  restart.calls[1].start(); restart.calls[1].answer('ok'); await tick();
+  expect(restart.calls[2].text).toBe('новая');
+  restart.calls[2].fail(); await tick();
+  const again = setup(db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+});
+
+for (const dispatched of [false, true]) {
+  test(`старый UUID без pending_id не запускает очередь по совпадению текста (dispatch: ${dispatched})`, async () => {
+    const { db, calls, create } = setup();
+    const s = await create();
+    const id = crypto.randomUUID();
+    const send = (session: Session) => session.send('ещё', undefined, false, false, undefined, undefined, id);
+    send(s);
+    if (dispatched) calls[0].options.onDispatching();
+    calls[0].fail(); await tick();
+    if (dispatched) {
+      s.send('ещё');
+      calls[1].fail(); await tick();
+    }
+    db.run('UPDATE message_receipts SET pending_id = NULL');
+    const restart = setup(db);
+    const restored = restart.sessions.get(s.id);
+    restart.sessions.resumePending();
+    send(restored);
+    expect(restart.calls).toHaveLength(0);
+    expect(restored.queue.list()).toHaveLength(1);
+    const [item] = restored.queue.list();
+    expect(item.clientMessageId).toBeUndefined();
+    restored.sendQueued(item.id);
+    expect(restart.calls.map(c => c.text)).toEqual(['ещё']);
+    restart.calls[0].start(); restart.calls[0].answer('ok'); await tick();
+    expect(history(restored)).toEqual(dispatched ? ['delivery_uncertain ещё', 'user ещё'] : ['user ещё']);
+  });
+}
+
+test('при рестарте срочная задача запускается только при доказанном добавлении после сбоя', async () => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('первая');
+  calls[0].fail(); await tick();
+  s.queue.add('срочная', [], true);
+  const restart = setup(Database.deserialize(db.serialize()));
+  restart.sessions.resumePending();
+  expect(restart.calls.map(c => c.text)).toEqual(['срочная']);
+
+  db.run("UPDATE events SET json = json_remove(json, '$.newestPendingId')");
+  const legacy = setup(db);
+  legacy.sessions.resumePending();
+  expect(legacy.calls).toHaveLength(0);
+});
+
+test('CALL_PROMPT получает только голосовой ход Secretary с callId, в историю попадает исходный текст', async () => {
+  const { sessions, calls, create } = setup();
+  const secretary = sessions.get(1);
+  const specialist = await create({parentId:1});
+  const callId = crypto.randomUUID();
+  secretary.send('вопрос', [], false, true, () => {}, [], undefined, callId);
+  expect(calls[0].text).toBe('вопрос');
+  expect(calls[0].options.systemPrompt.split(CALL_PROMPT)).toHaveLength(2);
+  calls[0].start();
+  expect(history(secretary)).toEqual(['user вопрос']);
+  calls[0].answer('ответ'); await tick();
+  secretary.send('голосовое', [], false, true);
+  expect(calls[1].text).toBe('голосовое');
+  calls[1].start(); calls[1].answer('ответ'); await tick();
+  secretary.send('текст', [], false, false, undefined, [], undefined, callId);
+  expect(calls[2].text).toBe('текст');
+  specialist.send('задача', [], false, true, () => {}, [], undefined, callId);
+  expect(calls[3].text).toBe('задача');
+  for (const call of calls.slice(1)) expect(call.options.systemPrompt ?? '').not.toContain(CALL_PROMPT);
+});
+
+test('звонки разделены по ходу, поздние ответы и обычные голосовые не смешиваются', async () => {
+  const {db, sessions, calls, published} = setup();
+  const live: any[] = [];
+  const voice = new VoiceCalls(db, (event: any) => live.push(event.message));
+  const socket = () => {};
+  const session = sessions.get(1);
+  const a = {id:1, callId:crypto.randomUUID()};
+  const b = {id:1, callId:crypto.randomUUID()};
+  session.send('до звонка', [], false, true);
+  calls[0].start();
+  voice.start(a, socket);
+  session.send('первый', [], true, true, socket, [], undefined, a.callId);
+  voice.end({...a, durationMs:90000}, socket);
+  voice.start(b, socket);
+  session.send('второй', [], true, true, socket, [], undefined, b.callId);
+  session.send('отдельно', [], true, true);
+  calls[0].answer('старый ответ'); await tick();
+  calls[1].start();
+  calls[1].options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', text:'подождите'}}});
+  calls[1].answer('один'); await tick();
+  calls[2].start(); calls[2].answer('два'); await tick();
+  calls[3].start(); calls[3].answer('три'); await tick();
+  voice.close(socket);
+  expect(live[1]).toEqual({...live[0], durationMs:90000});
+  expect(live[3].cursor).toBe(live[2].cursor);
+  expect(published.find(e => e.result === 'один').callId).toBe(a.callId);
+  const restored = new VoiceCalls(db, () => {});
+  expect(restored.transcript(a).messages).toEqual([
+    {role:'user',text:'первый'}, {role:'assistant',text:'подождите'}, {role:'assistant',text:'один'},
+  ]);
+  expect(restored.transcript(b).messages).toEqual([{role:'user',text:'второй'}, {role:'assistant',text:'два'}]);
+  expect(chatPage(db,1).messages.map(m => m.kind === 'call' ? m : m.text))
+    .toEqual(['до звонка', live[1], live[3], 'старый ответ', 'отдельно', 'три']);
+  expect(sessions.chatHistory(1, 20)).toContainEqual({kind:'agent', text:'один'});
+  expect(chatTranscript(db,1)).toContain('Агент: один');
+});
+
+test('звонок принадлежит соединению Secretary, после обрыва UUID нельзя использовать повторно', () => {
+  const {db} = setup();
+  const voice = new VoiceCalls(db, () => {});
+  const socket = () => {};
+  const cmd = {id:1, callId:crypto.randomUUID()};
+  expect(() => voice.transcript(cmd)).toThrow('Звонок не найден');
+  expect(() => voice.start({...cmd,id:2}, socket)).toThrow();
+  expect(() => voice.start({...cmd,callId:'x'}, socket)).toThrow();
+  voice.start(cmd, socket);
+  voice.start(cmd, socket);
+  expect(() => voice.transcript({...cmd,id:2})).toThrow();
+  expect(() => voice.requireActive(cmd, () => {})).toThrow();
+  expect(() => voice.end({...cmd,durationMs:-1}, socket)).toThrow();
+  voice.close(socket);
+  expect(() => voice.requireActive(cmd, socket)).toThrow();
+  expect(() => voice.start(cmd, socket)).toThrow();
+  expect(chatPage(db,1).messages).toHaveLength(1);
+});
+
+test('сохранённая очередь помнит звонок после перезапуска', async () => {
+  const {db, sessions} = setup();
+  const cmd = {id:1, callId:crypto.randomUUID()};
+  const socket = () => {};
+  const voice = new VoiceCalls(db, () => {});
+  voice.start(cmd, socket);
+  sessions.get(1).send('[Голосовое 0:05] в очереди', [], false, true, socket, [], undefined, cmd.callId);
+  voice.end({...cmd,durationMs:1234}, socket);
+  const restarted = setup(db);
+  restarted.sessions.resumePending();
+  restarted.calls[0].start(); restarted.calls[0].answer('готово'); await tick();
+  expect(voice.transcript(cmd).messages).toEqual([{role:'user',text:'в очереди'}, {role:'assistant',text:'готово'}]);
+  expect(chatPage(db,1).messages).toMatchObject([{kind:'call',durationMs:1234}]);
+});
+
+test('после открытия базы длинный звонок занимает одно место на границе страниц', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'call-history-'));
+  const path = join(folder, 'history.sqlite');
+  let db = openDatabase(path);
+  try {
+    const session = setup(db).sessions.get(1);
+    const voice = new VoiceCalls(db, () => {});
+    const cmd = {id:1, callId:crypto.randomUUID()};
+    const socket = () => {};
+    session.emit({type:'user', message:{content:'раньше'}});
+    voice.start(cmd, socket);
+    for (let i = 0; i < 205; i++) session.emit({type:'result', result:String(i), callId:cmd.callId});
+    voice.end({...cmd, durationMs:90000}, socket);
+    for (let i = 0; i < 19; i++) session.emit({type:'result', result:'после'});
+    db.close();
+    db = openDatabase(path);
+    const page = chatPage(db,1);
+    expect(page.hasMore).toBe(true);
+    expect(page.messages[0]).toMatchObject({kind:'call', callId:cmd.callId, durationMs:90000});
+    expect(chatPage(db,1,page.messages[0].cursor).messages).toMatchObject([{kind:'user',text:'раньше'}]);
+    expect(new VoiceCalls(db, () => {}).transcript(cmd).messages).toHaveLength(205);
+  } finally {
+    db.close();
+    rmSync(folder, {recursive:true});
+  }
+});
+
+test('активный звонок отличается от прерванного после перезапуска, подтверждение не запускает ход', () => {
+  const {db,sessions,calls} = setup();
+  const cmd = {id:1,callId:crypto.randomUUID(),clientMessageId:crypto.randomUUID()};
+  const socket = () => {};
+  const voice = new VoiceCalls(db, () => {});
+  voice.start(cmd, socket);
+  expect(chatPage(db,1).messages[0]).toMatchObject({kind:'call',durationMs:null});
+  expect(voice.receipt(cmd).received).toBe(false);
+  sessions.get(1).send('вопрос', [], false, true, socket, [], cmd.clientMessageId, cmd.callId);
+  const restarted = new VoiceCalls(db, () => {});
+  expect(chatPage(db,1).messages[0]).toMatchObject({durationMs:null, interrupted:true});
+  expect(restarted.receipt(cmd).received).toBe(true);
+  expect(() => restarted.receipt({...cmd,id:2})).toThrow();
+  expect(calls).toHaveLength(1);
+});
+
+async function voiceTask() {
+  const folder = mkdtempSync(join(tmpdir(), 'task-'));
+  const {sessions, calls, published} = setup(undefined, folder);
+  const parent = sessions.get(1);
+  const target = Object.assign(() => {}, {signal:new AbortController().signal});
+  const callId = crypto.randomUUID();
+  function say() {
+    parent.send('реплика', [], false, true, target, [], crypto.randomUUID(), callId);
+    calls.at(-1)!.start();
+  }
+  say();
+  const {taskId} = await sessions.callTasks.run({action:'start', message:'старое'});
+  const child = sessions.get(taskId);
+  calls[1].start();
+  calls[0].answer('ок');
+  await tick();
+  say();
+  return {
+    calls, published, parent, child, say,
+    update: () => sessions.callTasks.run({action:'update', taskId, message:'новое'}),
+    cancel: () => sessions.callTasks.run({action:'cancel', taskId}),
+    [Symbol.dispose]() { rmSync(folder, {recursive:true, force:true}); },
+  };
+}
+
+test('замена до доставки отчёта сохраняет историю, но запускает чистый контекст один раз', async () => {
+  using p = await voiceTask();
+  p.calls[1].answer('OLDRESULT');
+  await tick();
+  expect(p.parent.queue.length).toBe(1);
+  expect((await p.update()).taskId).toBe(p.child.id);
+  await p.update();
+  expect(p.calls).toHaveLength(4);
+  const latest = p.calls[3];
+  expect(latest.options.resumeId).toBeNull();
+  expect(latest.text).toBe('новое');
+  latest.start();
+  const oldId = p.child.events().find(e => e.type === 'user').clientMessageId;
+  p.child.onComplete!('поздний отчёт', oldId);
+  expect(p.parent.queue.length).toBe(0);
+  p.calls[1].options.onSessionId('late');
+  expect(p.child.info.harness_session_id).toBe('thread-4');
+  expect(p.child.events().some(e => e.result === 'OLDRESULT')).toBe(true);
+  latest.answer('NEWRESULT');
+  await tick();
+  await p.update();
+  expect(p.calls).toHaveLength(4);
+  expect(p.parent.queue.list().map(m => m.text)).toEqual([expect.stringContaining('NEWRESULT')]);
+});
+
+for (const action of ['update', 'cancel'] as const) {
+  test(`${action} игнорирует поздний id и ошибку остановленного хода`, async () => {
+    using p = await voiceTask();
+    await p[action]();
+    p.calls[1].options.onSessionId('late');
+    p.calls[1].fail();
+    await tick();
+    expect(p.published.filter(e => e.type === 'error')).toEqual([]);
+    expect(p.parent.queue.length).toBe(0);
+    if (action === 'update') {
+      expect(p.calls[3].options.resumeId).toBeNull();
+      expect(p.calls[3].text).toBe('новое');
+    } else {
+      await p.cancel();
+      p.calls[2].answer('ок');
+      await tick();
+      p.say();
+      await expect(p.update()).rejects.toThrow('отменено');
+    }
+  });
+}
+
+test('после доставки отчёта замена явно отклоняется', async () => {
+  using p = await voiceTask();
+  p.calls[1].answer('готово');
+  p.calls[2].answer('ок');
+  await tick();
+  p.calls[3].start();
+  p.calls[3].answer('итог');
+  await tick();
+  p.say();
+  await expect(p.update()).rejects.toThrow('отчёт');
+  expect(p.calls).toHaveLength(5);
+});
+
+test('после перезапуска замена в очереди не получает старый результат', async () => {
+  const { db, calls, create } = setup();
+  const child = await create();
+  child.send('первое задание');
+  calls[0].start();
+  calls[0].answer('OLDRESULT');
+  await tick();
+  child.send('ещё один ход');
+  calls[1].start();
+  child.stop();
+  child.sendReplacement('актуальное задание', crypto.randomUUID());
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  expect(restored.calls.map(c => c.text)).toEqual(['актуальное задание']);
+  expect(restored.calls[0].options.resumeId).toBeNull();
+  expect(chatPage(db, child.id).messages.some(m => m.text === 'OLDRESULT')).toBe(true);
+});
+
+test('миграция звонка сохраняет порядок и повторы, повторное открытие не дублирует реплики', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'call-migration-'));
+  const path = join(folder, 'history.sqlite');
+  const callId = crypto.randomUUID();
+  let db = new Database(path);
+  try {
+    db.run('CREATE TABLE events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)');
+    db.run('CREATE TABLE voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
+    db.run('INSERT INTO voice_calls VALUES (?, 5000)', [callId]);
+    const question = {type:'user', message:{content:'[Голосовое 0:02] Алло'}};
+    for (const event of [{type:'call_start'}, question, {type:'result', result:'Да'}, question]) {
+      db.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({...event, callId}), new Date().toISOString());
+    }
+    db.close();
+    db = openDatabase(path);
+    setup(db).sessions.get(1).emit({type:'result', result:'Слышу', callId});
+    db.close();
+    db = openDatabase(path);
+    expect(new VoiceCalls(db, () => {}).transcript({id:1, callId}).messages).toEqual([
+      {role:'user', text:'Алло'}, {role:'assistant', text:'Да'},
+      {role:'user', text:'Алло'}, {role:'assistant', text:'Слышу'},
+    ]);
+    expect(chatPage(db, 1).messages).toMatchObject([{kind:'call', callId, durationMs:5000}]);
+    expect(db.query('SELECT count(*) AS n FROM events').get()).toEqual({n:5});
+    // A previous release writes only events, even when call_turns exists.
+    db.run("CREATE INDEX events_call ON events(json_extract(json, '$.callId')) WHERE json_extract(json, '$.callId') IS NOT NULL");
+    db.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({...question, callId}), new Date().toISOString());
+    db.close();
+    db = openDatabase(path);
+    const turns = new VoiceCalls(db, () => {}).transcript({id:1, callId}).messages;
+    expect(turns).toHaveLength(5);
+    expect(turns.at(-1)).toEqual({role:'user', text:'Алло'});
+  } finally {
+    db.close();
+    rmSync(folder, {recursive:true});
+  }
+});
+
+test('смена модели Secretary заблокирована и между репликами до завершения звонка', () => {
+  const {db, sessions} = setup();
+  const voice = new VoiceCalls(db, () => {});
+  const socket = () => {};
+  const change = () => sessions.get(1).configure('claude', 'sonnet-new', null);
+  voice.start({id:1, callId:crypto.randomUUID()}, socket);
+  expect(change).toThrow('Сначала завершите звонок');
+  voice.close(socket);
+  expect(change).not.toThrow();
+});
+
+test('срочный отчёт через Worker и Specialist не смешивается с голосовой очередью', async () => {
+  const { sessions, calls, create, published } = setup();
+  const secretary = sessions.get(1);
+  const specialist = await create({ parentId: 1 });
+  const worker = await create({ parentId: specialist.id });
+  secretary.send('разговор', [], false, true, () => {});
+  calls[0].start();
+  worker.send('проверь');
+  calls[1].start(); calls[1].answer('проверено'); await tick();
+  expect(calls[2].text).toContain('проверено');
+  calls[2].start(); calls[2].answer('готово'); await tick();
+  const speech = () => published.filter(event => event.type.startsWith('speech_')).map(event => event.type);
+  expect(speech()).toEqual(['speech_start']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  secretary.sendQueued(secretary.queue.list()[0].id);
+  secretary.send('вопрос', [], true, true, () => {});
+  calls[0].end(false); await tick();
+  expect(calls[3].text).toBe(`[report #${specialist.id} claude /tmp] готово`);
+  calls[3].start();
+  expect(speech()).toEqual(['speech_start', 'speech_end']);
+  calls[3].answer('Нужно решение'); await tick();
+  expect(calls[4].text).toBe('вопрос');
+  expect(speech()).toEqual(['speech_start', 'speech_end', 'speech_start']);
+  calls[4].start(); calls[4].end(true); await tick();
 });
 
 test('раннее прочтение относится к конкретному ответу, даже если текст повторяется', async () => {

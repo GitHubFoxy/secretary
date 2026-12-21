@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
 
-  let { items, connected, keyboard, offline, oncancelQueued, onsendQueued } = $props();
+  let { items, connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
   let open = $state(true);
   let expanded = $state(null);
 </script>
@@ -29,10 +29,11 @@
               </button>
               {#if item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
             </div>
-            {#if offline}
+            {#if canCancel && !item.delivering}
               <button type="button" class="min-h-11 shrink-0 rounded-xl px-2 text-sm text-amber-200 disabled:opacity-40" disabled={!connected} onclick={() => oncancelQueued(item.id)}>Отменить</button>
-            {:else if item.sendNow}
-              <button type="button" class="min-h-11 w-24 shrink-0 rounded-xl bg-white/5 px-2 text-xs font-medium text-neutral-100 hover:bg-white/10 disabled:opacity-40 sm:w-auto sm:px-3" disabled={!connected} onclick={() => onsendQueued(item.id)}>Отправить сейчас</button>
+            {/if}
+            {#if !offline && item.sendNow}
+              <button type="button" class="min-h-11 w-24 shrink-0 rounded-xl bg-white/5 px-2 text-xs font-medium text-neutral-100 hover:bg-white/10 disabled:opacity-40 sm:w-auto sm:px-3" disabled={!connected} onclick={() => onsendQueued(item.id)}>{item.retry ? 'Повторить отправку' : 'Отправить сейчас'}</button>
             {/if}
           </li>
         {/each}

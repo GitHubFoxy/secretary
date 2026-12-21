@@ -41,7 +41,7 @@ type ToolContext = {
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, nodeId: string | null = null) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, voice = false, nodeId: string | null = null) {
   const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
@@ -140,6 +140,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
+          if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { immediate: args.immediate === true });
           const target = resolveTarget(callerId, isSecretary, args.id);
           target.send(args.message, undefined, args.immediate === true);
           return { id: target.id, status: status(target) };
@@ -166,6 +167,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
           ? args.reasoning.trim()
           : (sameHarness && model === base.model ? base.reasoning : null);
+        using reservation = sessions.reserveChild(callerId);
         if (args.worktree === true) await sessions.check({ harness, model, reasoning });
         const worktree = args.worktree === true ? await createWorktree(folder) : null;
         let child;
@@ -294,7 +296,11 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         }
       },
     ],
-    ...(isSecretary ? [['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
+    ...(isSecretary ? [['call_task',
+      'Только в голосовом ходе Secretary. Запусти одно фоновое поручение по реплике (start, message). Сохрани числовой taskId для status, update (новое полное задание в message) или cancel в том же звонке. Результат придёт отчётом.',
+      {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
+      async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
+    ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!isSecretary) throw new Error('Неизвестный инструмент');
         return {path: await cameraFrame()};
@@ -313,17 +319,21 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { url: issueUrl(args.title.trim(), args.body.trim(), sessions.get(callerId).info) };
       },
     ]] : []),
-  ].filter(([name]) => !remote || remoteTools.has(String(name)))
-    .map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
+  ].filter(([name]) => (!voice || name === 'call_task') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
+}
+
+function schemas(tools: ReturnType<typeof toolDefinitions>) {
+  return tools.map(({call, ...schema}) => schema);
 }
 
 export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
-  return toolDefinitions(isSecretary, harnesses, replies).map(({call, ...schema}) => schema);
+  return schemas(toolDefinitions(isSecretary, harnesses, replies));
 }
 
 export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
   const { sudo, secrets, skills } = sessions.approvals;
 
+  const secretary = sessions.get(SECRETARY_ID);
   async function availableModels() {
     const result: Record<string, { id: string; reasoning: string[] }[]> = {};
     await Promise.all(sessions.harnesses.map(async harness => {
@@ -345,9 +355,9 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
     return target;
   }
 
-  async function call(callerId: number, isSecretary: boolean, definitions: ReturnType<typeof toolDefinitions>, name: string, args: any) {
+  async function call(callerId: number, isSecretary: boolean, tools: ReturnType<typeof toolDefinitions>, name: string, args: any) {
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
-    const tool = definitions.find(tool => tool.name === name);
+    const tool = tools.find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
     const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
@@ -364,26 +374,33 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const match = /^\/mcp\/(\d+)$/.exec(path);
       if (!match || req.method !== 'POST') return new Response(null, { status: 405 });
       const callerId = match[1] ? Number(match[1]) : SECRETARY_ID;
-      if (!sessions.authorizeMcp(callerId, req.headers.get('authorization'))) return new Response('Unauthorized', { status: 401 });
+      const authorized = () => sessions.authorizeMcp(callerId, req.headers.get('authorization'));
+      if (!authorized()) return new Response('Unauthorized', { status: 401 });
       let caller;
       try { caller = sessions.get(callerId).info; } catch { return new Response('Session not found', { status: 404 }); }
       const isSecretary = caller.id === SECRETARY_ID;
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
+      const source = isSecretary ? secretary.callSource : undefined;
+      const restricted = isSecretary && sessions.voiceMcp;
       const msg = await req.json();
-      // A new turn may have started while the request body was streaming.
-      if (!sessions.authorizeMcp(callerId, req.headers.get('authorization'))) return new Response('Unauthorized', { status: 401 });
+      if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const nodeId = caller.node_id;
+      const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const nodes = sessions.nodes;
       const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
         : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-      const definitions = toolDefinitions(isSecretary, harnesses, !!sessions.get(callerId).replyToken, nodeId);
-      if (msg.method === 'tools/list') return ok({ tools: definitions.map(({ call, ...schema }) => schema) });
+      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId);
+      if (msg.method === 'tools/list') return ok({ tools: schemas(tools) });
       if (msg.method === 'tools/call') {
-        try { return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, definitions, msg.params.name, msg.params.arguments || {})) }] }); }
+        try {
+          if (changed)
+            throw new Error('Голосовой ход изменился');
+          return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {})) }] });
+        }
         catch (error) {
           const text = nodeId === null ? String(error)
             : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';

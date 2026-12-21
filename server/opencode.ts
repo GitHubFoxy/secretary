@@ -5,6 +5,7 @@ import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { onAbort, spawnHarness, type Turn, type TurnOptions } from './harness';
 import type { Image } from './images';
+import { visibleAnswer } from './chat';
 import { jsonRpc } from './json-rpc';
 
 export type McpServer = { name: string } & (
@@ -88,17 +89,29 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
   const final = options.secretary && !options.compact && options.experimentalMode
     ? finalMessage() : null;
   let dispatched = false, accepted = false, answer = '', sessionId = '';
+  let prompting = false, previewLength = 0;
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure(spec.name); },
     onMessage: message => {
       spec.onMessage?.(message, harness);
       if (message.method === 'session/update') {
-        if (!dispatched || !sessionId || message.params?.sessionId !== sessionId) return;
+        // Resume can replay old updates before the current prompt.
+        if (!prompting || message.params?.sessionId !== sessionId) return;
         if (!accepted) { accepted = true; options.onAccepted(); }
         const update = message.params.update;
+        const chunk = update?.sessionUpdate === 'agent_message_chunk' ? update.content?.text : null;
         if (final) answer = final(update);
-        else if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') answer += update.content.text;
+        else if (typeof chunk === 'string' && chunk) {
+          answer += chunk;
+          // Each preview replaces the previous snapshot. Geometric growth bounds
+          // their combined length to 33 times the answer, even for one-byte chunks.
+          if (answer.length >= previewLength * (33 / 32) && !options.compact && !aborted()
+              && visibleAnswer(answer) && !'NO_REPLY'.startsWith(answer)) {
+            previewLength = answer.length;
+            options.onPreview?.(answer);
+          }
+        }
       }
       if (message.method) options.onEvent(message);
     },
@@ -122,11 +135,17 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       dispatched = true;
       options.onDispatching();
       onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
-      const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
-      if (!accepted) { accepted = true; options.onAccepted(); }
-      const completed = result.stopReason === 'end_turn';
-      options.onEvent({ type: spec.resultType, text: final && !completed ? '' : answer, stopReason: result.stopReason, usage: result.usage });
-      return completed;
+      prompting = true;
+      try {
+        const result = await request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }, ...blocks] });
+        if (!accepted) { accepted = true; options.onAccepted(); }
+        const completed = result.stopReason === 'end_turn';
+        options.onEvent({ type: spec.resultType, text: final && !completed ? '' : answer, stopReason: result.stopReason, usage: result.usage });
+        return completed;
+      } finally {
+        prompting = false;
+        if (previewLength) options.onPreview?.(null);
+      }
     };
     if (options.compact) return await prompt('/compact', []);
     const promptText = spec.preparePrompt ? await spec.preparePrompt(text, options) : text;

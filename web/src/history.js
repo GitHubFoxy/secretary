@@ -1,18 +1,19 @@
 export function mergeHistory(current, page, lastCursor) {
   const overlap = lastCursor !== undefined && page.some(message => message.cursor === lastCursor);
-  const messages = overlap ? current.slice() : page.slice();
-  const known = new Set(messages.map(message => message.cursor));
-  const additional = overlap ? page : current.filter(message => message.cursor > (page.at(-1)?.cursor ?? 0));
-  for (const message of additional) {
-    if (!known.has(message.cursor)) messages.push(message);
+  const retained = overlap ? current : current.filter(message => message.cursor > (page.at(-1)?.cursor ?? 0));
+  const byCursor = new Map();
+  for (const message of [...retained, ...page]) {
+    byCursor.set(message.cursor ?? message, message);
   }
+  const messages = [...byCursor.values()];
   messages.sort((a, b) => a.cursor - b.cursor);
   return {messages, overlap};
 }
 
-export function insertVoices(history, voices) {
+export function insertVoices(history, voices, confirmed) {
   const messages = history.slice();
   for (const voice of voices) {
+    if (confirmed?.has(voice.key)) continue;
     const index = messages.findIndex(message => message.cursor > voice.afterCursor);
     messages.splice(index < 0 ? messages.length : index, 0, voice);
   }
@@ -32,4 +33,35 @@ export function mergeApprovals(history, activeSecrets = []) {
 
 export function isNewLiveMessage(history, message) {
   return message.cursor === undefined || !history.some(item => item.cursor === message.cursor);
+}
+
+// Если Host присылает текст ответа целиком по мере генерации, обновляем ту же реплику.
+export function receiveMessage(history, message) {
+  // Host e809d54 проецирует временный текст как пустую карточку приложения.
+  if (message.kind === 'agent' && message.cursor === undefined && message.preview && !message.preview.url && !message.preview.id && !message.text) return history;
+  if (isNewLiveMessage(history, message)) return [...history, message];
+  if (message.kind !== 'agent' && message.kind !== 'call') return history;
+  return history.map(item => item.cursor === message.cursor && item.kind === message.kind ? message : item);
+}
+
+export function uniqueMessages(history) {
+  const ids = new Set();
+  return history.filter(({clientMessageId}) => {
+    if (!clientMessageId) return true;
+    if (ids.has(clientMessageId)) return false;
+    ids.add(clientMessageId);
+    return true;
+  });
+}
+
+export function deliveryRows(accepted, queue, local) {
+  const rows = new Map();
+  for (const item of queue) {
+    const key = item.clientMessageId || item.key;
+    if (!accepted.has(key)) rows.set(key, {...item, key});
+  }
+  for (const item of local) {
+    if (!accepted.has(item.id) && !rows.has(item.id)) rows.set(item.id, {...item, kind:'preparing', key:item.id});
+  }
+  return [...rows.values()];
 }

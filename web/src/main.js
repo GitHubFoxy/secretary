@@ -9,4 +9,4 @@ if (url.searchParams.has('update')) {
   history.replaceState(history.state, '', url);
 }
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register(import.meta.env.VITE_HOSTED === '1' ? '/sw.js?hosted' : '/sw.js');

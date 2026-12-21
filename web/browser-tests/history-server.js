@@ -62,6 +62,7 @@ Bun.serve({
     open(w) {
       clients.add(w);
       if (mode === "replies") w.send(JSON.stringify({type:"hello",replyHost:host ?? "demo",replyCursor:60}));
+      else w.send(JSON.stringify({ type: "hello" }));
       w.send(JSON.stringify({ type: "sessions", sessions }));
     },
     close(w) {

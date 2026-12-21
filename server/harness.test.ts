@@ -30,7 +30,9 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
   }
   const interrupt = new AbortController(), stop = new AbortController();
   const log: string[] = [];
+  const previews: (string | null)[] = [];
   const result = turn({
+    onPreview: text => previews.push(text),
     folder: dir, model: 'm', reasoning: null, resumeId, compact, secretary: persona, systemPrompt: persona ? SECRETARY_PROMPT : undefined, interrupt: interrupt.signal, stop: stop.signal,
     onSessionId: id => log.push(`session ${id}`),
     onEvent: event => { const answer = event.result || event.params?.item?.text || event.text; if (answer) log.push(answer); },
@@ -38,7 +40,7 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
     onAccepted: () => log.push('accepted'),
   }, text, []);
   const calls = () => existsSync(join(dir, 'calls.log')) ? readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
-  return { result, log, calls, interrupt, stop, dir };
+  return { result, previews, log, calls, interrupt, stop, dir };
 }
 const until = async (check: () => boolean) => { for (let i = 0; !check(); i++) { if (i > 400) throw new Error('timeout'); await Bun.sleep(10); } };
 
@@ -139,13 +141,23 @@ test('opencode: ход отдаёт ответ, принимает сообще�
   expect(await t.result).toBe(true);
   expect(t.log.filter(entry => !entry.startsWith('session'))).toEqual(['dispatching', 'accepted', 'ANSWER привет']);
   expect(t.calls().filter(call => call.text).map(call => call.session)).toEqual(['opencode-old']);
+  expect(t.previews).toEqual(['ANSWER ', 'ANSWER привет', null]);
+});
+
+test('opencode: частичный NO_REPLY не виден в чате', async () => {
+  const t = run(opencodeTurn, 'silent');
+  expect(await t.result).toBe(true);
+  expect(t.previews).toEqual([]);
 });
 
 test('opencode: прерывание завершает долгий ход', async () => {
   const t = run(opencodeTurn, 'LONG');
-  await until(() => t.log.includes('accepted'));
+  await until(() => t.previews.length > 0);
+  expect(t.log).toContain('accepted');
+  expect(t.previews).toEqual(['начало']);
   t.interrupt.abort();
   expect(await t.result).toBe(false);
+  expect(t.previews).toEqual(['начало', null]);
 });
 
 test('opencode: зависший session/prompt убивается после дедлайна, сообщение отправлено, но не принято', async () => {
@@ -251,3 +263,15 @@ for (const [name, turn] of [['claude', claudeTurn], ['codex', codexTurn], ['open
     expect(t.calls()).toEqual([]);
   });
 }
+
+test('opencode: длинный ответ не пересылается полностью с каждым токеном', async () => {
+  const t = run(opencodeTurn, 'fragments');
+  expect(await t.result).toBe(true);
+  const answer = 'abcd'.repeat(512);
+  expect(t.log.at(-1)).toBe(answer);
+  expect(t.previews[0]).toBe('abcd');
+  expect(t.previews.at(-1)).toBeNull();
+  const snapshots = t.previews.filter((text): text is string => text !== null);
+  expect(snapshots.at(-1)!.length).toBeGreaterThan(answer.length * 0.95);
+  expect(snapshots.reduce((size, text) => size + text.length, 0)).toBeLessThan(34 * answer.length);
+});

@@ -76,6 +76,7 @@ async function scenario(browser, width) {
       const body = cmd.type === 'read' ? { ...chats[cmd.id], hasMore: false } : { text: '' };
       ws.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...body }));
     });
+    emit({ type: 'hello' });
     emit({ type: 'sessions', sessions });
   });
 

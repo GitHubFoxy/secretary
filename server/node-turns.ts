@@ -1,12 +1,9 @@
-import { claudeTurn } from './claude';
-import { codexTurn } from './codex';
-import { agyTurn, opencodeTurn } from './opencode';
+import { adapters } from './adapters';
 import { hostPath, secretaryFolder } from './config';
 import type { Harness } from './harnesses';
-import type { Turn, TurnOptions } from './harness';
+import type { TurnOptions } from './harness';
 import { nodeProxy, type McpResult } from './node-proxy';
 
-const adapters: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };
 type Start = {
   type: 'start'; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean;
   options: Pick<TurnOptions, 'folder' | 'model' | 'reasoning' | 'resumeId' | 'compact' | 'mcpRole' | 'systemPrompt'>;

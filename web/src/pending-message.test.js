@@ -24,6 +24,13 @@ test('общий индикатор хода не дублирует ожида�
   expect(shouldShowActivity({ sessionStatus: 'idle', live: false, pendingCount: 0 })).toBe(false);
 });
 
+test('после ошибки запуска можно повторить даже срочную отправку, но не активную', () => {
+  const interrupted = {urgent:true, sessionStatus:'interrupted', firstSeen:1};
+  expect(shouldShowSendNow(interrupted)).toBe(true);
+  expect(shouldShowSendNow({...interrupted, delivering:true})).toBe(false);
+  expect(shouldShowSendNow({...interrupted, urgent:false, delivering:true})).toBe(false);
+});
+
 test('обычное ожидающее сообщение можно отправить сразу', () => {
   expect(shouldShowSendNow({urgent:false, delivering:false})).toBe(true);
 });
@@ -37,6 +44,17 @@ test('отчёт остаётся в чате, одинаковые сообще
   expect(reports).toMatchObject([{kind:'report', text:'Готово', report:{id:4}}]);
   expect(waiting.map(item => [item.id, item.sendNow])).toEqual([[8,false], [5,true]]);
   expect(waiting[1].images[0].name).toBe('план.pdf');
+});
+
+test('после сбоя панель отличает неудачную отправку от приостановленной', () => {
+  const {waiting} = splitQueue([
+    {id:1, urgent:true, clientMessageId:'a'},
+    {id:2, clientMessageId:'b'},
+    {id:3, delivering:true},
+  ], 'interrupted', new Set(['a']));
+  expect(waiting[0]).toMatchObject({retry:true, sendNow:true, caption:'Не удалось отправить'});
+  expect(waiting[1]).toMatchObject({retry:true, caption:'Отправка приостановлена'});
+  expect(waiting[2]).toMatchObject({retry:false, sendNow:false});
 });
 
 test('после сбоя запуска срочная задача и отчёт допускают повтор по исходному ID', () => {

@@ -17,6 +17,7 @@ async function openChat(page, messages, sessions = [], beforeRead) {
       const available = messages.filter(m => !c.before || m.cursor < c.before);
       ws.send(JSON.stringify({type:'reply', requestId:c.requestId, text:'', messages:available.slice(-20), queue:[], hasMore:available.length > 20}));
     });
+    ws.send(JSON.stringify({type:'hello'}));
     ws.send(JSON.stringify({type:'sessions', sessions:[{id:1, secretary:true, name:'Test', status:'idle', harness:'codex'}, ...sessions]}));
   });
   await page.goto('http://localhost/');

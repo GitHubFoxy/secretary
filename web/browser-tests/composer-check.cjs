@@ -39,6 +39,7 @@ async function check(browser, mobile) {
       if (c.type === 'send' && attempts) voiceSent.resolve();
       socket.send(JSON.stringify({type:'reply', requestId:c.requestId, text:drafts.get(c.id) || '', messages:[], queue:[], hasMore:false}));
     });
+    socket.send(JSON.stringify({type:'hello'}));
     socket.send(JSON.stringify({type:'sessions', sessions:[
       {id:1, secretary:true, name:'History', status:'running', harness:'codex'},
       {id:2, name:'Other', status:'idle', harness:'codex'},

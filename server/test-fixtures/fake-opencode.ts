@@ -40,6 +40,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     return;
   }
   if (method === 'session/resume') {
+    send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'OLD' } } } });
     appendFileSync('calls.log', JSON.stringify({ setup: 'resume', sessionId: params.sessionId, config: process.env.OPENCODE_CONFIG_CONTENT ?? null }) + '\n');
     setTimeout(() => send({ id, result: { configOptions: configOptions() } }), process.cwd().includes('slow-resume') ? 300 : 0);
     return;
@@ -65,10 +66,12 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
     if (text.includes('LONG')) {
       send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'думаю' } } } });
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'начало' } } } });
       pending = { id, sessionId: params.sessionId };
       return;
     }
-    send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `ANSWER ${text}` } } } });
+    const chunks = text === 'fragments' ? Array(512).fill('abcd') : text === 'silent' ? ['NO_', 'REPLY secret'] : ['ANSWER ', text];
+    for (const chunk of chunks) send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } } } });
     send({ id, result: { stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 }, _meta: {} } });
   }
 }).on('close', () => process.exit(0));

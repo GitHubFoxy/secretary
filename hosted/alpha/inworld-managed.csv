@@ -1,0 +1,4 @@
+turn,suggestion_ms,vad_ms,transcript_ms,first_text_ms,first_packet_ms,scheduled_ms,output_ms,estimated_usd
+1,668,1455,1455,2051,2324,2330,2413,0.001339139
+2,586,1463,1463,2062,2292,2296,2342,0.001436428
+3,688,1463,1463,1981,2178,2182,2221,0.001261933

@@ -82,6 +82,13 @@ await until(`!list.querySelector("ol") && !${arrow}`, "collapse hides stale arro
 if (await ev("list.scrollTop !== readTop")) throw Error("collapse moved reading position");
 
 // --- Открытие: сразу окно ~30+ (две страницы), кнопок нет ---
+await send("Page.enable");
+const offlineHint = await send("Page.addScriptToEvaluateOnNewDocument", {
+  source: "Object.defineProperty(navigator, 'onLine', {value:false})",
+});
+await reset("ok");
+await until(`!navigator.onLine && document.body.innerText.includes('synthetic 60')`, "reachable Host while browser reports offline");
+await send('Page.removeScriptToEvaluateOnNewDocument', {identifier:offlineHint.result.identifier});
 await reset("ok");
 await until(`document.body.innerText.includes('synthetic 60')`, "initial page");
 await until(

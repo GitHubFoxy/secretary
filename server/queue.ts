@@ -3,7 +3,8 @@ import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
-export type Message = { retrying?: boolean; id: number; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; speechTarget?: (message: object) => void };
+export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; owner?: (message: object) => void};
+export type Message = { retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
@@ -14,24 +15,29 @@ export class MessageQueue {
   private items: Message[];
 
   constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void) {
-    const rows = db.query('SELECT id, urgent, text, images, in_flight, voice FROM pending_messages WHERE session_id = ? ORDER BY urgent DESC, id').all(sessionId) as { id: number; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
+    const rows = db.query(`
+      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, r.id AS clientMessageId
+      FROM pending_messages p LEFT JOIN message_receipts r ON r.session_id = p.session_id AND r.pending_id = p.id
+      WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
+    `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
-      return { id: row.id, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true };
+      return { id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
     const inFlight = new Set(rows.filter(row => row.in_flight).map(row => row.id));
     this.drop(this.items.filter(item => inFlight.has(item.id)), 'delivery_uncertain');
   }
 
+  get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
   get length() { return this.items.length; }
   private visible(item: Message) {
     return !item.system || this.launchFailures(item) !== 0;
   }
 
   list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, ...item }) =>
-      item.system ? {...item, text:'Продолжить прерванную работу'} : item);
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delivering, ...item }) =>
+      ({...item, delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
   retrying(batch: Message[]) {
@@ -42,6 +48,20 @@ export class MessageQueue {
     this.publishQueue();
   }
   has(item: Message) { return this.items.includes(item); }
+
+  // The active turn's messages stay durable in pending_messages until the harness accepts them, but they are
+  // already being delivered rather than waiting for the current answer.
+  begin(batch: Message[]) {
+    let changed = false;
+    for (const item of batch) if (this.items.includes(item) && !item.delivering) { item.delivering = true; changed = true; }
+    if (changed) this.publishQueue();
+  }
+
+  release(batch: Message[]) {
+    let changed = false;
+    for (const item of batch) if (this.items.includes(item) && item.delivering) { item.delivering = false; changed = true; }
+    if (changed) this.publishQueue();
+  }
 
   launchFailures(item: Message) {
     const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
@@ -61,15 +81,15 @@ export class MessageQueue {
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
-  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: (message: object) => void, files: FileAttachment[] = [], system = false, commit?: () => void) {
+  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { system = false, callReport = false, commit, clientMessageId, callId }: { callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
-      commit?.();
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callReport, callId}), voice ? 1 : 0);
+      commit?.(Number(row.lastInsertRowid));
       return row;
     })();
-    const item: Message = { id: Number(saved.lastInsertRowid), text, images, files, urgent, voice, speechTarget, system };
+    const item: Message = { id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
     this.items.splice(urgent ? this.items.filter(m => m.urgent).length : this.items.length, 0, item);
-    this.publishQueue();
+    return item;
   }
 
   private waiting(id: unknown, active: Message[]) {
@@ -87,12 +107,15 @@ export class MessageQueue {
     this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);
-    this.publishQueue();
   }
 
-  // The next turn: all waiting urgent messages together, so they don't wait for each other; otherwise one ordinary message.
   peek() {
-    return this.items[0]?.urgent ? this.items.filter(item => item.urgent) : this.items.slice(0, 1);
+    const first = this.items[0];
+    if (!first?.urgent || first.callReport) return this.items.slice(0, 1);
+    // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
+    const boundary = this.items.findIndex(item =>
+      item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
+    return this.items.slice(0, boundary < 0 ? this.items.length : boundary);
   }
 
   inFlight(batch: Message[]) {
@@ -100,7 +123,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[], commit: () => void) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
@@ -121,7 +144,7 @@ export class MessageQueue {
   private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
-    const events = live.map(eventOf);
+    const events = live.map(item => ({ ...eventOf(item), queueId: item.id, clientMessageId: item.clientMessageId }));
     const time = new Date().toISOString();
     const cursors: number[] = [];
     this.db.transaction(() => {
@@ -141,5 +164,5 @@ export class MessageQueue {
     return live.length;
   }
 
-  private publishQueue() { this.publish({ type: 'queue', items: this.list() }); }
+  publishQueue() { this.publish({ type: 'queue', items: this.list() }); }
 }

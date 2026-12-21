@@ -1,0 +1,7 @@
+import { claudeTurn } from './claude';
+import { codexTurn } from './codex';
+import { agyTurn, opencodeTurn } from './opencode';
+import type { Harness } from './harnesses';
+import type { Turn } from './harness';
+
+export const adapters: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };

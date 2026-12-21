@@ -1,20 +1,22 @@
+import './voice-env';
+import { LiveChat } from './live-chat';
+import { LiveTasks } from './live-tasks';
 import { androidUpdate } from './android-update';
 import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
+import { Realtime } from './realtime';
+import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, replies, replyHello } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
-import { chatPage, chatMessage } from './chat';
-import { claudeTurn } from './claude';
-import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
-import { opencodeTurn } from './opencode';
-import { agyTurn } from './agy';
+import { chatPage, chatMessage, isCallTurn } from './chat';
+import { adapters } from './adapters';
+import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
-import type { Turn } from './harness';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -31,9 +33,9 @@ import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
 import { Nodes } from './nodes';
 import { Sessions } from './sessions';
-import { Speech, warmSpeech, ttsEngine, setTtsEngine } from './speech';
-import { transcribe, voiceModel, setVoiceModel } from './voice';
-import { turnComplete } from './smart-turn';
+import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine, setTtsVoice } from './speech';
+import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
+import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
 const camera = cameraRequests(secretaryFolder);
@@ -46,6 +48,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const calls = new VoiceCalls(db, publish);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
 let speechOwner: ((message: object) => void) | undefined;
@@ -53,10 +56,9 @@ let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
 const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
-const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
-const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
+const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
 const nodesEvent = () => ({type:'nodes', nodes:sessions.nodes, revoked:nodes.revoked()});
 const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
@@ -69,6 +71,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor) {
+    if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) { void publishUnread(db, event, publish); return; }
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
@@ -76,8 +79,13 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const message = chatMessage(event, time, session.id);
-    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor} });
-    else if (event.type === 'queue' || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
+    if (event.callId && event.type === 'agent_preview') return;
+    if (message && isCallTurn(event, message)) {
+      if (message.kind === 'user' || message.kind === 'agent') publish({type:'callChanged', sessionId:session.id, callId:event.callId});
+      return;
+    }
+    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
+    else if (event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
 
@@ -89,6 +97,14 @@ function sameOrigin(request: Request, url: URL) {
 }
 
 // The browser adapter. Every command gets exactly one answer with its requestId: `reply` with the result or `error`.
+type Client = (message: object) => void;
+const recognition = new WeakMap<Client, {callId:string; asr:StreamAsr}>();
+function stopRecognition(send: Client) {
+  recognition.get(send)?.asr.stop();
+  recognition.delete(send);
+}
+const liveTasks = new LiveTasks(sessions, db);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, new LiveChat(sessions, db));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
@@ -127,10 +143,41 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const session = sessions.get(cmd.id);
     return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined), queue: session.queue.list()};
   },
+  streamAsr: (cmd, send) => {
+    calls.requireActive(cmd, send);
+    let stream = recognition.get(send);
+    if (!stream) {
+      stream = {callId:cmd.callId, asr:new StreamAsr()};
+      recognition.set(send, stream);
+    }
+    return stream.asr.handle(cmd);
+  },
+  realtimeModels: cmd => realtime.models(cmd),
+  realtimeStart: (cmd, send) => realtime.start(cmd, send),
+  realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
+  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
+  realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
+  realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),
+  realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs, cmd.turnId),
+  realtimeStop: (cmd, send) => realtime.stream(cmd, send).close(),
+  callStart: (cmd, send) => { calls.start(cmd, send);
+    if (recognition.get(send)?.callId !== cmd.callId) stopRecognition(send);
+    realtime.close(send, cmd.callId); },
+  callDelegate: (cmd, send) => {
+    calls.requireActive(cmd, send);
+    if (typeof cmd.key !== 'string' || !/^[a-f0-9-]{36}$/.test(cmd.key) || typeof cmd.text !== 'string' || cmd.text.length > 4000)
+      throw new Error('Проверьте поручение');
+    return liveTasks.run('start', 0, cmd.text.trim(), 'confirmed:' + cmd.key);
+  },
+  callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
+  callReceipt: cmd => calls.receipt(cmd),
+  callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files, cmd.clientMessageId);
+    const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -139,7 +186,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   cancelQueued: cmd => { sessions.get(cmd.id).cancelQueued(cmd.messageId); },
   sendQueued: cmd => { sessions.get(cmd.id).sendQueued(cmd.messageId); },
-  speechWarm: (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); },
+  speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
@@ -166,10 +213,15 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', experimentalMode:sessions.experimentalMode, messageReceipts:1, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
-      camera.remove(socket.data as (message: object) => void); },
+      const send = socket.data as (message: object) => void;
+      camera.remove(send);
+      stopRecognition(send);
+      realtime.close(send);
+      calls.close(send);
+    },
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
       let cmd: any;
@@ -179,7 +231,7 @@ const server = Bun.serve({
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
         socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId })); }
+      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
     },
   },
 });
@@ -240,6 +292,9 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
+    const uploadHost = request.headers.get('X-Secretary-Host');
+    if (uploadHost && uploadHost !== replyHello(db).replyHost)
+      return new Response('Подключён другой Host', {status:409});
     if (url.pathname === '/files' && request.method === 'POST')
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
@@ -297,10 +352,18 @@ function handleRequest(request: Request, server: any) {
       if (request.method === 'PUT') return request.text().then(value => { if (!['1', '2'].includes(value)) throw new Error('Недопустимая частота кадров'); return Bun.write(videoIntervalFile, value); }).then(() => new Response(null, {status:204}), error => new Response(String(error), {status:400}));
       return new Response(null, {status:405});
     }
+    if (url.pathname === '/voice/options' && request.method === 'GET') {
+      return Promise.all([voiceOptions(), ttsOptions()]).then(([asr, tts]) =>
+        Response.json({asr, tts}, {headers:{'Cache-Control':'no-store'}}));
+    }
     if (url.pathname === '/settings/voice') {
       if (request.method === 'GET') return voiceModel().then(model => Response.json({model}), error => new Response(String(error), {status: 500}));
       if (request.method === 'PUT') return request.text().then(setVoiceModel).then(() => new Response(null, {status: 204}), error => new Response(String(error), {status: 400}));
       return new Response(null, {status: 405});
+    }
+    if (url.pathname === '/settings/tts-voice') {
+      if (request.method !== 'PUT') return new Response(null, {status:405});
+      return request.text().then(setTtsVoice).then(() => new Response(null, {status:204}), error => new Response(String(error), {status:400}));
     }
     if (url.pathname === '/settings/tts') {
       if (request.method === 'GET') return ttsEngine().then(engine => Response.json({engine}), error => new Response(String(error), {status:500}));

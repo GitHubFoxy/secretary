@@ -1,11 +1,13 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { createReplyNotifications } from './browser-notifications.js';
+  import { createStreamAsr } from './stream-asr.js';
+  import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
-  import { mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
+  import { mergeHistory, insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
@@ -24,6 +26,8 @@
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
+  import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
+  import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
@@ -40,18 +44,18 @@
   const share = registerPlugin('Share');
 
   let cached;
+  // One hosted origin can serve different accounts in the same browser.
+  const cacheChat = import.meta.env.VITE_HOSTED !== '1';
   try {
-    cached = JSON.parse(localStorage.getItem('last-chat'));
-    if (cached) {
-      cached.history = cacheHistory(cached.history);
-      localStorage.setItem('last-chat', JSON.stringify(cached));
+    if (!cacheChat) localStorage.removeItem('last-chat');
+    else {
+      const snapshot = JSON.parse(localStorage.getItem('last-chat'));
+      if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = {...snapshot, history:cacheHistory(snapshot.history)};
     }
-  } catch {
-    cached = null;
-    try { localStorage.removeItem('last-chat'); } catch {}
-  }
+  } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
+  const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
   let requestedHost = launchParams.get('replyHost');
@@ -70,7 +74,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = false, voiceKey = 0, voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -80,19 +84,101 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  function openVoiceMode() {
+  let activeCall = null, proposal = null;
+  const seenProposals = new Set();
+
+  async function decideProposal(item, decision) {
+    if (proposal !== item) return;
+    proposal = null;
+    if (!realtime.matches(item)) return;
+    const {callId, streamId, token} = item;
+    try {
+      await connection.request({type:'realtimeDecision', id:1, callId, streamId, token, ...decision});
+    } catch (err) {
+      if (realtime.matches(item)) error = err.message;
+    }
+  }
+
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
+
+  const streamAsr = createStreamAsr(async (command, timeout) => {
+    const call = activeCall;
+    if (!call || !await call.ready || activeCall !== call) throw new Error('Звонок прерван');
+    return connection.request({...command, id:call.id, callId:call.callId}, timeout);
+  });
+
+  function startCall() {
+    if (activeCall || !connected || !callSession) return;
+    const callId = crypto.randomUUID(), id = callSession.id;
+    const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
+      if (activeCall?.callId === callId) {
+        error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
+        voiceMode = false;
+      }
+      return false;
+    });
     voiceOpenedAt = performance.now();
+    activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
+  }
+  function finishCall() {
+    if (!activeCall) return;
+    const {id, callId, started, controller} = activeCall;
+    streamAsr.stop();
+    proposal = null;
+    chatAction = null;
+    delegated = null;
+    chatPending.length = 0;
+    seenProposals.clear();
+    realtime.stop();
+    activeCall = null;
+    controller.abort(connected ? 'closed' : 'offline');
+    // On disconnect the server closes this UUID. Never replay callEnd on another socket.
+    if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
+      .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
+  }
+  $: if (!voiceMode && activeCall) finishCall();
+  function setCallView(view) {
+    callView = view;
+    if (view !== 'ball') drawerOpen = false;
+  }
+  function callProfile() {
+    setCallView('ball');
+    if (profileOpen) return;
+    if (overlay) openProfile();
+    else drawerOpen = true;
+  }
+  function finishForExit() {
+    voiceMode = false;
+    finishCall();
+    return !overlay || !(pendingInput || composer?.recordingMedia());
+  }
+  $: pendingInput = draftBusy || notesBusy || (profileOpen && instructionsDirty) ||
+    images.length || preparing.length || voiceMessages.some(item => !item.speech);
+  function overlayBack(event) {
+    if (!finishForExit()) event.preventDefault();
+  }
+  function endVoiceMode() {
+    if (!finishForExit()) return;
+    if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
+    if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
+  }
+  function openVoiceMode() {
+    if (composer?.recordingMedia()) { error = "Завершите запись сообщения перед звонком."; return; }
+    setCallView('full');
+    if (voiceMode) return;
+    speechError = '';
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
-    voiceMode = true; voiceKey++;
+    voiceMode = true;
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
     if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
   } else if (initialSession !== null && initialSession !== String(cached?.selected)) {
     cached = null;
   }
-  const resumed = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  const handoff = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
+  const resumed = cacheChat ? handoff : null;
   if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
@@ -102,20 +188,18 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
-  let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false, speechFinishedId = null;
+  let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
-  async function loadTtsEngine() {
-    try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveTtsEngine(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/tts', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); ttsEngine = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = ttsEngine; }
-  }
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
-  function recordStart() { if (current?.secretary && connected) command({type:'speechWarm'}); }
+  let smartTurn = true;
+  async function recordStart() {
+    if (callSession && connected) {
+      smartTurn = true;
+      const result = await command({type:'speechWarm'});
+      smartTurn = result?.smartTurn !== false;
+    }
+  }
   async function loadVideoInterval() {
     try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
@@ -125,15 +209,6 @@
     try { const response = await fetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
     catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = videoInterval; }
   }
-  async function loadVoiceModel() {
-    try { const response = await fetch('/settings/voice'); if (!response.ok) throw new Error(await response.text()); voiceModel = (await response.json()).model; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveVoiceModel(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/voice', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); voiceModel = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = voiceModel; }
-  }
   let assistantStatus = '';
   async function requestAssistant() {
     try { assistantStatus = (await host.requestAssistantRole()).held ? 'Готово: удерживайте Power' : 'Выберите Secretary помощником в настройках'; }
@@ -141,7 +216,7 @@
   }
   let machineOpen = false, drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
   const attachmentDrafts = new Map();
-  let composer, shared = [], shareBusy = false, switching = false;
+  let composer, recordingActive = false, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
     catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
@@ -155,7 +230,8 @@
         return new File([await response.blob()], file.name, {type:file.type});
       }));
       if (selected !== secretary.id) select(secretary.id);
-      appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
+      appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
+      if (voiceMode) setCallView('ball');
       await tick();
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
@@ -188,13 +264,22 @@
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
-  let messageReceipts = false;
-  const delivery = createDelivery({supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: (...args) => fetch(...args), onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let agentPreview = '', supportsPreview = false;
+  let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
+  async function upload(url, options) {
+    if (!connected) throw new Error('Нет подключения к Host');
+    const headers = new Headers(options.headers);
+    if (historyHost) headers.set('X-Secretary-Host', historyHost);
+    return fetch(url, {...options, headers});
+  }
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: upload, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
     if (!connected || connection.pending || !sessionsReceived || !current || sessionUnavailable || !historyLoaded ||
         historyLoading || historyLoadingOlder || historyRetryTimer || !messageList || replyTarget) return true;
+    // Shared hosted origins must reload from the authenticated Host, never from another account’s snapshot.
+    if (!cacheChat && (messageList.readingPosition() || returnToChat || message.trim())) return true;
     if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
@@ -207,6 +292,7 @@
       [...document.querySelectorAll('audio,video')].some(media => !media.paused);
   }
   function updateSnapshot() {
+    if (!cacheChat) return null;
     const position = messageList.readingPosition();
     return {
       selected, sessions, replyHost:historyHost, queue, draft:message, position,
@@ -237,10 +323,19 @@
       });
     },
   });
+  let reconnecting = false, attemptTimer;
+  let hostChanged = false;
+  function showHostChange(dialog) { dialog.showModal(); }
   const connection = createConnection({
+    canRequest: () => connected || (cacheChat && historyHost === undefined),
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { replies.disconnect(); connected = nodesReady = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
+    onClose: () => {
+      clearTimeout(attemptTimer);
+      reconnecting = false;
+      replies.disconnect(); sessionsReceived = false;
+      delivery.setReady(false);
+      connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   const replies = createReplyNotifications({
@@ -286,7 +381,7 @@
         const first = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
         setQueue(first.queue);
-        let messages = first.messages.slice();
+        let messages = first.messages;
         let hasMore = first.hasMore;
         if (needsInitialTopup(messages, hasMore, HISTORY_INITIAL_LIMIT) && messages.length) {
           const second = await connection.request({type:'read', id, before: messages[0].cursor}, 15000);
@@ -336,7 +431,7 @@
       }
     } catch (err) {
       if (token !== historyToken || selected !== id) return;
-      // Офлайн/разрыв: молча ждём переподключения (onOpen позовёт sync-загрузку), лишних повторов нет.
+      // Офлайн/разрыв: молча ждём переподключения (после hello обновим историю), лишних повторов нет.
       if (err.disconnected) return;
       scheduleHistoryRetry(id, older, sync);
     }
@@ -348,7 +443,8 @@
       }
     }
   }
-  const drafts = createDrafts({request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+  let draftBusy = false;
+  const drafts = createDrafts({onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
   function sessionHref(id) {
     const url = new URL(location.href);
@@ -386,7 +482,7 @@
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
-      history = []; setQueue([]); message = '';
+      history = []; setQueue([]); agentPreview = ''; message = '';
       machineOpen = false;
       selected = id;
       drafts.select(id);
@@ -432,24 +528,54 @@
   function openSecretary() {
     workingSheet?.close();
     returnToChat = null;
-    downloadsOpen = appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    downloadsOpen = appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = notesOpen = limitsOpen = false;
+    if (voiceMode) setCallView('ball');
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'realtime') {
+      if (msg.kind === 'proposal') {
+        if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
+          seenProposals.add(msg.token);
+          proposal = msg;
+        }
+        return;
+      }
+      if (msg.kind === 'dismiss') {
+        if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
+        return;
+      }
+      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      return realtime.event(msg);
+    }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
+      if (connected) return;
+      clearTimeout(attemptTimer);
+      reconnecting = false;
+      // A shared gateway may reconnect this document to another database with matching thread IDs.
+      if (historyHost !== undefined && historyHost !== msg.replyHost &&
+          (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
+           voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || notesOpen || profileOpen)) {
+        hostChanged = true;
+        connection.disconnect();
+        return;
+      }
+      hostChanged = false;
       experimentalMode = msg.experimentalMode === true;
       if (historyHost !== msg.replyHost) {
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
         resumeCursor = undefined;
-        if (resumed && historyHost === resumed.replyHost) {
+        // A saved draft still belongs to the previous Host. Clear before enabling
+        // sends, even if the new Host never answers the draft request.
+        if (historyHost !== undefined || (resumed && historyHost === resumed.replyHost)) {
           message = '';
           reportState = new Map();
         }
@@ -463,23 +589,45 @@
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
       replies.receive(msg);
+      connected = true;
+      optimisticMessages = msg.optimisticMessages === 1;
       messageReceipts = msg.messageReceipts === 1;
+      supportsPreview = msg.agentPreview === 1;
+      delivery.setReady(true);
+      if (voiceMode) startCall();
+      for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
+      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
+      return;
+    }
+    if (msg.type === 'agent_preview') {
+      if (supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
       return;
     }
     if (camera.receive(msg)) return;
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
-    if (msg.type === 'speech_start') speech.start();
+    if (msg.type.startsWith('speech_') && msg.voiceTimingId && !voiceMode && !overlay) {
+      finishVoiceTiming(msg.voiceTimingId);
+      if (msg.type === 'speech_start') stopSpeech();
+      return;
+    }
+    if (msg.type === 'speech_start') { speechError = ''; speech.start(); }
     if (msg.type === 'speech_event' && voiceTimings.has(msg.voiceTimingId)) voiceTimings.get(msg.voiceTimingId).event ??= performance.now();
     if (msg.type === 'speech_audio' && speech.audio(msg.data, msg.rate)) {
       const timing = voiceTimings.get(msg.voiceTimingId);
       if (timing) { timing.audio = performance.now(); finishVoiceTiming(msg.voiceTimingId); }
     }
-    if (['speech_done', 'speech_cancel', 'speech_error'].includes(msg.type)) { speechFinishedId = msg.voiceTimingId; finishVoiceTiming(msg.voiceTimingId); }
+    if (['speech_done', 'speech_cancel', 'speech_error'].includes(msg.type)) finishVoiceTiming(msg.voiceTimingId);
     if (msg.type === 'speech_done') speech.done();
     if (msg.type === 'speech_cancel') speech.stop();
-    if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
+    if (msg.type === 'speech_error') {
+      speech.stop();
+      speechError = msg.code === 'rate_limit_exceeded'
+        ? 'Достигнут лимит озвучки. Ответ можно прочитать в чате.'
+        : 'Озвучка недоступна. Ответ можно прочитать в чате.';
+      if (!voiceMode && !overlay) error = speechError;
+    }
     if (msg.type === 'nodes') {
       nodes = msg.nodes;
       revoked = msg.revoked ?? [];
@@ -491,7 +639,10 @@
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
     }
-    if (msg.type === 'message' && msg.sessionId === selected && isNewLiveMessage(history, msg.message)) history = [...history, msg.message];
+    if (msg.type === 'callChanged' && msg.sessionId === selected) {
+      history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, revision:(m.revision ?? 0) + 1} : m);
+    }
+    if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
@@ -499,8 +650,9 @@
   async function submit(immediate = false, video = null) {
     if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
     const attachments = remote ? [] : images;
-    if (!connected || (!video && !message.trim() && !attachments.length)) return;
+    if (!video && !message.trim() && !attachments.length) return;
     if (!video && message.trim() === '/compact') {
+      if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
       if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
       if (current?.status === 'running') { error = 'Сессия работает'; return; }
       const id = selected;
@@ -508,8 +660,9 @@
       return;
     }
     const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images:attachments, immediate};
-    if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); }
+    if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); drafts.save(selected); }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
+    scrollRequest++;
     await delivery.send(sent);
   }
   function restorePreparing(id) {
@@ -520,34 +673,146 @@
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
   }
-  async function transcribe(item) {
-    const wav = await item.wav;
-    if (!wav) throw new Error('Не услышал речь');
-    const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
-    if (!response.ok) throw new Error(await response.text());
-    const {text} = await response.json();
-    if (item.timing) item.timing.recognized = performance.now();
-    if (!text?.trim()) throw new Error('Речь не распознана');
-    return voiceText([item.text, text].filter(Boolean).join('\n\n'), item.seconds);
+  function discardVoice(item) {
+    delivery.forget(item.key);
+    voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+    for (const image of item.images ?? []) if (image.url) URL.revokeObjectURL(image.url);
   }
-  // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
-  async function sendVoice(item) {
-    if (item.images?.length) {
-      return delivery.send({id:item.key, sessionId:item.id, images:item.images, text:item.text ?? '', immediate:false, transcribe:() => transcribe(item)});
+  async function checkCallReceipt(item) {
+    try {
+      const result = await connection.request({type:'callReceipt', id:item.id, callId:item.checkCall, clientMessageId:item.key}, 15000);
+      if (result.received) discardVoice(item);
+      else if (result.received === false) voiceMessages = voiceMessages.map(v => v.key === item.key
+        ? {...v, checkCall:null, error:'Фраза не доставлена. Можно отправить её отдельно в чат.'} : v);
+    } catch {
+      // The next reconnect or manual check can confirm the receipt without resending the turn.
     }
-    if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
-    else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+  }
+
+  let chatAction = null, delegated = null;
+  const chatPending = [];
+  function cancelChatAction() {
+    chatAction = chatPending.shift() ?? null;
+  }
+
+  async function sendChatAction(target, text, delegate) {
+    const action = chatAction;
+    if (!action || action.sending || (!delegate && !target) || !text) return;
+    chatAction.sending = true;
+    const key = crypto.randomUUID();
+    const cancelled = () => action !== chatAction || activeCall !== action.call || !voiceMode || !connected ||
+      !chatTargets(sessions).some(s => s.id === target.id && s.node_id === target.node_id && s.folder === target.folder);
+    try {
+      if (delegate) {
+        const {id,callId} = action.call;
+        const result = await connection.request({type:'callDelegate',id,callId,key:action.key,text},30000);
+        if (activeCall === action.call) delegated = result.task;
+        if (chatAction === action) cancelChatAction();
+        return;
+      }
+      const sent = await delivery.submit(target.id, key, () => ({text, immediate:false}), undefined, {live:true, cancelled});
+      if (action !== chatAction) return;
+      if (sent) cancelChatAction();
+      else chatAction.error = 'Чат недоступен. Сообщение не отправлено.';
+    } catch (err) {
+      delivery.forget(key);
+      if (action === chatAction) chatAction.error = deliveryError(err);
+    }
+  }
+
+  async function sendVoice(item) {
+    if (item.checkCall) return checkCallReceipt(item);
+    const call = item.speech ? activeCall : null;
+    if (item.speech && !call) return;
+    const update = changes => {
+      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, ...changes} : v);
+    };
+    if (item.kind === 'voice') update({error:''});
+    else {
+      if (!call && item.id === selected) {
+        scrollRequest++;
+        if (item.images?.length && item.text) { scheduleDraft(''); drafts.save(item.id); }
+      }
+      voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+    }
+    let transcript = item.transcript;
+    const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
-        const text = await transcribe(item);
+        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
+        if (call && !await call.ready) throw new Error('Звонок не начался');
+
+        if (!transcript) {
+          const wav = await item.wav;
+          if (!wav) throw new Error('Не услышал речь');
+          const response = await upload('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
+          if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
+          transcript = (await response.json()).text;
+          if (!transcript) throw new Error('Речь не распознана');
+          update({transcript});
+        }
+        if (item.timing) item.timing.recognized = performance.now();
+        const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
+        if (item.images?.length) {
+          const sent = {images:item.images, text, immediate:false};
+          try {
+            return await delivery.prepareAttachments(sent, () => {
+              update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
+            });
+          } catch (error) {
+            update({images:sent.images});
+            throw error;
+          }
+        }
+        return {text, callId:call?.callId, voice:!!call, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+      }, () => {
+        item.signal?.throwIfAborted();
+        call?.controller.signal.throwIfAborted();
+        // ASR may finish out of order. Resolve dictation in delivery order, before sending anything.
+        const draft = call ? chatText(transcript) : undefined;
+        const open = chatPending.at(-1) ?? pendingDraft ?? chatAction;
+        if (call && (draft !== undefined || open?.call === call)) {
+          discardVoice(item);
+          if (!voiceMode || activeCall !== call) return false;
+          if (draft !== undefined) {
+            const action = {text:draft, call, key:item.key};
+            if (chatAction) chatPending.push(action);
+            else chatAction = action;
+          } else if (!open.sending && (open === chatAction || chatPending.includes(open))) {
+            open.text = [open.text, transcript].filter(Boolean).join(' ');
+            if (open === chatAction) chatAction = open;
+          }
+          return false;
+        }
         if (item.timing) voiceTimings.set(item.key, item.timing);
-        return {text, voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
-      });
+        update({dispatching:true});
+        return true;
+      }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
       if (!delivered) return;
-      voiceMessages = voiceMessages.filter(v => v.key !== item.key);
+      if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
+      else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:deliveryError(err)} : v);
+      if (call && (call.controller.signal.reason === 'offline' || err.disconnected || err.uncertain)) {
+        // Preserve the recording in memory. An explicit retry becomes a normal voice note
+        // with the same UUID, never a continuation on a different call.
+        delivery.forget(item.key);
+        const checkCall = err.disconnected || err.uncertain ? call.callId : null;
+        update({speech:false, immediate:false, timing:undefined, signal:undefined, checkCall,
+          error:checkCall ? 'Доставка фразы не подтверждена. Проверьте её в чате.' : 'Связь прервалась. Можно отправить фразу отдельно в чат.'});
+        if (connected && checkCall) checkCallReceipt({...item, checkCall});
+        return;
+      }
+      if (call && (call.controller.signal.aborted || item.signal?.aborted)) {
+        discardVoice(item);
+        return;
+      }
+      let reason = deliveryError(err);
+      if (item.speech) {
+        if (item.timing?.recognized) reason = 'Не удалось отправить фразу. Проверьте чат.';
+        else reason = 'Не удалось распознать речь. Повторите или напишите в чат.';
+      }
+      update({error:reason});
     }
   }
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
@@ -577,7 +842,7 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
+  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -663,22 +928,34 @@
     !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
   $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
-  // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(visibleHistory, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
+  $: showActivity = connected && !agentPreview && !interruptStates[selected]?.pending;
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(visibleHistory), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), showProgress, runningHere && showActivity, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: pending = splitQueue(queue, current?.status);
+  $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
+  $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: for (const item of voiceMessages) {
+    if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
+  }
+  $: for (const item of preparing) {
+    if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
+    else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
+  }
+  $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
+  $: pending = splitQueue(queue.filter(item => !item.callId && !accepted.has(item.clientMessageId)), current?.status, failedIds);
+  $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
+    ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
+  }));
   $: pendingHere = pending.waiting.length + preparingHere.length;
   $: messages = [
 
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...pending.reports,
-    ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
-    ...(progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
+    ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
+    ...pendingRows,
+    ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
-  const userKinds = ['user', 'voice', 'preparing', 'cancelled', 'uncertain'];
-  $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
-  $: if (historyLoaded && selected !== null) {
+  $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
@@ -689,8 +966,27 @@
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
-  $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
-  $: readingSecretary = current?.secretary && !editorOpen && !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
+  async function changeCallModel(model) {
+    const secretary = sessions.find(s => s.secretary);
+    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
+    const {id, harness, reasoning} = secretary;
+    const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
+    await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
+    // configure публикует sessions до reply.
+    if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
+  }
+  $: callSession = sessions.find(s => s.secretary);
+  $: voiceProps = {
+    delegated:sessions.find(s => s.id === delegated),
+    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
+    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
+    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
+    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
+    onstopspeech:stopSpeech, onpausespeech:speech.pause,
+  };
+  $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
+    !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -704,6 +1000,8 @@
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
     for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
     connection.connect();
+    window.addEventListener('pagehide', finishCall);
+    if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
@@ -711,41 +1009,59 @@
     const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
+    const protectPending = event => {
+      if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    window.addEventListener('beforeunload', protectPending);
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    // При удалении активной кнопки focusout срабатывает внутри обновления Svelte.
+    // Blur can fire while Svelte removes the send button. Measure after the DOM update.
     const update = () => queueMicrotask(() => {
-      keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement });
+      if (chatViewport) keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement });
     });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => {
-      for (const name of events) document.removeEventListener(name, interaction, true);
-      replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
-{#if overlay}
-  <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close()} onopenapp={() => overlayBridge?.openApp()} />
-{:else if voiceMode}
-  {#key voiceKey}<VoiceMode variant="full" {...voiceProps} onclose={() => (voiceMode = false)} />{/key}
-{:else if appsOpen}
+{#if voiceMode}
+  {#if chatAction}
+    {#key chatAction.key}
+      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+    {/key}
+  {:else if proposal}
+    {#key proposal.token}
+      <LiveProposal {proposal} ondecide={decideProposal} />
+    {/key}
+  {/if}
+  <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {#if loadDevice && !overlay}
+    {#await loadDevice() then device}
+      <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
+    {/await}
+  {/if}
+{/if}
+<div class={overlay && voiceMode && callView !== 'ball' ? 'hidden' : 'contents'} inert={voiceMode && callView !== 'ball'}>
+{#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
+    {realtime} {connected}
+    onchangeModel={changeCallModel} callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
-    {connected}
     request={value => connection.request(value)}
-    {ttsEngine}
-    {voiceModel}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
@@ -755,28 +1071,29 @@
     onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => { profileOpen = false; drawerOpen = profileMachines; }}
+    onback={() => { profileOpen = false; drawerOpen = profileMachines; if (overlay) { if (voiceMode) setCallView("full"); else endVoiceMode(); } }}
     onownerchange={name => (ownerName = name)}
-    onsaveTtsEngine={saveTtsEngine}
-    onsaveVoiceModel={saveVoiceModel}
     onsaveVideoInterval={saveVideoInterval}
     onrequestAssistant={requestAssistant}
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
 {:else}
-  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
+    {#if overlay && !voiceMode}
+      <button class="btn" onclick={endVoiceMode}>Закрыть окно</button>
+      {#if recordingActive}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Завершите запись сообщения перед закрытием.</p>
+      {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
+    {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar
+    <TopBar working={working.length} onworking={() => workingSheet.open()}
       {title}
-      status={remote ? (ready && current.status === 'running' ? 'Работает' : '') : ''}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
       {ready}
-      working={working.length}
-      onworking={() => workingSheet.open()}
-      {connected}
+      status={current?.status}
+      {connected} {reconnecting}
       onmenu={() => (drawerOpen = true)}
-      oncall={openVoiceMode}
+      oncall={sessions.some(s => s.secretary) ? openVoiceMode : null} calling={voiceMode}
       {notesCount}
       onnotes={() => (notesOpen = !notesOpen)}
       onsettings={openSettings}
@@ -811,7 +1128,9 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
+      {#if voiceMode && current?.secretary}
+        <p>Изменить настройки чата можно после завершения звонка.</p>
+      {:else if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
     </Modal>
 
     <Modal open={limitsOpen} title="Лимиты" wide onrefresh={refreshLimits} onclose={() => (limitsOpen = false)}>
@@ -847,7 +1166,7 @@
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
-          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -864,10 +1183,10 @@
           {:else}
           {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel items={pending.waiting} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} {remote} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected || !current || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>
@@ -876,4 +1195,15 @@
 
     <SessionDrawer {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
+{/if}
+</div>
+
+{#if hostChanged}
+  <dialog use:showHostChange oncancel={event => event.preventDefault()}
+    aria-labelledby="host-change" class="m-auto max-w-xs rounded-xl bg-neutral-900 p-5 text-white backdrop:bg-black">
+    <h2 id="host-change" class="font-semibold">Подключён другой Host</h2>
+    <p class="my-3 text-sm">Отправка остановлена. Вернитесь в прежний аккаунт и проверьте подключение. При перезагрузке несохранённые данные исчезнут.</p>
+    <button class="py-3" onclick={connection.connect}>Проверить подключение</button>
+    <button class="py-3 text-neutral-300" onclick={() => location.reload()}>Перезагрузить без сохранения</button>
+  </dialog>
 {/if}

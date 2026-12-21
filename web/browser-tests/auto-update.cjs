@@ -76,6 +76,7 @@ async function host(page) {
       else if (type === 'read') reply({ messages: id === 2 ? messages : [], queue: [], hasMore: false });
       else reply({ notes: [], commands: [] });
     });
+    ws.send(JSON.stringify({type:'hello'}));
     ws.send(JSON.stringify({ type: 'sessions', sessions }));
   });
   return state;
