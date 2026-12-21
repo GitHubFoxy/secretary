@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { ownerReplyText, agentAnswer, chatMessage, chatTranscript, friendlyErrorMessage, usageLimit, visibleAnswer } from './chat';
+import { ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -33,6 +33,7 @@ type ActiveTurn = {
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
+  context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string };
   answer: string;
   reply?: { cursor: number; seen: boolean };
@@ -92,7 +93,7 @@ export class Session {
     return { delivered: true };
   }
 
-  get context() { return this.turnContext(this.info); }
+  get context() { return this.turn?.context ?? this.turnContext(this.info); }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   events(limit?: number) {
@@ -263,14 +264,17 @@ export class Session {
       const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.context;
+      // Delivery survives restart independently of the mode selected for the next turn.
+      const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
+        ? this.interruptedReplies() : new Set<string>();
       if (experimentalMode && this.id === SECRETARY_ID && !compact) {
-        const sent = items.every(item => item.system) ? this.interruptedReplies() : new Set<string>();
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
       }
+      turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
       const options: TurnOptions = {
-        ...context, experimentalMode: !!turn.replies,
+        ...turn.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
@@ -292,35 +296,22 @@ export class Session {
         },
         onEvent: event => {
           if (this.turn !== turn || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
-          if (compact && experimentalMode && agentAnswer(event) !== null && !event.is_error) {
-            this.emit({ ...event, internalAnswer: true });
-            return;
-          }
-          if (turn.replies && !compact) {
-            turn.limit = usageLimit(event) ?? turn.limit;
-            if (event.method === 'turn/completed') codexFinal = false;
-            const answer = agentAnswer(event);
-            if (answer !== null) {
-              const phase = event.params?.item?.phase;
-              const kind = chatMessage(event)?.kind;
-              const final = !event.parent_tool_use_id && (!phase || phase === 'final_answer');
-              turn.answer = final && kind === 'agent' ? ownerReplyText(answer) : '';
-              codexFinal = event.method === 'item/completed' && phase === 'final_answer' && !!turn.answer;
-              this.emit(kind === 'error' ? event : { ...event, internalAnswer: true });
-              return;
-            }
-            this.emit(event);
-            return;
-          }
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
-          if (speechTarget) this.publish({type:'speech_event', event});
+          if (event.method === 'turn/completed') codexFinal = false;
+          const answer = classifyAnswer(event);
+          if (answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.final))) {
+            if (turn.replies) {
+              turn.answer = answer.final;
+              codexFinal = answer.codexFinal;
+            }
+            this.emit(answer.error ? event : { ...event, internalAnswer: true });
+            return;
+          }
+          if (speechTarget && !turn.replies) this.publish({type:'speech_event', event});
           const cursor = writeEvent(this.db, this.id, event);
-          const answer = compact ? null : agentAnswer(event);
-          if (answer !== null) {
-            turn.answer = answer;
-            turn.reply = this.id === SECRETARY_ID && chatMessage(event)?.kind === 'agent'
-              && event.params?.item?.phase !== 'commentary' && visibleAnswer(answer.trim())
-              ? { cursor, seen: false } : undefined;
+          if (answer && !compact) {
+            turn.answer = answer.text;
+            turn.reply = this.id === SECRETARY_ID && answer.final ? { cursor, seen: false } : undefined;
           }
           this.publish(event, cursor);
         },

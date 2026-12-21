@@ -25,9 +25,10 @@ export async function agentView(root: string, sessions: Sessions, id?: string | 
   const read = (path: string) => { try { return readFileSync(path, 'utf8'); } catch (error: any) { if (error.code === 'ENOENT') return ''; throw error; } };
   const memory = new Memory(root), skills = new Skills(root);
   const secretary = sessions.get(SECRETARY_ID);
+  const mode = secretary.context;
   const result: any = {
     roles: {
-      secretary: { prompt: secretary.context.systemPrompt, instructions: read(instructionsFile(root, 'secretary')), tools: toolsFor(true, sessions.harnesses, !!secretary.replyToken) },
+      secretary: { prompt: mode.systemPrompt, instructions: read(instructionsFile(root, 'secretary')), tools: toolsFor(true, sessions.harnesses, !!mode.experimentalMode) },
       specialist: { prompt: specialistPrompt(root), tools: toolsFor(false, sessions.harnesses) },
       worker: { prompt: '', tools: [] },
     },

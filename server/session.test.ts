@@ -754,6 +754,7 @@ test('служебные события и прерванные ходы не п
     {type:'result', result:'ошибка', is_error:true},
     {type:'result', result:'часть', terminal_reason:'aborted_streaming'},
     {method:'item/completed', params:{item:{type:'agentMessage', phase:'commentary', text:'план'}}},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'interim', text:'черновик'}}},
   ]) {
     sessions.get(1).send('вопрос');
     const call = calls.at(-1)!;
@@ -824,6 +825,7 @@ test('служебные события, прерванные ходы и NO_REP
     {type:'result', result:'вложенный', parent_tool_use_id:'tool'},
     {type:'opencode_result', text:'частичный', stopReason:'cancelled'},
     {method:'item/completed', params:{item:{type:'agentMessage', phase:'commentary', text:'план'}}},
+    {method:'item/completed', params:{item:{type:'agentMessage', phase:'interim', text:'черновик'}}},
     {type:'secretary_reply', text:'подмена'},
   ]) {
     main.send('проверка');
@@ -964,4 +966,37 @@ test('ошибка журнала откатывает ответ MCP, повт�
   await tick();
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
   expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ'}]);
+});
+
+test('смена режима и перезапуск после reply_to_user не создают второй ответ', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reply-mode-'));
+  const file = join(dir, 'history.sqlite');
+  try {
+    const {db, sessions, calls} = setup(openDatabase(file));
+    sessions.setExperimentalMode(true);
+    const main = sessions.get(1);
+    main.send('проверь');
+    calls[0].start();
+    main.replyToUser('Готово');
+    sessions.setExperimentalMode(false);
+    expect(main.context.experimentalMode).toBe(true);
+    db.close();
+
+    const next = setup(openDatabase(file));
+    next.sessions.resumePending();
+    next.calls[0].start();
+    expect(next.calls[0].options.experimentalMode).toBe(false);
+    next.calls[0].answer('Готово');
+    await tick();
+    expect(next.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
+    expect(replies(next.db, 0).items).toHaveLength(1);
+    expect(chatPage(next.db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
+
+    next.sessions.get(1).send('проверь ещё раз');
+    next.calls[1].start();
+    next.calls[1].answer('Готово');
+    await tick();
+    expect(replies(next.db, 0).items).toHaveLength(2);
+    next.db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });

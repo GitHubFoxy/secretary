@@ -468,5 +468,5 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   expect(agents().slice(-2)).toEqual(['проверяю', 'не потерять']);
   expect(delivered).toHaveLength(4);
   expect(new Set(delivered.map(e => e.cursor)).size).toBe(4);
-  expect(new Set(delivered.map(e => e.hostId)).size).toBe(1);
+  expect(delivered.every(e => Number.isSafeInteger(e.cursor))).toBe(true);
 });

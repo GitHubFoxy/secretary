@@ -44,6 +44,17 @@ export function ownerReplyText(input: unknown) {
   return visibleAnswer(text) && !reportPattern.test(text) ? text : '';
 }
 
+// A completed tool subtask or Codex commentary is not the final answer to the owner.
+export function classifyAnswer(event: any) {
+  const text = agentAnswer(event);
+  if (text === null) return null;
+  const phase = event.params?.item?.phase;
+  const kind = chatMessage(event)?.kind;
+  const final = kind === 'agent' && !event.parent_tool_use_id && (!phase || phase === 'final_answer')
+    ? ownerReplyText(text) : '';
+  return { text, final, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
+}
+
 export function speechAnswer(event: any) {
   if (event?.type === 'owner_reply') return event.text;
   return (event?.type === 'opencode_result' || event?.type === 'agy_result') && typeof event.text === 'string' ? event.text
