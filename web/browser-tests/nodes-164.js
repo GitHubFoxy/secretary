@@ -8,7 +8,7 @@ const dist = process.argv[2];
 const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
 const project = '/home/dev/project';
 
-async function mockHost(page, extra = [], machine = laptop) {
+async function mockHost(page, extra = [], machine = laptop, messages = []) {
   const commands = [];
   const sessions = [{id:1, secretary:true, internal:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}, ...extra];
   let emit;
@@ -28,7 +28,7 @@ async function mockHost(page, extra = [], machine = laptop) {
       commands.push(cmd);
       const reply = {type:'reply', requestId:cmd.requestId};
       if (cmd.type === 'draft') reply.text = '';
-      if (cmd.type === 'read') Object.assign(reply, {messages:[], queue:[]});
+      if (cmd.type === 'read') Object.assign(reply, {messages, queue:[]});
       if (cmd.type === 'create') {
         reply.id = 2;
         sessions.push({id:2, name:'Remote', folder:cmd.folder, node_id:cmd.nodeId, harness:cmd.harness, model:cmd.model, status:'idle'});
@@ -41,7 +41,7 @@ async function mockHost(page, extra = [], machine = laptop) {
     emit({type:'sessions', sessions});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, revoke() {
+  return {commands, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
     emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});
   }};
 }
@@ -90,7 +90,10 @@ for (const mobile of [false, true]) {
     await cancel.waitFor();
     assert.match(await page.locator('body').innerText(), /очеред/i);
     const autoStart = page.getByText(/Задания запустятся автоматически, когда /);
+    await activate(button('Машина и папка'));
     await autoStart.waitFor();
+    await activate(page.getByRole('dialog').getByRole('button', {name:'Закрыть'}));
+    await page.getByRole('dialog').waitFor({state:'hidden'});
     await activate(cancel);
     await cancel.waitFor({state:'hidden'});
     const {id, messageId} = host.commands.find(c => c.type === 'cancelQueued');
@@ -140,6 +143,52 @@ test('Машина и конец пути делят одну строку ря�
     await activate(page.getByRole('button', {name:'Показать Workers: 1'}));
     await page.getByText('Тесты', {exact:true}).waitFor();
     await activate(page.getByRole('button', {name:'Свернуть Workers: 1'}));
+    await page.close();
+  }
+});
+
+test('Машина в шапке открывает полный путь без дополнительной строки', async t => {
+  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  t.after(() => browser.close());
+  for (const width of [320,390,1280]) {
+    const mobile = width < 600;
+    const page = await browser.newPage({viewport:{width,height:844},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});
+    page.setDefaultTimeout(4000);
+    const local = {id:2,name:'Разработка Secretary',harness:'codex',folder:'/home/coder/projects/secretary',status:'idle'};
+    const remote = {...local,id:3,name:'Сборка приложения',folder:'/Users/dev/Projects/clients/mobile/ios/Secretary',node_id:laptop.id};
+    const host = await mockHost(page,[local,remote],{...laptop,name:'MacBook Air',online:true},[
+      {kind:'user',text:'Проверь сборку приложения',cursor:1},
+      {kind:'agent',text:'Сборка прошла. Файлы проекта не менял.',cursor:2},
+    ]);
+    const activate = el => mobile ? el.tap() : el.click();
+    for (const session of [local,remote]) {
+      await page.goto('https://host.test/?session='+session.id);
+      const header = page.locator('header').filter({hasText:session.name});
+      const button = header.getByRole('button',{name:'Машина и папка'});
+      await button.waitFor();
+      assert.equal(await page.getByText(session.folder,{exact:true}).count(),0);
+      assert((await header.boundingBox()).height <= 60);
+      assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+      const shot = async state => {
+        if (process.env.HEADER_SHOTS) await page.screenshot({path:join(process.env.HEADER_SHOTS,width+'-'+(session.node_id?'mac':'host')+'-'+state+'.png')});
+      };
+      await page.getByText('Сборка прошла.',{exact:false}).first().waitFor();
+      await shot('header');
+      await activate(button);
+      const dialog = page.getByRole('dialog',{name:'Машина и папка'});
+      await dialog.getByText((session.node_id?'MacBook Air':'Host')+' · В сети',{exact:true}).waitFor();
+      assert.equal(await dialog.locator('code').textContent(),session.folder);
+      await page.waitForTimeout(300);
+      await shot('details');
+      await activate(dialog.getByRole('button',{name:'Закрыть'}));
+      await dialog.waitFor({state:'hidden'});
+      if (session.node_id) {
+        host.offline();
+        await header.getByText('MacBook Air · Не в сети').waitFor();
+        await button.getByText('!').waitFor();
+        await shot('offline');
+      }
+    }
     await page.close();
   }
 });
