@@ -90,7 +90,7 @@ function reply(w, c) {
     kind:
       mode.startsWith("group") && i >= Number(mode.slice(5) || 0)
         ? "thinking"
-        : "user",
+        : mode === "replies" ? "agent" : "user",
     text: `synthetic ${start + i}`,
     cursor: start + i,
     images: [],

@@ -32,7 +32,7 @@ const ev = async (expression) => {
 };
 const until = async (expr, label) => {
   for (let i = 0; i < 150; i++) {
-    if (await ev(expr)) {
+    if (await ev(`document.body && (${expr})`)) {
       console.log("PASS", label);
       return;
     }
@@ -308,6 +308,20 @@ await ev("history.forward()");
 await until(
   `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
   "Forward restores other Session",
+);
+
+// Переход из системного уведомления за пределы двух начальных страниц.
+await mode("replies");
+await send("Page.navigate", {url: server + "/?secretary&reply=7"});
+await until(
+  `(() => {
+    const row = [...document.querySelectorAll('[data-message]')].find(el => el.textContent.trim() === 'synthetic 7');
+    if (!row) return false;
+    const rect = row.getBoundingClientRect();
+    return rect.top >= document.querySelector('header').getBoundingClientRect().bottom &&
+      rect.bottom <= document.querySelector('#message').getBoundingClientRect().top;
+  })()`,
+  "notification opens the exact older reply above the composer",
 );
 
 ws.close();

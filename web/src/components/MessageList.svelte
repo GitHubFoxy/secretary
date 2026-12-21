@@ -6,11 +6,39 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { replyTarget, onlocated, onseen, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);
   let loading = false;
+
+  let visible = $state(document.visibilityState === 'visible');
+
+  $effect(() => {
+    if (!replyTarget || !historyLoaded || historyLoading || !scroller) return;
+    const row = scroller.querySelector(`[data-reply="${replyTarget}"]`);
+    if (row) {
+      pinned = false;
+      scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        row.animate([{backgroundColor:'#155e7555'}, {backgroundColor:'transparent'}], {duration:1800});
+    }
+    onlocated();
+  });
+
+  $effect(() => {
+    if (!onseen || !visible || !connected || !historyLoaded || historyLoading || !scroller) return;
+    void messages;
+    const observer = new IntersectionObserver(entries => {
+      for (const {target, intersectionRect} of entries) {
+        if (intersectionRect.height < 1 || !target.isConnected || document.hidden) continue;
+        observer.unobserve(target);
+        onseen?.(Number(target.dataset.reply));
+      }
+    }, {root:scroller, rootMargin:`0px 0px -${bottomInset}px 0px`});
+    for (const row of scroller.querySelectorAll('[data-reply]')) observer.observe(row);
+    return () => observer.disconnect();
+  });
 
   async function onscroll() {
     pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
@@ -52,6 +80,8 @@
     if (historyLoaded && scroller.scrollHeight <= scroller.clientHeight + 600) loadOlder();
   });
 </script>
+
+<svelte:document onvisibilitychange={() => visible = !document.hidden} />
 
 <div bind:this={scroller} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6" style="padding-bottom: {bottomInset + 24}px">

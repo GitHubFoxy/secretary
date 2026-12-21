@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
+  import { createReplyNotifications } from './browser-notifications.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
@@ -42,6 +42,14 @@
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
+  const requestedReply = Number(launchParams.get('reply'));
+  let replyTarget = openSecretaryOnLaunch && Number.isSafeInteger(requestedReply) && requestedReply > 0 ? requestedReply : null;
+  if (replyTarget) {
+    cached = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('reply');
+    window.history.replaceState(null, '', url);
+  }
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
   const sessionFromUrl = () => new URLSearchParams(location.search).get('session');
   const initialSession = useSessionUrl ? sessionFromUrl() : null;
@@ -189,8 +197,17 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { replies.disconnect(); connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
+  });
+  const replies = createReplyNotifications({
+    request: value => connection.request(value, 15000),
+    native: Capacitor.isNativePlatform(),
+    open: cursor => {
+      window.focus();
+      replyTarget = cursor ?? null;
+      openSecretary();
+    },
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
@@ -234,7 +251,20 @@
           setQueue(second.queue ?? queue);
           hasMore = second.hasMore;
         }
+        // Keep a continuous conversation between the clicked reply and the newest page.
+        while (replyTarget && hasMore && messages[0]?.cursor > replyTarget) {
+          const before = messages[0].cursor;
+          const page = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!(page.messages[0]?.cursor < before)) break;
+          messages = mergeOlder(messages, page.messages);
+          hasMore = page.hasMore;
+        }
         history = mergeHistory(history, messages, undefined).messages;
+        if (replyTarget && !history.some(m => m.cursor === replyTarget)) {
+          replyTarget = null;
+          error = 'Ответ из уведомления недоступен';
+        }
         historyHasMore = hasMore;
         historyLoaded = true;
         historyVersion++;
@@ -276,6 +306,7 @@
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
     sessionUnavailable = false;
+    if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
@@ -307,7 +338,7 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    downloadsOpen = appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -315,14 +346,9 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
+    if (['hello', 'secretary_reply', 'replySeen'].includes(msg.type)) replies.receive(msg);
     if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
     if (camera.receive(msg)) return;
-    if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
-      try {
-        const notification = new Notification('Secretary', {body:msg.text.slice(0, 200), tag:'secretary-reply'});
-        notification.onclick = () => { notification.close(); window.focus(); openSecretary(); };
-      } catch {}
-    }
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
@@ -518,6 +544,7 @@
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
+  $: readingSecretary = current?.secretary && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -545,7 +572,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -647,7 +674,8 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
