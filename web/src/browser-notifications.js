@@ -63,7 +63,7 @@ export function createReplyNotifications({request, open, native}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
-  let lastHost;
+  let lastHost, pendingClick;
   const enabled = () => {
     try { current?.enable?.(); } catch { /* Storage may be unavailable. */ }
   };
@@ -80,7 +80,7 @@ export function createReplyNotifications({request, open, native}) {
   }
 
   function closeCards() {
-    for (const card of cards.values()) card.close();
+    for (const {card} of cards.values()) card.close();
     cards.clear();
   }
 
@@ -88,12 +88,18 @@ export function createReplyNotifications({request, open, native}) {
     if (!text.trim()) return;
     const tag = cursor ? `secretary-reply:${host}:${cursor}` : 'secretary-reply';
     const card = new Notification('Secretary', {body:text.slice(0,200), tag});
-    cards.set(tag, card);
-    card.onclose = () => cards.delete(tag);
+    cards.set(tag, {card, cursor});
+    card.onclose = () => {
+      if (cards.get(tag)?.card === card) cards.delete(tag);
+    };
     card.onclick = () => {
+      if (cards.get(tag)?.card !== card) return;
+      cards.delete(tag);
       card.close();
       globalThis.window?.focus?.();
-      if (!destroyed && host === lastHost) open(cursor);
+      if (destroyed || host !== lastHost) return;
+      if (current) open(cursor);
+      else pendingClick = {host, cursor};
     };
   }
 
@@ -111,6 +117,9 @@ export function createReplyNotifications({request, open, native}) {
     if (host !== lastHost) closeCards();
     lastHost = host;
     const session = current = {host};
+    const click = pendingClick;
+    pendingClick = null;
+    if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
     if (native) return;
     if (!host) {
       session.live = ({text}) => {
@@ -157,7 +166,9 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     session.read = cursor => {
-      cards.get(`secretary-reply:${host}:${cursor}`)?.close();
+      const tag = `secretary-reply:${host}:${cursor}`;
+      cards.get(tag)?.card.close();
+      cards.delete(tag);
       return update(epoch(), state => {
         if (!state.ids.includes(cursor)) state.ids.push(cursor);
       }).catch(() => {});
@@ -175,18 +186,37 @@ export function createReplyNotifications({request, open, native}) {
         state.through = Math.min(state.through ?? maximum, maximum);
         state.ids = state.ids.filter(id => id <= maximum);
       });
+      if (current !== session || !valid(after)) return;
+      // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
+      const active = new Map(cards);
+      for (const [tag, {card, cursor}] of active) {
+        if (cursor > maximum) {
+          cards.delete(tag);
+          active.delete(tag);
+          card.close();
+        } else after = Math.min(after, cursor - 1);
+      }
       if (after >= maximum) return;
       while (current === session && epoch() === version && valid(after)) {
         const {items, through, hasMore} = await request({type:'replies', after});
         if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
             !Array.isArray(items) || !items.every(item => validReply(item) && item.cursor <= through)) return;
         if (current !== session) return;
+        for (const [tag, entry] of active) {
+          if (entry.cursor > through) continue;
+          active.delete(tag);
+          if (cards.get(tag) === entry && !items.some(item => item.cursor === entry.cursor)) {
+            cards.delete(tag);
+            entry.card.close();
+          }
+        }
         if (items.length) await waitForSeen();
-        after = await update(version, state => {
+        await update(version, state => {
           for (const item of items) process(state, item);
           state.through = Math.max(state.through, through);
         });
         if (!hasMore) break;
+        after = through;
       }
     }
 
