@@ -170,9 +170,7 @@ async function check(sheet, width) {
 
     await button('Открыть профиль').click();
     const profile = page.getByTitle('Настройки', {exact:true});
-    // В voice-preview нижняя панель ОС перекрывает кнопку в списке сессий.
-    if (await button('Домой').isVisible()) await profile.press('Enter');
-    else await profile.click();
+    await profile.click();
     await page.getByText(/Идёт звонок/).waitFor();
     await button('Каскад Alpha').click();
     await visible('Загружаю модели…');

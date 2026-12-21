@@ -102,7 +102,7 @@
 {:else if screen === 'model' && secretary}
   <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={() => (screen = 'main')} />
 {:else}
-  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+  <div style:padding-bottom="var(--voice-preview-bottom, 0px)" class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
     <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
       <button class="icon-btn" aria-label="Назад" onclick={onback}><Icon name="back" /></button>
       <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">Профиль</h1>
