@@ -539,7 +539,10 @@
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    const update = () => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); };
+    // Blur can fire while Svelte removes the send button. Measure after the DOM update.
+    const update = () => queueMicrotask(() => {
+      if (chatViewport) keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement });
+    });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);

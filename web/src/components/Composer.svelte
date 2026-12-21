@@ -316,7 +316,7 @@
       onfocus={() => imeFocus('focus')}
       onblur={() => imeFocus('blur')}
       placeholder="Напишите сообщение"
-      class="max-h-40 min-h-10 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-[15px] text-neutral-100 placeholder:text-neutral-600 focus:outline-none"
+      class="max-h-40 min-h-10 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
     ></textarea>
     {#if running && !value.trim() && !images.length}
       <button

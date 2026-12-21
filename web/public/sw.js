@@ -24,7 +24,8 @@ self.addEventListener('fetch', event => {
   if (event.request.mode === 'navigate' && !url.searchParams.has('login') && !url.pathname.startsWith('/files/') && !url.pathname.startsWith('/movie-picker/')) {
     event.respondWith(caches.open(cacheName).then(async cache => {
       if (url.searchParams.has('update')) await updateShell().catch(() => {});
-      return (await cache.match('/')) || fetch(event.request);
+      // Hosted alpha must check the current device session before opening a chat.
+      try { return await fetch(event.request); } catch { return (await cache.match('/')) || Response.error(); }
     }));
   } else if (url.pathname.startsWith('/assets/')) {
     event.respondWith(caches.open(cacheName).then(async cache => {

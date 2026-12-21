@@ -58,7 +58,17 @@
     {#if historyLoading}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
     {:else if messages.length === 0}
-      <p class="py-16 text-center text-sm text-neutral-600">{!connected ? 'Нет связи с Host. Повторное подключение…' : historyLoaded ? 'Сообщений пока нет' : ''}</p>
+      {#if !connected}
+        <p role="status" class="py-16 text-center text-sm text-neutral-400">Восстанавливаем соединение…</p>
+      {:else if historyLoaded}
+        <section class="mx-auto max-w-sm px-4 pt-[15vh] text-center">
+          <div class="mx-auto grid size-12 place-items-center rounded-2xl bg-violet-400/15 text-violet-300">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 19V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3H8l-4 3Z"/><path d="M8 9h8m-8 4h5"/></svg>
+          </div>
+          <h2 class="mt-4 text-xl font-semibold">Чем помочь?</h2>
+          <p class="mt-2 text-sm leading-6 text-neutral-400">Напишите вопрос или задачу в поле внизу. Например, попросите составить план на день.</p>
+        </section>
+      {/if}
     {/if}
     {#each messages as m (m.key)}
       <MessageItem {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onsendQueued} {onretryVoice} {oncancelVoice} />
