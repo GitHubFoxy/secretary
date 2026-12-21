@@ -147,13 +147,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
-    if (cmd.callId !== undefined) {
-      if (cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
-      calls.requireActive(cmd, send);
-    }
+    if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, cmd.voice === true ? target : undefined, cmd.files, cmd.clientMessageId, cmd.callId);
+    const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];

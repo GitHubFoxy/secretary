@@ -55,3 +55,17 @@ test('ACP озвучивает законченное предложение д�
   }
   expect(spoken).toHaveLength(2);
 });
+
+test('запоздалый фрагмент синтеза не попадает в следующий звонок', async () => {
+  const sent: object[] = [];
+  let late!: () => void;
+  const speech = new Speech(message => sent.push(message), async (_, __, send) => {
+    late = () => send('старый звук', 24000);
+  });
+  speech.start();
+  speech.event({type:'call_summary', text:'Итог.'});
+  await Bun.sleep(0);
+  speech.start();
+  late();
+  expect(sent).toEqual([]);
+});

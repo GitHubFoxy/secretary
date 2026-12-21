@@ -254,7 +254,11 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[]) {
         }
       },
     ],
-    ...(isSecretary ? [['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
+    ...(isSecretary ? [['call_task',
+      'Только в голосовом ходе Secretary. Запусти одно фоновое поручение по реплике (start, message). Сохрани числовой taskId для status, update (новое полное задание в message) или cancel в том же звонке. Результат придёт отчётом.',
+      {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
+      async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
+    ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!isSecretary) throw new Error('Неизвестный инструмент');
         return {path: await cameraFrame()};
@@ -327,13 +331,18 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const isSecretary = caller.id === SECRETARY_ID;
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
+      const source = isSecretary ? sessions.get(callerId).callSource : undefined;
       const msg = await req.json();
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       if (msg.method === 'tools/list') return ok({ tools: toolsFor(isSecretary, sessions.harnesses) });
       if (msg.method === 'tools/call') {
-        try { return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, msg.params.name, msg.params.arguments || {})) }] }); }
+        try {
+          if (msg.params.name === 'call_task' && isSecretary && source !== sessions.get(callerId).callSource)
+            throw new Error('Голосовой ход изменился');
+          return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, msg.params.name, msg.params.arguments || {})) }] });
+        }
         catch (error) { return ok({ isError: true, content: [{ type: 'text', text: String(error) }] }); }
       }
       return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
