@@ -141,8 +141,33 @@ async function reconnect(page, ws, output) {
   await page.screenshot({path: output('-online.png')});
 }
 
+async function observeNavigation(page, cancel) {
+  const events = [];
+  await page.exposeFunction('reportNavigation', event => events.push(event));
+  await page.evaluate(cancel => {
+    // location.replace also fires navigate. Record which API initiated the event.
+    let history;
+    const navigate = navigation.navigate;
+    navigation.navigate = function (url, options) {
+      history = options?.history;
+      return navigate.call(this, url, options);
+    };
+    navigation.addEventListener('navigate', event => {
+      const version = new URL(event.destination.url).searchParams.get('update');
+      if (!version) return;
+      if (cancel) event.preventDefault();
+      window.reportNavigation({
+        version, history, type: event.navigationType, cancelled: event.defaultPrevented,
+        locked: document.getElementById('app').inert,
+      });
+    });
+  }, cancel);
+  return events;
+}
+
 async function scenario(browser, touch, mode) {
   const failure = mode === 'retry';
+  const cancel = mode === 'cancel';
   const viewport = touch ? {width: 360, height: 740} : {width: 1280, height: 800};
   const name = (touch ? 'touch' : 'desktop') + '-' + mode;
   const output = suffix => path.join(shots, name + suffix);
@@ -193,9 +218,10 @@ async function scenario(browser, touch, mode) {
     await press(page.getByText('Архитектор', { exact: true }));
     await anchor.waitFor();
     await stillA();
+    const events = await observeNavigation(page, cancel);
     const historyLength = await page.evaluate(() => history.length);
     const draft = 'Сверить размеры макета';
-    if (!failure) {
+    if (mode === 'draft') {
       await press(editor);
       await editor.fill(draft);
       await until(() => ws.pending, name + ' — нет draftSave');
@@ -221,7 +247,7 @@ async function scenario(browser, touch, mode) {
       await blocked();
       await page.screenshot({path: output('-503.png')});
       state.fail = false;
-    } else {
+    } else if (mode === 'draft') {
       assert(!await editor.evaluate(el => el === document.activeElement));
       await blocked();
       await editor.evaluate(el => el.focus({preventScroll: true}));
@@ -229,6 +255,23 @@ async function scenario(browser, touch, mode) {
       await blocked();
       assert(await editor.evaluate(el => el === document.activeElement));
       await editor.blur();
+    }
+    await until(() => events.length, name + ' — нет события navigate');
+    assert.deepEqual(events, [{
+      version: b.version, history: 'replace', type: 'replace', cancelled: cancel, locked: true,
+    }]);
+    console.log(name, 'navigation.navigate', events[0]);
+    if (cancel) {
+      await page.waitForFunction(() => !document.getElementById('app').inert, null, {timeout: 2000});
+      await stillA();
+      await press(editor);
+      await editor.fill(draft);
+      await until(() => ws.pending, name + ' — редактор заблокирован после отмены');
+      assert.equal(ws.pending.text, draft);
+      ws.pending.ack();
+      await page.screenshot({path: output('-cancelled.png')});
+      assert.deepEqual(errors, []);
+      return;
     }
     await until(() => documents.length > 1, name + ' — нет автоматического перехода');
     assert.equal(documents[1].searchParams.get('update'), b.version);
@@ -239,6 +282,7 @@ async function scenario(browser, touch, mode) {
     await until(() => state.polls.length > count, name + ' — B не проверяет версию');
     await page.screenshot({path: output('-B.png')});
     assert.equal(await version(), b.version);
+    assert(await page.evaluate(() => !document.getElementById('app').inert));
     assert(await page.evaluate(() => !!navigator.serviceWorker.controller));
     if (!failure) assert.equal(await editor.inputValue(), draft);
     assert.equal(new URL(page.url()).searchParams.get('session'), '2');
@@ -265,7 +309,7 @@ async function main() {
   const browser = await chromium.launch({executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
     args: ['--host-resolver-rules=MAP localhost 127.0.0.1, MAP * ~NOTFOUND']});
   try {
-    const tests = [false, true].flatMap(touch => ['draft', 'retry', 'ws'].map(mode => scenario(browser, touch, mode)));
+    const tests = [false, true].flatMap(touch => ['draft', 'retry', 'cancel', 'ws'].map(mode => scenario(browser, touch, mode)));
     const results = await Promise.allSettled(tests);
     for (const result of results) if (result.status === 'rejected') {
       console.error(result.reason);
