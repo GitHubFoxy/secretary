@@ -14,17 +14,18 @@ async function openChat(page, messages, sessions = [], beforeRead) {
     ws.onMessage(async data => {
       const c = JSON.parse(data);
       if (c.type === 'read' && beforeRead) await beforeRead(c.id);
-      ws.send(JSON.stringify({type:'reply', requestId:c.requestId, text:'', messages, queue:[], hasMore:false}));
+      const available = messages.filter(m => !c.before || m.cursor < c.before);
+      ws.send(JSON.stringify({type:'reply', requestId:c.requestId, text:'', messages:available.slice(-20), queue:[], hasMore:available.length > 20}));
     });
     ws.send(JSON.stringify({type:'sessions', sessions:[{id:1, secretary:true, name:'Test', status:'idle', harness:'codex'}, ...sessions]}));
   });
   await page.goto('http://localhost/');
 }
 
-async function checkReturn(browser, width) {
+async function checkReturn(browser, width, count) {
   const page = await browser.newPage({viewport:{width,height:760},hasTouch:true});
   page.setDefaultTimeout(5000);
-  const messages = Array.from({length:45}, (_,i) => ({kind:'user',text:'Строка '+i,cursor:i+1,images:[]}));
+  const messages = Array.from({length:40}, (_,i) => ({kind:'user',text:'Строка '+i,cursor:i+1,images:[]}));
   const m = messages[3];
   Object.assign(m, {
     kind:'report',report:{id:2,harness:'codex'},text:m.text+'\n\n'+'Текст отчёта. '.repeat(60),
@@ -50,9 +51,12 @@ async function checkReturn(browser, width) {
   await page.waitForURL(/session=2/);
   await page.goBack();
   assert.equal(await position(), before);
-  messages.push({kind:'user',text:'Новая строка после синхронизации',cursor:46,images:[]});
+  for (let i = 0; i < count; i++) {
+    messages.push({kind:'user',text:'Новая строка ' + i,cursor:messages.length + 1,images:[]});
+  }
   release();
   await page.getByText(messages.at(-1).text).waitFor({state:'attached'});
+  assert.equal(await page.locator('[data-message]').count(), messages.length);
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   assert.equal(await position(), before);
   await page.close();
@@ -61,7 +65,7 @@ async function checkReturn(browser, width) {
 (async () => {
   const browser = await chromium.launch({headless:!process.env.DISPLAY, executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
   try {
-    for (const width of [390,1280]) await checkReturn(browser, width);
+    for (const width of [390,1280]) for (const count of [1,20,43]) await checkReturn(browser, width, count);
   } finally {
     await browser.close();
   }

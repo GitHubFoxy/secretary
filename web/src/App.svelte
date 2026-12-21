@@ -126,6 +126,7 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
+  const attachmentDrafts = new Map();
   let composer, shared = [], shareBusy = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
@@ -191,7 +192,7 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || attachmentDrafts.size || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => {
       const url = new URL(useSessionUrl ? location.href : '/', location.origin);
       url.searchParams.set('update', '');
@@ -274,12 +275,23 @@
         historyVersion++;
         historyRetryAttempt = 0;
       } else {
-        const lastCursor = history.at(-1)?.cursor;
+        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
         const page = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
-        const merged = mergeHistory(history, page.messages, lastCursor);
-        history = merged.messages; setQueue(page.queue);
-        if (!merged.overlap) { historyHasMore = page.hasMore; historyVersion++; }
+        // While reading an older row, bridge the gap left by a full page of new messages.
+        let batch = page;
+        const pages = [page.messages];
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        history = merged.messages; setQueue(batch.queue);
+        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
@@ -307,7 +319,7 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
-  let workingSheet, sheetOpen = false, messageList, returnToChat, reportState = new Map();
+  let workingSheet, sheetOpen = false, messageList, returnToChat, resumeCursor, reportState = new Map();
   $: working = sessions.filter(s => !s.secretary && s.status === 'running');
   function openWorkingThread(id) {
     if (selected === id) return;
@@ -324,17 +336,22 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      if (selected !== null && images.length) attachmentDrafts.set(selected, images);
+      images = attachmentDrafts.get(id) ?? [];
+      attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); message = '';
       selected = id;
       drafts.select(id);
     }
     historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    resumeCursor = undefined;
     if (returnToChat?.id === id) {
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
       history = saved.history;
+      if (saved.position) resumeCursor = history.at(-1)?.cursor;
       historyVersion++;
       historyHasMore = saved.historyHasMore;
       historyLoaded = true;
@@ -382,6 +399,7 @@
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
+        resumeCursor = undefined;
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -436,25 +454,34 @@
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
+    if (preparing.find(item => item.id === id)?.transcribe &&
+        !confirm('Вернуть вложения и подпись в поле ввода? Голосовая запись удалится. Чтобы сохранить её, нажмите «Отмена», затем «Повторить».')) return;
     const item = delivery.restore(id);
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
   }
+  async function transcribe(item) {
+    const wav = await item.wav;
+    if (!wav) throw new Error('Не услышал речь');
+    const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
+    if (!response.ok) throw new Error(await response.text());
+    const {text} = await response.json();
+    if (item.timing) item.timing.recognized = performance.now();
+    if (!text?.trim()) throw new Error('Речь не распознана');
+    return voiceText([item.text, text].filter(Boolean).join('\n\n'), item.seconds);
+  }
   // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
   async function sendVoice(item) {
+    if (item.images?.length) {
+      return delivery.send({id:item.key, sessionId:item.id, images:item.images, text:item.text ?? '', immediate:false, transcribe:() => transcribe(item)});
+    }
     if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
     else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
-      const wav = await item.wav;
-      if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
-      if (!response.ok) throw new Error(await response.text());
-      const {text} = await response.json();
-      if (item.timing) item.timing.recognized = performance.now();
-      if (!text) throw new Error('Речь не распознана');
-      if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+        const text = await transcribe(item);
+        if (item.timing) voiceTimings.set(item.key, item.timing);
+        return {text, voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       });
       if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
@@ -613,7 +640,7 @@
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    const update = () => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); };
+    const update = () => queueMicrotask(() => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);
