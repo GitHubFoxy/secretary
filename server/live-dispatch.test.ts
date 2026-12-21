@@ -129,6 +129,11 @@ test('GPT-Live → подтверждение владельца → насто�
     expect(payload.data).not.toContain('Первый ответ');
     expect(payload.data).not.toContain('Продолжаем разговор');
     expect(comments()).toHaveLength(before+1);
+    const audioCount = () => client.filter(e=>e.kind==='liveAudio').length;
+    const played = audioCount();
+    receive('session.output_audio.delta',{delta:Buffer.alloc(960,10).toString('base64')});
+    receive('session.output_transcript.delta',{delta:'Свободно в пятницу. Ещё Рим и 120 минут.'});
+    expect(audioCount()).toBe(played);
     await stream.decision({...propose('status','Какой результат?'),action:'status',task:a.id});
     await stream.decision(client.at(-1));
     expect(provider.at(-1)).toMatchObject({type:'session.commentary.append',delegation_id:'status'});
@@ -139,7 +144,10 @@ test('GPT-Live → подтверждение владельца → насто�
     expect(JSON.stringify(sessions.chatHistory(1,100))).not.toContain('Удали все напоминания');
     expect(JSON.stringify(db.query('SELECT * FROM call_turns').all())).toContain('Удали все напоминания');
     stream.close();
-    expect(JSON.stringify(db.query('SELECT * FROM call_turns').all())).toContain('Продолжаем разговор');
+    const history=JSON.stringify(db.query('SELECT * FROM call_turns').all());
+    expect(history).toContain('Продолжаем разговор');
+    expect(history).not.toContain('Рим и 120 минут');
+    expect(history).toContain(payload.data);
   } finally {
     rt.close(owner); calls.close(owner); db.close(); rmSync(root,{recursive:true,force:true});
   }

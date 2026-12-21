@@ -312,10 +312,7 @@ class Stream {
     if (this.bridge) {
       if (!this.ready) return;
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт');
-      if (e.type === 'session.output_audio.delta') {
-        pcmBytes(e.delta);
-        return this.event('liveAudio',{audio:e.delta});
-      }
+      if (e.type === 'session.output_audio.delta') pcmBytes(e.delta);
       return this.bridge.receive(e);
     }
     const turn = this.current;

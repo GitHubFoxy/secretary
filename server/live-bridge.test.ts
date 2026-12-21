@@ -161,3 +161,41 @@ test('короткое перебивание не создаёт поручен
   expect(events.at(-1).action).toBe('report');
   bridge.close();
 });
+
+test('ответ об отчёте не пропускает соседние факты в звук и историю', async () => {
+  const events:any[]=[],turns:any[]=[];
+  const chat={threads:()=>[],read:()=> 'Отчёт #2: Столица Франции — Париж.'};
+  const bridge=new LiveBridge({list:()=>[]} as unknown as LiveTasks,()=>{},e=>events.push(e),e=>turns.push(e),chat as any);
+  const delta=(delta:string)=>bridge.receive({type:'session.output_transcript.delta',delta});
+  const audio=()=>bridge.receive({type:'session.output_audio.delta',delta:Buffer.alloc(960,10).toString('base64')});
+  async function ask(id:string) {
+    bridge.receive({type:'session.input_transcript.delta',delta:'Что в последнем отчёте?'});
+    bridge.receive({type:'session.delegation.created',delegation:{id,target:'client'}});
+    await bridge.decide(events.at(-1));
+    await bridge.decide(events.at(-1));
+  }
+  await ask('mixed');
+  audio();
+  delta('Столица Франции — Париж.');
+  delta(' Ещё Рим и 120 минут.');
+  audio();
+  await Bun.sleep(850);
+  expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(0);
+  await ask('interrupted');
+  audio();
+  delta('Столица Франции — Париж.');
+  await ask('clean');
+  audio();
+  delta('Столица');
+  delta(' ');
+  delta('Франции — Париж.');
+  expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(0);
+  await Bun.sleep(850);
+  expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
+  delta(' Рим.');
+  audio();
+  bridge.close();
+  expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
+  expect(JSON.stringify(turns)).not.toMatch(/Рим|120/);
+  expect(turns.filter(t=>t.result===chat.read())).toHaveLength(3);
+});
