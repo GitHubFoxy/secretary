@@ -88,7 +88,7 @@
     <div class="flex flex-col items-end gap-1">
       {#if m.kind === 'preparing'}<span class="text-xs text-neutral-500">{m.error ? m.error : m.images?.some(image => image.processing) ? 'Обработка…' : 'Отправляется…'}</span>{/if}
       {#if m.kind === 'queued'}<span class="text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
-      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">Не отправлено: сессия остановлена</span>{/if}
+      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отменено до запуска'}</span>{/if}
       {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}

@@ -108,13 +108,15 @@
         <ModelPicker bind:valid={threadValid} remoteHarnesses={options} bind:harness={draft.harness} bind:model={draft.model} bind:reasoning={draft.reasoning} />
       {/key}
     {/if}
-    <div class="break-all text-sm text-neutral-300" aria-live="polite">
-      {revoked ? 'Машина недоступна' : machineLabel(thread.nodeId, nodes, connected)}
-      <code class="block">{thread.folder.trim() || 'Укажите папку'}</code>
-      {#if thread.folder.trim() && !validFolder(thread.folder)}
-        <span class="text-amber-300">Введите абсолютный путь от /</span>
-      {/if}
+    <div class="sticky bottom-0 flex flex-col gap-2 border-t border-neutral-800 bg-neutral-950 py-2">
+      <div class="max-h-[15dvh] overflow-auto break-all text-sm text-neutral-300" aria-live="polite">
+        {revoked ? 'Машина недоступна' : machineLabel(thread.nodeId, nodes, connected)}
+        <code class="block">{thread.folder.trim() || 'Укажите папку'}</code>
+        {#if thread.folder.trim() && !validFolder(thread.folder)}
+          <span class="text-amber-300">Введите абсолютный путь от /</span>
+        {/if}
+      </div>
+      <button type="button" class="btn w-full rounded-xl" disabled={!ready} onclick={() => ready && oncreate({ ...thread, name, folder: thread.folder.trim() })}>Создать тред</button>
     </div>
-    <button type="button" class="btn w-full rounded-xl" disabled={!ready} onclick={() => ready && oncreate({ ...thread, name, folder: thread.folder.trim() })}>Создать тред</button>
   </div>
 {/if}

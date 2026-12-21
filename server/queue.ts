@@ -47,7 +47,7 @@ export class MessageQueue {
   }
 
   cancel(id: unknown, active: Message[]) {
-    this.drop([this.waiting(id, active)], 'cancelled');
+    this.resolve([this.waiting(id, active)], item => ({ type: 'cancelled', byOwner: true, text: item.text, images: item.images, files: item.files }));
   }
 
   promote(id: unknown, active: Message[]) {

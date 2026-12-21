@@ -58,6 +58,12 @@
       <div class="flex flex-col gap-3 rounded-xl bg-neutral-900 p-4">
         <p>На машине «{name.trim()}» с Bun откройте копию репозитория и выполните</p>
         <code class="select-all break-all">bun server/node-agent.ts pair {origin}</code>
+        <details>
+          <summary class="cursor-pointer">Подключаете эту машину заново?</summary>
+          <p>Остановите старый агент. Чтобы заменить его привязку, вместо команды выше выполните</p>
+          <code class="select-all break-all">bun server/node-agent.ts pair {origin} --replace</code>
+          <p>Старые треды останутся только для чтения. После подключения создайте новый тред.</p>
+        </details>
         <p>Вставьте одноразовый код в скрытый запрос до {new Date(pairing.expiresAt).toLocaleTimeString()}. Не добавляйте код в команду или URL.</p>
         <strong class="select-all break-all font-mono text-lg">{pairing.code}</strong>
         <p>Затем запустите агент</p>

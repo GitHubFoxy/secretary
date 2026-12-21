@@ -4,7 +4,7 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'user' | 'cancelled' | 'uncertain'; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
@@ -218,7 +218,7 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
+    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
   return null;
 }
 

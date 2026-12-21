@@ -704,7 +704,8 @@
           {/if}
           {#if lostAccess}
             <div class="bg-neutral-950 p-3 text-center">
-              <button class="btn" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
+              <button class="btn" disabled={!connected} onclick={() => openProfile(true)}>Подключить машину заново</button>
+              <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
             </div>
           {:else}
           <Composer {remote} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected || !current || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

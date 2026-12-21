@@ -85,7 +85,11 @@
       {/if}
       {#if active}
         <span class="mt-0.5 block truncate pl-3.5 text-xs text-neutral-500">{statusText[s.status] ?? s.status} · {modelLabel(s.model)}{#if s.reasoning}{' · '}{s.reasoning}{/if}</span>
-        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.folder}</span>
+      {/if}
+      {#if active || s.node_id != null || (nodes.length && !s.secretary)}
+        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-400" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
+      {/if}
+      {#if active}
         {#if s.branch}<span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.branch}</span>{/if}
       {/if}
     </button>

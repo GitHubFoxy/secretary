@@ -1,3 +1,4 @@
+import { chatPage } from './chat';
 import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -828,6 +829,7 @@ test('cancelQueued отменяет только ожидающее пользо
   remote.cancelQueued(waiting.id);
   expect(() => remote.cancelQueued(waiting.id)).toThrow();
   expect(history(remote)).toEqual(['cancelled лишнее']);
+  expect(chatPage(db, remote.id).messages.at(-1)).toMatchObject({kind:'cancelled', byOwner:true});
   calls[0].start();
   calls[0].end(true);
   await tick();
