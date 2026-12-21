@@ -1,18 +1,33 @@
 <script>
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
-  import { tick } from 'svelte';
+  import { setContext, tick } from 'svelte';
   import { shouldPrefetch } from '../history-prefetch.js';
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { reportState, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);
   let loading = false;
 
+  export function readingPosition() {
+    if (pinned) return null;
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = [...content.children].find(el => el.hasAttribute('data-message') && el.getBoundingClientRect().bottom > top);
+    return { top:scroller.scrollTop, key:anchor?.dataset.message, offset:anchor?.getBoundingClientRect().top - top };
+  }
+  export function restorePosition(position) {
+    pinned = false;
+    const anchor = position.key && [...content.children].find(el => el.dataset.message === position.key);
+    if (anchor) scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset;
+    else scroller.scrollTop = position.top;
+  }
+
   async function onscroll() {
+    if (!scroller) return;
     pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     if (!shouldPrefetch({connected, hasMore: historyHasMore, loading: historyLoading, loadingOlder: historyLoadingOlder || loading, scrollTop: scroller.scrollTop})) return;
     await loadOlder();
@@ -40,7 +55,7 @@
   // Прокрутка мгновенная: плавную браузер прерывает в фоновой вкладке, и её промежуточные события сбрасывали pinned.
   $effect(() => {
     if (!scroller) return;
-    const observer = new ResizeObserver(() => { if (pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
+    const observer = new ResizeObserver(() => { if (scroller && pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
     observer.observe(scroller);
     observer.observe(content);
     return () => observer.disconnect();
@@ -55,7 +70,7 @@
 
 <div bind:this={scroller} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6" style="padding-bottom: {bottomInset + 24}px">
-    {#if historyLoading}
+    {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
     {:else if messages.length === 0}
       <p class="py-16 text-center text-sm text-neutral-600">{!connected ? 'Нет связи с Host. Повторное подключение…' : historyLoaded ? 'Сообщений пока нет' : ''}</p>

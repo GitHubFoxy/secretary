@@ -1,0 +1,184 @@
+// node working-check.cjs <временная сборка> [каталог снимков], с внешним playwright-core
+const { chromium } = require('playwright-core');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const names = ['Разработка', 'Проверка сборки', 'Поиск билетов', 'Анализ журнала',
+  'План поездки', 'Обновление календаря', 'Перевод', 'Скрытая задача'];
+
+function sessions(count) {
+  return [
+    {id:1, secretary:true, internal:true, name:'Secretary'},
+    ...['idle', 'interrupted', 'stopped'].map((status, i) => ({
+      id:3+i, parent_id:1, name:'Неактивный ' + i, status,
+    })),
+    ...Array.from({length:Math.max(count, names.length)}, (_, i) => ({
+      id:6+i, parent_id:i === 0 ? null : i === 2 ? 1 : 6, hidden:i === 7,
+      name:names[i] || 'Задача ' + (i+1), status:i < count ? 'running' : 'idle',
+    })),
+  ].map(s => ({harness:'codex', model:'test', status:'running', ...s}));
+}
+
+async function check(browser, width) {
+  const mobile = width < 500;
+  const page = await browser.newPage({
+    viewport:{width, height:width === 320 ? 640 : 844},
+    isMobile:mobile, hasTouch:mobile, serviceWorkers:'block',
+  });
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.stack));
+  await page.route('**/*', route => {
+    const {pathname} = new URL(route.request().url());
+    if (pathname === '/' || pathname.startsWith('/assets/') || pathname === '/build-version.json')
+      return route.fulfill({path:path.join(process.argv[2], pathname === '/' ? 'index.html' : pathname)});
+    return route.fulfill({json:{}});
+  });
+  let update;
+  const drafts = new Map();
+  await page.routeWebSocket('**/*', ws => {
+    const send = event => ws.send(JSON.stringify(event));
+    ws.onMessage(data => {
+      const {type, id, requestId, text} = JSON.parse(data);
+      if (type === 'draftSave') drafts.set(id, text);
+      const messages = type === 'read' ? Array.from({length:id === 1 ? 30 : 1}, (_, i) => ({
+        cursor:i+1, kind:'user', images:[], text:id === 1 ? 'Сообщение ' + (i+1) : 'Чат ' + id,
+      })) : [];
+      send({type:'reply', requestId, text:drafts.get(id) || '', messages, queue:[], hasMore:false});
+    });
+    update = count => send({type:'sessions', sessions:sessions(count)});
+    update(8);
+  });
+  await page.goto('http://localhost/');
+  const press = button => mobile ? button.tap() : button.click();
+  const header = page.locator('header');
+  const counter = n => header.locator('button').filter({hasText:new RegExp('^' + n + ' working\\.\\.\\.$')});
+  const dialog = page.getByRole('dialog', {name:'Сейчас работают', exact:true});
+  const row = name => dialog.getByRole('button', {name:new RegExp('^' + name)});
+  const closed = () => dialog.waitFor({state:'hidden'});
+  const shot = async state => {
+    if (process.argv[3]) await page.screenshot({path:path.join(process.argv[3], 'working-' + width + '-' + state + '.png')});
+  };
+  const chat = page.locator('[aria-live="polite"].overscroll-contain');
+  const input = page.locator('textarea:visible');
+  await chat.getByText('Сообщение 30', {exact:true}).waitFor();
+  assert.equal(await counter(8).count(), 1, await header.innerText());
+  const draft = 'А кто проверяет билеты?';
+  // В мобильном Chromium без экранной клавиатуры эмулируем её влияние на visualViewport.
+  if (mobile) await page.evaluate(() => {
+    const viewport = window.visualViewport;
+    const height = viewport.height;
+    const input = document.querySelector('#message');
+    function resize() {
+      Object.defineProperty(viewport, 'height', {configurable:true, value:height - (input.matches(':focus') ? 260 : 0)});
+      viewport.dispatchEvent(new Event('resize'));
+    }
+    input.addEventListener('focus', resize);
+    input.addEventListener('blur', resize);
+  });
+  await input.fill(draft);
+  const photo = page.getByRole('button', {name:'Разметить изображение'});
+  await input.evaluate(field => {
+    const data = new DataTransfer();
+    const png = document.createElement('canvas').toDataURL().split(',')[1];
+    data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'draft.png', {type:'image/png'}));
+    field.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data}));
+  });
+  await photo.waitFor();
+  const top = await chat.evaluate(el => el.scrollTop = Math.floor((el.scrollHeight - el.clientHeight)/2));
+  assert(top > 100);
+  await page.getByLabel('К последнему сообщению').waitFor();
+  async function preserved() {
+    assert.equal(await input.inputValue(), draft);
+    assert(Math.abs(await chat.evaluate(el => el.scrollTop) - top) <= 1, 'Сместилась история Secretary');
+  }
+  async function open() {
+    await input.focus();
+    if (mobile) await page.waitForFunction(() => {
+      const field = document.activeElement;
+      return field.matches('#message') && visualViewport.height < innerHeight &&
+        field.getBoundingClientRect().bottom <= visualViewport.height;
+    });
+    await press(counter(8));
+    await dialog.waitFor();
+    assert(await dialog.evaluate(el => el.matches('dialog[open]') && el.contains(document.activeElement)));
+  }
+  await open();
+  for (const name of names) await row(name).waitFor();
+  const close = dialog.getByRole('button', {name:/Закрыть/i});
+  await close.waitFor();
+  assert.equal(await dialog.getByRole('button').count(), 9);
+  await shot('open');
+  await press(close);
+  await closed();
+  await preserved();
+
+  await open();
+  update(1);
+  await counter(1).waitFor();
+  await row(names[0]).waitFor();
+  assert.equal(await dialog.getByRole('button').count(), 2);
+  update(0);
+  await header.getByText('idle', {exact:true}).waitFor();
+  await dialog.getByText('Все завершили работу').waitFor();
+  assert.equal(await dialog.getByRole('button').count(), 1);
+  await shot('empty');
+  await press(close);
+  await closed();
+  assert.equal(await header.locator('button').filter({hasText:/working/}).count(), 0);
+  await preserved();
+
+  update(8);
+  await open();
+  update(60);
+  await counter(60).waitFor();
+  const rows = dialog.getByRole('button').filter({hasText:/Задача/});
+  await row('Задача 60').waitFor();
+  assert.equal(await dialog.getByRole('button').count(), 61);
+  assert(await dialog.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+      el.scrollWidth <= el.clientWidth && document.body.scrollWidth <= innerWidth;
+  }), 'Шторка выходит за границы экрана');
+  const last = rows.last();
+  const before = await last.boundingBox();
+  await last.scrollIntoViewIfNeeded();
+  assert((await last.boundingBox()).y < before.y, 'Список не прокрутился');
+  await last.click({trial:true});
+  await shot('long');
+  update(8);
+  await counter(8).waitFor();
+  await press(close);
+  await closed();
+  await preserved();
+
+  await open();
+  await press(row(names[1]));
+  await closed();
+  await chat.getByText('Чат 7', {exact:true}).waitFor();
+  await header.getByText(names[1], {exact:true}).waitFor();
+  assert.equal(await input.inputValue(), '');
+  assert.equal(await photo.count(), 0);
+  await shot('worker');
+  await page.goBack();
+  await chat.getByText('Сообщение 30', {exact:true}).waitFor();
+  await header.getByText('Secretary', {exact:true}).waitFor();
+  await preserved();
+  await photo.waitFor();
+  await shot('return');
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log(width, 'OK');
+}
+
+(async () => {
+  const browser = await chromium.launch({headless:!process.env.DISPLAY, executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
+  try {
+    for (const width of [320, 390, 1280]) {
+      try { await check(browser, width); }
+      catch (error) { console.error(width, error); process.exitCode = 1; }
+    }
+  } finally {
+    await browser.close();
+  }
+})();
