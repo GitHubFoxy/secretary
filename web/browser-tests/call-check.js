@@ -43,7 +43,7 @@ async function check(sheet, width) {
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
-      if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest.resolve(cmd.requestId); return; }
+      if (sheet && width === 1280 && cmd.type === 'draftSave') { if (cmd.text) draftRequest.resolve(cmd.requestId); else send({type:'reply',requestId:cmd.requestId}); return; }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -170,6 +170,16 @@ async function check(sheet, width) {
       send({type:'reply', requestId});
       await warning.waitFor({state:'hidden'});
       await page.waitForFunction(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+      await page.locator('#message').fill('');
+      await warning.waitFor();
+      await warning.waitFor({state:'hidden'});
+      await button('Голосовое сообщение').press('Enter');
+      const recording = page.getByText('Завершите запись сообщения перед закрытием.');
+      await recording.waitFor();
+      assert.equal(await back(), false);
+      await button('Удалить запись').click();
+      await recording.waitFor({state:'hidden'});
+      assert.equal(await back(), true);
       assert.equal(calls.filter(c => c.type === 'callEnd' && c.callId === lastCallId).length, 1);
     } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
     else await page.waitForFunction(() => window.overlayClosed);
