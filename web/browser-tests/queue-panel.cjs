@@ -10,7 +10,7 @@ fs.accessSync(path.join(dist, 'index.html'));
 fs.mkdirSync(screens, { recursive: true });
 
 const origin = 'http://localhost';
-const specialist = { id: 8, harness: 'codex', folder: '/demo' };
+const specialist = { id: 2, harness: 'codex', folder: '/tmp' };
 const sessions = [
   { id: 1, secretary: true, name: 'Основной', harness: 'codex' },
   { ...specialist, name: 'Специалист', parent_id: 1 },
@@ -28,12 +28,13 @@ async function scenario(browser, width) {
   });
   page.setDefaultTimeout(4000);
   const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
+  let stage = 'Загрузка';
+  page.on('pageerror', e => errors.push({ stage, error: e.stack }));
   const shot = name => page.screenshot({ path: path.join(screens, width + '-' + name + '.png') });
   const press = button => touch ? button.tap() : button.click();
   const first = pending(31, 'Проверь план ' + 'и уточни сроки '.repeat(70) + 'x'.repeat(100) + ' конец задания');
   const second = pending(79, 'Сверь итоговую сумму');
-  const report = pending(52, '[report #8 codex /demo] Проверка завершена');
+  const report = pending(52, '[report #2 codex /tmp] Проверка завершена');
   const urgent = pending(91, 'Срочное поручение', true);
   const other = pending(98, 'Задача специалиста');
   const main = {
@@ -42,7 +43,7 @@ async function scenario(browser, width) {
     })),
     queue: [first, report, second],
   };
-  const chats = { 1: main, 8: { messages: [], queue: [urgent, other] } };
+  const chats = { 1: main, 2: { messages: [], queue: [urgent, other] } };
   const sent = [];
   const commands = new EventEmitter();
   let socket;
@@ -103,6 +104,7 @@ async function scenario(browser, width) {
     await page.goto(origin);
     await history.filter({ hasText: 'История 20' }).waitFor();
     await check(first, second);
+    await history.filter({ hasText: 'Проверка завершена' }).waitFor();
     await shot('initial');
     const preview = rows.first().locator('button[aria-expanded]');
     await press(preview);
@@ -110,6 +112,11 @@ async function scenario(browser, width) {
     assert.ok((await rows.first().innerText()).includes(first.text));
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await shot('expanded');
+    const ol = panel.locator('ol');
+    await ol.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    assert.ok(await ol.evaluate(el => el.scrollTop > 0));
+    await shot('long-end');
+    await ol.evaluate(el => { el.scrollTop = 0; });
     await press(preview);
     await press(header);
     await rows.first().waitFor({ state: 'hidden' });
@@ -131,18 +138,27 @@ async function scenario(browser, width) {
     const position = await header.boundingBox();
     assert.ok(position.y >= 0 && position.y + position.height <= page.viewportSize().height);
     await shot('scrolled');
+    stage = 'К последнему сообщению';
     await press(latest);
     await latest.waitFor({ state: 'hidden' });
+    stage = 'Переход к Specialist';
     await press(link);
     await rows.filter({ hasText: other.text }).waitFor();
     await check(urgent, other);
     await shot('specialist');
-    const incoming = pending(73, '[report #8 codex /demo] Повторный отчёт');
-    queue(first, incoming, second);
+    const incoming = pending(73, '[report #2 codex /tmp] Повторный отчёт');
+    stage = 'Возврат в основной чат';
     await page.goBack();
     await rows.filter({ hasText: second.text }).waitFor();
     await check(first, second);
+    stage = 'Входящий отчёт';
+    queue(first, incoming, second);
+    const incomingCard = history.filter({ hasText: 'Повторный отчёт' });
+    await incomingCard.waitFor();
     assert.doesNotMatch(await panel.innerText(), /Повторный отчёт/);
+    await incomingCard.getByRole('button', { name: sessions[1].name }).waitFor();
+    await check(first, second);
+    await shot('incoming');
 
     if (width === 320) {
       await page.locator('#message').focus();
@@ -162,6 +178,7 @@ async function scenario(browser, width) {
       });
     }
 
+    stage = 'Отправка второго сообщения';
     assert.deepEqual(sent, []);
     const [[cmd]] = await Promise.all([
       once(commands, 'send', { signal: AbortSignal.timeout(5000) }),
@@ -178,6 +195,7 @@ async function scenario(browser, width) {
     await shot('delivered');
 
     const offline = pending(109, 'Добавлено без связи');
+    stage = 'Переподключение';
     await socket.close();
     main.queue.push(offline);
     await rows.filter({ hasText: offline.text }).waitFor();
@@ -188,6 +206,8 @@ async function scenario(browser, width) {
     await shot('reconnected');
     queue(incoming);
     await panel.waitFor({ state: 'hidden' });
+    await incomingCard.waitFor();
+    await shot('report-only');
     assert.equal(await delivered.count(), 1);
     assert.deepEqual(errors, []);
     console.log(width, 'OK');
