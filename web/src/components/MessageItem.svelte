@@ -72,22 +72,32 @@
     </div>
   {:else if m.kind === 'voice'}
     <div class="flex flex-col items-end gap-1">
-      {#if m.images?.length}
-        <div class="flex max-w-[85%] flex-wrap justify-end gap-1">
-          {#each m.images as image}
-            {#if image.url && !image.video}<img src={image.url} alt="Фото к голосовому сообщению" class="size-20 rounded-xl object-cover" />{/if}
-          {/each}
+      <div class="max-w-[85%] rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 {m.error ? 'border-red-900' : 'border-transparent'}">
+        {#if m.images?.length}
+          <div class="mb-2 flex flex-wrap gap-1">
+            {#each m.images as image}
+              {#if image.url && !image.video}
+                <button aria-label="Открыть фото к голосовому сообщению" onclick={() => viewed = {src:image.url, alt:image.name || 'Фото'}}>
+                  <img src={image.url} alt="Фото" class="size-20 rounded-xl object-cover" />
+                </button>
+              {/if}
+            {/each}
+          </div>
+        {/if}
+        {#if m.text || m.transcript}
+          <p class="mb-1 whitespace-pre-wrap text-[15px] leading-relaxed [overflow-wrap:anywhere]">{[m.text, m.transcript].filter(Boolean).join('\n\n')}</p>
+        {/if}
+        <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
+          <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
+          {#if !m.error}<span>· {m.acknowledged ? 'принято' : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
         </div>
-      {/if}
-      <div class="flex items-center gap-2 rounded-2xl rounded-br-md border bg-neutral-800 px-4 py-2.5 text-sm text-neutral-400 {m.error ? 'border-red-900' : 'border-transparent'}">
-        <Icon name="microphone" class="size-4" />{duration(m.seconds)}{#if !m.error}<span class="motion-safe:animate-pulse">· {m.acknowledged ? 'принято' : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
       </div>
       {#if m.error}
-        <p class="max-w-[85%] text-right text-xs text-red-400">
-          {m.error}
-          <button class="text-neutral-200 underline" disabled={!connected} onclick={() => onretryVoice(m)}>Повторить</button>
-          <button class="text-neutral-200 underline" onclick={() => oncancelVoice(m)}>Отменить</button>
-        </p>
+        <p role="alert" class="max-w-[85%] text-right text-xs text-red-400 [overflow-wrap:anywhere]">{m.error}</p>
+        <div class="flex flex-wrap justify-end gap-1">
+          <button class="btn-ghost min-h-11 text-sm text-violet-300" disabled={!connected} onclick={() => onretryVoice(m)}>Повторить</button>
+          <button class="btn-ghost min-h-11 text-sm" onclick={() => oncancelVoice(m)}>Отменить</button>
+        </div>
       {/if}
     </div>
   {:else if m.kind === 'user' || m.kind === 'queued' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
