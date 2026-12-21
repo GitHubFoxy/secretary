@@ -13,6 +13,7 @@
   import QueuePanel from './components/QueuePanel.svelte';
   import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
+  import { machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
@@ -94,6 +95,7 @@
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
+  let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
@@ -206,7 +208,7 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { replies.disconnect(); connected = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { replies.disconnect(); connected = nodesReady = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   const replies = createReplyNotifications({
@@ -433,6 +435,11 @@
     if (msg.type === 'speech_done') speech.done();
     if (msg.type === 'speech_cancel') speech.stop();
     if (msg.type === 'speech_error') { speech.stop(); error = msg.message; }
+    if (msg.type === 'nodes') {
+      nodes = msg.nodes;
+      revoked = msg.revoked ?? [];
+      nodesReady = true;
+    }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
       sessionsReceived = true;
@@ -445,16 +452,18 @@
     if (msg.type === 'error') error = msg.message;
   }
   async function submit(immediate = false, video = null) {
-    if (!connected || (!video && !message.trim() && !images.length)) return;
+    if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
+    const attachments = remote ? [] : images;
+    if (!connected || (!video && !message.trim() && !attachments.length)) return;
     if (!video && message.trim() === '/compact') {
-      if (images.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
+      if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
       if (current?.status === 'running') { error = 'Сессия работает'; return; }
       const id = selected;
       try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
       return;
     }
-    const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images, immediate};
-    if (!video) { message = ''; images = []; scheduleDraft(''); }
+    const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images:attachments, immediate};
+    if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     await delivery.send(sent);
   }
@@ -507,18 +516,23 @@
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
   function setHidden(session, hidden) { if (connected) { error = ''; command({type:'visibility', id:session.id, hidden}); } }
-  function openSettings() { settingsOpen = true; }
+  function openSettings() { initialNodeId = undefined; settingsOpen = true; }
+  function newThread(nodeId) {
+    profileOpen = false;
+    initialNodeId = nodeId;
+    settingsOpen = true;
+  }
   function openRename() { newName = title; settingsOpen = false; renameOpen = true; }
   function rename() { if (!connected || !newName.trim()) return; error = ''; command({type:'rename', id:selected, name:newName}); renameOpen = false; }
-  async function createThread({harness, model, reasoning, name}) {
+  async function createThread({harness, model, reasoning, name, folder, nodeId}) {
     if (!current) return;
     try {
-      const {id} = await connection.request({type:'create', harness, model, reasoning, folder:current.folder});
+      const {id} = await connection.request({type:'create', harness, model, reasoning, folder:folder.trim(), nodeId});
       if (name.trim()) await connection.request({type:'rename', id, name});
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile() { drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
+  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -623,6 +637,11 @@
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
+  $: remote = current?.node_id != null;
+  $: node = nodes.find(n => n.id === current?.node_id);
+  $: readOnly = remote && (!nodesReady || !node);
+  $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
+  $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
   $: readingSecretary = current?.secretary && !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
@@ -644,7 +663,10 @@
     window.addEventListener('online', reconnect);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
-    const update = () => queueMicrotask(() => { keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement }); });
+    // При удалении активной кнопки focusout срабатывает внутри обновления Svelte.
+    const update = () => queueMicrotask(() => {
+      keyboard = keyboardInset({ viewport: vv, container: chatViewport, activeElement: document.activeElement });
+    });
     if (vv) { vv.addEventListener('resize', update); vv.addEventListener('scroll', update); }
     window.addEventListener('resize', update);
     document.addEventListener('focusin', update);
@@ -665,7 +687,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen
+  <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
     {showProgress} onchangeprogress={changeProgress}
     {connected}
     request={value => connection.request(value)}
@@ -680,7 +702,7 @@
     onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => (profileOpen = false)}
+    onback={() => { profileOpen = false; drawerOpen = profileMachines; }}
     onownerchange={name => (ownerName = name)}
     onsaveTtsEngine={saveTtsEngine}
     onsaveVoiceModel={saveVoiceModel}
@@ -693,6 +715,9 @@
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
     <TopBar
       {title}
+      status={remote ? (ready && current.status === 'running' ? 'Работает' : '') : ''}
+      machine={remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : ''}
+      {ready}
       working={working.length}
       onworking={() => workingSheet.open()}
       {connected}
@@ -703,6 +728,28 @@
       onsettings={openSettings}
     />
 
+    {#if remote || (current && !current.secretary && nodes.length)}
+      <div class="break-words bg-neutral-900 px-4 py-2 text-xs text-neutral-300">
+        <details class="group">
+          <summary class="flex min-w-0 cursor-pointer items-center gap-2">
+            <span class="shrink-0 text-neutral-400">{remote ? 'Папка' : 'Host'}</span>
+            <code class="min-w-0 flex-1 truncate group-open:hidden" dir="rtl"><bdi>{current.folder}</bdi></code>
+            <span class="text-neutral-400 group-open:hidden">⌄</span>
+            <span class="hidden text-neutral-400 group-open:inline">Скрыть путь</span>
+          </summary>
+          <code class="block max-h-24 select-text overflow-auto break-all py-1">{current.folder}</code>
+        </details>
+        {#if lostAccess}
+          <p class="mt-1 text-amber-300">Этот тред доступен только для чтения. Задания из очереди не будут запущены.</p>
+        {:else if remote && connected && nodesReady && !node}
+          <p class="mt-1 text-amber-300">Машина недоступна. Отправка отключена.</p>
+        {:else if remote && connected && nodesReady && !node.online}
+          <p class="mt-1 text-amber-300">Задания запустятся автоматически, когда {node.name} подключится. До запуска их можно отменить.</p>
+        {:else if remote && connected && nodesReady && !ready}
+          <p class="mt-1 text-amber-300">{current.harness} недоступен. Задания в очереди запустятся автоматически, когда агент станет доступен.</p>
+        {/if}
+      </div>
+    {/if}
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
@@ -717,7 +764,7 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
+      {#if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
     </Modal>
 
     <Modal open={limitsOpen} title="Лимиты" wide onrefresh={refreshLimits} onclose={() => (limitsOpen = false)}>
@@ -768,17 +815,24 @@
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
           {/if}
+          {#if lostAccess}
+            <div class="bg-neutral-950 p-3 text-center">
+              <button class="btn" disabled={!connected} onclick={() => openProfile(true)}>Подключить машину заново</button>
+              <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
+            </div>
+          {:else}
           {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel items={pending.waiting} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
+              <QueuePanel items={pending.waiting} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} />
             {/key}
           {/if}
-          <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer {remote} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={!connected || !current || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          {/if}
         </div>
       </div>
     </div>
 
 
-    <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}

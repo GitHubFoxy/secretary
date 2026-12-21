@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
 
-  let { items, connected, keyboard, onsendQueued } = $props();
+  let { items, connected, keyboard, offline, oncancelQueued, onsendQueued } = $props();
   let open = $state(true);
   let expanded = $state(null);
 </script>
@@ -11,7 +11,7 @@
     <button type="button" class="flex min-h-11 w-full items-center gap-2 px-3 text-left hover:bg-white/5" aria-expanded={open} onclick={() => open = !open}>
       <span class="font-medium">Очередь</span>
       <span class="rounded-full bg-white/10 px-2 text-xs leading-5 tabular-nums" aria-live="polite">{items.length}</span>
-      <span class="min-w-0 flex-1 truncate text-xs text-neutral-400">{!connected ? 'Нет связи' : open ? items[0].caption : items[0].text || 'Вложение'}</span>
+      <span class="min-w-0 flex-1 truncate text-xs text-neutral-400">{!connected ? 'Нет связи' : open ? offline ? 'В очереди на Host' : items[0].caption : items[0].text || 'Вложение'}</span>
       <Icon name="chevron" class="size-4 shrink-0 {open ? '' : 'rotate-180'}" />
     </button>
     {#if open}
@@ -29,7 +29,9 @@
               </button>
               {#if item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
             </div>
-            {#if item.sendNow}
+            {#if offline}
+              <button type="button" class="min-h-11 shrink-0 rounded-xl px-2 text-sm text-amber-200 disabled:opacity-40" disabled={!connected} onclick={() => oncancelQueued(item.id)}>Отменить</button>
+            {:else if item.sendNow}
               <button type="button" class="min-h-11 w-24 shrink-0 rounded-xl bg-white/5 px-2 text-xs font-medium text-neutral-100 hover:bg-white/10 disabled:opacity-40 sm:w-auto sm:px-3" disabled={!connected} onclick={() => onsendQueued(item.id)}>Отправить сейчас</button>
             {/if}
           </li>

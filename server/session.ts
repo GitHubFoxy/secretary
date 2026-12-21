@@ -8,7 +8,7 @@ import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { MessageQueue, type Message } from './queue';
 
-export type SessionRow = { id: number; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
+export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
@@ -52,8 +52,9 @@ export class Session {
   constructor(
     private db: Database,
     private row: SessionRow,
-    private turns: Record<string, Turn>,
+    private resolveTurn: (row: SessionRow) => Turn | undefined,
     private turnContext: (row: SessionRow, compact: boolean) => TurnContext = () => ({}),
+    private nodeAvailable: () => boolean = () => true,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
   }
@@ -154,6 +155,9 @@ export class Session {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
+    if (this.row.node_id !== null && [input, inputFiles].some(value => Array.isArray(value) && value.length)) {
+      throw new Error('Файлы и изображения для Node пока не поддерживаются');
+    }
     const images = validateImages(input);
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
@@ -164,6 +168,7 @@ export class Session {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
       return;
     }
+    this.requireAccess();
     const urgent = immediate && !!this.turn;
     this.queue.add(text, images, urgent, voice, speechTarget, files, false, digest === undefined ? undefined : () => {
       this.db.query('INSERT INTO message_receipts VALUES (?, ?, ?)').run(clientMessageId as string, this.id, digest);
@@ -180,9 +185,24 @@ export class Session {
     await this.runTurn([], true);
   }
 
-  showFiles(files: FileAttachment[], text: string) { this.emit({ type: 'agent_files', text, files }); }
+  showFiles(files: FileAttachment[], text: string) {
+    if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
+    this.emit({ type: 'agent_files', text, files });
+  }
+
+  get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
+
+  requireAccess() {
+    if (this.revoked) throw new Error('Доступ к Node отозван');
+  }
+
+  cancelQueued(id: unknown) {
+    if (this.row.node_id === null) throw new Error('Отмена доступна только на Node');
+    this.queue.cancel(id, this.turn?.items ?? []);
+  }
 
   sendQueued(id: unknown) {
+    this.requireAccess();
     this.queue.promote(id, this.turn?.items ?? []);
     this.stopped = false;
     this.startOrInterrupt(true);
@@ -212,6 +232,7 @@ export class Session {
   // Advancing the schedule and persisting its message must be one transaction.
   enqueueScheduled(text: string, commit: () => void) {
     if (this.deleted) throw new Error('Сессия удалена');
+    this.requireAccess();
     this.queue.add(text, [], false, false, undefined, [], false, commit);
     this.stopped = false;
     this.resumePending();
@@ -220,7 +241,7 @@ export class Session {
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      if (hadHarnessSession) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
+      if (hadHarnessSession && this.row.node_id === null) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], true);
     })();
   }
 
@@ -257,6 +278,12 @@ export class Session {
 
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
   private async runTurn(items: Message[], compact: boolean) {
+    const run = this.resolveTurn(this.row);
+    if (!run) {
+      if (compact) throw new Error('Машина или harness недоступны');
+      if (this.info.status === 'running') this.setStatus('interrupted');
+      return;
+    }
     const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     this.setStatus('running');
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
@@ -284,17 +311,17 @@ export class Session {
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         onSessionId: id => {
-          if (compact || id === this.row.harness_session_id) return;
+          if (this.turn !== turn || compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
           this.row.harness_session_id = id;
         },
         onDispatching: () => {
-          if (turn.delivery !== 'waiting') return;
+          if (this.turn !== turn || turn.delivery !== 'waiting') return;
           this.queue.inFlight(items);
           turn.delivery = 'dispatched';
         },
         onAccepted: () => {
-          if (turn.delivery === 'accepted') return;
+          if (this.turn !== turn || turn.delivery === 'accepted') return;
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.queue.accept(items);
           turn.delivery = 'accepted';
@@ -322,7 +349,7 @@ export class Session {
         },
       };
       try {
-        completed = await this.turns[this.row.harness](options, text, images);
+        completed = await run(options, text, images);
       } finally {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&

@@ -1,0 +1,115 @@
+// Из web с playwright-core >= 1.48: node browser-tests/nodes-164.js /путь/к/сборке
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { chromium } from 'playwright-core';
+
+const dist = process.argv[2];
+const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
+const project = '/home/dev/project';
+
+async function mockHost(page) {
+  const commands = [];
+  const sessions = [{id:1, secretary:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}];
+  let emit;
+  await page.route('**/*', route => {
+    const {pathname} = new URL(route.request().url());
+    if (pathname === '/' || pathname.startsWith('/assets/')) {
+      return route.fulfill({path:join(dist, pathname === '/' ? 'index.html' : pathname)});
+    }
+    const json = pathname === '/harnesses' ? {harnesses:['claude']} :
+      pathname === '/model-details' ? [{id:'test', supportedReasoningEfforts:[]}] : {};
+    return route.fulfill({json});
+  });
+  await page.routeWebSocket('**/*', ws => {
+    emit = event => ws.send(JSON.stringify(event));
+    ws.onMessage(data => {
+      const cmd = JSON.parse(data);
+      commands.push(cmd);
+      const reply = {type:'reply', requestId:cmd.requestId};
+      if (cmd.type === 'draft') reply.text = '';
+      if (cmd.type === 'read') Object.assign(reply, {messages:[], queue:[]});
+      if (cmd.type === 'create') {
+        reply.id = 2;
+        sessions.push({id:2, name:'Remote', folder:cmd.folder, node_id:cmd.nodeId, harness:cmd.harness, model:cmd.model, status:'idle'});
+        emit({type:'sessions', sessions});
+      }
+      emit(reply);
+      if (cmd.type === 'send') emit({type:'queue', sessionId:cmd.id, items:[{id:7, text:cmd.text, images:[]}]});
+      if (cmd.type === 'cancelQueued') emit({type:'queue', sessionId:cmd.id, items:[]});
+    });
+    emit({type:'sessions', sessions});
+    emit({type:'nodes', nodes:[laptop]});
+  });
+  return {commands, revoke() {
+    emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});
+  }};
+}
+
+for (const mobile of [false, true]) {
+  test(`#164 Chromium ${mobile ? 'mobile' : 'desktop'}`, async t => {
+    const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
+    t.after(() => browser.close());
+    const page = await browser.newPage({
+      serviceWorkers:'block', isMobile:mobile, hasTouch:mobile,
+      viewport:mobile ? {width:390, height:844} : {width:1440, height:900},
+    });
+    page.setDefaultTimeout(4000);
+    const activate = locator => mobile ? locator.tap() : locator.click();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const host = await mockHost(page);
+    const button = name => page.getByRole('button', {name, exact:true});
+    await page.goto('https://host.test/');
+    await activate(button('Список сессий'));
+    await activate(button('Подключить машину'));
+    await page.getByRole('heading', {name:'Машины'}).waitFor();
+    await activate(button('Создать тред на Laptop'));
+
+    const picker = page.getByRole('combobox', {name:'Машина'});
+    const folder = page.getByLabel(/Папка на машине/);
+    assert.equal(await picker.inputValue(), laptop.id);
+    assert.equal(await folder.inputValue(), '');
+    assert(await button('Создать тред').isDisabled());
+    await folder.fill(project);
+    await picker.selectOption('');
+    assert.equal(await folder.inputValue(), '');
+    assert(await button('Создать тред').isDisabled());
+    await picker.selectOption(laptop.id);
+    assert.equal(await folder.inputValue(), project);
+    await activate(button('Создать тред'));
+
+    await page.getByText(/Laptop.*не в сети/i).first().waitFor();
+    const create = host.commands.find(c => c.type === 'create');
+    assert.equal(create.nodeId, laptop.id);
+    assert.equal(create.folder, project);
+    const input = page.locator('textarea');
+    await input.fill('offline test');
+    await activate(button('Отправить'));
+    const cancel = button('Отменить');
+    await cancel.waitFor();
+    assert.match(await page.locator('body').innerText(), /очеред/i);
+    const autoStart = page.getByText(/Задания запустятся автоматически, когда /);
+    await autoStart.waitFor();
+    await activate(cancel);
+    await cancel.waitFor({state:'hidden'});
+    const {id, messageId} = host.commands.find(c => c.type === 'cancelQueued');
+    assert.deepEqual({id, messageId}, {id:2, messageId:7});
+
+    await input.fill('revoked test');
+    host.revoke();
+    await page.getByText('Laptop · Доступ отозван', {exact:true}).waitFor();
+    assert.equal(await page.getByText(/Laptop.*не в сети/i).count(), 0);
+    assert(!await autoStart.isVisible());
+    const send = button('Отправить');
+    assert(!await send.isVisible() || await send.isDisabled());
+    if (await input.isVisible()) await input.press('Enter');
+    await activate(button('Создать новый тред'));
+    await folder.waitFor();
+    assert.equal(await folder.inputValue(), '');
+    assert(await button('Создать тред').isDisabled());
+    assert.equal(await picker.locator('option[value="n1"]:enabled').count(), 0);
+    assert.deepEqual(host.commands.filter(c => c.type === 'send').map(c => [c.id, c.text]), [[2, 'offline test']]);
+    assert.deepEqual(errors, []);
+  });
+}

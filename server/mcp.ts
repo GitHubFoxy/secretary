@@ -25,6 +25,8 @@ function buildVersion() {
 
 type ModelList = (harness: string) => Promise<{ id: string; supportedReasoningEfforts: { reasoningEffort: string }[] }[]>;
 
+const remoteTools = new Set(['list', 'send', 'read', 'stop']);
+
 type ToolContext = {
   sessions: Sessions;
   callerId: number;
@@ -39,7 +41,8 @@ type ToolContext = {
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, nodeId: string | null = null) {
+  const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
   return [
@@ -91,18 +94,25 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     [
       'list',
-      `Показать список ${targetGen} (id, имя, папка, harness, модель, статус) и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
+      remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
       { hidden: { type: 'boolean', description: 'Показать только скрытые владельцем' } },
       [],
       async ({ sessions, callerId, availableModels }: ToolContext, args: any) => {
         const all = sessions.list().filter(s => (isSecretary ? isSpecialist(s) : s.parent_id === callerId) && !!s.hidden === (args.hidden === true));
-        return { sessions: all, models: await availableModels() };
+        const nodes = sessions.nodes;
+        if (remote) {
+          const children = all.filter(s => s.node_id === nodeId).map(({ id, name, folder, harness, model, reasoning, status }) =>
+            ({ id, name, folder, harness, model, reasoning, status, node_id: nodeId }));
+          return { sessions: children, nodes: nodes.filter(n => n.id === nodeId), models: {} };
+        }
+        return { sessions: all, nodes, models: await availableModels() };
       },
     ],
     [
       'send',
       isSecretary
         ? 'Отправить задачу Specialist. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Specialist по name и folder и сразу запускает задачу (harness, model, reasoning — из настройки владельца для новых Specialists, иначе как у тебя).'
+        : remote ? 'Создать Worker на своей Node по name или отправить сообщение своему Worker по id. Папка и настройки наследуются.'
         : 'Отправить задачу Worker. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Worker по name (folder необязателен, по умолчанию твоя папка; worktree: true создаёт отдельный worktree от HEAD без незакоммиченных файлов; harness, model, reasoning наследуются).',
       {
         message: { type: 'string', description: 'Текст задачи или сообщения' },
@@ -110,7 +120,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         immediate: { type: 'boolean', description: 'Прервать текущий ход и отправить сразу (только с id)' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
         folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' },
-        ...(!isSecretary ? { worktree: { type: 'boolean', description: 'Создать Worker в отдельном git worktree от текущего HEAD; без id и folder' } } : {}),
+        ...(isSecretary ? { node: { type: 'string', description: 'Имя Node из list для нового Specialist. Без node используется Host.' } } : {}),
+        ...(!isSecretary && !remote ? { worktree: { type: 'boolean', description: 'Создать Worker в отдельном git worktree от текущего HEAD; без id и folder' } } : {}),
         harness: { type: 'string', enum: harnesses, description: 'Harness (по умолчанию — см. описание send)' },
         model: { type: 'string', description: 'Модель из list (по умолчанию — см. описание send)' },
         reasoning: { type: 'string', description: 'Уровень reasoning из list (по умолчанию — см. описание send)' },
@@ -118,14 +129,29 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       ['message'],
       async ({ sessions, callerId, root, resolveTarget }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
+        if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
+          throw new Error('Машину можно выбрать только по имени node для нового Specialist');
+        }
+        if (remote && args.worktree) throw new Error('worktree недоступен на Node');
         if (args.worktree === true && (isSecretary || args.id !== undefined || args.folder !== undefined)) throw new Error('worktree доступен только для нового Worker без folder');
+        function status(session: ReturnType<Sessions['get']>) {
+          const id = session.info.node_id;
+          if (id && !sessions.nodes.some(n => n.id === id && n.online)) return 'queued';
+          return session.info.status;
+        }
         if (args.id !== undefined) {
           const target = resolveTarget(callerId, isSecretary, args.id);
           target.send(args.message, undefined, args.immediate === true);
-          return { id: target.id, status: target.info.status };
+          return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
         const caller = sessions.get(callerId).info;
+        let destination = nodeId;
+        if (args.node !== undefined) {
+          const matches = (sessions.nodes).filter(n => n.name === args.node);
+          if (matches.length !== 1) throw new Error('Укажите уникальное имя Node из list');
+          destination = matches[0].id;
+        }
         const folder = typeof args.folder === 'string' && args.folder.trim()
           ? args.folder.trim()
           : (isSecretary ? '' : caller.folder);
@@ -140,11 +166,13 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
           ? args.reasoning.trim()
           : (sameHarness && model === base.model ? base.reasoning : null);
-        await sessions.check({ harness, model, reasoning });
+        if (args.worktree === true) await sessions.check({ harness, model, reasoning });
         const worktree = args.worktree === true ? await createWorktree(folder) : null;
         let child;
         try {
-          child = await sessions.create({ harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() });
+          const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
+          child = await sessions.create(settings);
+          if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
           child.send(args.message);
         } catch (error) {
           if (child) sessions.delete(child.id);
@@ -153,21 +181,26 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           throw error;
         }
-        return { id: child.id, status: 'running', ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
+        return { id: child.id, status: status(child), ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
       },
     ],
     [
       'read',
-      `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
+      remote ? 'Прочитать текст сообщений своего Worker.' : `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
       {
         id: { type: 'number', description: `id ${target}` },
         limit: { type: 'number', description: 'Сколько сообщений вернуть (1–100, по умолчанию 10)' },
-        raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' },
+        ...(!remote ? { raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' } } : {}),
       },
       ['id'],
       async ({ sessions, callerId, resolveTarget }: ToolContext, args: any) => {
         const target = resolveTarget(callerId, isSecretary, args.id, isSecretary);
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
+        if (remote) {
+          if (args.raw) throw new Error('Сырые события недоступны');
+          return sessions.chatHistory(target.id, limit).flatMap(m =>
+            m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
+        }
         if (args.raw === true) {
           return target.events(limit).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
@@ -280,7 +313,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { url: issueUrl(args.title.trim(), args.body.trim(), sessions.get(callerId).info) };
       },
     ]] : []),
-  ].map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
+  ].filter(([name]) => !remote || remoteTools.has(String(name)))
+    .map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
 }
 
 export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
@@ -303,15 +337,17 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
 
   function resolveTarget(callerId: number, isSecretary: boolean, id: unknown, allowSelf = false) {
     const target = sessions.get(id);
+    const nodeId = sessions.get(callerId).info.node_id;
+    if (nodeId !== null && target.info.node_id !== nodeId) throw new Error('Нет доступа к Session');
     if (!allowSelf && target.id === callerId) throw new Error('Нельзя выполнить это действие для самой себя');
     if (target.id === SECRETARY_ID && !allowSelf) throw new Error('Нельзя выполнить это действие для Secretary Agent');
     if (!isSecretary && target.info.parent_id !== callerId) throw new Error('Нет доступа к чужой сессии');
     return target;
   }
 
-  async function call(callerId: number, isSecretary: boolean, name: string, args: any) {
+  async function call(callerId: number, isSecretary: boolean, definitions: ReturnType<typeof toolDefinitions>, name: string, args: any) {
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
-    const tool = toolDefinitions(isSecretary, sessions.harnesses, !!sessions.get(callerId).replyToken).find(tool => tool.name === name);
+    const tool = definitions.find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
     const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
@@ -340,10 +376,19 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
-      if (msg.method === 'tools/list') return ok({ tools: toolsFor(isSecretary, sessions.harnesses, !!sessions.get(callerId).replyToken) });
+      const nodeId = caller.node_id;
+      const nodes = sessions.nodes;
+      const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
+        : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
+      const definitions = toolDefinitions(isSecretary, harnesses, !!sessions.get(callerId).replyToken, nodeId);
+      if (msg.method === 'tools/list') return ok({ tools: definitions.map(({ call, ...schema }) => schema) });
       if (msg.method === 'tools/call') {
-        try { return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, msg.params.name, msg.params.arguments || {})) }] }); }
-        catch (error) { return ok({ isError: true, content: [{ type: 'text', text: String(error) }] }); }
+        try { return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, definitions, msg.params.name, msg.params.arguments || {})) }] }); }
+        catch (error) {
+          const text = nodeId === null ? String(error)
+            : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';
+          return ok({ isError: true, content: [{ type: 'text', text }] });
+        }
       }
       return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
     },
