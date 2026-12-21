@@ -119,6 +119,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   callStart: (cmd, send) => calls.start(cmd, send),
   callEnd: (cmd, send) => calls.end(cmd, send),
+  callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
     if (cmd.callId !== undefined) {

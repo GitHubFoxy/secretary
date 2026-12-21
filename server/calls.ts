@@ -15,9 +15,12 @@ function identity({id, callId}: Command) {
 export class VoiceCalls {
   private active = new Map<Socket, {callId: string; cursor: number; started: number}>();
 
-  constructor(private db: Database, private publish: (message: object) => void) {}
+  constructor(private db: Database, private publish: (message: object) => void) {
+    // No websocket from the previous process can still own an unfinished call.
+    db.run('UPDATE voice_calls SET interrupted = 1 WHERE duration_ms IS NULL AND interrupted = 0');
+  }
 
-  private announce(callId: string, cursor: number, durationMs: number) {
+  private announce(callId: string, cursor: number, durationMs: number | null) {
     this.publish({type:'message', sessionId:SECRETARY_ID, message:{kind:'call', callId, cursor, durationMs}});
   }
 
@@ -33,7 +36,7 @@ export class VoiceCalls {
       return cursor;
     })();
     this.active.set(socket, {callId, cursor, started:performance.now()});
-    this.announce(callId, cursor, 0);
+    this.announce(callId, cursor, null);
   }
 
   requireActive(cmd: Command, socket: Socket) {
@@ -55,6 +58,12 @@ export class VoiceCalls {
   close(socket: Socket) {
     const call = this.active.get(socket);
     if (call) this.end({id:SECRETARY_ID, callId:call.callId, durationMs:Math.round(performance.now() - call.started)}, socket);
+  }
+
+  receipt(cmd: Command & {clientMessageId: string}) {
+    identity(cmd);
+    if (typeof cmd.clientMessageId !== 'string') throw new Error('Нет идентификатора сообщения');
+    return {received: !!this.db.query('SELECT 1 FROM message_receipts WHERE id = ? AND session_id = ?').get(cmd.clientMessageId, SECRETARY_ID)};
   }
 
   transcript(cmd: Command) {

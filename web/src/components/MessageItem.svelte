@@ -95,7 +95,7 @@
       {#if m.error}
         <p role="alert" class="max-w-[85%] text-right text-xs text-red-400 [overflow-wrap:anywhere]">{m.error}</p>
         <div class="flex flex-wrap justify-end gap-1">
-          <button class="btn-ghost min-h-11 text-sm text-violet-300" disabled={!connected} onclick={() => onretryVoice(m)}>Повторить</button>
+          <button class="btn-ghost min-h-11 text-sm text-violet-300" disabled={!connected} onclick={() => onretryVoice(m)}>{m.checkCall ? 'Проверить доставку' : 'Повторить'}</button>
           <button class="btn-ghost min-h-11 text-sm" onclick={() => oncancelVoice(m)}>Отменить</button>
         </div>
       {/if}

@@ -4,7 +4,7 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'call'; callId: string; durationMs: number }
+  | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -236,8 +236,8 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'chat' && event.type === 'call_start') {
-        const call = db.query('SELECT duration_ms FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null};
-        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms ?? 0, cursor};
+        const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
+        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};
         continue;
       }
       const message = chatMessage(event, row.time);

@@ -52,6 +52,7 @@ export function openDatabase(path: string) {
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
+  addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
   db.run("CREATE INDEX IF NOT EXISTS events_call ON events(json_extract(json, '$.callId')) WHERE json_extract(json, '$.callId') IS NOT NULL");
   // Messages confirmed to the client that have not reached a harness yet. They survive a restart.
   db.run(`CREATE TABLE IF NOT EXISTS pending_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, urgent INTEGER NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL)`);

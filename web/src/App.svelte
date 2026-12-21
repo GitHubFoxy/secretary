@@ -84,7 +84,7 @@
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
     activeCall = null;
-    controller.abort();
+    controller.abort(connected ? 'closed' : 'offline');
     // On disconnect the server closes this UUID. Never replay callEnd on another socket.
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
       .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
@@ -231,7 +231,9 @@
   });
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
-    onOpen: () => { connected = true; if (voiceMode || overlay) startCall(); apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
+    onOpen: () => { connected = true; if (voiceMode || overlay) startCall();
+      for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
+      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
     onClose: () => { connected = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
@@ -433,7 +435,18 @@
     voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     for (const image of item.images ?? []) if (image.url) URL.revokeObjectURL(image.url);
   }
+  async function checkCallReceipt(item) {
+    try {
+      const result = await connection.request({type:'callReceipt', id:item.id, callId:item.checkCall, clientMessageId:item.key}, 15000);
+      if (result.received) discardVoice(item);
+      else if (result.received === false) voiceMessages = voiceMessages.map(v => v.key === item.key
+        ? {...v, checkCall:null, error:'Фраза не доставлена. Можно отправить её отдельно в чат.'} : v);
+    } catch {
+      // The next reconnect or manual check can confirm the receipt without resending the turn.
+    }
+  }
   async function sendVoice(item) {
+    if (item.checkCall) return checkCallReceipt(item);
     const call = item.speech ? activeCall : null;
     if (item.speech && !call) return;
     const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
@@ -463,7 +476,7 @@
             item.timing.recognized = performance.now();
             voiceTimings.set(item.key, item.timing);
           }
-          if (!call) update({transcript});
+          update({transcript});
         }
         const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
@@ -484,14 +497,23 @@
       else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
+      if (call && (call.controller.signal.reason === 'offline' || err.disconnected || err.uncertain)) {
+        // Preserve the recording in memory. An explicit retry becomes a normal voice note
+        // with the same UUID, never a continuation on a different call.
+        delivery.forget(item.key);
+        const checkCall = err.disconnected || err.uncertain ? call.callId : null;
+        update({speech:false, immediate:false, timing:undefined, signal:undefined, checkCall,
+          error:checkCall ? 'Доставка фразы не подтверждена. Проверьте её в чате.' : 'Связь прервалась. Можно отправить фразу отдельно в чат.'});
+        if (connected && checkCall) checkCallReceipt({...item, checkCall});
+        return;
+      }
       if (call && (call.controller.signal.aborted || item.signal?.aborted)) {
         discardVoice(item);
         return;
       }
       let reason = deliveryError(err);
       if (item.speech) {
-        if (err.disconnected || err.uncertain) reason = 'Доставка не подтверждена. Проверьте чат.';
-        else if (item.timing?.recognized) reason = 'Не удалось отправить фразу. Проверьте чат.';
+        if (item.timing?.recognized) reason = 'Не удалось отправить фразу. Проверьте чат.';
         else reason = 'Не удалось распознать речь. Повторите или напишите в чат.';
       }
       update({error:reason});

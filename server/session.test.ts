@@ -1059,3 +1059,19 @@ test('после открытия базы длинный звонок зани�
     rmSync(folder, {recursive:true});
   }
 });
+
+test('активный звонок отличается от прерванного после перезапуска, подтверждение не запускает ход', () => {
+  const {db,sessions,calls} = setup();
+  const cmd = {id:1,callId:crypto.randomUUID(),clientMessageId:crypto.randomUUID()};
+  const socket = () => {};
+  const voice = new VoiceCalls(db, () => {});
+  voice.start(cmd, socket);
+  expect(chatPage(db,1).messages[0]).toMatchObject({kind:'call',durationMs:null});
+  expect(voice.receipt(cmd).received).toBe(false);
+  sessions.get(1).send('вопрос', [], false, true, socket, [], cmd.clientMessageId, cmd.callId);
+  const restarted = new VoiceCalls(db, () => {});
+  expect(chatPage(db,1).messages[0]).toMatchObject({durationMs:null, interrupted:true});
+  expect(restarted.receipt(cmd).received).toBe(true);
+  expect(() => restarted.receipt({...cmd,id:2})).toThrow();
+  expect(calls).toHaveLength(1);
+});
