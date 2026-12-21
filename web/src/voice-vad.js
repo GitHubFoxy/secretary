@@ -46,7 +46,8 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   // Pitch can disappear inside a sustained vowel. Keep the candidate briefly,
   // but only voiced windows count towards cancellation.
   const silence = active ? 0 : state.silence + VAD.window;
-  const keep = speaking && rms > threshold && state.voicedMs >= 125 && silence <= 150;
+  const gap = state.gap + (active ? 0 : VAD.window);
+  const keep = speaking && rms > threshold && state.voicedMs > 0 && gap <= 150;
   const voicedMs = keep ? state.voicedMs + (active ? VAD.window : 0) : speaking ? continuous : 0;
   // Allow a short voiced segment next to a fricative in either order.
   const onset = !speaking ? 0 : hiss ? 200 : Math.max(0, state.onset - VAD.window);
@@ -58,8 +59,8 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const confirm = speaking ? VAD.interrupt : state.speech ? VAD.window : 75;
   const added = continuous < confirm ? 0 : continuous === confirm ? continuous : VAD.window;
   const speech = state.speech + added;
-  return {noise, speech, continuous, silence, speaking, voicedMs, recentVoice, onset, vowels, candidate, interrupt, interrupted,
+  return {noise, speech, continuous, silence, speaking, voicedMs, gap:keep ? gap : 0, recentVoice, onset, vowels, candidate, interrupt, interrupted,
     end:(interrupted || speech >= VAD.speech) && silence >= VAD.silence};
 }
 
-export const initialVoiceActivity = () => ({noise:VAD.floor / VAD.noiseFactor, voicedMs:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
+export const initialVoiceActivity = () => ({noise:VAD.floor / VAD.noiseFactor, voicedMs:0, gap:0, recentVoice:0, onset:0, vowels:0, candidate:false, interrupted:false, speech:0, continuous:0, silence:0, speaking:false});
