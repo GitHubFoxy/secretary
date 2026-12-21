@@ -1,11 +1,12 @@
 import { chatTranscript } from './chat';
 import { expect, test, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { openDatabase } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { LiveTasks } from './live-tasks';
+import { setSpecialistModel } from './persona';
 import { Sessions } from './sessions';
 
 const roots: string[] = [];
@@ -13,7 +14,10 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function setup(folder = mkdtempSync(join(tmpdir(), 'live-test-'))) {
+function setup(
+  folder = mkdtempSync(join(tmpdir(), 'live-test-')),
+  checkModel: (harness: string, model: string, reasoning: string) => Promise<void> = async () => {},
+) {
   roots.push(folder);
   const db = openDatabase(join(folder, 'test.sqlite'));
   const calls: { options: TurnOptions; text: string; finish(ok: boolean): void }[] = [];
@@ -25,7 +29,7 @@ function setup(folder = mkdtempSync(join(tmpdir(), 'live-test-'))) {
   });
   const events: string[] = [];
   const sessions = new Sessions(db, {
-    turns: { claude: turn }, async checkModel() {}, onChange() {},
+    turns: { claude: turn }, checkModel, onChange() {},
     onEvent(_, event) { events.push(event.type); },
   });
   sessions.load(folder);
@@ -34,13 +38,13 @@ function setup(folder = mkdtempSync(join(tmpdir(), 'live-test-'))) {
 
 test('отдельный Specialist, прогресс, результат и повтор после открытия базы', async () => {
   const { db, folder, calls, live } = setup();
-  const { task } = live.run('start', 0, 'проверь /tmp', 'a');
+  const { task } = await live.run('start', 0, 'проверь /tmp', 'a');
   const first = calls[0];
   expect(first.options.mcpRole).toBe('specialist');
   expect(dirname(first.options.folder)).toBe(folder);
   expect(statSync(first.options.folder).mode & 0o777).toBe(0o700);
   first.options.onEvent({type:'result', result:'смотрю'});
-  expect(live.run('status', task, '', '')).toEqual({task, status:'running', progress:'смотрю'});
+  expect(await live.run('status', task, '', '')).toEqual({task, status:'running', progress:'смотрю'});
   first.options.onEvent({type:'result', result:'готово'});
   first.finish(true);
   await Bun.sleep(0);
@@ -50,11 +54,11 @@ test('отдельный Specialist, прогресс, результат и п�
   db.close();
 
   const next = setup(folder);
-  expect(next.live.run('start', 0, 'проверь /tmp', 'a')).toEqual({task, status:'completed', result:'готово'});
+  expect(await next.live.run('start', 0, 'проверь /tmp', 'a')).toEqual({task, status:'completed', result:'готово'});
   expect(next.calls).toHaveLength(0);
-  expect(() => next.live.run('start', 0, 'подмена', 'a')).toThrow();
-  next.live.run('followup', task, 'подробнее', 'b');
-  next.live.run('followup', task, 'подробнее', 'b');
+  await expect(next.live.run('start', 0, 'подмена', 'a')).rejects.toThrow();
+  await next.live.run('followup', task, 'подробнее', 'b');
+  await next.live.run('followup', task, 'подробнее', 'b');
   expect(next.calls[0].options.folder).toBe(first.options.folder);
   expect(next.calls[0].text).toBe('подробнее');
   expect(next.sessions.get(task).queue.length).toBe(0);
@@ -68,43 +72,43 @@ test('чужие сессии недоступны, отмена затраги�
   const other = await sessions.create({folder, harness:'claude', model:'opus', reasoning:null, parentId:1});
   for (const id of [1, other.id]) {
     for (const action of ['status','cancel','followup'])
-      expect(() => live.run(action, id, action === 'followup' ? 'текст' : '', 'x')).toThrow();
+      await expect(live.run(action, id, action === 'followup' ? 'текст' : '', 'x')).rejects.toThrow();
   }
-  const {task} = live.run('start', 0, 'один', 'a');
-  const second = live.run('start', 0, 'два', 'b');
-  live.run('followup', task, 'ещё', 'c');
-  expect(() => live.run('followup', second.task, 'ещё', 'c')).toThrow();
-  live.run('cancel', task, '', 'd');
+  const {task} = await live.run('start', 0, 'один', 'a');
+  const second = await live.run('start', 0, 'два', 'b');
+  await live.run('followup', task, 'ещё', 'c');
+  await expect(live.run('followup', second.task, 'ещё', 'c')).rejects.toThrow();
+  await live.run('cancel', task, '', 'd');
   expect(calls[0].options.stop.aborted).toBe(true);
   expect(calls[1].options.stop.aborted).toBe(false);
   calls[0].finish(false);
   calls[1].finish(true);
   await Bun.sleep(0);
   expect(calls).toHaveLength(2);
-  expect(live.run('cancel', task, '', 'd')).toEqual({task, status:'cancelled'});
-  expect(() => live.run('followup', task, 'ещё', 'e')).toThrow();
+  expect(await live.run('cancel', task, '', 'd')).toEqual({task, status:'cancelled'});
+  await expect(live.run('followup', task, 'ещё', 'e')).rejects.toThrow();
   db.run('UPDATE sessions SET folder = ? WHERE id = ?', [folder, second.task]);
-  expect(() => live.run('status', second.task, '', '')).toThrow();
+  await expect(live.run('status', second.task, '', '')).rejects.toThrow();
   db.close();
 });
 
 test('ключи уточнения и отмены сохраняются после перезапуска', async () => {
   const { db, folder, live, calls } = setup();
-  const { task } = live.run('start', 0, 'первый ход', 'a');
-  expect(live.run('followup', task, 'уточнение', 'b')).toEqual({task, status:'queued'});
+  const { task } = await live.run('start', 0, 'первый ход', 'a');
+  expect(await live.run('followup', task, 'уточнение', 'b')).toEqual({task, status:'queued'});
   calls[0].finish(true);
   await Bun.sleep(0);
   expect(calls[1].text).toBe('уточнение');
-  live.run('cancel', task, '', 'c');
+  await live.run('cancel', task, '', 'c');
   calls[1].finish(false);
   await Bun.sleep(0);
   db.close();
 
   const next = setup(folder);
-  expect(next.live.run('followup', task, 'уточнение', 'b')).toEqual({task, status:'cancelled'});
-  expect(next.live.run('cancel', task, '', 'c')).toEqual({task, status:'cancelled'});
-  expect(() => next.live.run('start', 0, 'другая задача', 'c')).toThrow();
-  expect(() => next.live.run('followup', task, 'новый ход', 'd')).toThrow();
+  expect(await next.live.run('followup', task, 'уточнение', 'b')).toEqual({task, status:'cancelled'});
+  expect(await next.live.run('cancel', task, '', 'c')).toEqual({task, status:'cancelled'});
+  await expect(next.live.run('start', 0, 'другая задача', 'c')).rejects.toThrow();
+  await expect(next.live.run('followup', task, 'новый ход', 'd')).rejects.toThrow();
   expect(next.calls).toHaveLength(0);
   next.db.close();
 });
@@ -112,10 +116,10 @@ test('ключи уточнения и отмены сохраняются по�
 test('после переподключения список и опрос прогресса работают без записи', async () => {
   const { db, live, sessions, folder, calls } = setup();
   await sessions.create({folder, harness:'claude', model:'opus', reasoning:null, parentId:1});
-  const ids = ['  собрать\n отчёт ', 'вторая', 'отмена', 'удалена', 'подмена', 'нет папки'].map((text, i) =>
-    (live.run('start', 0, text, String(i))).task);
+  const ids = await Promise.all(['  собрать\n отчёт ', 'вторая', 'отмена', 'удалена', 'подмена', 'нет папки'].map(async (text, i) =>
+    (await live.run('start', 0, text, String(i))).task));
   const [first, second, cancelled, deleted, changed, missing] = ids;
-  live.run('cancel', cancelled, '', 'stop');
+  await live.run('cancel', cancelled, '', 'stop');
   for (const call of calls) call.finish(!call.options.stop.aborted);
   await Bun.sleep(0);
   sessions.delete(deleted);
@@ -125,14 +129,14 @@ test('после переподключения список и опрос пр�
   db.close();
 
   const next = setup(folder);
-  next.live.run('followup', first, 'как дела?', 'continue');
+  await next.live.run('followup', first, 'как дела?', 'continue');
   next.calls[0].options.onEvent({type:'result', result:'собираю'});
   next.db.run('PRAGMA query_only = ON');
   expect(next.live.list()).toEqual([{id:second, name:'Моя задача'}, {id:first, name:'собрать отчёт'}]);
   for (const key of ['', 'stop', 'unused']) {
-    expect(next.live.run('status', first, '', key)).toEqual({task:first, status:'running', progress:'собираю'});
+    expect(await next.live.run('status', first, '', key)).toEqual({task:first, status:'running', progress:'собираю'});
   }
-  for (const id of [deleted, changed, missing]) expect(() => next.live.run('status', id, '', '')).toThrow();
+  for (const id of [deleted, changed, missing]) await expect(next.live.run('status', id, '', '')).rejects.toThrow();
   expect(next.calls).toHaveLength(1);
   next.db.run('PRAGMA query_only = OFF');
   next.calls[0].finish(false);
@@ -147,7 +151,7 @@ test('отчёты Worker и Specialist остаются в чате и конт
   parent.send('реплика', [], false, true, target, [], crypto.randomUUID(), crypto.randomUUID());
   expect(events).toContain('speech_start');
 
-  const { task } = live.run('start', 0, 'проверка', 'a');
+  const { task } = await live.run('start', 0, 'проверка', 'a');
   const worker = await sessions.create({folder, harness:'claude', model:'opus', reasoning:null, parentId:task});
   worker.send('проверь файл');
   calls[2].options.onEvent({type:'result', result:'файл проверен'});
@@ -176,5 +180,57 @@ test('отчёты Worker и Specialist остаются в чате и конт
   await Bun.sleep(0);
   expect(events.filter(type => type.startsWith('speech_'))).toEqual(['speech_start', 'speech_end']);
   expect(events).toContain('secretary_reply');
+  db.close();
+});
+
+test('два LiveTasks во время проверки reasoning создают один Specialist и не допускают подмену', async () => {
+  const started = Promise.withResolvers<void>();
+  const check = Promise.withResolvers<void>();
+  const checks: string[][] = [];
+  const { live, sessions, db, folder, calls } = setup(undefined, async (...args) => {
+    checks.push(args);
+    started.resolve();
+    await check.promise;
+  });
+  setSpecialistModel(folder, { harness:'claude', model:'opus', reasoning:'high' });
+  const other = new LiveTasks(sessions, db);
+  const first = live.run('start', 0, 'задача', 'same');
+  await started.promise;
+  const duplicate = other.run('start', 0, 'задача', 'same');
+  const connection = openDatabase(join(folder, 'test.sqlite'));
+  const concurrent = new LiveTasks(sessions, connection).run('start', 0, 'задача', 'same');
+  await expect(other.run('start', 0, 'подмена', 'same')).rejects.toThrow();
+  await expect(other.run('cancel', 1, '', 'same')).rejects.toThrow('Ключ');
+  expect(calls).toHaveLength(0);
+  expect(other.list()).toEqual([]);
+  check.resolve();
+  const [a, b, c] = await Promise.all([first, duplicate, concurrent]);
+  connection.close();
+  expect(a).toEqual(c);
+  expect(a).toEqual(b);
+  expect(checks).toEqual([['claude', 'opus', 'high']]);
+  expect(sessions.children(1)).toHaveLength(1);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.reasoning).toBe('high');
+  expect(other.list()).toEqual([{id:a.task, name:'задача'}]);
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  db.close();
+});
+
+test('отказ проверки reasoning не оставляет сессию, папку или занятый ключ', async () => {
+  const { live, sessions, db, folder, calls } = setup(undefined, async (_, __, reasoning) => {
+    if (reasoning === 'bad') throw new Error('Недоступный reasoning');
+  });
+  setSpecialistModel(folder, { harness:'claude', model:'opus', reasoning:'bad' });
+  await expect(live.run('start', 0, 'задача', 'retry')).rejects.toThrow('Недоступный reasoning');
+  expect(calls).toHaveLength(0);
+  expect(sessions.children(1)).toHaveLength(0);
+  expect(readdirSync(folder).filter(name => name.startsWith('live-'))).toEqual([]);
+  setSpecialistModel(folder, { harness:'claude', model:'opus', reasoning:'high' });
+  await new LiveTasks(sessions, db).run('start', 0, 'задача', 'retry');
+  expect(calls).toHaveLength(1);
+  calls[0].finish(true);
+  await Bun.sleep(0);
   db.close();
 });

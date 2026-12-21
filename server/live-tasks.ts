@@ -1,7 +1,6 @@
 import type { Database } from 'bun:sqlite';
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { allowedModel } from './model-policy';
 import { specialistModel } from './persona';
 import { SECRETARY_ID, type Session } from './session';
 import type { Sessions } from './sessions';
@@ -13,6 +12,11 @@ export type LiveTaskStatus = {
   result?: string;
   error?: string;
 };
+
+// Sessions.create awaits model validation before the queue can persist a receipt.
+// Share pending starts across callers, including separate connections to the same file.
+type PendingStart = { request: string; result: Promise<LiveTaskStatus> };
+const starts = new Map<string | Database, Map<string, PendingStart>>();
 
 const defaultName = 'Поручение из звонка';
 
@@ -30,7 +34,11 @@ function validFolder(folder: string) {
 }
 
 export class LiveTasks {
+  private readonly databaseId: string | Database;
+
   constructor(private sessions: Sessions, private db: Database) {
+    const main = db.query('PRAGMA database_list').get() as { file: string };
+    this.databaseId = main.file || db;
     db.run(`CREATE TABLE IF NOT EXISTS live_task_requests (
       key TEXT PRIMARY KEY NOT NULL, request TEXT NOT NULL, task INTEGER NOT NULL,
       action TEXT NOT NULL, folder TEXT NOT NULL
@@ -38,16 +46,18 @@ export class LiveTasks {
     db.run('CREATE INDEX IF NOT EXISTS live_task_actions ON live_task_requests(task, action)');
   }
 
-  private create() {
+  private async create() {
     const parent = this.sessions.get(SECRETARY_ID).info;
     const { harness, model, reasoning } = specialistModel(parent.folder) ?? parent;
-    if (!this.sessions.harnesses.includes(harness) || typeof model !== 'string' || !allowedModel(harness, model))
-      throw new Error('Модель Specialist недоступна на этом Host');
-    // Sessions.create awaits model discovery. Only use Host settings for synchronous dispatch.
-    return this.sessions['insert']({
-      harness, model, reasoning, parentId: SECRETARY_ID, name: defaultName,
-      folder: mkdtempSync(join(realpathSync(parent.folder), 'live-')),
-    });
+    const folder = mkdtempSync(join(realpathSync(parent.folder), 'live-'));
+    try {
+      return await this.sessions.create({
+        harness, model, reasoning, parentId: SECRETARY_ID, name: defaultName, folder,
+      });
+    } catch (error) {
+      rmdirSync(folder);
+      throw error;
+    }
   }
 
   list(): { id: number; name: string }[] {
@@ -85,7 +95,7 @@ export class LiveTasks {
     return { task, status };
   }
 
-  run(action: string, task: number, text: string, key: string): LiveTaskStatus {
+  async run(action: string, task: number, text: string, key: string): Promise<LiveTaskStatus> {
     if (!['start', 'followup', 'status', 'cancel'].includes(action)) throw new Error('Неизвестное действие');
     if (!Number.isSafeInteger(task) || (action === 'start' ? task !== 0 : task <= 0)) throw new Error('Некорректный номер поручения');
     if (typeof text !== 'string' || (action === 'start' || action === 'followup' ? !text.trim() : text !== ''))
@@ -94,16 +104,39 @@ export class LiveTasks {
     if (typeof key !== 'string' || !key.trim() || key.includes('\0')) throw new Error('Нужен ключ запроса');
 
     const request = JSON.stringify([action, task, text]);
-    const prior = this.db.query('SELECT request, task FROM live_task_requests WHERE key = ?').get(key) as {request:string; task:number} | null;
-    if (prior) {
-      if (prior.request !== request) throw new Error('Ключ уже использован для другого запроса');
-      return this.status(this.owned(prior.task));
+    const pending = starts.get(this.databaseId);
+    const previous = pending?.get(key) ?? this.db.query(
+      'SELECT request, task FROM live_task_requests WHERE key = ?'
+    ).get(key) as { request: string; task: number } | null;
+    if (previous) {
+      if (previous.request !== request) throw new Error('Ключ уже использован для другого запроса');
+      return 'result' in previous ? previous.result : this.status(this.owned(previous.task));
     }
 
-    const session = action === 'start' ? this.create() : this.owned(task);
+    if (action !== 'start') return this.dispatch(this.owned(task), action, text, key, request);
+
+    const entries = pending ?? new Map<string, PendingStart>();
+    // Register the key before even a synchronous checkModel callback can re-enter run.
+    const result = Promise.resolve().then(async () => {
+      const session = await this.create();
+      if (!validFolder(session.info.folder)) throw new Error('Рабочая папка поручения изменилась');
+      return this.dispatch(session, action, text, key, request);
+    });
+    entries.set(key, { request, result });
+    starts.set(this.databaseId, entries);
+    try {
+      return await result;
+    } finally {
+      entries.delete(key);
+      if (!entries.size) starts.delete(this.databaseId);
+    }
+  }
+
+  private dispatch(session: Session, action: string, text: string, key: string, request: string) {
+    const task = session.id;
     const record = () => {
       this.db.query('INSERT INTO live_task_requests (key, request, task, action, folder) VALUES (?, ?, ?, ?, ?)')
-        .run(key, request, session.id, action, session.info.folder);
+        .run(key, request, task, action, session.info.folder);
     };
     if (action === 'cancel') {
       this.db.transaction(() => {
@@ -112,7 +145,7 @@ export class LiveTasks {
         if (!stopped) this.sessions.stop(task);
       })();
     } else {
-      if (this.cancelled(session.id)) throw new Error('Поручение отменено');
+      if (this.cancelled(task)) throw new Error('Поручение отменено');
       // The queue commits the receipt with the message before starting the turn.
       session.enqueueScheduled(text, record);
     }
