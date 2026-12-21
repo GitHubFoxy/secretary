@@ -2,13 +2,15 @@
 const { chromium } = require('playwright-core');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const { test } = require('node:test');
 
-async function check(browser, mobile) {
+async function check(browser, mobile, scenario) {
   const page = await browser.newPage({serviceWorkers:'block', viewport:mobile ? {width:390,height:844} : {width:1366,height:900}, isMobile:mobile, hasTouch:mobile});
   page.setDefaultTimeout(15000);
   const answer = 'Проверил расписание. Встречи не пересекаются.';
   const messages = [
     {kind:'user', text:'Проверь расписание на завтра'},
+    {kind:'thinking', text:'Сверяю интервалы'},
     {kind:'step', tool:'Read', summary:'calendar'},
     {kind:'agent', text:answer},
     {kind:'report', report:{id:2,harness:'codex'}, text:'В календаре две встречи.'},
@@ -21,19 +23,29 @@ async function check(browser, mobile) {
     if (pathname === '/settings/specialist-model') return route.fulfill({json:{harness:'codex',model:'gpt-6.3-astra',reasoning:'low'}});
     return route.fulfill({json:{}});
   });
-  let send;
-  await page.routeWebSocket('**/ws', ws => {
-    send = event => ws.send(JSON.stringify(event));
-    ws.onMessage(data => {
-      const c = JSON.parse(data);
-      if (c.type === 'setExperimentalMode') send({type:'experimentalMode', enabled:c.enabled});
-      send({type:'reply', text:'', requestId:c.requestId, messages, queue:[], hasMore:false});
-    });
-    send({type:'hello'});
+  let connections = 0;
+  let socket, enabled = false;
+  const send = event => socket.send(JSON.stringify(event));
+  function setMode(value) {
+    enabled = value;
+    send({type:'experimentalMode', enabled});
+  }
+  function sessions(status) {
     send({type:'sessions', sessions:[
-      {id:1, secretary:true, name:'Secretary', status:'idle', harness:'codex'},
+      {id:1, secretary:true, name:'Secretary', status, harness:'codex'},
       {id:2, name:'Календарь', status:'idle', harness:'codex'},
     ]});
+  }
+  await page.routeWebSocket('**/ws', ws => {
+    connections++;
+    socket = ws;
+    ws.onMessage(data => {
+      const c = JSON.parse(data);
+      if (c.type === 'setExperimentalMode') setMode(c.enabled);
+      send({type:'reply', text:'', requestId:c.requestId, messages, queue:[], hasMore:false});
+    });
+    send({type:'hello', experimentalMode:enabled});
+    sessions('idle');
   });
   const shot = async state => {
     if (process.argv[3]) await page.screenshot({path:path.join(process.argv[3], (mobile?'mobile':'desktop')+'-'+state+'.png')});
@@ -41,39 +53,96 @@ async function check(browser, mobile) {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('http://localhost:38971/');
-  const thinking = page.getByText('Thinking…');
-  await thinking.waitFor();
+  const press = locator => mobile ? locator.tap() : locator.click();
+  const menu = page.getByRole('button', {name:'Список сессий'});
+  const steps = page.getByText('Рассуждения и шаги', {exact:true});
+  const thinking = page.getByText('Сверяю интервалы', {exact:true});
+  const details = page.getByRole('button', {name:/Read: calendar/});
+  const live = page.getByText('Проверяю перенос', {exact:true});
+
+  async function checkChat(hidden, running = false) {
+    await page.getByText(answer, {exact:true}).waitFor();
+    await page.getByText('В календаре две встречи.').waitFor();
+    assert(await page.getByRole('button', {name:'Принять'}).isEnabled());
+    for (const item of [steps, thinking, details]) {
+      await item.first().waitFor({state:hidden ? 'detached' : 'visible'});
+    }
+    await live.waitFor({state:running && !hidden ? 'visible' : 'detached'});
+    assert.deepEqual(errors, []);
+  }
+
+  async function toggle(value) {
+    await press(menu);
+    const profile = page.getByRole('button', {name:'Профиль', exact:true});
+    const box = page.getByRole('checkbox', {name:/Экспериментальный режим/});
+    await Promise.race([
+      press(profile).then(() => box.waitFor()),
+      page.waitForEvent('pageerror').then(error => { throw error; }),
+    ]);
+    assert.equal(await box.isChecked(), !value);
+    await press(box);
+    await box.and(page.locator(value ? 'input:checked' : 'input:not(:checked)')).waitFor();
+    assert.equal(enabled, value);
+    await shot('settings');
+    await press(page.getByRole('button', {name:'Назад', exact:true}));
+  }
+
+  await checkChat(false);
+  if (scenario === 'скрытие открытых шагов') {
+    await press(details);
+    await page.getByRole('listitem').filter({hasText:'Read: calendar'}).waitFor();
+    setMode(true);
+    await checkChat(true);
+    return;
+  }
   await shot('off');
-  const menu = page.getByLabel('Список сессий');
-  await menu.click();
-  await page.getByTitle('Настройки',{exact:true}).click();
-  const box = page.getByRole('checkbox',{name:/Экспериментальный режим/});
-  assert.equal(await box.isChecked(), false);
-  await box.click();
-  await page.locator('input:checked').and(box).waitFor();
-  await shot('settings');
-  await page.getByLabel('Назад',{exact:true}).click();
+  for (const running of [false, true]) {
+    if (running) {
+      sessions('running');
+      for (const item of [{kind:'user', text:'А если перенести встречу?'}, {kind:'thinking', text:'Проверяю перенос'}]) {
+        const message = {...item, cursor:messages.length + 1};
+        messages.push(message);
+        send({type:'message', sessionId:1, message});
+      }
+      await checkChat(false, true);
+    }
+    for (const value of [true, false, true, false]) {
+      if (scenario === 'переключатель профиля') await toggle(value);
+      else setMode(value);
+      await checkChat(value, running);
+    }
+  }
+  sessions('idle');
+  await steps.nth(1).waitFor();
+  setMode(true);
   send({type:'secretary_reply', text:answer});
-  await page.getByText(answer).waitFor();
-  assert.equal(await thinking.count(), 0);
-  assert.equal(await page.getByText(answer).count(), 1);
-  assert(await page.getByRole('button',{name:'Принять'}).isEnabled());
-  await page.getByText('В календаре две встречи.').waitFor();
+  await live.waitFor({state:'detached'});
+  await checkChat(true);
   await shot('on');
-  send({type:'experimentalMode', enabled:false});
+  await page.reload();
+  await checkChat(true);
+  assert.equal(connections, 2);
+  // Пока клиент отключён, режим на Host изменился.
+  await socket.close();
+  enabled = false;
+  await steps.nth(1).waitFor();
+  assert.equal(connections, 3);
   await thinking.waitFor();
-  send({type:'hello', experimentalMode:true});
-  await thinking.waitFor({state:'hidden'});
-  await menu.click();
-  await page.getByText('Календарь',{exact:true}).last().click();
-  await thinking.waitFor();
+  setMode(true);
+  await steps.first().waitFor({state:'detached'});
+  await press(menu);
+  await press(page.getByRole('navigation').getByRole('button', {name:'Календарь', exact:true}));
+  await page.getByRole('heading', {name:'Календарь'}).waitFor();
+  await steps.nth(1).waitFor();
   assert.deepEqual(errors, []);
-  await page.close();
 }
 
-(async () => {
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
-  try {
-    for (const mobile of [true,false]) await check(browser, mobile);
-  } finally { await browser.close(); }
-})();
+for (const mobile of [false, true]) {
+  for (const scenario of ['события WebSocket', 'скрытие открытых шагов', 'переключатель профиля']) {
+    test((mobile ? 'touch' : 'ПК') + ' — ' + scenario, async () => {
+      const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
+      try { await check(browser, mobile, scenario); }
+      finally { await browser.close(); }
+    });
+  }
+}
