@@ -20,10 +20,11 @@
 <script>
   import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
-  let {session, connected, busy, onasr, onchangeModel, catalog = [], checked = false, model = '', voice = '', onchoose, routeBusy = false} = $props();
+  let {session, connected, readOnly = false, catalogError = false, busy, onasr, onchangeModel, catalog = [], checked = false, model = '', voice = '', onchoose, routeBusy = false} = $props();
   let open = $state(false), voiceSaving = $state(false), saving = $state(false), notice = $state('');
   const selected = $derived(catalog.find(item => item.id === model));
-  const locked = $derived(!connected || routeBusy || saving || voiceSaving || !onchoose);
+  const editable = $derived(connected && !readOnly);
+  const locked = $derived(!editable || routeBusy || saving || voiceSaving || !onchoose);
   const title = $derived(model ? selected?.name ?? 'Модель недоступна' : session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model));
   const current = item => item.id === session.model || !!item.aliases?.includes(session.model);
 
@@ -38,7 +39,7 @@
 
   async function choose(item, select, previous) {
     select.value = previous;
-    if (!item || busy || saving || !connected || current(item)) return;
+    if (!item || busy || saving || !editable || current(item)) return;
     saving = true;
     notice = '';
     try {
@@ -61,7 +62,9 @@
   </button>
   {#if open}
     <div class="border-t border-white/10 p-3 pb-0">
-      {#if connected && !catalog.length}
+      {#if catalogError}
+        <p role="alert" class="mb-2 text-xs text-amber-200">Не удалось загрузить модели прямого голоса. Откройте профиль ещё раз.</p>
+      {:else if connected && !catalog.length}
         <p role="status" class="mb-2 text-xs text-amber-200">{checked ? 'На этом сервере нет доступных моделей с прямым голосом.' : 'Проверяю доступность прямого голоса…'}</p>
       {/if}
       <div class="grid grid-cols-2 gap-1 text-xs">
@@ -98,13 +101,13 @@
       {/if}
     </div>
   {/if}
-  <CallVoice direct={!!model} bind:saving={voiceSaving} {onasr} {connected} {routeBusy} visible={open && !model}>
+  <CallVoice direct={!!model} bind:saving={voiceSaving} {onasr} connected={editable} {routeBusy} visible={open && !model}>
     {#await models(session.harness)}
       <p role="status">Загружаю модели…</p>
     {:then list}
       {@const active = list.find(current)}
       <label>Модель
-        <select disabled={!connected || saving || voiceSaving || busy} value={active?.id ?? ''}
+        <select disabled={!editable || saving || voiceSaving || busy} value={active?.id ?? ''}
           onchange={e => choose(list.find(m => m.id === e.currentTarget.value), e.currentTarget, active?.id ?? '')}>
           {#if !active}<option disabled value="">Недоступна</option>{/if}
           {#each list as item}
