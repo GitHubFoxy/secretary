@@ -27,23 +27,26 @@ async function checkSignal(page) {
   await page.emulateMedia({reducedMotion:'no-preference'});
 }
 
-async function check(sheet, width) {
+async function check(sheet, width, scenario, transcript) {
   const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
+  const messages = [], submitted = Promise.withResolvers();
   const writes = [], calls = [];
   const draftRequest = Promise.withResolvers();
   let requests = 0, socket, settings, photo, engine = 'piper';
   const send = message => socket.send(JSON.stringify(message));
-  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio'}]});
+  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio', folder:'/studio', node_id:'remote', parent_id:1},
+    {id:3, parent_id:2}, {id:4, parent_id:null, orphaned_worker:1}, {id:5, parent_id:null, name:'Local'}]});
   await page.routeWebSocket('**/*', ws => {
     socket = ws;
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
       if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest.resolve(cmd.requestId); return; }
+      if (cmd.type === 'send') { messages.push(cmd); submitted.resolve(cmd); }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
@@ -71,6 +74,7 @@ async function check(sheet, width) {
       writes.push([request.method(), path, request.postData()]);
       return route.fulfill({status:request.postData() === 'piper' ? (width === 320 ? 200 : 400) : 204});
     }
+    if (path === '/voice' && scenario) return route.fulfill({json:{text:transcript}});
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
       requests++;
@@ -121,6 +125,44 @@ async function check(sheet, width) {
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
   assert.equal(await call.getByRole('combobox').count(), 0);
   assert.equal(requests, 0);
+  if (scenario) {
+    const dialog = page.getByRole('dialog', {name:'Передать в чат'});
+    if (scenario === 'speech') {
+      const cmd = await Promise.race([submitted.promise, dialog.waitFor()]);
+      assert.equal(cmd.voice, true);
+      assert.equal(cmd.callId, calls[0].callId);
+      assert.equal(cmd.id, 1);
+    } else {
+      await dialog.waitFor();
+      assert.equal(messages.length, 0);
+      assert.equal(await dialog.locator('option').count(), 3);
+      assert.match(await dialog.locator('option').nth(1).textContent(), /Studio.*\/studio.*remote/);
+      assert.equal(await dialog.locator('textarea').inputValue(), 'Привет!');
+      if (scenario !== 'send') {
+        if (scenario === 'disconnect') await socket.close();
+        else await dialog.getByText('Отмена').click();
+        await dialog.waitFor({state:'hidden'});
+        await expand.click();
+        await exit.click();
+        await stopped();
+        assert.equal(messages.length, 0);
+        assert.deepEqual(errors, []);
+        await page.close();
+        return;
+      }
+      await dialog.locator('select').selectOption({index:1});
+      await dialog.locator('textarea').fill('Изменено');
+      await dialog.getByText('Отправить').click();
+      await dialog.waitFor({state:'hidden'});
+      assert.equal(messages.length, 1);
+      const {requestId, clientMessageId, ...command} = messages[0];
+      assert.match(clientMessageId, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(command, {type:'send', id:2, text:'Изменено', immediate:false});
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+    return;
+  }
   if (sheet) {
     await expand.waitFor();
     await visible('Распознаю речь');
@@ -294,6 +336,10 @@ async function check(sheet, width) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(true, 390, 'send', 'Передай в чат: Привет!');
+  await check(true, 390, 'cancel', 'В чат Привет!');
+  await check(true, 390, 'disconnect', 'В чат: Привет!');
+  await check(true, 390, 'speech', 'Расскажи про вход в чат');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
     await check(true, width);

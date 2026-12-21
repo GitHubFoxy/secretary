@@ -1,0 +1,46 @@
+<script module>
+  export function chatText(transcript) {
+    return transcript.trim().match(/^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)([\s\S]*)$/iu)?.[1];
+  }
+
+  export function chatTargets(sessions) {
+    const secretary = sessions.find(s => s.secretary);
+    return sessions.filter(s => s.secretary || (!s.hidden && !s.orphaned_worker &&
+      (s.parent_id === null || (secretary && s.parent_id === secretary.id))));
+  }
+</script>
+
+<script>
+  import { onMount } from 'svelte';
+
+  export let action, sessions, onsend, oncancel;
+  let dialog, text = action.text;
+  const key = s => JSON.stringify([s.id, s.node_id, s.folder]);
+  let choice = key(sessions.find(s => s.id === action.call.id) ?? action.call);
+  $: targets = chatTargets(sessions);
+  $: target = targets.find(s => key(s) === choice);
+  onMount(() => dialog.showModal());
+</script>
+
+<dialog bind:this={dialog} aria-label="Передать в чат" oncancel={oncancel}
+  class="m-auto w-96 max-w-[94vw] rounded-2xl bg-neutral-900 p-4 text-neutral-100 backdrop:bg-black/70">
+  <h2 class="mb-3 font-semibold">Передать в чат</h2>
+  <select aria-label="Чат" class="w-full rounded-lg bg-neutral-800 p-2" bind:value={choice} disabled={action.sending}>
+    {#each targets as s (s.id)}
+      <option value={key(s)}>#{s.id} {s.name || (s.secretary ? 'Secretary' : 'Specialist')} · {s.folder}{s.node_id != null ? ' · ' + s.node_id : ''}</option>
+    {/each}
+  </select>
+  {#if target}
+    <p class="mt-1 break-all text-xs text-neutral-400">{target.folder}{target.node_id != null ? ' · ' + target.node_id : ''}</p>
+  {:else}
+    <p role="alert">Выберите доступный чат</p>
+  {/if}
+  <textarea aria-label="Сообщение" class="my-3 w-full rounded-lg bg-neutral-800 p-2" rows="4" bind:value={text} disabled={action.sending}></textarea>
+  <p class="text-sm text-neutral-300">Обычное сообщение с правами выбранного чата. Ответ без озвучки.</p>
+  {#if action.error}<p role="alert">{action.error}</p>{/if}
+  <div class="mt-3 flex justify-end gap-2">
+    <button class="btn" onclick={oncancel}>{action.sending ? 'Закрыть' : 'Отмена'}</button>
+    <button class="btn" disabled={!target || !text.trim() || action.sending}
+      onclick={() => onsend(target, text.trim())}>{action.sending ? 'Отправка' : 'Отправить'}</button>
+  </div>
+</dialog>

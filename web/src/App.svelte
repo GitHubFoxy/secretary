@@ -23,6 +23,7 @@
   import { voiceText } from './voice.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
+  import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
@@ -111,6 +112,8 @@
     const {id, callId, started, controller} = activeCall;
     streamAsr.stop();
     proposal = null;
+    chatAction = null;
+    chatPending.length = 0;
     seenProposals.clear();
     realtime.stop();
     activeCall = null;
@@ -520,6 +523,31 @@
       // The next reconnect or manual check can confirm the receipt without resending the turn.
     }
   }
+
+  let chatAction = null;
+  const chatPending = [];
+  function cancelChatAction() {
+    chatAction = chatPending.shift() ?? null;
+  }
+
+  async function sendChatAction(target, text) {
+    const action = chatAction;
+    if (!action || action.sending || !target || !text) return;
+    chatAction.sending = true;
+    const key = crypto.randomUUID();
+    const cancelled = () => action !== chatAction || activeCall !== action.call || !voiceMode || !connected ||
+      !chatTargets(sessions).some(s => s.id === target.id && s.node_id === target.node_id && s.folder === target.folder);
+    try {
+      const sent = await delivery.submit(target.id, key, () => ({text, immediate:false}), undefined, {live:true, cancelled});
+      if (action !== chatAction) return;
+      if (sent) cancelChatAction();
+      else chatAction.error = 'Чат недоступен. Сообщение не отправлено.';
+    } catch (err) {
+      delivery.forget(key);
+      if (action === chatAction) chatAction.error = deliveryError(err);
+    }
+  }
+
   async function sendVoice(item) {
     if (item.checkCall) return checkCallReceipt(item);
     const call = item.speech ? activeCall : null;
@@ -548,6 +576,17 @@
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
+        }
+        const draft = call ? chatText(transcript) : undefined;
+        if (draft !== undefined) {
+          // Removing the voice item cancels its original delivery before dispatch.
+          discardVoice(item);
+          if (!signal.aborted && voiceMode && activeCall === call) {
+            const action = {text:draft, call, key:item.key};
+            if (chatAction) chatPending.push(action);
+            else chatAction = action;
+          }
+          return {};
         }
         if (item.timing) {
           item.timing.recognized = performance.now();
@@ -815,7 +854,11 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if proposal}
+  {#if chatAction}
+    {#key chatAction.key}
+      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+    {/key}
+  {:else if proposal}
     {#key proposal.token}
       <LiveProposal {proposal} ondecide={decideProposal} />
     {/key}
