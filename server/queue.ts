@@ -34,7 +34,7 @@ export class MessageQueue {
   }
 
   recordFailure(batch: Message[], transient: boolean) {
-    const attempts = (this.launchFailures(batch[0]) ?? 0) + 1;
+    const attempts = Math.max(0, ...batch.map(item => this.launchFailures(item) ?? 0)) + 1;
     this.db.transaction(() => {
       for (const item of batch) this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
     })();

@@ -1337,3 +1337,31 @@ test('temporary launch failure before dispatch retries once and stop cancels the
   calls[2].start(); calls[2].answer('ok'); await tick();
   expect(history(active)).toEqual(['user review '+active.id]);
 });
+
+test('a continuation cannot become an unbounded chain after repeated crashes', async () => {
+  const a = setup();
+  const worker = await a.create();
+  worker.send('review'); a.calls[0].start();
+  const b = setup(a.db);
+  b.sessions.resumePending();
+  b.calls[0].start();
+  const c = setup(a.db);
+  c.sessions.resumePending();
+  expect(c.calls).toHaveLength(0);
+});
+
+test('exhausted retry budget survives restart, manual delivery still works', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('one'); s.send('two');
+  const id = s.queue.list()[0].id;
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  first.calls[0].fail(new Error('CLI_MISSING')); await tick();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const worker = next.sessions.get(s.id);
+  worker.sendQueued(id);
+  next.calls[0].start(); next.calls[0].answer('ok'); await tick();
+  expect(next.calls.map(c=>c.text)).toEqual(['one','two']);
+});

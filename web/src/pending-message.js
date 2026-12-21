@@ -4,20 +4,22 @@ import { reportPattern } from '../../server/report.js';
 export function splitQueue(items, status) {
   const reports = [], waiting = [];
   for (const item of items) {
+    const paused = status === 'interrupted' && !item.delivering;
+    const sendNow = paused || shouldShowSendNow(item);
     const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
     if (report) {
       reports.push({
         key, kind:'report', text:report[4],
         report:{id:Number(report[1]), harness:report[2], folder:report[3]},
-        queueId:shouldShowSendNow(item) ? item.id : null,
+        queueId:sendNow ? item.id : null,
       });
       continue;
     }
     waiting.push({
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
-      sendNow:shouldShowSendNow(item),
-      caption:item.urgent || item.delivering || status === 'running'
+      sendNow,
+      caption:paused ? 'Отправка приостановлена' : item.urgent || item.delivering || status === 'running'
         ? queuedCaption(item.urgent, item.delivering)
         : 'Ожидает отправки',
     });

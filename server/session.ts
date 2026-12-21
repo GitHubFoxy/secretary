@@ -270,11 +270,12 @@ export class Session {
 
   resumePending(automatic = false) {
     if (this.turn || this.deleted || this.stopped || this.retry || !this.queue.length) return;
+    if (automatic && (this.info.orphaned_worker || this.revoked)) return;
     if (automatic && this.row.node_id === null) {
-      const failures = this.queue.launchFailures(this.queue.peek()[0]);
+      const failures = this.queue.peek().map(item => this.queue.launchFailures(item));
       // Legacy interrupted queues have no receipt proving why launch stopped.
-      if (failures === null && this.row.status === 'interrupted') return;
-      if (failures !== null && (failures < 0 || failures > retryDelays.length)) return;
+      if (failures.includes(null) && this.row.status === 'interrupted') return;
+      if (failures.some(count => count !== null && (count < 0 || count > retryDelays.length))) return;
     }
     void this.next();
   }
@@ -357,7 +358,7 @@ export class Session {
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.db.transaction(() => {
             this.queue.accept(items);
-            if (!compact && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns VALUES (?)').run(this.id);
           })();
           turn.delivery = 'accepted';
