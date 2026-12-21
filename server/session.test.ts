@@ -1462,3 +1462,79 @@ test('явный повтор одной срочной задачи не воз
   expect(calls).toHaveLength(3);
   expect(worker.queue.list().map(item=>item.text)).toEqual(['первая']);
 });
+
+test.each(['stop', 'interrupt'] as const)('%s: отмена waiting фиксируется до публикации и сигнала', async action => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('waiting');
+  const committed: boolean[] = [];
+  s.onEvent(event => {
+    if (event.type === 'cancelled') committed.push(!db.inTransaction);
+  });
+  calls[0].options[action].addEventListener('abort', () => committed.push(!db.inTransaction && !pending(db)));
+  s[action]();
+  expect(committed).toEqual([true, true]);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
+});
+
+test('stop: ошибка отмены у вложенного Worker откатывает всё дерево до первого сигнала', async () => {
+  const { db, sessions, calls, create } = setup();
+  const root = await create({ parentId: 1 });
+  const worker = await create({ parentId: root.id });
+  const nested = await create({ parentId: worker.id });
+  root.send('accepted'); calls[0].start();
+  root.send('later');
+  worker.send('dispatched'); calls[1].options.onDispatching();
+  nested.send('waiting');
+  db.run(`CREATE TRIGGER crash BEFORE DELETE ON pending_messages WHEN OLD.session_id = ${nested.id}
+    BEGIN SELECT RAISE(ABORT, 'crash'); END`);
+  expect(() => sessions.stop(root.id)).toThrow('crash');
+  expect(calls.some(c => c.options.stop.aborted)).toBe(false);
+  expect(pending(db)).toBe(3);
+  expect(db.query('SELECT session_id FROM active_turns').all()).toEqual([{ session_id: root.id }]);
+  expect(history(root)).toEqual(['user accepted']);
+  db.run('DROP TRIGGER crash');
+
+  const idle = await create({ parentId: worker.id });
+  const snapshots: Uint8Array[] = [];
+  for (const call of calls) call.options.stop.addEventListener('abort', () => {
+    if (!db.inTransaction) snapshots.push(db.serialize());
+  });
+  sessions.stop(root.id);
+  expect(snapshots).toHaveLength(3);
+  const next = setup(Database.deserialize(snapshots[0]));
+  expect(next.sessions.get(idle.id).info.status).toBe('stopped');
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  expect(history(next.sessions.get(root.id))).toEqual(['user accepted', 'cancelled later']);
+  expect(history(next.sessions.get(worker.id))).toEqual(['delivery_uncertain dispatched']);
+  expect(history(next.sessions.get(nested.id))).toEqual(['cancelled waiting']);
+});
+
+test('OpenCode: после сбоя восстановления сохраняется id для повторной загрузки', () => {
+  const { db, sessions, calls } = setup();
+  sessions.get(1).send('work'); calls[0].start();
+  db.run("UPDATE sessions SET harness = 'opencode' WHERE id = 1");
+  db.run("CREATE TRIGGER crash BEFORE INSERT ON pending_messages BEGIN SELECT RAISE(ABORT, 'crash'); END");
+  expect(() => setup(db)).toThrow('crash');
+  expect(sessions.get(1).info.harness_session_id).toBe('thread-1');
+  db.run('DROP TRIGGER crash');
+  const next = setup(db);
+  expect(next.sessions.get(1).info.harness_session_id).toBeNull();
+  expect(pending(db)).toBe(1);
+});
+
+test('interrupt до отправки сохраняет следующее сообщение при перезапуске', async () => {
+  const { db, create } = setup();
+  const s = await create();
+  s.send('waiting');
+  s.send('later');
+  s.interrupt();
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(call => call.text)).toEqual(['later']);
+  expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
+});

@@ -107,13 +107,16 @@ export class Sessions {
       // навсегда выкидывает инструменты secretary из её каталога, а resume их не возвращает —
       // лечит только session/new. Поэтому после рестарта opencode-сессии начинают заново,
       // а история подставляется из базы тем же путём, что при смене harness.
-      const hadHarnessSession = row.harness_session_id;
-      if (row.harness === 'opencode' && row.harness_session_id) {
-        row.harness_session_id = null;
-        this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
-      }
-      const session = this.attach(row);
-      if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+      const session = this.db.transaction(() => {
+        const hadHarnessSession = row.harness_session_id;
+        if (row.harness === 'opencode' && row.harness_session_id) {
+          row.harness_session_id = null;
+          this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
+        }
+        const session = this.attach(row);
+        if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+        return session;
+      })();
       if (session.revoked) this.revoke(session);
     }
   }
@@ -146,8 +149,9 @@ export class Sessions {
 
   stop(id: unknown) {
     const session = this.get(id);
-    session.stop();
-    for (const child of this.children(session.id)) this.stop(child.id);
+    const descendants = this.children(session.id);
+    for (const child of descendants) descendants.push(...this.children(child.id));
+    session.stop(descendants);
   }
 
   async create(settings: NewSession) {
