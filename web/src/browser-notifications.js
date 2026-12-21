@@ -1,4 +1,5 @@
 const key = 'browser-notifications';
+const settings = new EventTarget();
 const epochKey = key + ':epoch';
 export function notificationsEnabled() {
   try { return localStorage.getItem(key) === 'true' && globalThis.Notification?.permission === 'granted'; }
@@ -15,7 +16,10 @@ export async function setNotificationsEnabled(enabled) {
     const before = localStorage.getItem(epochKey);
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'Разрешите уведомления в настройках браузера' : '';
-    if (before === localStorage.getItem(epochKey)) localStorage.setItem(key, 'true');
+    if (before === localStorage.getItem(epochKey)) {
+      localStorage.setItem(key, 'true');
+      settings.dispatchEvent(new Event('enabled'));
+    }
     return '';
   } catch { return 'Уведомления недоступны в этом браузере'; }
 }
@@ -34,6 +38,10 @@ export function createReplyNotifications({request, open, native}) {
   const cards = new Map();
   const timers = new Map();
   let lastHost;
+  const enabled = () => {
+    try { current?.enable?.(); } catch { /* Storage may be unavailable. */ }
+  };
+  settings.addEventListener('enabled', enabled);
 
   function waitForSeen() {
     return new Promise(resolve => {
@@ -88,6 +96,7 @@ export function createReplyNotifications({request, open, native}) {
       return;
     }
 
+    let latest = maximum;
     const name = key + ':' + host;
     let blocked = true;
     function epoch() {
@@ -151,11 +160,23 @@ export function createReplyNotifications({request, open, native}) {
       blocked = !(after >= maximum);
     }
 
+    // A user can enable notifications after hello and disconnect before any live reply.
+    session.enable = () => {
+      const version = epoch();
+      if (version === null) return;
+      let state;
+      try { state = JSON.parse(localStorage.getItem(name)); } catch {}
+      if (state?.version !== version) {
+        localStorage.setItem(name, JSON.stringify({version, through:latest, ids:[]}));
+      }
+    };
     const initial = epoch();
     const ready = replay(initial).catch(() => {});
     session.live = item => {
+      if (!validReply(item)) return;
+      latest = Math.max(latest, item.cursor);
       const version = epoch();
-      if (version === null || !validReply(item)) return;
+      if (version === null) return;
       waitForSeen().then(async () => {
         if (current !== session) return;
         if (version === initial) await ready;
@@ -186,6 +207,7 @@ export function createReplyNotifications({request, open, native}) {
   }
 
   function destroy() {
+    settings.removeEventListener('enabled', enabled);
     destroyed = true;
     disconnect();
     closeCards();

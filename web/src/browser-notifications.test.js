@@ -244,3 +244,17 @@ test('частично показанная страница не дублиру
   await tick();
   expect(shown.map(x => x.body)).toEqual(['Ответ 1','Ответ 2']);
 });
+
+test('включение в открытой вкладке сохраняет границу до первого разрыва', async () => {
+  await setNotificationsEnabled(false);
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  await setNotificationsEnabled(true);
+  c.disconnect();
+  reply = () => page(6,[6]);
+  c.receive(hello(6));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:5}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 6']);
+});
