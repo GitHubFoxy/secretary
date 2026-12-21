@@ -99,8 +99,8 @@ export class MessageQueue {
     this.db.transaction(() => { for (const item of batch) this.db.query('UPDATE pending_messages SET in_flight = 1 WHERE id = ?').run(item.id); })();
   }
 
-  accept(batch: Message[]) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
+  accept(batch: Message[], commit: () => void) {
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }), commit);
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {
@@ -116,7 +116,7 @@ export class MessageQueue {
     this.items = [];
   }
 
-  private resolve(batch: Message[], eventOf: (item: Message) => object) {
+  private resolve(batch: Message[], eventOf: (item: Message) => object, commit?: () => void) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
     const events = live.map(eventOf);
@@ -127,6 +127,7 @@ export class MessageQueue {
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         this.db.query('DELETE FROM pending_messages WHERE id = ?').run(item.id);
       });
+      commit?.();
     })();
     this.items = this.items.filter(item => !live.includes(item));
     events.forEach((event, i) => this.publish(event, cursors[i]));
