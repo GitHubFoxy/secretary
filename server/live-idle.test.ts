@@ -1,3 +1,4 @@
+import {liveTestClock} from './test-fixtures/live-test-clock';
 import {expect, test} from 'bun:test';
 import {Realtime} from './realtime';
 import type {VoiceCalls} from './calls';
@@ -49,28 +50,9 @@ async function fixture() {
 
 function scenario(name:string, run:(f:Awaited<ReturnType<typeof fixture>>,advance:(ms:number)=>void)=>Promise<void>) {
   test(name,async()=>{
-    const originalNow = performance.now;
-    const original = {setTimeout,clearTimeout};
-    const timers = new Map<number,{at:number;fn:()=>void}>();
-    let now = 0, id = 0;
-    performance.now = ()=>now;
-    Object.assign(globalThis,{
-      setTimeout(fn:()=>void,delay:number) { timers.set(++id,{at:now+delay,fn}); return id; },
-      clearTimeout(key:number) { timers.delete(key); },
-    });
-    function advance(ms:number) {
-      const end = now + ms;
-      while (true) {
-        const first = [...timers].sort((a,b)=>a[1].at-b[1].at)[0];
-        if (!first || first[1].at>end) break;
-        timers.delete(first[0]);
-        now = first[1].at;
-        first[1].fn();
-      }
-      now = end;
-    }
+    const {advance,restore} = liveTestClock();
     try { await run(await fixture(),advance); }
-    finally { performance.now = originalNow; Object.assign(globalThis,original); }
+    finally { restore(); }
   });
 }
 
@@ -142,11 +124,15 @@ scenario('подтверждение и дедуп переживают пауз
   ws.receive('session.input_transcript.delta',{delta:'Проверь календарь'});
   ws.receive('session.delegation.created',{delegation});
   const proposal = events.at(-1);
-  advance(45000);
+  advance(14999);
+  expect(ws.readyState).toBe(1);
+  advance(1);
+  expect(ws.sent.at(-1)).toEqual({type:'session.close'});
   expect(ws.readyState).toBe(3);
   speak();
   const next = sockets[1];
   next.start();
+  expect(JSON.stringify(next.sent)).not.toContain('Проверь календарь');
   await stream.decision(proposal);
   expect(runs).toEqual(['start']);
   expect(next.sent).toHaveLength(1);
@@ -248,4 +234,26 @@ scenario('без подтверждения закрытия соединени�
   advance(1);
   expect(first.readyState).toBe(3);
   expect(first.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
+});
+
+scenario('истечение карточки не будит канал и не отправляет команду повторно',async({speak,sockets,events,runs,stream},advance)=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  ws.receive('session.input_transcript.delta',{delta:'Проверь почту'});
+  ws.receive('session.delegation.created',{delegation:{id:'mail',target:'client'}});
+  const proposal = events.at(-1);
+  ws.receive('session.output_transcript.delta',{delta:'Жду решения'});
+  advance(15000);
+  expect(ws.sent.at(-1)).toEqual({type:'session.close'});
+  const count = ws.sent.length;
+  advance(45000);
+  expect(events.at(-1)).toMatchObject({kind:'dismiss',token:proposal.token});
+  expect(sockets).toHaveLength(1);
+  expect(ws.sent).toHaveLength(count);
+  await expect(stream.decision(proposal)).rejects.toThrow();
+  speak();
+  sockets[1].start();
+  expect(JSON.stringify(sockets[1].sent)).not.toContain('Проверь почту');
+  expect(runs).toHaveLength(0);
 });

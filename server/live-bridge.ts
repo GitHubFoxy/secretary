@@ -45,7 +45,9 @@ export class LiveBridge {
   private pcm = Buffer.alloc(0);
   private busy = false;
   private generation = 0;
-  private recent: {role:string;text:string}[] = [];
+  private recent: {user:string;assistant:string}[] = [];
+  private question = '';
+  private sharedPrivateData = false;
 
   context() {
     return this.recent.length
@@ -61,7 +63,8 @@ export class LiveBridge {
     this.report?.stop();
     this.report = undefined;
     this.flush();
-    this.input = this.role = '';
+    this.input = this.role = this.question = '';
+    this.sharedPrivateData = false;
   }
 
   constructor(private tasks:LiveTasks, private write:Send, private send:Send, private emit:Send, private chat?:LiveChat) {}
@@ -97,11 +100,21 @@ export class LiveBridge {
 
   private flush() {
     const text = this.history.trim();
-    this.history = '';
-    if (text && !sensitive(text)) {
-      this.recent.push({role:this.role,text:text.slice(-800)});
-      this.recent = this.recent.slice(-6);
+    // Resume only complete conversational exchanges. Once a socket has seen
+    // private data, even later paraphrases can reveal it to the next session.
+    if (this.sharedPrivateData || !text || sensitive(text)) this.question = '';
+    else if (this.role === 'user') this.question = text.slice(-800);
+    else if (this.question) {
+      this.recent.push({user:this.question,assistant:text.slice(-800)});
+      this.recent = this.recent.slice(-3);
+      this.question = '';
     }
+    this.archive();
+  }
+
+  private archive() {
+    const text = this.history.trim();
+    this.history = '';
     // Keep the raw conversation visible in the call card, outside trusted harness input.
     if (text) this.emit(this.role === 'user'
       ? {type:'user',liveTranscript:true,message:{content:text}}
@@ -147,7 +160,8 @@ export class LiveBridge {
     this.seen.set(id,this.generation);
     const text = this.input.trim();
     this.input = '';
-    this.flush();
+    this.question = '';
+    this.archive();
     // A playback interruption is neither a task nor permission to cancel one.
     if (/^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu.test(text)) return;
     if (this.busy || this.proposal || !text || Date.now()-this.lastInput > 15000)
@@ -229,6 +243,7 @@ export class LiveBridge {
           this.send({kind:'task',message:'Голосовой сеанс завершён. Повторите запрос голосом.'});
           return;
         }
+        this.sharedPrivateData = true;
         if (action === 'report') {
           const {data} = JSON.parse(payload);
           this.flush();
@@ -263,7 +278,7 @@ export class LiveBridge {
 
   private publish(id:string,result:LiveTaskStatus) {
     if (this.closed) return;
-    this.flush();
+    if (this.seen.get(id) === this.generation) this.flush();
     const message = 'Поручение №'+result.task+' · '+labels[result.status];
     this.send({kind:'task',message});
     this.emit({type:'result',result:message});
