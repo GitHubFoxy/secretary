@@ -6,7 +6,7 @@
   let full = $derived(view === 'full');
   let ball = $derived(view === 'ball');
   let title = $derived(full ? 'Secretary · Вернуться к панели' : 'Secretary · Раскрыть в приложении');
-  let surface, progress = $state(null), footerHeight = $state(90), clearance = $state(92);
+  let viewport, surface, progress = $state(null), footerHeight = $state(90), clearance = $state(92);
   let seconds = $state(0);
   const pad = n => String(n).padStart(2, '0');
 
@@ -27,7 +27,7 @@
     let frame;
     function position() {
       const form = document.getElementById('message')?.form;
-      clearance = form ? Math.max(92, innerHeight - form.getBoundingClientRect().top + 8) : 92;
+      clearance = form ? Math.max(92, viewport.getBoundingClientRect().bottom - form.getBoundingClientRect().top + 8) : 92;
       frame = requestAnimationFrame(position);
     }
     position();
@@ -90,7 +90,7 @@
   }
 </script>
 
-<section aria-label="Звонок" class={view} class:dragging={progress !== null} use:gestures
+<section bind:this={viewport} aria-label="Звонок" class={view} class:dragging={progress !== null} use:gestures
   style:--p={progress ?? Number(full)} style:--footer="{footerHeight}px" style:--clearance="{clearance}px">
   <button class="shade" aria-label="Завершить звонок касанием фона" inert={view !== 'panel'} onclick={() => onclose()}></button>
   <div class="hint" aria-hidden="true">
@@ -125,7 +125,7 @@
 <style>
   section {
     position: fixed;
-    inset: 0;
+    inset: 0 0 var(--voice-preview-bottom, 0px);
     z-index: 50;
     pointer-events: none;
     color: #faf8f3;
