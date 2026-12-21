@@ -112,7 +112,7 @@
 
 {#if open}
   <button class="fixed inset-0 z-10 cursor-default bg-black/60" aria-label="Закрыть список" onclick={onclose} transition:fade={{ duration: prefersReducedMotion.current ? 0 : 110 }}></button>
-  <div class="fixed inset-y-0 left-0 z-20 w-80 max-w-[85vw]" transition:fly={{ x: -320, duration: prefersReducedMotion.current ? 0 : 150 }}>
+  <div style:bottom="var(--voice-preview-bottom, 0px)" class="fixed inset-y-0 left-0 z-20 w-80 max-w-[85vw]" transition:fly={{ x: -320, duration: prefersReducedMotion.current ? 0 : 150 }}>
   <aside class="flex h-full flex-col border-r border-neutral-900 bg-neutral-950" style:transform="translateX({offset}px)" style:transition={dragging ? 'none' : 'transform 150ms ease-out'} style:touch-action="pan-y" ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
     <div class="flex items-center justify-between border-b border-neutral-900 px-4 py-3">
       <button class="min-w-0 cursor-pointer text-left" aria-label="Открыть основной чат" onclick={() => onselect(secretaryId)}>

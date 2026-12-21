@@ -35,6 +35,8 @@
     <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
   {:else if name === 'send'}
     <path d="M12 19V5M5.5 11.5L12 5l6.5 6.5" />
+  {:else if name === 'microphone-off'}
+    <path d="M3 3l18 18M9 5a3 3 0 0 1 6 1v5M9 9v3a3 3 0 0 0 5 2M5 11a7 7 0 0 0 12 5M19 11v1l-.2 1.5M12 19v2M9 21h6" />
   {:else if name === 'microphone'}
     <rect x="9" y="3" width="6" height="12" rx="3" />
     <path d="M6 11a6 6 0 0 0 12 0M12 17v4M9 21h6" />

@@ -50,6 +50,7 @@
   } catch {}
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
+  const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
@@ -58,7 +59,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = false, voiceMini = false, speechError = '', voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -78,8 +79,8 @@
   });
 
   function startCall() {
-    if (activeCall || !connected || !current?.secretary) return;
-    const callId = crypto.randomUUID(), id = selected;
+    if (activeCall || !connected || !callSession) return;
+    const callId = crypto.randomUUID(), id = callSession.id;
     const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
       if (activeCall?.callId === callId) {
         error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
@@ -87,7 +88,8 @@
       }
       return false;
     });
-    activeCall = {id, callId, ready, started:performance.now(), controller:new AbortController()};
+    voiceOpenedAt = performance.now();
+    activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
   }
   function finishCall() {
     if (!activeCall) return;
@@ -100,12 +102,40 @@
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
       .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
   }
-  $: if (!voiceMode && !overlay && activeCall) finishCall();
+  $: if (!voiceMode && activeCall) finishCall();
+  function setCallView(view) {
+    callView = view;
+    if (view !== 'ball') drawerOpen = false;
+  }
+  function callProfile() {
+    setCallView('ball');
+    if (profileOpen) return;
+    if (overlay) openProfile();
+    else drawerOpen = true;
+  }
+  function finishForExit() {
+    voiceMode = false;
+    finishCall();
+    if (overlay && (drafts.busy || notesBusy || (profileOpen && instructionsDirty) ||
+      images.length || preparing.length || voiceMessages.some(item => !item.speech) || composer?.recordingMedia())) {
+      error = 'Звонок завершён. Сохраните изменения перед закрытием.';
+      return false;
+    }
+    return true;
+  }
+  function overlayBack(event) {
+    if (!finishForExit()) event.preventDefault();
+  }
+  function endVoiceMode() {
+    if (!finishForExit()) return;
+    if (overlay && callView === 'full' && overlayBridge?.openApp) return overlayBridge.openApp();
+    if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
+  }
   function openVoiceMode() {
-    voiceMini = false;
+    if (composer?.recordingMedia()) { error = "Завершите запись сообщения перед звонком."; return; }
+    setCallView('full');
     if (voiceMode) return;
     speechError = '';
-    voiceOpenedAt = performance.now();
     const secretary = sessions.find(s => s.secretary);
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
@@ -122,22 +152,13 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
-  let voiceMessages = [], voiceModel = '', voiceStatus = '', videoInterval = '1', ttsEngine = '', speaking = false, playing = false;
+  let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
-  async function loadTtsEngine() {
-    try { const response = await fetch('/settings/tts'); if (!response.ok) throw new Error(await response.text()); ttsEngine = (await response.json()).engine; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveTtsEngine(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/tts', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); ttsEngine = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = ttsEngine; }
-  }
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
   let smartTurn = true;
   async function recordStart() {
-    if (current?.secretary && connected) {
+    if (callSession && connected) {
       smartTurn = true;
       const result = await command({type:'speechWarm'});
       smartTurn = result?.smartTurn !== false;
@@ -151,15 +172,6 @@
     const value = event.target.value;
     try { const response = await fetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
     catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = videoInterval; }
-  }
-  async function loadVoiceModel() {
-    try { const response = await fetch('/settings/voice'); if (!response.ok) throw new Error(await response.text()); voiceModel = (await response.json()).model; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
-  }
-  async function saveVoiceModel(event) {
-    const value = event.target.value;
-    try { const response = await fetch('/settings/voice', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); voiceModel = value; voiceStatus = ''; }
-    catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = voiceModel; }
   }
   let assistantStatus = '';
   async function requestAssistant() {
@@ -181,7 +193,8 @@
         return new File([await response.blob()], file.name, {type:file.type});
       }));
       if (selected !== secretary.id) select(secretary.id);
-      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = false;
+      appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
+      if (voiceMode) setCallView('ball');
       await tick();
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
@@ -366,7 +379,8 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = notesOpen = limitsOpen = false;
+    if (voiceMode) setCallView('ball');
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -384,7 +398,7 @@
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
-      if (voiceMode || overlay) startCall();
+      if (voiceMode) startCall();
       for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
       apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
       return;
@@ -576,7 +590,7 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile() { drawerOpen = false; profileOpen = true; loadVoiceModel(); loadTtsEngine(); }
+  function openProfile() { drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -706,21 +720,21 @@
   }
   $: current = sessions.find(s => s.id === selected);
   async function changeCallModel(model) {
-    if (!connected || !current?.secretary || current.status === 'running') throw new Error();
-    const {id, harness, reasoning} = current;
+    const secretary = sessions.find(s => s.secretary);
+    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
+    const {id, harness, reasoning} = secretary;
     const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
     await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
     // configure публикует sessions до reply.
     if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
   }
-  $: if (voiceMode && !current?.secretary) voiceMode = false;
+  $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
-    realtime, streamAsr, voiceMessages, smartTurn, session:current, speechError, onchangeModel:changeCallModel, sessionId:selected,
-    running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error),
-    speaking:playing, connected:connected && !!current?.secretary, openedAt:voiceOpenedAt,
+    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
+    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
+    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
-    onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
-    onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined,
+    onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
@@ -734,6 +748,7 @@
     // A local Host can stay reachable even when the browser reports offline.
     connection.connect();
     window.addEventListener('pagehide', finishCall);
+    if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
@@ -762,27 +777,30 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
-{#if overlay}
-  <VoiceMode variant="sheet" {...voiceProps} onclose={() => { finishCall(); overlayBridge?.close ? overlayBridge.close() : location.replace('/'); }} onopenapp={() => { finishCall(); overlayBridge?.openApp ? overlayBridge.openApp() : location.replace('/'); }} />
-{:else if voiceMode}
-  <VoiceMode variant="full" {...voiceProps} mini={voiceMini} ontoggle={() => (voiceMini = !voiceMini)} onclose={() => (voiceMode = false)} />
+{#if voiceMode}
+  <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {#if loadDevice && !overlay}
+    {#await loadDevice() then device}
+      <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
+    {/await}
+  {/if}
 {/if}
-{#if !overlay && (!voiceMode || voiceMini)}
+<div class={overlay && voiceMode && callView !== 'ball' ? 'hidden' : 'contents'} inert={voiceMode && callView !== 'ball'}>
 {#if appsOpen}
   <AppsScreen onback={() => (appsOpen = false)} />
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen
+    {realtime} {connected}
+    onchangeModel={changeCallModel} callActive={voiceMode}
     request={value => connection.request(value)}
-    {ttsEngine}
-    {voiceModel}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
@@ -790,16 +808,17 @@
     {ownerName}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => (profileOpen = false)}
+    onback={() => { profileOpen = false; if (overlay) { if (voiceMode) setCallView("full"); else endVoiceMode(); } }}
     onownerchange={name => (ownerName = name)}
-    onsaveTtsEngine={saveTtsEngine}
-    onsaveVoiceModel={saveVoiceModel}
     onsaveVideoInterval={saveVideoInterval}
     onrequestAssistant={requestAssistant}
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
 {:else}
-  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-top={voiceMode ? "calc(4rem + env(safe-area-inset-top))" : null}>
+  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
+    {#if overlay && !voiceMode}
+      <button class="btn" onclick={endVoiceMode}>Закрыть окно</button>
+    {/if}
     <TopBar
       {title}
       status={current?.status}
@@ -825,7 +844,9 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
+      {#if voiceMode && current?.secretary}
+        <p>Изменить настройки чата можно после завершения звонка.</p>
+      {:else if current}{#key selected}<SettingsPanel session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
     </Modal>
 
     <Modal open={limitsOpen} title="Лимиты" wide onrefresh={refreshLimits} onclose={() => (limitsOpen = false)}>
@@ -875,7 +896,7 @@
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
           {/if}
-          <Composer loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
         </div>
       </div>
     </div>
@@ -884,4 +905,4 @@
     <SessionDrawer open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={openProfile} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}
-{/if}
+</div>

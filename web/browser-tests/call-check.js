@@ -4,8 +4,8 @@ import { join } from 'node:path';
 const { chromium } = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']});
 
-async function checkSignal(page, selector = 'header .signal:visible') {
-  const dot = page.locator(selector).last();
+async function checkSignal(page) {
+  const dot = page.locator('header .signal:visible');
   const frames = await dot.evaluate(el => {
     const [animation] = el.getAnimations();
     animation.pause();
@@ -33,17 +33,22 @@ async function check(sheet, width) {
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
-  const writes = [];
-  let requests = 0, socket, settings;
+  const writes = [], calls = [];
+  const draftRequest = Promise.withResolvers();
+  let requests = 0, socket, settings, photo, engine = 'piper';
   const send = message => socket.send(JSON.stringify(message));
-  const publish = () => send({type:'sessions', sessions:[session]});
+  const publish = () => send({type:'sessions', sessions:[session,{...session, id:2, secretary:false, name:'Studio'}]});
   await page.routeWebSocket('**/*', ws => {
     socket = ws;
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
+      if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
+      if (sheet && width === 1280 && cmd.type === 'draftSave') { draftRequest.resolve(cmd.requestId); return; }
+      if (cmd.type === 'send' && cmd.images) photo = cmd;
       if (cmd.type === 'settings') { settings = cmd; return; }
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[]});
     });
+    send({type:'hello'});
     publish();
   });
   const recognition = Promise.withResolvers();
@@ -54,12 +59,15 @@ async function check(sheet, width) {
     const path = url.pathname;
     if (path === '/' || path.startsWith('/assets/') || path === '/build-version.json')
       return route.fulfill({path:join(process.argv[2], path === '/' ? 'index.html' : path)});
+    if (path.startsWith('/settings/agents/')) return route.fulfill({json:{text:'',system:''}});
+    if (path === '/settings/specialist-model') return route.fulfill({body:'null'});
     if (path === '/voice/options') return route.fulfill({json:{
       asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
-      tts:{selected:'piper', options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
+      tts:{selected:engine, options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
     }});
     if (['/settings/voice', '/settings/tts'].includes(path)) {
       const request = route.request();
+      if (request.postData() === 'other') engine = 'other';
       writes.push([request.method(), path, request.postData()]);
       return route.fulfill({status:request.postData() === 'piper' ? (width === 320 ? 200 : 400) : 204});
     }
@@ -72,7 +80,7 @@ async function check(sheet, width) {
     return route.fulfill({json:{}});
   });
   await page.addInitScript(({sheet, width}) => {
-    if (width !== 320) window.SecretaryOverlay = {openApp:() => window.chatOpened = true};
+    if (width !== 320) window.SecretaryOverlay = {close:() => window.overlayClosed = true};
     window.tracks = [];
     const media = navigator.mediaDevices;
     const get = media.getUserMedia.bind(media);
@@ -101,52 +109,138 @@ async function check(sheet, width) {
   if (!sheet) {
     await button('Позвонить').waitFor();
     await checkSignal(page);
-    await button('Позвонить').hover();
-    await page.mouse.down();
-    assert.equal(await button('Позвонить').evaluate(el => getComputedStyle(el).opacity), '0.65');
-    await page.mouse.up();
+    await button('Позвонить').click();
   }
-  await button('Выключить микрофон').waitFor();
-  await checkSignal(page);
-  await checkSignal(page, 'section[aria-label="Звонок с Secretary"] div.signal');
-  const levels = await page.locator('.mic-level:visible').evaluateAll(nodes => nodes.map(el => {
-    const sample = level => {
-      el.style.setProperty('--level', level);
-      const boxes = [el, ...el.children].map(node => node.getBoundingClientRect().toJSON());
-      return {boxes, filter:getComputedStyle(el).filter};
-    };
-    return [sample('0'), sample('1')];
-  }));
-  assert(levels.length > 0);
-  for (const [quiet, loud] of levels) {
-    assert.deepEqual(quiet.boxes, loud.boxes);
-    assert.notEqual(quiet.filter, loud.filter);
-  }
+  const call = page.getByRole('region', {name:'Звонок', exact:true});
+  const expand = button('Secretary · Раскрыть в приложении');
+  const panel = button('Secretary · Вернуться к панели');
+  const exit = button('Выйти из звонка');
+  const mic = button('Выключить микрофон');
+  const unmute = button('Включить микрофон');
+  await mic.waitFor();
+  assert.equal(await mic.getAttribute('aria-pressed'), 'true');
+  assert.equal(await call.getByRole('combobox').count(), 0);
   assert.equal(requests, 0);
-  const call = page.getByRole('region', {name:'Звонок с Secretary'});
-  const asr = call.getByRole('combobox', {name:'Распознавание'});
-  const tts = call.getByRole('combobox', {name:'Озвучка'});
-  await asr.waitFor();
-  assert.deepEqual(await call.boundingBox(), {x:0, y:0, ...page.viewportSize()});
-  assert(await call.evaluate(el => {
-    const pane = el.querySelector('.overflow-y-auto');
-    return getComputedStyle(el.parentElement).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
-      pane.scrollWidth === pane.clientWidth && pane.scrollHeight === pane.clientHeight;
-  }));
-  assert(await tts.locator('option[value=missing]').isDisabled());
-  if (!sheet) {
+  if (sheet) {
+    await expand.waitFor();
+    await visible('Распознаю речь');
+    recognition.resolve();
+    await visible('Не удалось распознать речь. Повторите или напишите в чат.');
+    await page.reload();
+    await mic.waitFor();
+    send({type:'speech_error', message:'private-script'});
+    await visible('Озвучка недоступна. Ответ можно прочитать в чате.');
+    await expand.click();
+    await button('Открыть профиль').click();
+    await page.getByText('Secretary Agent', {exact:true}).first().click();
+    const draft = page.getByRole('textbox',{name:/Инструкции/});
+    await draft.fill('Черновик без сохранения');
+    await button('Открыть панель Secretary').click();
+    await button('Свернуть в шар · демо').click();
+    assert.equal(await draft.inputValue(), 'Черновик без сохранения');
+    if (width !== 390) await draft.fill('');
+    if (width === 1280) {
+      await button('Назад').click();
+      await button('Назад').click();
+      await button('Свернуть в шар · демо').click();
+      await page.locator('#message').fill('Без подтверждения');
+    }
+    await button('Открыть панель Secretary').click();
+    await expand.click();
+    const lastCallId = calls.at(-1).callId;
+    const back = () => page.evaluate(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+    if (width === 1280) assert.equal(await back(), false);
+    else await exit.click();
+    if (width === 390) {
+      await stopped();
+      assert.equal(await draft.inputValue(), 'Черновик без сохранения');
+      await draft.fill('');
+      await button('Назад').click();
+      await button('Назад').click();
+    }
+    if (width === 1280) {
+      await stopped();
+      await button('Закрыть окно').click();
+      assert.equal(await page.locator('#message').inputValue(), 'Без подтверждения');
+      assert(!await page.evaluate(() => window.overlayClosed));
+      assert.equal(await back(), false);
+      const requestId = await Promise.race([draftRequest.promise, new Promise((_, reject) => setTimeout(() => reject(Error("draftSave")), 5000).unref())]);
+      send({type:'reply', requestId});
+      await page.waitForFunction(() => window.dispatchEvent(new Event('secretary-overlay-back', {cancelable:true})));
+      assert.equal(calls.filter(c => c.type === 'callEnd' && c.callId === lastCallId).length, 1);
+    } else if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
+    else await page.waitForFunction(() => window.overlayClosed);
+  } else {
     await visible('Слушаю');
+    const face = call.locator('svg.listening');
+    await face.waitFor();
+    assert(await face.evaluate(el => el.getAnimations({subtree:true}).length > 0));
+    await page.emulateMedia({reducedMotion:'reduce'});
+    assert.equal(await face.evaluate(el => el.getAnimations({subtree:true}).length), 0);
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await button('Свернуть в шар · демо').click();
+    await button('Список сессий').click();
+    await page.getByText('Studio',{exact:true}).click();
+    await button('Открыть панель Secretary').click();
+    assert.deepEqual(calls.map(c=>c.type), ['callStart']);
+    await expand.click();
+    await panel.click();
+    await expand.click();
+    await exit.waitFor();
+    assert.deepEqual(await page.evaluate(() => tracks.map(t => t.readyState)), ['live']);
     send({type:'speech_start'});
-    send({type:'speech_audio', rate:16000, data:Buffer.alloc(32000).toString('base64')});
+    send({type:'speech_audio', rate:16000, data:Buffer.alloc(160000).toString('base64')});
+    await visible('Озвучиваю');
+    await mic.click();
+    await stopped();
+    assert.equal(await unmute.getAttribute('aria-pressed'), 'false');
     await visible('Озвучиваю');
     send({type:'speech_cancel'});
-    await visible('Слушаю');
+    await visible('Микрофон выключен');
+
+    await button('Камера').click();
+    await page.waitForFunction(() => document.querySelector('video')?.videoWidth);
+    await button('Снимок').click();
+    await visible('Снимок отправлен');
+    assert.equal(photo.images[0].type, 'image/jpeg');
+    assert.equal(photo.id, 1);
+    assert(photo.images[0].data.length > 0);
+    const demo = button('Видео (демо)');
+    await demo.click();
+    await visible('Видео · демо');
+    await stopped();
+    await demo.click();
+    assert.equal(await demo.getAttribute('aria-pressed'), 'false');
+
+    await button('Открыть профиль').click();
+    const profile = page.getByTitle('Настройки', {exact:true});
+    await profile.click();
+    await page.getByText(/Идёт звонок/).waitFor();
+    await button('Каскад Alpha').click();
+    await visible('Загружаю модели…');
+    catalog.resolve();
+    const field = name => page.getByRole('combobox', {name, exact:true});
+    const asr = field('Распознавание'), tts = field('Озвучка'), model = field('Модель');
+    for (const select of [asr, tts, model]) assert(await select.isDisabled());
+    assert(await button('Прямой голос').isDisabled());
+    assert(await tts.locator('option[value=missing]').isDisabled());
+    assert.deepEqual(writes, []);
+    assert.equal(settings, undefined);
+    await button('Открыть панель Secretary').click();
+    await expand.click();
+    session.status = 'running';
+    publish();
+    await visible('Готовлю ответ');
+    await exit.click();
+    await visible('Сменить модель можно после ответа');
+    assert(await model.isDisabled());
+    session.status = 'idle';
+    publish();
     await asr.selectOption('whisper');
-    await page.waitForFunction(() => document.querySelector('select').value === 'whisper');
     await tts.selectOption('other');
-    await page.waitForFunction(() => document.querySelectorAll('select')[1].value === 'other');
+    assert.equal(await asr.inputValue(), 'whisper');
     await tts.selectOption('piper');
-    await visible('Смена настройки не подтверждена.');
+    await page.getByText(/Смена настройки не подтверждена/).waitFor();
     assert.equal(await tts.inputValue(), 'other');
     assert.deepEqual(writes, [
       ['PUT', '/settings/voice', 'whisper'],
@@ -154,54 +248,24 @@ async function check(sheet, width) {
       ['PUT', '/settings/tts', 'piper'],
     ]);
     await button('Обновить').click();
-  }
-  if (!sheet) {
-    await button('Свернуть звонок').click();
-    await button('Развернуть звонок').click();
-    assert.deepEqual(await page.evaluate(() => tracks.map(t => t.readyState)), ['live']);
-  }
-  await button('Модель звонка, alpha').click();
-  await visible('Загружаю модели…');
-  catalog.resolve();
-  if (sheet) {
-    await visible('Доступна одна модель');
-    await visible('Распознаю речь');
-    recognition.resolve();
-    await visible('Не удалось распознать речь. Повторите или напишите в чат.');
-    await page.reload();
-    await button('Выключить микрофон').waitFor();
-    send({type:'speech_error', message:'private-script'});
-    await visible('Озвучка недоступна. Прочитайте ответ в чате.');
-    await button('Завершить звонок и открыть чат').click();
-    if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
-    else await page.waitForFunction(() => window.chatOpened);
-  } else {
-    session.status = 'running';
-    publish();
-    await visible('Готовлю ответ');
-    await visible('Сменить модель можно после ответа');
-    assert(await button('beta').isDisabled());
-    session.status = 'idle';
-    publish();
-    await button('beta').click();
+    await model.selectOption('beta');
     await visible('Меняю модель…');
     assert.deepEqual({...settings, requestId:null}, {type:'settings', id:1, harness:'opencode', model:'beta', reasoning:null, requestId:null});
     session.model = 'beta';
     publish();
     send({type:'reply', requestId:settings.requestId});
-    await visible('Модель изменена');
-    await button('Завершить звонок').click();
-    await stopped();
+    await button('Каскад Beta').waitFor();
+    await model.selectOption('alpha');
+    await visible('Меняю модель…');
+    assert.equal(settings.model, 'alpha');
+    send({type:'error', requestId:settings.requestId, message:'private-script'});
+    await visible('Смена модели не подтверждена. Проверьте текущую модель.');
+    assert.equal(await model.inputValue(), 'beta');
+    assert.equal(requests, 1);
+    await button('Назад').click();
     await page.evaluate(() => window.deny = true);
     await button('Позвонить').click();
     await page.getByText(/Разрешите доступ к микрофону в настройках/).waitFor();
-    await button('Модель звонка, beta').click();
-    await button('alpha').waitFor();
-    assert.equal(requests, 1);
-    await button('alpha').click();
-    await visible('Меняю модель…');
-    send({type:'error', requestId:settings.requestId, message:'private-script'});
-    await visible('Смена модели не подтверждена. Проверьте текущую модель.');
     await page.evaluate(() => window.deny = false);
     await button('Включить микрофон').click();
     await button('Выключить микрофон').waitFor();
@@ -210,14 +274,18 @@ async function check(sheet, width) {
     await page.evaluate(() => window.delayMedia = true);
     await button('Включить микрофон').click();
     await page.waitForFunction(() => !!window.releaseMedia);
-    await button('Завершить звонок').click();
+    await exit.click();
     await page.evaluate(() => { window.delayMedia = false; window.releaseMedia(); });
     await stopped();
     await button('Позвонить').click();
     await button('Выключить микрофон').waitFor();
+    await page.waitForFunction(() => document.querySelector('time')?.textContent >= '00:02');
+    const before = calls.at(-1).callId;
     await socket.close();
     await stopped();
-    await button('Включить микрофон').waitFor();
+    await page.getByRole('button',{name:'Включить микрофон',exact:true,disabled:false}).waitFor();
+    assert.notEqual(calls.at(-1).callId, before);
+    assert.equal(await call.locator('time').textContent(), '00:00');
   }
   if (!sheet || width !== 320) await stopped();
   assert(!(await page.locator('body').innerText()).includes('private-script'));

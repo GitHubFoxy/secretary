@@ -26,12 +26,12 @@
   {#await transcript}
     <p role="status">Загружаю расшифровку…</p>
   {:then result}
-    <div class="space-y-4">
+    <div class="flex flex-col gap-3">
       {#each result.messages as line}
-        <section>
-          <h3 class="mb-1 text-xs font-medium {line.role === 'user' ? 'text-violet-300' : 'text-emerald-300'}">{line.role === 'user' ? 'Вы' : 'Secretary'}</h3>
-          <p class="whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere]">{line.text}</p>
-        </section>
+        {@const user = line.role === 'user'}
+        <p class="max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2 text-sm leading-relaxed [overflow-wrap:anywhere] {user
+          ? 'self-end rounded-br-sm bg-emerald-900 text-emerald-50'
+          : 'self-start rounded-bl-sm bg-neutral-800 text-neutral-100'}"><span class="sr-only">{user ? 'Вы' : 'Secretary'}: </span>{line.text}</p>
       {:else}
         <p class="text-sm text-neutral-400">Распознанных реплик пока нет.</p>
       {/each}

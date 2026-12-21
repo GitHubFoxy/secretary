@@ -1,3 +1,4 @@
+import { chatMessage } from './chat';
 import { Database } from 'bun:sqlite';
 import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
@@ -54,7 +55,20 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
-  db.run("CREATE INDEX IF NOT EXISTS events_call ON events(json_extract(json, '$.callId')) WHERE json_extract(json, '$.callId') IS NOT NULL");
+  db.transaction(() => {
+    // #162 recreates events_call on startup. After a rollback it may have written more turns.
+    const migrated = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='call_turns'").get();
+    if (migrated && !db.query("SELECT 1 FROM sqlite_master WHERE type='index' AND name='events_call'").get()) return;
+    db.run(`CREATE TABLE IF NOT EXISTS call_turns (
+      session_id INTEGER NOT NULL, call_id TEXT NOT NULL, event_id INTEGER NOT NULL,
+      role TEXT NOT NULL, text TEXT NOT NULL,
+      PRIMARY KEY (session_id, call_id, event_id)
+    ) WITHOUT ROWID`);
+    const rows = db.query<{rowid:number; session_id:number; json:string}, []>(
+      "SELECT rowid, session_id, json FROM events WHERE json_extract(json, '$.callId') IS NOT NULL");
+    for (const row of rows.iterate()) saveCallTurn(db, row.session_id, row.rowid, JSON.parse(row.json));
+    db.run('DROP INDEX IF EXISTS events_call');
+  })();
   // Messages confirmed to the client that have not reached a harness yet. They survive a restart.
   db.run(`CREATE TABLE IF NOT EXISTS pending_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, urgent INTEGER NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL)`);
   addColumn('pending_messages', 'in_flight INTEGER NOT NULL DEFAULT 0');
@@ -72,9 +86,19 @@ export function openDatabase(path: string) {
   return db;
 }
 
+function saveCallTurn(db: Database, sessionId: number, id: number, event: unknown) {
+  if (!event || typeof event !== 'object' || !('callId' in event) || typeof event.callId !== 'string') return;
+  const message = chatMessage(event);
+  if (message?.kind !== 'user' && message?.kind !== 'agent') return;
+  const user = message.kind === 'user';
+  const text = user ? message.text.replace(/^\[Голосовое \d+:\d\d\] /, '') : message.text;
+  if (text) db.query('INSERT INTO call_turns VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id, call_id, event_id) DO NOTHING').run(sessionId, event.callId, id, user ? 'user' : 'assistant', text);
+}
+
 export function writeEvent(db: Database, sessionId: number, event: unknown, time = new Date().toISOString()) {
   return db.transaction(() => {
     const id = Number(db.query('INSERT INTO events VALUES (?, ?, ?)').run(sessionId, JSON.stringify(event), time).lastInsertRowid);
+    saveCallTurn(db, sessionId, id, event);
     indexEvent(db, id, sessionId, event, time);
     return id;
   })();

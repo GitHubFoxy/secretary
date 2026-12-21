@@ -100,6 +100,8 @@ export class Session {
     if (this.turn) throw new Error('Сессия работает');
     const { harness: oldHarness, model: oldModel, reasoning: oldReasoning } = this.row;
     if (harness === oldHarness && model === oldModel && reasoning === oldReasoning) return;
+    if (this.id === SECRETARY_ID && this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted = 0 LIMIT 1').get())
+      throw new Error('Сначала завершите звонок');
     if (harness !== oldHarness) this.row.harness_session_id = null;
     Object.assign(this.row, { harness, model, reasoning });
     this.db.query('UPDATE sessions SET harness = ?, model = ?, reasoning = ?, harness_session_id = ? WHERE id = ?').run(harness, model, reasoning, this.row.harness_session_id, this.id);

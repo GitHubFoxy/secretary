@@ -11,7 +11,7 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // onsubmit(immediate): true — прервать идущий ход и отправить сразу (правая кнопка и Enter на ПК), false — добавить в очередь (левая кнопка во время хода).
-  let { value = $bindable(''), images = $bindable([]), disabled = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let { value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
   let atMatch = $derived(/(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
@@ -100,7 +100,9 @@
     else if (recording && !recording.locked) stop(true);
     press = null;
   }
+  export function recordingMedia() { return !!(recording || press?.timer); }
   async function start(locked, withPhotos = false) {
+    if (calling) return;
     const mode = withPhotos ? 'voice' : recordingMode;
     voiceError = '';
     if (mode === 'voice') onrecordstart?.();
@@ -337,7 +339,7 @@
       <audio controls src={playback} aria-label="Голосовой комментарий" class="h-10 w-full"></audio>
       <div class="flex items-center justify-between">
         <button type="button" class="min-h-11 px-2 text-red-300" onclick={() => comment = null}>Удалить запись</button>
-        <button type="button" class="min-h-11 px-2 text-violet-300" {disabled} onclick={recordComment}>Перезаписать</button>
+        <button type="button" class="min-h-11 px-2 text-violet-300" disabled={disabled || calling} onclick={recordComment}>Перезаписать</button>
       </div>
       {#if !photos.length}<p role="status">Прикрепите фото для отправки комментария</p>
       {:else if photos.length !== images.length}<p>С комментарием отправятся только фото и текст</p>{/if}
@@ -400,9 +402,9 @@
       </button>
     {/if}
     {#if photos.length && !comment && !finishing}
-    <button type="button" {disabled} onclick={recordComment} aria-label="Записать комментарий к фото" title="Записать комментарий к фото" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-200 disabled:opacity-30"><Icon name="microphone" class="size-5" /></button>
+    <button type="button" disabled={disabled || calling} onclick={recordComment} aria-label="Записать комментарий к фото" title="Записать комментарий к фото" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-200 disabled:opacity-30"><Icon name="microphone" class="size-5" /></button>
     {:else if !comment && !finishing && !value.trim() && !images.length}
-    <button type="button" {disabled} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={recordingMode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
+    <button type="button" disabled={disabled || calling} onpointerdown={down} onclick={e => { if (e.detail === 0) { onmicpress?.(); start(true); } }} oncontextmenu={e => e.preventDefault()} aria-label={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} title={recordingMode === 'voice' ? 'Голосовое сообщение' : 'Видеосообщение'} class="grid size-10 shrink-0 touch-none select-none place-items-center rounded-xl bg-neutral-800 text-neutral-300 disabled:opacity-30"><Icon name={recordingMode === 'voice' ? 'microphone' : 'video'} class="size-5" /></button>
     {/if}
     {#if value.trim() || images.length}
     <button
