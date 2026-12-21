@@ -67,6 +67,20 @@ await send("Emulation.setDeviceMetricsOverride", {
   mobile: true,
 });
 
+// При сворачивании шагов остаток прокрутки уменьшается без события scroll.
+await reset("bottom");
+const arrow = `document.querySelector('[aria-label="К последнему сообщению"]')`;
+await until(`!!document.querySelector('.overscroll-contain button[aria-expanded]')`, "steps loaded");
+await ev(`window.list = document.querySelector('.overscroll-contain');
+  window.steps = list.querySelector('button[aria-expanded]');
+  steps.click()`);
+await until(`list.querySelector("ol") && !${arrow}`, "expanded at bottom");
+await ev(`list.scrollTop = list.scrollHeight - list.clientHeight - list.querySelector('ol').offsetHeight - 16`);
+await until(arrow, "scroll up shows arrow");
+await ev("window.readTop = list.scrollTop; steps.click()");
+await until(`!list.querySelector("ol") && !${arrow}`, "collapse hides stale arrow");
+if (await ev("list.scrollTop !== readTop")) throw Error("collapse moved reading position");
+
 // --- Открытие: сразу окно ~30+ (две страницы), кнопок нет ---
 await reset("ok");
 await until(`document.body.innerText.includes('synthetic 60')`, "initial page");
@@ -212,7 +226,7 @@ await ev(
   `window.oldScroller=document.querySelector('.overscroll-contain'); document.querySelector('[aria-label="Список сессий"]').click()`,
 );
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`,
 );
 await until(
   `document.body.innerText.includes('other session') && !window.oldScroller.isConnected`,
@@ -231,7 +245,7 @@ console.log("PASS delayed reply after unmount");
 
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('History')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('History')).click()`,
 );
 await until(
   `document.body.innerText.includes('synthetic 60')`,
@@ -252,7 +266,7 @@ await until(
 );
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
 await ev(
-  `[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`,
+  `[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`,
 );
 await until(
   `document.body.innerText.includes('other session')`,
@@ -297,7 +311,7 @@ await until(
 );
 // Back/forward must retain ordinary Session URLs and restore the corresponding chat.
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
-await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await ev(`[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`);
 await until(
   `${sessionInUrl(2)} && document.body.innerText.includes('other session')`,
   "selecting another Session keeps its URL",
@@ -420,7 +434,7 @@ console.log("PASS old DOM and cache cleared");
 
 // Обе вкладки открывают Specialist, чтобы видимый ответ не считался прочитанным.
 await ev(`document.querySelector('[aria-label="Список сессий"]').click()`);
-await ev(`[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Other')).click()`);
+await ev(`[...document.querySelectorAll('aside a')].find(b=>b.textContent.includes('Other')).click()`);
 await until(sessionInUrl(2), "Specialist before stale click");
 await send("Runtime.evaluate", {expression: "window.peer = window.open(location.href); void 0", userGesture: true});
 await until(`peer?.document.body?.innerText.includes('other session')`, "second tab ready");
