@@ -1,3 +1,4 @@
+import { inworldModel, inworldAvailable, openInworld } from './inworld-asr';
 import { realtimeModel, realtimeKey, realtimeAvailable, openRealtime } from './realtime-asr';
 import { access, constants, mkdtemp, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir, homedir } from 'node:os';
@@ -12,10 +13,25 @@ const models = {
   parakeet: { files: ['tokens.txt', 'encoder.onnx', 'decoder.onnx', 'joiner.onnx'], args: [] },
 };
 type LocalModel = keyof typeof models;
-type VoiceModel = LocalModel | typeof realtimeModel;
+const providers = {
+  [realtimeModel]: {
+    available: realtimeAvailable,
+    open() {
+      const key = realtimeKey();
+      return key ? openRealtime(key) : undefined;
+    },
+  },
+  [inworldModel]: {available: inworldAvailable, open: openInworld},
+};
+type CloudModel = keyof typeof providers;
+type VoiceModel = LocalModel | CloudModel;
+
+function cloud(value: string): value is CloudModel {
+  return Object.hasOwn(providers, value);
+}
 
 function validate(value: string): asserts value is VoiceModel {
-  if (value !== realtimeModel && !Object.hasOwn(models, value)) throw new Error('Неизвестная модель распознавания речи');
+  if (!cloud(value) && !Object.hasOwn(models, value)) throw new Error('Неизвестная модель распознавания речи');
 }
 
 export async function voiceModel(): Promise<VoiceModel> {
@@ -38,18 +54,23 @@ export async function voiceOptions() {
   const options: {id:string; label:string; available:boolean}[] = await Promise.all((Object.keys(models) as LocalModel[]).map(async id => ({
     id, label: id === 'gigaam' ? 'GigaAM v3' : 'Parakeet', available: await installed(id),
   })));
-  const selected = await voiceModel();
-  if (realtimeKey() || selected === realtimeModel)
-    options.push({id:realtimeModel, label:'OpenAI Realtime (облако)', available:await realtimeAvailable()});
+  let selected = await voiceModel();
+  const showRealtime = realtimeKey() || selected === realtimeModel;
+  const [realtime, inworld] = await Promise.all([
+    showRealtime ? realtimeAvailable() : false, inworldAvailable(),
+  ]);
+  if (showRealtime) options.push({id:realtimeModel, label:'OpenAI Realtime (облако)', available:realtime});
+  if (inworld) options.push({id:inworldModel, label:'Inworld (облако)', available:true});
+  else if (selected === inworldModel) selected = await localModel();
   return {selected, options};
 }
 
 export async function setVoiceModel(value: string) {
   validate(value);
-  if (!await (value === realtimeModel ? realtimeAvailable() : installed(value))) throw new Error('Модель распознавания недоступна');
-  if (value === realtimeModel) {
+  if (!await (cloud(value) ? providers[value].available() : installed(value))) throw new Error('Модель распознавания недоступна');
+  if (cloud(value)) {
     const previousModel = await voiceModel();
-    if (previousModel !== realtimeModel) await Bun.write(localSettingsFile, previousModel);
+    if (!cloud(previousModel)) await Bun.write(localSettingsFile, previousModel);
   }
   await Bun.write(settingsFile, value);
 }
@@ -63,11 +84,11 @@ export function transcribe(wav: Uint8Array): Promise<string> {
 
 async function localModel(): Promise<LocalModel> {
   const selected = await voiceModel();
-  if (selected !== realtimeModel) return selected;
+  if (!cloud(selected)) return selected;
   const file = Bun.file(localSettingsFile);
   const preferred = await file.exists() ? await file.text() : 'gigaam';
   validate(preferred);
-  if (preferred !== realtimeModel && await installed(preferred)) return preferred;
+  if (!cloud(preferred) && await installed(preferred)) return preferred;
   return preferred === 'parakeet' ? 'gigaam' : 'parakeet';
 }
 
@@ -107,9 +128,9 @@ export class StreamAsr {
       const turn: Turn = {callId, streamId};
       this.current = turn;
       try {
-        const key = realtimeKey();
-        if (key && await voiceModel() === realtimeModel && this.current === turn) {
-          turn.stream = openRealtime(key);
+        const model = await voiceModel();
+        if (this.current === turn && cloud(model)) turn.stream = providers[model].open();
+        if (turn.stream) {
           await turn.stream.ready;
           if (this.current === turn) return;
         }

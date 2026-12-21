@@ -1,0 +1,108 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { secretaryFolder } from './config';
+
+export const inworldModel = 'inworld-realtime';
+
+export function openInworld() {
+  if (process.env.SECRETARY_INWORLD_ASR !== '1') return;
+  const key = readFileSync(join(secretaryFolder, 'inworld-key'), 'utf8').trim();
+  if (!key || /\s/.test(key)) return;
+  const ws = new WebSocket('wss://api.inworld.ai/stt/v1/transcribe:streamBidirectional', {
+    headers: {Authorization:'Basic ' + key},
+  });
+  const ready = Promise.withResolvers<void>();
+  let result: ReturnType<typeof Promise.withResolvers<string>> | undefined;
+  const finals: string[] = [];
+  let closed = false, configured = false, interim = false, bytes = 0;
+  let timer = setTimeout(stop, 5000);
+
+  function stop() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    const error = new Error('Поток распознавания прерван');
+    ready.reject(error);
+    result?.reject(error);
+    if (ws.readyState < 2) ws.close();
+  }
+
+  function send(frame: object) {
+    try {
+      if (ws.readyState !== 1) return stop();
+      ws.send(JSON.stringify(frame));
+    } catch { stop(); }
+  }
+
+  ws.onerror = stop;
+  ws.onopen = () => {
+    if (closed) return;
+    send({transcribeConfig:{
+      modelId:'inworld/inworld-stt-1', language:'ru',
+      audioEncoding:'LINEAR16', sampleRateHertz:24000, numberOfChannels:1,
+    }});
+    if (closed) return;
+    configured = true;
+    clearTimeout(timer);
+    timer = setTimeout(stop, 60000);
+    ready.resolve();
+  };
+  ws.onmessage = ({data}) => {
+    if (closed) return;
+    try {
+      const frame = JSON.parse(String(data));
+      if (frame.error || !frame.result || frame.result.error) return stop();
+      const text = frame.result.transcription;
+      if (!text) return;
+      if (typeof text.transcript !== 'string') return stop();
+      interim = text.isFinal !== true && !!text.transcript.trim();
+      if (text.isFinal === true && text.transcript.trim()) finals.push(text.transcript.trim());
+    } catch { stop(); }
+  };
+  ws.onclose = ({code}) => {
+    // A final ends one turn. Only normal shutdown after closeStream drains all turns.
+    if (code === 1000 && !interim) result?.resolve(finals.join(' '));
+    stop();
+  };
+
+  function finish(timeout: number) {
+    clearTimeout(timer);
+    timer = setTimeout(stop, timeout);
+    result = Promise.withResolvers<string>();
+    send({closeStream:{}});
+    return result.promise;
+  }
+
+  return {
+    ready: ready.promise, stop,
+    audio(audio: unknown) {
+      if (closed || !configured || result) throw new Error('Поток не принимает звук');
+      if (typeof audio !== 'string' || !audio.length || audio.length > 64000)
+        throw new Error('Некорректный размер фрагмента');
+      const pcm = Buffer.from(audio, 'base64');
+      if (pcm.length % 2 || pcm.toString('base64') !== audio || bytes + pcm.length > 48000 * 60)
+        throw new Error('Некорректный PCM16 или превышена длительность');
+      bytes += pcm.length;
+      send({audioChunk:{content:audio}});
+      if (closed) throw new Error('Ошибка передачи звука');
+    },
+    commit() {
+      if (closed || !bytes || result) throw new Error('Нет активной записи');
+      return finish(12000);
+    },
+    async probe() {
+      await ready.promise;
+      if (closed) throw new Error('Поток распознавания прерван');
+      await finish(5000);
+    },
+  };
+}
+
+export async function inworldAvailable() {
+  try {
+    const stream = openInworld();
+    if (!stream) return false;
+    await stream.probe();
+    return true;
+  } catch { return false; }
+}
