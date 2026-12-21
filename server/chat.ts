@@ -237,6 +237,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
+      if (view !== 'chat' && event.liveTranscript) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
         yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};

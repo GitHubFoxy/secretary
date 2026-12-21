@@ -82,7 +82,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[]) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {
@@ -101,7 +101,7 @@ export class MessageQueue {
   private resolve(batch: Message[], eventOf: (item: Message) => object) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
-    const events = live.map(item => ({ ...eventOf(item), clientMessageId: item.clientMessageId }));
+    const events = live.map(item => ({ ...eventOf(item), queueId: item.id, clientMessageId: item.clientMessageId }));
     const time = new Date().toISOString();
     const cursors: number[] = [];
     this.db.transaction(() => {
