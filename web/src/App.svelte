@@ -634,7 +634,7 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if overlay}
-  <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close()} onopenapp={() => overlayBridge?.openApp()} />
+  <VoiceMode variant="sheet" {...voiceProps} onclose={() => overlayBridge?.close ? overlayBridge.close() : location.replace('/')} onopenapp={() => overlayBridge?.openApp ? overlayBridge.openApp() : location.replace('/')} />
 {:else if voiceMode}
   <VoiceMode variant="full" {...voiceProps} mini={voiceMini} ontoggle={() => (voiceMini = !voiceMini)} onclose={() => (voiceMode = false)} />
 {/if}
