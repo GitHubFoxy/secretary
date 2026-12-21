@@ -2,11 +2,11 @@ export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю; повтор безопасен только при поддержке Host.' : error.message;
 }
 
-export function createDelivery({request, fetch, onChange, revoke, supportsReceipts = () => false}) {
+export function createDelivery({request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [];
   function update(items) { preparing = items; onChange(items); }
-  async function submit(sessionId, key, prepare) {
+  async function submit(sessionId, key, prepare, beginDispatch) {
     if (active.has(key)) return false;
     if (uncertain.has(key) && (!uncertain.get(key) || !supportsReceipts())) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
     active.add(key);
@@ -17,8 +17,9 @@ export function createDelivery({request, fetch, onChange, revoke, supportsReceip
     try {
       // Preparation can run concurrently; dispatch order is fixed per Session.
       const command = prepared.get(key) ?? {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
-      prepared.set(key, command);
       await previous;
+      if (beginDispatch && !beginDispatch()) return false;
+      prepared.set(key, command);
       const protectedSend = supportsReceipts();
       if (uncertain.has(key) && (!uncertain.get(key) || !protectedSend)) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
       try { await request(command, 30000); }
@@ -59,13 +60,25 @@ export function createDelivery({request, fetch, onChange, revoke, supportsReceip
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    update([...preparing.filter(item => item.id !== sent.id), {...sent, error:''}]);
+    const pending = {...sent, error:'', cancellable:!sent.images.length && !sent.uncertain};
+    update(preparing.some(item => item.id === sent.id)
+      ? preparing.map(item => item.id === sent.id ? pending : item)
+      : [...preparing, pending]);
+    function beginDispatch() {
+      if (!preparing.some(item => item.id === sent.id)) return false;
+      update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false} : item));
+      return true;
+    }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(sent))) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(sent), beginDispatch)) return;
+      if (supportsOptimistic()) {
+        update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
+        return;
+      }
       update(preparing.filter(item => item.id !== sent.id));
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
-      update(preparing.map(item => item.id === sent.id ? {...sent, error:deliveryError(err), uncertain:uncertain.has(sent.id)} : item));
+      update(preparing.map(item => item.id === sent.id ? {...sent, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
     }
   }
   function forget(key) { prepared.delete(key); uncertain.delete(key); }
@@ -75,7 +88,7 @@ export function createDelivery({request, fetch, onChange, revoke, supportsReceip
   }
   function discard(id) {
     const item = preparing.find(entry => entry.id === id);
-    if (!item || active.has(id)) return;
+    if (!item || (active.has(id) && !item.cancellable)) return;
     forget(id);
     update(preparing.filter(entry => entry.id !== id));
     item.images.forEach(image => { if (image.url) revoke(image.url); });

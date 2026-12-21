@@ -89,3 +89,35 @@ test('тайм-аут ACK освобождает очередь следующе
   await Promise.all([delivery.send({id:'a', sessionId:1, text:'first', images:[]}), delivery.send({id:'b', sessionId:1, text:'second', images:[]})]);
   expect(sent.map(c => c.text)).toEqual(['first','second']);
 });
+
+test('ACK оставляет реплику до появления на Host, повтор не отправляет её снова', async () => {
+  let items, requests = 0;
+  const delivery = createDelivery({request:async () => requests++, onChange:value => items = value, supportsOptimistic:() => true});
+  const sending = delivery.send({id:'a', sessionId:1, text:'тест', images:[]});
+  expect(items[0].text).toBe('тест');
+  await sending;
+  expect(items[0]?.acknowledged).toBe(true);
+  await delivery.retry('a');
+  expect(requests).toBe(1);
+  delivery.discard('a');
+  expect(items).toEqual([]);
+});
+
+test('текст можно отменить только до передачи команды в соединение', async () => {
+  const commands = [];
+  let release, items;
+  const started = Promise.withResolvers();
+  const delivery = createDelivery({
+    request:command => new Promise(resolve => { commands.push(command); release = resolve; started.resolve(); }),
+    onChange:value => items = value,
+  });
+  const first = delivery.send({id:'a', sessionId:1, text:'первое', images:[]});
+  await started.promise;
+  const second = delivery.send({id:'b', sessionId:1, text:'второе', images:[]});
+  delivery.discard('a');
+  delivery.discard('b');
+  expect(items.map(item => item.id)).toEqual(['a']);
+  release();
+  await Promise.all([first, second]);
+  expect(commands.map(command => command.text)).toEqual(['первое']);
+});

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
+import { uniqueMessages, deliveryRows, receiveMessage, mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
 
 const messages = (...ids) => ids.map(cursor => ({cursor, text:`сообщение ${cursor}`}));
 
@@ -82,4 +82,21 @@ test('pending карточка принадлежит только выбран�
   expect(mergeApprovals(selectedHistory, pending)).toHaveLength(1);
   expect(mergeApprovals([], pending)).toEqual([]); // другая выбранная Session
   expect(isNewLiveMessage(selectedHistory, request)).toBe(false);
+});
+
+test('локальная реплика, очередь и история заменяют друг друга только по id', () => {
+  const local = [{id:'a', text:'тест'}, {id:'b', text:'тест'}];
+  const queue = [{clientMessageId:'a', id:3, kind:'queued'}];
+  const history = [{clientMessageId:'a', cursor:4, kind:'cancelled'}];
+  expect(uniqueMessages([...history, {...history[0], cursor:5}])).toEqual(history);
+  expect(deliveryRows(new Set(), queue, local).map(m => m.kind)).toEqual(['queued','preparing']);
+  expect(deliveryRows(new Set([history[0].clientMessageId]), queue, local).map(m => m.key)).toEqual(['b']);
+  expect(deliveryRows(new Set(), queue, []).map(m => m.key)).toEqual(['a']);
+});
+
+test('обновления ответа с одним cursor заменяют текст без дублей', () => {
+  const first = {cursor:2, kind:'agent', text:'Да'};
+  const last = {...first, text:'Далее'};
+  expect(receiveMessage([first], last)).toEqual([last]);
+  expect(mergeHistory([first], [last], 2).messages).toEqual([last]);
 });
