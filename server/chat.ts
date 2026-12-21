@@ -118,6 +118,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   const lower = clean.toLowerCase();
   if (!clean) return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
   // Already actionable: keep author's hint, just drop the leading "Error:".
+  if (clean === 'Связь с машиной потеряна. Ход прерван.') return clean;
   if (/на host выполните/i.test(clean)) return clean;
   if (/агент завершился без подтверждения|не удалось сжать контекст/i.test(clean)) return clean;
   if (/database is locked|database is busy|sqlite.*locked/.test(lower)) return 'База данных временно занята — попробуйте повторить через пару секунд.';
