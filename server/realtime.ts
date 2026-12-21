@@ -1,3 +1,4 @@
+import { DIALOGUE_PROMPT } from './persona';
 import type { VoiceCalls } from './calls';
 import { SECRETARY_ID } from './session';
 
@@ -28,7 +29,7 @@ function pcmBytes(audio: string) {
 function sessionUpdate(voice: string) {
   return {type:'session.update', session:{
     type:'realtime', output_modalities:['audio'], max_output_tokens:1024,
-    instructions:'Ты голосовой помощник Secretary. Говори по-русски, кратко и естественно. У тебя нет доступа к файлам и инструментам.',
+    instructions:DIALOGUE_PROMPT + ' В этом режиме нет доступа к файлам и инструментам. Если нужно выполнить действие, объясни ограничение и предложи перейти в чат. Не утверждай, что передал или выполнил поручение.',
     audio:{
       input:{format, turn_detection:null, transcription:{model:'gpt-4o-mini-transcribe', language:'ru'}},
       output:{format, voice},
