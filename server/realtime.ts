@@ -25,19 +25,65 @@ function pcmBytes(audio: string) {
   return bytes.length;
 }
 
+function sessionUpdate(voice: string) {
+  return {type:'session.update', session:{
+    type:'realtime', output_modalities:['audio'], max_output_tokens:1024,
+    instructions:'Ты голосовой помощник Secretary. Говори по-русски, кратко и естественно. У тебя нет доступа к файлам и инструментам.',
+    audio:{
+      input:{format, turn_detection:null, transcription:{model:'gpt-4o-mini-transcribe', language:'ru'}},
+      output:{format, voice},
+    },
+  }};
+}
+
 export class Realtime {
   private config;
   private active?: Stream;
+  private availability?: {result:Promise<boolean>; expires:number};
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = process.env,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}})) {
     this.config = configuration(env);
   }
 
-  models({id}: {id:number}) {
+  private async probe({url, key}: NonNullable<ReturnType<typeof configuration>>) {
+    const socket = this.connect(url, key);
+    const {promise, resolve} = Promise.withResolvers<boolean>();
+    const timer = setTimeout(() => resolve(false), 3000);
+    let requested = false;
+    try {
+      socket.onerror = socket.onclose = () => resolve(false);
+      socket.onopen = () => {
+        try {
+          socket.send(JSON.stringify(sessionUpdate(voices[0])));
+          requested = true;
+        } catch { resolve(false); }
+      };
+      socket.onmessage = ({data}) => {
+        try {
+          if (typeof data !== 'string' || data.length > 2_000_000) return resolve(false);
+          const {type} = JSON.parse(data);
+          if (type === 'session.updated') resolve(requested);
+          if (type === 'error') resolve(false);
+        } catch { resolve(false); }
+      };
+      return await promise;
+    } finally {
+      clearTimeout(timer);
+      socket.close();
+    }
+  }
+
+  async models({id}: {id:number}) {
     if (id !== SECRETARY_ID) throw new Error('Только для Secretary');
-    const model = this.config?.model;
-    return {models:model ? [{id:model, name:model, voices}] : []};
+    if (!this.config) return {models:[]};
+    if (!this.availability || Date.now() >= this.availability.expires) {
+      const check = {result:this.probe(this.config).catch(() => false), expires:Infinity};
+      this.availability = check;
+      check.result.then(() => { check.expires = Date.now() + 30000; });
+    }
+    const {model} = this.config;
+    return {models:await this.availability.result ? [{id:model, name:model, voices}] : []};
   }
 
   start(cmd: Call & {model:string; voice:string}, send: Send) {
@@ -94,14 +140,7 @@ class Stream {
     this.timer = setTimeout(() => this.close('Таймаут подключения Realtime'), 15000);
     this.ws.onopen = () => {
       if (this.closed) return;
-      this.write({type:'session.update', session:{
-        type:'realtime', output_modalities:['audio'], max_output_tokens:1024,
-        instructions:'Ты голосовой помощник Secretary. Говори по-русски, кратко и естественно. У тебя нет доступа к файлам и инструментам.',
-        audio:{
-          input:{format, turn_detection:null, transcription:{model:'gpt-4o-mini-transcribe', language:'ru'}},
-          output:{format, voice},
-        },
-      }});
+      this.write(sessionUpdate(voice));
     };
     this.ws.onmessage = ({data}) => {
       if (this.closed) return;
