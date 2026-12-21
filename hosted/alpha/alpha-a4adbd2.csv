@@ -1,0 +1,7 @@
+model,reasoning,phase,end_to_sound_ms,vad_to_sound_estimate_ms,end_to_POST_ms,ASR_HTTP_ms,WS_ACK_ms,send_to_event_minus_PAG_ms,PAG_first_ms,PAG_done_ms,TTS_to_packet_ms,packet_to_sound_ms
+gpt-6.3-astra,low,cold,8685.2,8730,922.6,1638.3,75.9,2795.8,2644,3167,573.6,101.7
+gpt-6.3-astra,low,warm1,8743.8,8782.1,908.6,1628.7,77.2,2719.7,2702,3260,679.1,98.4
+gpt-6.3-astra,low,warm2,8846.4,8882.1,908.7,1581.2,77.6,2411,3196,3283,645.9,96.8
+gpt-6-luna,low,cold,7037.2,7082.4,911.0,1511.4,71.4,2755.1,1220,2250,556.8,76.8
+gpt-6-luna,low,warm1,7252.5,7303.7,892.3,1778.5,76.5,2739.6,1205,1891,545.5,74.8
+gpt-6-luna,low,warm2,6876.7,6911.6,920.1,1565.2,77.3,2416.5,1329,1827,528.8,110.6
