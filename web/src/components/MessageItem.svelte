@@ -24,6 +24,7 @@
   const fileUrl = file => `/files/${file.id}/${encodeURIComponent(file.name)}`;
 
   function deliveryCaption(item, online) {
+    if (item.error && item.uncertain && item.canRetry) return 'Нет подтверждения. Можно повторить без дубля.';
     if (item.error) return item.error;
     if (item.cancellable) return 'Ожидает отправки…';
     if (!online) return 'Нет связи';
@@ -94,12 +95,6 @@
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
-      {#if m.kind === 'preparing'}
-        <span class="text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{deliveryCaption(m, connected)}</span>
-      {/if}
-      {#if m.kind === 'queued'}<span class="text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
-      {#if m.kind === 'cancelled'}<span class="text-xs text-neutral-500">Отправка отменена</span>{/if}
-      {#if m.kind === 'uncertain'}<span class="text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}
         {@const video = videoText(m.text)}
@@ -150,13 +145,21 @@
           {/if}
         </div>
       {/if}
+      {#if m.kind === 'preparing'}
+        <span class="max-w-[90%] text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{deliveryCaption(m, connected)}</span>
+      {/if}
+      {#if m.kind === 'queued'}<span class="max-w-[90%] text-right text-xs text-neutral-500">{m.caption ?? (m.urgent ? 'Отправляется…' : 'В очереди…')}</span>{/if}
+      {#if m.kind === 'cancelled'}<span class="max-w-[90%] text-right text-xs text-neutral-500">Отправка отменена</span>{/if}
+      {#if m.kind === 'uncertain'}<span class="max-w-[90%] text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.kind === 'preparing' && m.cancellable}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
       {/if}
       {#if m.kind === 'preparing' && m.error}
-        {#if m.canRetry}<button class="btn-ghost text-xs" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}
-        {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>Вернуть в поле ввода</button>{/if}
-        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
+        <div class="flex flex-wrap justify-end gap-1">
+          {#if m.canRetry}<button class="btn-ghost min-h-10 text-sm text-violet-300" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>{/if}
+          {#if !m.uncertain}<button class="btn-ghost min-h-10 text-sm" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>Вернуть в поле ввода</button>{/if}
+          <button class="btn-ghost min-h-10 text-sm" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
+        </div>
       {/if}
       {#if m.kind === 'queued' && m.sendNow}<button class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-neutral-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected} onclick={() => onsendQueued(m.id)}><Icon name="send" class="size-3.5" />Отправить сейчас</button>{/if}
     </div>

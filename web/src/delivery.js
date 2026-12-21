@@ -1,5 +1,5 @@
 export function deliveryError(error) {
-  return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю; повтор безопасен только при поддержке Host.' : error.message;
+  return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
 export function createDelivery({request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
