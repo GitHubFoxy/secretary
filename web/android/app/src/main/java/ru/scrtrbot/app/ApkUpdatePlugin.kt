@@ -145,7 +145,10 @@ class ApkUpdatePlugin : Plugin() {
 
     private fun origin(): HttpUrl {
         if (activity.isDestroyed || activity.isFinishing) throw UpdateError("Откройте приложение ещё раз")
-        return updateHost(HostAddress.get(context), bridge.webView.url)
+        val view = bridge.webView as? ComposerWebView
+        if (view == null || view.legacyBridge || bridge.config.isUsingLegacyBridge)
+            throw UpdateError("Обновление недоступно в этом WebView")
+        return updateHost(HostAddress.get(context), view.url)
     }
 
     private fun runUpdate(call: PluginCall, work: (HttpUrl) -> Reply) {
