@@ -1,4 +1,4 @@
-import {liveTestClock} from './test-fixtures/live-test-clock';
+import {liveTestClock} from './live-test-clock';
 import {expect, test} from 'bun:test';
 import {Realtime} from './realtime';
 import type {VoiceCalls} from './calls';
@@ -16,12 +16,14 @@ class Socket {
   onopen!:()=>void;
   onclose!:()=>void;
   onmessage!:(event:{data:string})=>void;
-  acknowledge = true;
-  send(data:string) {
-    const event = JSON.parse(data);
-    this.sent.push(event);
-    if (this.acknowledge && event.type === 'session.close') this.receive('session.closed');
+  send(data:string) { this.sent.push(JSON.parse(data)); }
+  acknowledge(seconds=15) {
+    expect(this.readyState).toBe(1);
+    expect(this.sent.at(-1)).toEqual({type:'session.close'});
+    this.receive('session.closed',{usage:{seconds}});
   }
+  forced = false;
+  terminate() { this.forced = true; this.readyState = 3; this.onclose(); }
   close() { this.readyState = 3; this.onclose(); }
   receive(type:string, fields = {}) { this.onmessage({data:JSON.stringify({type,...fields})}); }
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
@@ -45,7 +47,7 @@ async function fixture() {
   await rt.start(cmd,send);
   const stream = rt.stream(cmd,send);
   const speak = ()=>{ stream.audio(voice); stream.audio(voice); };
-  return {rt,send,events,sockets,runs,stream,speak};
+  return {cmd,rt,send,events,sockets,runs,stream,speak};
 }
 
 function scenario(name:string, run:(f:Awaited<ReturnType<typeof fixture>>,advance:(ms:number)=>void)=>Promise<void>) {
@@ -75,6 +77,7 @@ scenario('ready без сети, предбуфер, mute, нулевой вых
   first.receive('session.output_audio.delta',{delta:silence});
   expect(first.readyState).toBe(1);
   advance(1);
+  first.acknowledge();
   expect(first.readyState).toBe(3);
   const count = first.sent.length;
   rt.progress(1,'completed');
@@ -91,6 +94,7 @@ scenario('ready без сети, предбуфер, mute, нулевой вых
   expect(events.filter(e=>e.kind==='ready')).toHaveLength(1);
   expect(second.readyState).toBe(1);
   rt.close(send);
+  second.acknowledge();
   expect(second.readyState).toBe(3);
 });
 
@@ -108,6 +112,7 @@ scenario('ожидание ответа 45 с, активная речь про�
     expect(ws.readyState).toBe(1);
   }
   advance(15000);
+  ws.acknowledge();
   expect(ws.readyState).toBe(3);
   speak();
   sockets[1].start();
@@ -128,6 +133,7 @@ scenario('подтверждение и дедуп переживают пауз
   expect(ws.readyState).toBe(1);
   advance(1);
   expect(ws.sent.at(-1)).toEqual({type:'session.close'});
+  ws.acknowledge();
   expect(ws.readyState).toBe(3);
   speak();
   const next = sockets[1];
@@ -167,6 +173,7 @@ scenario('микрофон продлевает звонок, тишина и п
   advance(14999);
   stream.audio(silence);
   advance(1);
+  ws.acknowledge();
   expect(ws.readyState).toBe(3);
 });
 
@@ -197,6 +204,7 @@ scenario('ошибка провайдера останавливает ауди�
   const [ws] = sockets;
   ws.start();
   ws.receive('error');
+  ws.acknowledge();
   expect(ws.readyState).toBe(3);
   const count = ws.sent.length;
   advance(60000);
@@ -204,36 +212,6 @@ scenario('ошибка провайдера останавливает ауди�
   expect(()=>speak()).toThrow();
   expect(sockets).toHaveLength(1);
   expect(events.map(e=>e.kind)).toEqual(['ready','error']);
-});
-
-scenario('новая речь ждёт подтверждения закрытия, старый сокет не принимает звук',async({speak,sockets},advance)=>{
-  speak();
-  const first = sockets[0];
-  first.acknowledge = false;
-  first.start();
-  advance(15000);
-  expect(first.sent.at(-1).type).toBe('session.close');
-  speak();
-  advance(100);
-  expect(sockets).toHaveLength(1);
-  first.receive('session.closed');
-  expect(first.readyState).toBe(3);
-  expect(sockets).toHaveLength(2);
-  sockets[1].start();
-  advance(100);
-  expect(Buffer.concat(sockets[1].sent.slice(1).map(e=>Buffer.from(e.audio,'base64'))).subarray(0,2400)).toEqual(Buffer.concat([pcm,pcm]));
-});
-
-scenario('без подтверждения закрытия соединение живёт ещё не больше 5 секунд',async({speak,sockets},advance)=>{
-  speak();
-  const first = sockets[0];
-  first.acknowledge = false;
-  first.start();
-  advance(19999);
-  expect(first.readyState).toBe(1);
-  advance(1);
-  expect(first.readyState).toBe(3);
-  expect(first.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
 });
 
 scenario('истечение карточки не будит канал и не отправляет команду повторно',async({speak,sockets,events,runs,stream},advance)=>{
@@ -256,4 +234,97 @@ scenario('истечение карточки не будит канал и не
   sockets[1].start();
   expect(JSON.stringify(sockets[1].sent)).not.toContain('Проверь почту');
   expect(runs).toHaveLength(0);
+});
+
+scenario('во время закрытия только итоговый usage освобождает канал, речь сохраняется',async({rt,speak,sockets,events},advance)=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  ws.receive('session.usage',{usage:{seconds:10}});
+  advance(15000);
+  const sent = ws.sent.length;
+  expect(ws.sent.at(-1)).toEqual({type:'session.close'});
+  speak();
+  speak();
+  ws.receive('session.output_audio.delta',{delta:voice});
+  ws.receive('session.closed',{usage:{seconds:-1}});
+  ws.receive('session.closed');
+  advance(4999);
+  expect(events.map(e=>e.kind)).toEqual(['ready']);
+  expect(ws.sent).toHaveLength(sent);
+  expect(sockets).toHaveLength(1);
+  ws.acknowledge(16.5);
+  expect(rt.lastLiveUsageSeconds).toBe(16.5);
+  expect(ws.readyState).toBe(3);
+  expect(sockets).toHaveLength(2);
+  sockets[1].start();
+  advance(60);
+  expect(Buffer.from(sockets[1].sent[1].audio,'base64')).toEqual(pcm.subarray(0,960));
+  ws.receive('session.closed',{usage:{seconds:99}});
+  expect(rt.lastLiveUsageSeconds).toBe(16.5);
+  expect(sockets[1].readyState).toBe(1);
+});
+
+scenario('новый звонок получает ready, но ждёт принудительного закрытия старого WS ровно 5 с',async({rt,cmd,send,sockets,speak,events},advance)=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  advance(15000);
+  rt.close(send);
+  rt.close(send);
+  const next = {...cmd,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  await rt.start(next,send);
+  expect(events.at(-1)).toMatchObject({kind:'ready',callId:next.callId});
+  const stream = rt.stream(next,send);
+  stream.audio(voice);
+  stream.audio(voice);
+  advance(4999);
+  expect(ws.readyState).toBe(1);
+  expect(sockets).toHaveLength(1);
+  advance(1);
+  expect(ws.readyState).toBe(3);
+  expect(ws.forced).toBe(true);
+  expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
+  expect(sockets).toHaveLength(2);
+  ws.receive('session.closed',{usage:{seconds:99}});
+  expect(rt.lastLiveUsageSeconds).toBeUndefined();
+});
+
+scenario('после usage ждём закрытия транспорта, дедлайн не сдвигается',async({rt,speak,sockets},advance)=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  ws.close = ()=>{ ws.readyState = 2; };
+  advance(15000);
+  speak();
+  for (let i=0;i<4;i++) {
+    advance(1000);
+    for (let j=0;j<20;j++) speak();
+  }
+  ws.acknowledge(0);
+  ws.receive('session.closed',{usage:{seconds:81}});
+  expect(rt.lastLiveUsageSeconds).toBe(0);
+  expect(ws.readyState).toBe(2);
+  advance(999);
+  expect(sockets).toHaveLength(1);
+  advance(1);
+  expect(ws.forced).toBe(true);
+  expect(sockets).toHaveLength(2);
+  sockets[1].start();
+  advance(20);
+  expect(sockets[1].sent.at(-1).type).toBe('session.input_audio.append');
+});
+
+scenario('отмена ожидающего звонка не открывает сокет после позднего подтверждения',async({rt,send,sockets,speak},advance)=>{
+  speak();
+  const [ws] = sockets;
+  ws.start();
+  advance(15000);
+  speak();
+  rt.close(send);
+  ws.acknowledge();
+  advance(60000);
+  expect(ws.forced).toBe(false);
+  expect(sockets).toHaveLength(1);
+  expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(1);
 });

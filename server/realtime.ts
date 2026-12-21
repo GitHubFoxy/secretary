@@ -61,9 +61,58 @@ function sessionUpdate(voice: string) {
   }};
 }
 
+// The provider can outlive the logical call. Keep the closing socket reserved
+// across calls until the WebSocket closes or the five-second deadline expires.
+class LiveShutdown {
+  private socket?: WebSocket;
+  seconds?: number;
+
+  constructor(private released: () => void) {}
+
+  get busy() { return !!this.socket; }
+
+  begin(ws: WebSocket) {
+    this.socket = ws;
+    this.seconds = undefined;
+    const finish = () => {
+      if (this.socket !== ws) return;
+      clearTimeout(timer);
+      this.socket = undefined;
+      this.released();
+    };
+    const force = () => {
+      if (this.socket !== ws) return;
+      ws.onerror = null;
+      if (ws.terminate) ws.terminate();
+      else ws.close();
+      finish();
+    };
+    const timer = setTimeout(force, 5000);
+    ws.onclose = finish;
+    ws.onerror = force;
+    ws.onmessage = ({data}) => {
+      if (this.socket !== ws || this.seconds !== undefined || typeof data !== 'string' || data.length > 2_000_000) return;
+      let event;
+      try { event = JSON.parse(data); }
+      catch { return; }
+      const seconds = event?.usage?.seconds;
+      if (event?.type !== 'session.closed' || !Number.isFinite(seconds) || seconds < 0) return;
+      this.seconds = seconds;
+      ws.close();
+      if (ws.readyState === 3) finish();
+    };
+    if (ws.readyState === 2) return;
+    try { ws.send(JSON.stringify({type:'session.close'})); }
+    catch { force(); }
+  }
+}
+
 export class Realtime {
   private config;
   private active?: Stream;
+  private shutdown = new LiveShutdown(() => this.active?.resume());
+
+  get lastLiveUsageSeconds() { return this.shutdown.seconds; }
   private availability?: {result:Promise<boolean>; expires:number};
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
@@ -113,17 +162,15 @@ export class Realtime {
     return {models:await this.availability.result ? [{id:model, name:model, voices}] : []};
   }
 
-  start(cmd: Call & {model:string; voice:string}, send: Send): Promise<void> {
+  start(cmd: Call & {model:string; voice:string}, send: Send) {
     this.calls.requireActive(cmd, send);
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
-    const closing = this.active?.closing;
-    if (closing) return closing.then(() => this.start(cmd, send));
     if (this.active) throw new Error('Realtime уже занят');
     const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat} : undefined);
+      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,shutdown:this.shutdown} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -172,13 +219,10 @@ class Stream {
   private preroll = Buffer.alloc(0);
   private loud = 0;
   private waiting = false;
-  private drained = Promise.withResolvers<void>();
-  get closing() { return this.closed && this.draining ? this.drained.promise : undefined; }
-  private draining = false;
-  private wakeQueued = false;
+  private queued = false;
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
-    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat}) {
+    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;shutdown:LiveShutdown}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
@@ -241,8 +285,8 @@ class Stream {
     clearTimeout(this.idle);
     this.idle = setTimeout(() => {
       if (this.ws !== ws) return;
-      this.disconnect();
-      this.bridge!.pause();
+      try { this.bridge!.pause(); }
+      finally { this.disconnect(); }
     }, waiting ? 45000 : 15000);
   }
 
@@ -254,51 +298,19 @@ class Stream {
     clearTimeout(this.timer);
     clearTimeout(this.idle);
     if (!ws) return;
-    if (ws.readyState === 3) return;
-    if (!this.live) return ws.close();
-    if (ws.readyState !== 1) {
-      if (ws.terminate) ws.terminate();
-      else ws.close();
-      return;
-    }
-    // Keep the slot until the provider acknowledges session.close and the transport
-    // closes. No audio or late results from this generation reach the new one.
-    this.draining = true;
-    const finish = () => {
-      if (!this.draining) return;
-      clearTimeout(deadline);
-      ws.onclose = () => {};
-      this.draining = false;
-      if (this.closed) { this.release(); this.drained.resolve(); }
-      else if (this.wakeQueued) {
-        this.wakeQueued = false;
-        this.open();
-      }
-    };
-    const deadline = setTimeout(() => {
-      if (ws.terminate) ws.terminate();
-      else ws.close();
-      finish();
-    },5000);
-    ws.onclose = finish;
-    ws.onerror = () => ws.close();
-    ws.onmessage = ({data}) => {
-      if (typeof data !== 'string' || data.length > 2000000) return;
-      try {
-        if (JSON.parse(data).type === 'session.closed') ws.close();
-      } catch { ws.close(); }
-    };
-    try { ws.send(JSON.stringify({type:'session.close'})); }
-    catch { ws.close(); }
+    if (this.live && (ws.readyState === 1 || ws.readyState === 2)) return this.live.shutdown.begin(ws);
+    if (this.live && ws.readyState === 0 && ws.terminate) ws.terminate();
+    else ws.close();
   }
 
   close(message?: string) {
     if (this.closed) return;
     this.closed = true;
-    this.bridge?.close();
-    const deferred = this.draining || (this.live && this.ws?.readyState === 1);
-    this.disconnect();
-    if (!deferred) this.release();
+    try { this.bridge?.close(); }
+    finally {
+      this.disconnect();
+      this.release();
+    }
     if (!this.ready) this.pending.reject(new Error(message ?? 'Realtime остановлен'));
     if (message) this.event('error', {message, closed:true});
     this.flush(true);
@@ -339,23 +351,29 @@ class Stream {
     this.write({type:'input_audio_buffer.append', audio});
   }
 
+  resume() {
+    if (!this.queued || this.closed) return;
+    this.queued = false;
+    this.open();
+  }
+
   private liveAudio(data: Buffer) {
     // Require 50 ms above the noise floor. Keep 300 ms before the trigger.
     const speech = microphoneSpeech(data);
     this.loud = speech ? this.loud + data.length : 0;
-    if (!this.ws && !this.wakeQueued) {
+    if (!this.ws && !this.queued) {
       if (this.loud < bytesPerSecond / 20) {
         this.preroll = Buffer.concat([this.preroll,data]).subarray(-14400);
         return;
       }
-      if (this.draining) this.wakeQueued = true;
-      else this.open();
+      this.queued = this.live!.shutdown.busy;
+      if (!this.queued) this.open();
       if (this.closed) return;
       this.bridge!.audio(this.preroll);
       this.preroll = Buffer.alloc(0);
     }
     if (speech && this.started) this.activity();
-    this.bridge!.audio(data);
+    this.bridge!.audio(data,this.queued);
   }
 
   commit(turnId?: string) {
