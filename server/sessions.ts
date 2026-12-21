@@ -83,7 +83,7 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 

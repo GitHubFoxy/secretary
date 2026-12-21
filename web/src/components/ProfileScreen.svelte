@@ -12,6 +12,7 @@
   import { harnessInfo, modelLabel } from '../agents.js';
 
   let {
+    showProgress, onchangeprogress,
     ttsEngine = '',
     voiceModel = '',
     videoInterval = '1',
@@ -165,6 +166,11 @@
         <section class="flex flex-col gap-2">
           <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Это устройство</h2>
           <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50 text-sm">
+            <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">
+              Показывать ход работы
+              <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
+                class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
+            </label>
             {#if Capacitor.isNativePlatform()}
             <button type="button" class="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left text-neutral-100 hover:bg-neutral-800/60" onclick={onrequestAssistant}>
               Открывать Secretary по Power
