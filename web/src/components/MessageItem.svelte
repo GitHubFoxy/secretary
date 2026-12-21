@@ -38,7 +38,7 @@
   <span class="inline-flex items-center gap-1 whitespace-nowrap {info.accent}"><Icon name={a.harness} class="size-3.5" />{modelLabel(a.model)}{#if a.reasoning}<span class="text-neutral-500"> · {a.reasoning}</span>{/if}</span>
 {/snippet}
 
-<div data-message class="min-w-0">
+<div data-message={m.key} data-reply={m.kind === 'agent' || m.kind === 'error' ? m.cursor : undefined} class="min-w-0">
   {#if ['skill', 'secret', 'sudo'].includes(m.kind)}
     <ApprovalCard message={m} {connected} {ondecide} />  {:else if m.kind === 'activity'}
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
@@ -142,8 +142,8 @@
       {/if}
       {#if m.kind === 'preparing' && m.error}
         <button class="btn-ghost text-xs" disabled={!connected} onclick={() => onretryPreparing(m.id)}>Повторить</button>
-        {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>Вернуть в поле ввода</button>{/if}
-        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Убрать из списка</button>
+        {#if !m.uncertain}<button class="btn-ghost text-xs" disabled={restoreDisabled} onclick={() => onrestorePreparing(m.id)}>{m.transcribe ? 'Вернуть без записи' : 'Вернуть в поле ввода'}</button>{/if}
+        <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>{m.transcribe ? 'Удалить вместе с записью' : 'Убрать из списка'}</button>
       {/if}
       {#if m.kind === 'queued' && m.sendNow}<button class="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-xs text-neutral-200 transition-colors hover:border-neutral-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40" disabled={!connected} onclick={() => onsendQueued(m.id)}><Icon name="send" class="size-3.5" />Отправить сейчас</button>{/if}
     </div>

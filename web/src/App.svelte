@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { notificationsEnabled, shouldNotify } from './browser-notifications.js';
+  import { createReplyNotifications } from './browser-notifications.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
@@ -12,6 +12,7 @@
   import { createUpdateChecker } from './updates.js';
   import { queuedCaption, shouldShowActivity, shouldShowSendNow, trackQueueSeen } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
+  import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import Notes from './components/Notes.svelte';
@@ -51,6 +52,16 @@
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
+  let requestedHost = launchParams.get('replyHost');
+  const requestedReply = Number(launchParams.get('reply'));
+  let replyTarget = openSecretaryOnLaunch && Number.isSafeInteger(requestedReply) && requestedReply > 0 ? requestedReply : null;
+  if (replyTarget) {
+    cached = null;
+    const url = new URL(location.href);
+    url.searchParams.delete('reply');
+    url.searchParams.delete('replyHost');
+    window.history.replaceState(null, '', url);
+  }
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
   const sessionFromUrl = () => new URLSearchParams(location.search).get('session');
   const initialSession = useSessionUrl ? sessionFromUrl() : null;
@@ -82,6 +93,7 @@
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
   let historyRetryTimer = null, historyRetryAttempt = 0;
+  let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = [], selected = cached?.selected ?? null, message = '', error = '', connected = false;
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
@@ -123,6 +135,7 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
+  const attachmentDrafts = new Map();
   let composer, shared = [], shareBusy = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
@@ -159,6 +172,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let experimentalMode = false;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
@@ -188,7 +202,7 @@
       if (!response.ok) throw new Error('Version unavailable');
       return (await response.json()).version;
     },
-    isBusy: () => Boolean(speaking || drafts.busy || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
+    isBusy: () => Boolean(speaking || drafts.busy || attachmentDrafts.size || images.length || preparing.length || voiceMessages.length || Object.values(interruptStates).some(state => state?.pending) || notesBusy || notesOpen || renameOpen || settingsOpen || (profileOpen && instructionsDirty)),
     reload: () => {
       const url = new URL(useSessionUrl ? location.href : '/', location.origin);
       url.searchParams.set('update', '');
@@ -198,8 +212,17 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { connected = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { replies.disconnect(); connected = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
+  });
+  const replies = createReplyNotifications({
+    request: value => connection.request(value, 15000),
+    native: Capacitor.isNativePlatform(),
+    open: cursor => {
+      window.focus();
+      replyTarget = cursor ?? null;
+      openSecretary();
+    },
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
@@ -243,18 +266,42 @@
           setQueue(second.queue ?? queue);
           hasMore = second.hasMore;
         }
+        // Keep a continuous conversation between the clicked reply and the newest page.
+        while (replyTarget && hasMore && messages[0]?.cursor > replyTarget) {
+          const before = messages[0].cursor;
+          const page = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!(page.messages[0]?.cursor < before)) break;
+          messages = mergeOlder(messages, page.messages);
+          hasMore = page.hasMore;
+        }
         history = mergeHistory(history, messages, undefined).messages;
+        if (replyTarget && !history.some(m => m.cursor === replyTarget)) {
+          replyTarget = null;
+          error = 'Ответ из уведомления недоступен';
+        }
         historyHasMore = hasMore;
         historyLoaded = true;
         historyVersion++;
         historyRetryAttempt = 0;
       } else {
-        const lastCursor = history.at(-1)?.cursor;
+        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
         const page = await connection.request({type:'read', id}, 15000);
         if (token !== historyToken || selected !== id) return;
-        const merged = mergeHistory(history, page.messages, lastCursor);
-        history = merged.messages; setQueue(page.queue);
-        if (!merged.overlap) { historyHasMore = page.hasMore; historyVersion++; }
+        // While reading an older row, bridge the gap left by a full page of new messages.
+        let batch = page;
+        const pages = [page.messages];
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await connection.request({type:'read', id, before}, 15000);
+          if (token !== historyToken || selected !== id) return;
+          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        history = merged.messages; setQueue(batch.queue);
+        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
@@ -282,18 +329,48 @@
     else url.searchParams.set('session', id);
     if (url.href !== location.href) window.history[method](null, '', url);
   }
+  let workingSheet, sheetOpen = false, messageList, returnToChat, resumeCursor, reportState = new Map();
+  $: working = sessions.filter(s => !s.secretary && s.status === 'running');
+  function openWorkingThread(id) {
+    if (selected === id) return;
+    if (current?.secretary && historyLoaded) {
+      returnToChat = {id:selected, history, historyHasMore, reportState, position:messageList?.readingPosition()};
+    }
+    select(id);
+  }
+
   function select(id, urlMethod = 'pushState') {
     if (id == null) return;
     sessionUnavailable = false;
+    if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      if (selected !== null && images.length) attachmentDrafts.set(selected, images);
+      images = attachmentDrafts.get(id) ?? [];
+      attachmentDrafts.delete(id);
       clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); message = '';
       selected = id;
       drafts.select(id);
     }
-    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false; loadHistory(id);
+    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
+    resumeCursor = undefined;
+    if (returnToChat?.id === id) {
+      const saved = returnToChat;
+      returnToChat = null;
+      reportState = saved.reportState;
+      history = saved.history;
+      if (saved.position) resumeCursor = history.at(-1)?.cursor;
+      historyVersion++;
+      historyHasMore = saved.historyHasMore;
+      historyLoaded = true;
+      if (saved.position != null) tick().then(() => { if (selected === id) messageList?.restorePosition(saved.position); });
+      loadHistory(id, false, true);
+    } else {
+      reportState = new Map();
+      loadHistory(id);
+    }
   }
   let sessionsReceived = false;
   function restoreSessionFromUrl() {
@@ -316,7 +393,9 @@
   }
   let openSecretaryPending = false;
   function openSecretary() {
-    appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
+    workingSheet?.close();
+    returnToChat = null;
+    downloadsOpen = appsOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = voiceMode = notesOpen = limitsOpen = false;
     const secretary = sessions.find(s => s.secretary);
     openSecretaryPending = !secretary;
     if (secretary) select(secretary.id);
@@ -324,14 +403,29 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
-    if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
-    if (camera.receive(msg)) return;
-    if (msg.type === 'secretary_reply' && shouldNotify({enabled:notificationsEnabled(), permission:globalThis.Notification?.permission, text:msg.text, visibility:document.visibilityState, native:Capacitor.isNativePlatform()})) {
-      try {
-        const notification = new Notification('Secretary', {body:msg.text.slice(0, 200), tag:'secretary-reply'});
-        notification.onclick = () => { notification.close(); window.focus(); openSecretary(); };
-      } catch {}
+    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
+    if (msg.type === 'hello') {
+      experimentalMode = msg.experimentalMode === true;
+      if (historyHost !== msg.replyHost) {
+        // Cursors are local to a database. Never merge cached rows into another Host.
+        if (historyHost !== undefined) replyTarget = null;
+        returnToChat = null;
+        resumeCursor = undefined;
+        historyHost = msg.replyHost;
+        history = [];
+        historyLoaded = historyHasMore = false;
+        historyVersion++;
+        setQueue([]);
+        try { localStorage.removeItem('last-chat'); } catch {}
+      }
+      if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
+      requestedHost = null;
+      replies.receive(msg);
+      messageReceipts = msg.messageReceipts === 1;
+      return;
     }
+    if (camera.receive(msg)) return;
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
@@ -372,25 +466,34 @@
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
+    if (preparing.find(item => item.id === id)?.transcribe &&
+        !confirm('Вернуть вложения и подпись в поле ввода? Голосовая запись удалится. Чтобы сохранить её, нажмите «Отмена», затем «Повторить».')) return;
     const item = delivery.restore(id);
     if (!item) return;
     message = item.text; images = item.images; scheduleDraft(message);
   }
+  async function transcribe(item) {
+    const wav = await item.wav;
+    if (!wav) throw new Error('Не услышал речь');
+    const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
+    if (!response.ok) throw new Error(await response.text());
+    const {text} = await response.json();
+    if (item.timing) item.timing.recognized = performance.now();
+    if (!text?.trim()) throw new Error('Речь не распознана');
+    return voiceText([item.text, text].filter(Boolean).join('\n\n'), item.seconds);
+  }
   // Запись хранится в памяти, пока её текст не принят: при ошибке её можно отправить повторно.
   async function sendVoice(item) {
+    if (item.images?.length) {
+      return delivery.send({id:item.key, sessionId:item.id, images:item.images, text:item.text ?? '', immediate:false, transcribe:() => transcribe(item)});
+    }
     if (item.kind === 'voice') voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, error:''} : v);
     else voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor: item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
-      const wav = await item.wav;
-      if (!wav) throw new Error('Не услышал речь');
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal:AbortSignal.timeout(180000)});
-      if (!response.ok) throw new Error(await response.text());
-      const {text} = await response.json();
-      if (item.timing) item.timing.recognized = performance.now();
-      if (!text) throw new Error('Речь не распознана');
-      if (item.timing) voiceTimings.set(item.key, item.timing);
-      return {text:voiceText(text, item.seconds), voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
+        const text = await transcribe(item);
+        if (item.timing) voiceTimings.set(item.key, item.timing);
+        return {text, voice:item.speech === true, immediate:item.immediate === true, voiceTimingId:item.timing ? item.key : undefined};
       });
       if (!delivered) return;
       voiceMessages = voiceMessages.filter(v => v.key !== item.key);
@@ -514,7 +617,7 @@
   $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, sendNow:shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
   $: messages = [
-    ...groupedHistory,
+    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...queueHere,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
     ...(progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
@@ -522,10 +625,11 @@
   const userKinds = ['user', 'voice', 'queued', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
+  $: readingSecretary = current?.secretary && !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -553,7 +657,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { replies.destroy(); shareListener?.remove(); clearInterval(updateTimer); clearInterval(pendingTimer); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -570,6 +674,7 @@
 {:else if profileOpen}
   <ProfileScreen
     {showProgress} onchangeprogress={changeProgress}
+    {connected}
     request={value => connection.request(value)}
     {ttsEngine}
     {voiceModel}
@@ -578,6 +683,8 @@
     {assistantStatus}
     {sessions}
     {ownerName}
+    {experimentalMode}
+    onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
     onback={() => (profileOpen = false)}
@@ -590,9 +697,11 @@
   />
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+    <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
     <TopBar
       {title}
-      status={current?.status}
+      working={working.length}
+      onworking={() => workingSheet.open()}
       {connected}
       onmenu={() => (drawerOpen = true)}
       oncall={openVoiceMode}
@@ -656,7 +765,8 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
+        <MessageList bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+          ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onsendQueued={id => command({type:'sendQueued', id:selected, messageId:id})} onretryVoice={sendVoice} oncancelVoice={item => { delivery.forget(item.key); voiceMessages = voiceMessages.filter(v => v.key !== item.key); }} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">

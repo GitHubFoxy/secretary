@@ -1,9 +1,14 @@
 <script>
   import Markdown from './Markdown.svelte';
-  import { tick } from 'svelte';
+  import { getContext, tick } from 'svelte';
 
   let { message, session, onselect } = $props();
-  let expanded = $state(false);
+  const reportState = getContext('reportState');
+  let expanded = $derived(reportState().get(message.key) ?? false);
+  function toggleExpanded() {
+    expanded = !expanded;
+    reportState().set(message.key, expanded);
+  }
   let preview = $state();
   let card = $state();
 
@@ -38,7 +43,7 @@
     if (event.target.closest('a, button')) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && (card.contains(selection.anchorNode) || card.contains(selection.focusNode))) return;
-    expanded = !expanded;
+    toggleExpanded();
   }
 </script>
 
@@ -51,7 +56,7 @@
       <span>Сессия #{message.report.id}</span>
     {/if}
     <span>{message.report.harness}</span><span class="break-all">{message.report.folder}</span>
-    <button class="sr-only focus:not-sr-only focus:cursor-pointer focus:text-neutral-200 focus:underline" aria-expanded={expanded} onclick={() => expanded = !expanded}>{expanded ? 'Свернуть отчёт' : 'Развернуть отчёт'}</button>
+    <button class="sr-only focus:not-sr-only focus:cursor-pointer focus:text-neutral-200 focus:underline" aria-expanded={expanded} onclick={toggleExpanded}>{expanded ? 'Свернуть отчёт' : 'Развернуть отчёт'}</button>
   </div>
   <div class="relative min-w-0">
     <div bind:this={preview} class={expanded ? '' : 'max-h-24 overflow-hidden'}><Markdown text={message.text} /></div>
