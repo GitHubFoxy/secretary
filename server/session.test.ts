@@ -1200,3 +1200,33 @@ test('после перезапуска замена в очереди не по
   expect(restored.calls[0].options.resumeId).toBeNull();
   expect(chatPage(db, child.id).messages.some(m => m.text === 'OLDRESULT')).toBe(true);
 });
+
+test('миграция звонка сохраняет порядок и повторы, повторное открытие не дублирует реплики', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'call-migration-'));
+  const path = join(folder, 'history.sqlite');
+  const callId = crypto.randomUUID();
+  let db = new Database(path);
+  try {
+    db.run('CREATE TABLE events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)');
+    db.run('CREATE TABLE voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
+    db.run('INSERT INTO voice_calls VALUES (?, 5000)', [callId]);
+    const question = {type:'user', message:{content:'[Голосовое 0:02] Алло'}};
+    for (const event of [{type:'call_start'}, question, {type:'result', result:'Да'}, question]) {
+      db.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({...event, callId}), new Date().toISOString());
+    }
+    db.close();
+    db = openDatabase(path);
+    setup(db).sessions.get(1).emit({type:'result', result:'Слышу', callId});
+    db.close();
+    db = openDatabase(path);
+    expect(new VoiceCalls(db, () => {}).transcript({id:1, callId}).messages).toEqual([
+      {role:'user', text:'Алло'}, {role:'assistant', text:'Да'},
+      {role:'user', text:'Алло'}, {role:'assistant', text:'Слышу'},
+    ]);
+    expect(chatPage(db, 1).messages).toMatchObject([{kind:'call', callId, durationMs:5000}]);
+    expect(db.query('SELECT count(*) AS n FROM events').get()).toEqual({n:5});
+  } finally {
+    db.close();
+    rmSync(folder, {recursive:true});
+  }
+});

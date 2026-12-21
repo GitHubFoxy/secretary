@@ -329,7 +329,7 @@
     if (running) return 'Готовлю ответ';
     return starting ? 'Запрашиваю доступ' : micStatus;
   });
-  const micLabel = $derived(starting ? 'Отменить включение' : listening ? 'Выключить микрофон' : 'Включить микрофон');
+  const micLabel = $derived(starting ? 'Отменить включение микрофона' : listening ? 'Выключить микрофон' : 'Включить микрофон');
 
 </script>
 
@@ -342,11 +342,10 @@
 <svelte:window onpagehide={() => { finish(false); stopCamera(); }} onkeydown={e => { if (e.key === 'Escape' && !mini) close(); }} />
 
 {#snippet controls()}
-  <button class="icon-btn {mini ? 'size-11 rounded-full' : 'h-14 w-40 content-center gap-1 rounded-2xl'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
+  <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} {listening ? 'bg-teal-300 text-neutral-950' : 'bg-white/15 text-white'}"
     aria-label={micLabel} title={micLabel} aria-pressed={listening} disabled={!connected || unavailable}
     onclick={toggleMic}>
-    <Icon name="microphone" />
-    {#if !mini}<span class="text-xs">{micLabel}</span>{/if}
+    <Icon name={listening ? 'microphone' : 'microphone-off'} class="size-6" />
   </button>
   {#if model ? phase : speaking}<button class="icon-btn size-11 bg-white/10" aria-label="Остановить озвучку" onclick={() => model ? live.cancel() : onstopspeech?.()}><Icon name="stop" /></button>{/if}
   <button class="icon-btn rounded-full {mini ? 'size-11' : 'size-14'} bg-red-600 text-white" aria-label="Завершить звонок" title="Завершить звонок" onclick={close}><Icon name="phone" class="size-5 rotate-[135deg]" /></button>
@@ -411,7 +410,7 @@
         {#if cameraStatus}<p role="status" class="mb-3 text-sm text-neutral-400">{cameraStatus}</p>{/if}
       </div>
     </div>
-    <footer class="flex items-center justify-center gap-3 pt-1">{@render controls()}</footer>
+    <footer class="flex items-center justify-center gap-3 pt-1">{#if !mini}{@render controls()}{/if}</footer>
   </section>
 </div>
 
