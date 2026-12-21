@@ -50,6 +50,7 @@ export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
   private cancelRetry() {
+    if (this.retry) this.queue.retrying([]);
     clearTimeout(this.retry);
     this.retry = undefined;
   }
@@ -256,6 +257,7 @@ export class Session {
   }
 
   private startOrInterrupt(urgent: boolean) {
+    if (this.retry && !urgent) { this.queue.publishQueue(); return; }
     if (!this.turn) { void this.next(); return; }
     this.queue.publishQueue();
     if (urgent) { this.clearCheckpoint(); this.turn.restarting = true; this.turn.interrupt.abort(); }
@@ -344,7 +346,7 @@ export class Session {
       // A newer enqueue or the legacy delivery journal can independently authorize a restart.
       if (this.launchFailed() && !failures.every(count => count !== null && count > 0 && count <= retryDelays.length)) return;
     }
-    void this.next();
+    void this.next(true);
   }
 
   get pendingReply() { return this.turn?.reply; }
@@ -373,10 +375,21 @@ export class Session {
     this.publish(event, cursor);
   }
 
-  private async next() {
+  private async next(resuming = false) {
     this.cancelRetry();
-    const items = this.queue.peek();
-    if (!items.length) return;
+    const batch = this.queue.peek();
+    if (!batch.length) return;
+    // A schedule, a new message or completion of a different turn cannot renew a spent budget.
+    const eligible = batch.filter(item => {
+      const failures = this.queue.launchFailures(item) ?? 0;
+      return failures <= retryDelays.length && (failures >= 0 || !item.urgent || resuming);
+    });
+    // Never combine a one-shot recovery instruction with a new owner turn.
+    const items = eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);
+    if (!items.length) {
+      if (this.info.status !== 'interrupted') this.setStatus('interrupted');
+      return;
+    }
     await this.runTurn(items, false);
   }
 
@@ -524,12 +537,14 @@ export class Session {
       const delay = retryDelays[failures - 1];
       if (transient && delay) {
         this.retry = setTimeout(() => {
-          this.retry = undefined;
+          this.cancelRetry();
           this.resumePending(true);
         }, delay);
         this.retry.unref();
+        this.queue.retrying(turn.items.filter(item => (this.queue.launchFailures(item) ?? 0) <= retryDelays.length));
       }
     }
+    if (launchFailed && !this.retry) this.queue.retrying([]);
     this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted', launchFailed);
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {

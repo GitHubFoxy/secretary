@@ -2021,6 +2021,7 @@ test('temporary launch failure before dispatch retries once and stop cancels the
     calls.at(-1)!.fail(new Error('CLI_MISSING'));
     await tick();
   }
+  expect(active.queue.list()[0].retrying).toBe(true);
   stopped.stop();
   await Bun.sleep(2200);
   expect(calls.map(c=>c.text)).toEqual(['review '+active.id,'review '+stopped.id,'review '+active.id]);
@@ -2054,4 +2055,75 @@ test('exhausted retry budget survives restart, manual delivery still works', asy
   worker.sendQueued(id);
   next.calls[0].start(); next.calls[0].answer('ok'); await tick();
   expect(next.calls.map(c=>c.text)).toEqual(['one','two']);
+});
+
+test('новая работа и расписание не обходят лимит автоматических повторов', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('первая');
+  const id = worker.queue.list()[0].id;
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  calls[0].fail(new Error('CLI_MISSING')); await tick();
+  worker.send('вторая');
+  worker.enqueueScheduled('напоминание', () => {});
+  expect(calls).toHaveLength(1);
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[1].text).toBe('вторая');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(calls).toHaveLength(2);
+  expect(worker.info.status).toBe('interrupted');
+  worker.sendQueued(id);
+  expect(calls[2].text).toBe('первая');
+});
+
+test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  calls[0].end(false); await tick();
+  const [a,b] = worker.queue.list();
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
+  calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.launchFailures(a)).toBe(3);
+  expect(worker.queue.launchFailures(b)).toBe(1);
+  worker.sendQueued(b.id);
+  expect(calls[2].text).toBe('второе');
+  worker.stop();
+});
+
+test('приостановленное продолжение можно повторить вручную после возврата папки', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('проверить');
+  first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  second.calls[0].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  const restored = third.sessions.get(worker.id);
+  const [item] = restored.queue.list();
+  expect(item?.text).toBe('Продолжить прерванную работу');
+  expect(third.calls).toHaveLength(0);
+  restored.sendQueued(item.id);
+  expect(third.calls[0].text).toContain('Secretary перезапустился');
+  third.calls[0].start(); third.calls[0].answer('готово'); await tick();
+  expect(restored.queue.list()).toHaveLength(0);
+});
+
+test('явный повтор одной срочной задачи не возобновляет соседнюю с отказом запуска', async () => {
+  const {create, calls} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первая', undefined, true);
+  worker.send('вторая', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[2].text).toBe('вторая');
+  calls[2].start(); calls[2].answer('готово'); await tick();
+  expect(calls).toHaveLength(3);
+  expect(worker.queue.list().map(item=>item.text)).toEqual(['первая']);
 });

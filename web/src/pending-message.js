@@ -5,7 +5,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
   const reports = [], waiting = [];
   for (const item of items) {
     const retry = status === 'interrupted' && !item.delivering;
-    const sendNow = shouldShowSendNow({...item, sessionStatus:status});
+    const sendNow = !item.retrying && shouldShowSendNow({...item, sessionStatus:status});
     const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
     if (report) {
@@ -20,7 +20,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
       retry, delivering:item.delivering,
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
       sendNow,
-      caption:retry ? (failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена')
+      caption:item.retrying ? 'Автоматический повтор…' : retry ? (failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена')
         : item.urgent || item.delivering || status === 'running'
         ? queuedCaption(item.urgent, item.delivering)
         : 'Ожидает отправки',
