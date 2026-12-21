@@ -571,11 +571,13 @@
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
+    let transcript = item.transcript;
+    const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
         const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
-        let transcript = item.transcript;
+
         if (!transcript) {
           const wav = await item.wav;
           if (!wav) throw new Error('Не услышал речь');
@@ -585,21 +587,7 @@
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
         }
-        const draft = call ? chatText(transcript) : undefined;
-        if (draft !== undefined) {
-          // Removing the voice item cancels its original delivery before dispatch.
-          discardVoice(item);
-          if (!signal.aborted && voiceMode && activeCall === call) {
-            const action = {text:draft, call, key:item.key};
-            if (chatAction) chatPending.push(action);
-            else chatAction = action;
-          }
-          return {};
-        }
-        if (item.timing) {
-          item.timing.recognized = performance.now();
-          voiceTimings.set(item.key, item.timing);
-        }
+        if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
           const sent = {images:item.images, text, immediate:false};
@@ -616,6 +604,23 @@
       }, () => {
         item.signal?.throwIfAborted();
         call?.controller.signal.throwIfAborted();
+        // ASR may finish out of order. Resolve dictation in delivery order, before sending anything.
+        const draft = call ? chatText(transcript) : undefined;
+        const open = chatPending.at(-1) ?? pendingDraft ?? chatAction;
+        if (call && (draft !== undefined || open?.call === call)) {
+          discardVoice(item);
+          if (!voiceMode || activeCall !== call) return false;
+          if (draft !== undefined) {
+            const action = {text:draft, call, key:item.key};
+            if (chatAction) chatPending.push(action);
+            else chatAction = action;
+          } else if (!open.sending && (open === chatAction || chatPending.includes(open))) {
+            open.text = [open.text, transcript].filter(Boolean).join(' ');
+            if (open === chatAction) chatAction = open;
+          }
+          return false;
+        }
+        if (item.timing) voiceTimings.set(item.key, item.timing);
         update({dispatching:true});
         return true;
       }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});

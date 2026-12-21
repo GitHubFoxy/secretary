@@ -74,7 +74,13 @@ async function check(sheet, width, scenario, transcript) {
       writes.push([request.method(), path, request.postData()]);
       return route.fulfill({status:request.postData() === 'piper' ? (width === 320 ? 200 : 400) : 204});
     }
-    if (path === '/voice' && scenario) return route.fulfill({json:{text:transcript}});
+    if (path === '/voice' && scenario) {
+      if (!Array.isArray(transcript)) return route.fulfill({json:{text:transcript}});
+      const text = transcript.shift();
+      if (text === 'Передай в чат.') await recognition.promise;
+      else recognition.resolve();
+      return route.fulfill({json:{text}});
+    }
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
       requests++;
@@ -83,7 +89,7 @@ async function check(sheet, width, scenario, transcript) {
     }
     return route.fulfill({json:{}});
   });
-  await page.addInitScript(({sheet, width}) => {
+  await page.addInitScript(({sheet, width, split}) => {
     if (width !== 320) window.SecretaryOverlay = {close:() => window.overlayClosed = true};
     window.tracks = [];
     const media = navigator.mediaDevices;
@@ -91,7 +97,7 @@ async function check(sheet, width, scenario, transcript) {
     media.getUserMedia = async options => {
       if (window.deny) throw new DOMException('private-script', 'NotAllowedError');
       let stream;
-      if (sheet && !window.tone) {
+      if (sheet && (!window.tone || (split && tracks.length === 1))) {
         const context = window.tone = new AudioContext();
         const output = context.createMediaStreamDestination();
         const tone = context.createOscillator();
@@ -105,7 +111,7 @@ async function check(sheet, width, scenario, transcript) {
       if (window.delayMedia) await new Promise(resolve => window.releaseMedia = resolve);
       return stream;
     };
-  }, {sheet, width});
+  }, {sheet, width, split:Array.isArray(transcript)});
   const button = name => page.getByRole('button', {name, exact:true});
   const visible = text => page.getByText(text, {exact:true}).waitFor();
   const stopped = () => page.waitForFunction(() => tracks.length && tracks.every(t => t.readyState === 'ended'));
@@ -349,6 +355,7 @@ async function check(sheet, width, scenario, transcript) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(true, 320, 'delegate', ['Передай в чат.', 'Привет!']);
   await check(true, 320, 'delegate', 'Передай в чат: Привет!');
   await check(true, 390, 'send', 'Передай в чат: Привет!');
   await check(true, 390, 'cancel', 'В чат Привет!');

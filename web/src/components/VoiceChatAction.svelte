@@ -14,7 +14,7 @@
   import { onMount } from 'svelte';
 
   export let action, sessions, onsend, oncancel;
-  let dialog, text = action.text, delegate = false;
+  let dialog, delegate = false;
   const key = s => JSON.stringify([s.id, s.node_id, s.folder]);
   let choice = key(sessions.find(s => s.id === action.call.id) ?? action.call);
   $: targets = chatTargets(sessions);
@@ -38,12 +38,12 @@
   {:else}
     <p role="alert">Выберите доступный чат</p>
   {/if}
-  <textarea aria-label="Сообщение" class="my-3 w-full rounded-lg bg-neutral-800 p-2" rows="4" bind:value={text} disabled={action.sending}></textarea>
+  <textarea aria-label="Сообщение" class="my-3 w-full rounded-lg bg-neutral-800 p-2" rows="4" bind:value={action.text} placeholder="Продолжайте диктовать или введите текст" disabled={action.sending}></textarea>
   {#if !delegate}<p class="text-sm text-neutral-300">Обычное сообщение с правами выбранного чата. Ответ без озвучки.</p>{/if}
   {#if action.error}<p role="alert">{action.error}</p>{/if}
   <div class="mt-3 flex justify-end gap-2">
     <button class="btn" onclick={oncancel}>{action.sending ? 'Закрыть' : 'Отмена'}</button>
-    <button class="btn" disabled={(!delegate && !target) || !text.trim() || action.sending}
-      onclick={() => onsend(target, text.trim(), delegate)}>{action.sending ? 'Отправка' : delegate ? 'Поручить' : 'Отправить'}</button>
+    <button class="btn" disabled={(!delegate && !target) || !action.text.trim() || action.sending}
+      onclick={() => onsend(target, action.text.trim(), delegate)}>{action.sending ? 'Отправка' : delegate ? 'Поручить' : 'Отправить'}</button>
   </div>
 </dialog>
