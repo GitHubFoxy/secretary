@@ -13,7 +13,7 @@ import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
 import { Sessions } from './sessions';
 
-type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(): void };
+type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]['nodes']) {
   const calls: Call[] = [];
@@ -41,6 +41,31 @@ const tick = () => Bun.sleep(0);
 const history = (s: Session) => s.events().filter(e => ['user', 'cancelled', 'delivery_uncertain'].includes(e.type)).map(e => `${e.type} ${e.text ?? e.message.content}`);
 const statuses = (s: Session) => s.events().filter(e => e.type === 'status').map(e => e.status);
 const pending = (db: Database) => (db.query('SELECT COUNT(*) AS n FROM pending_messages').get() as { n: number }).n;
+
+test('отказ записи active_turns оставляет сообщение в очереди без публикации', () => {
+  const { db, sessions, calls, published } = setup();
+  const session = sessions.get(1);
+  session.send('задача');
+  const { onDispatching, onAccepted } = calls[0].options;
+  onDispatching();
+  const queued = session.queue.list();
+  published.length = 0;
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON active_turns BEGIN SELECT RAISE(FAIL,'disk'); END");
+
+  expect(() => onAccepted()).toThrow('disk');
+  expect(history(session)).toEqual([]);
+  expect(db.query('SELECT in_flight FROM pending_messages').all()).toEqual([{ in_flight: 1 }]);
+  expect(session.queue.list()).toEqual(queued);
+  expect(published).toEqual([]);
+
+  db.exec('DROP TRIGGER broken');
+  onAccepted();
+  expect(db.query('SELECT session_id FROM active_turns').all()).toEqual([{ session_id: session.id }]);
+  expect(pending(db)).toBe(0);
+  expect(session.queue.list()).toEqual([]);
+  expect(history(session)).toEqual(['user задача']);
+  expect(published.map(event => event.type)).toEqual(['user', 'queue']);
+});
 
 test('событие ответа публикуется только после успешного завершения Secretary Agent', async () => {
   const { db, sessions, calls, published, create } = setup();
@@ -1271,4 +1296,415 @@ test('сводка Codex доступна в обоих режимах, внут
     expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
     db.close();
   }
+});
+
+test('previous harness id is not a checkpoint for a new unaccepted request', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('old'); first.calls[0].start(); first.calls[0].answer('done'); await tick();
+  s.send('new'); first.calls[1].options.onDispatching();
+  s.send('later');
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual(['later']);
+  expect(history(next.sessions.get(s.id))).toEqual(['user old','delivery_uncertain new']);
+});
+
+test.each(['stop','interrupt','result'])('restart during %s must not revive the accepted request', async action => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  if (action === 'result') first.calls[0].options.onEvent({type:'result',result:'done'});
+  else if (action === 'stop') s.stop();
+  else s.interrupt();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('restart before dispatch of recovery keeps exactly one continuation', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('work'); first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  expect(third.calls[0].text).toBe(second.calls[0].text);
+});
+
+test('removed worker checkout pauses once and never falls back to the parent folder', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create({branch:'secretary/worker-removed',folder:'/tmp/removed-worker-checkout'});
+  worker.send('review');
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(worker.info.status).toBe('interrupted');
+  expect(worker.events().some(e => e.message === 'Error: SESSION_WORKTREE_MISSING')).toBe(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  const restored = next.sessions.get(worker.id);
+  expect(restored.queue.list().map(m => m.text)).toEqual(['review']);
+  expect(statuses(restored)).toEqual(['running','interrupted']);
+});
+
+test('temporary launch failure before dispatch retries once and stop cancels the timer', async () => {
+  const {create, calls} = setup();
+  const active = await create(), stopped = await create();
+  for (const session of [active,stopped]) {
+    session.send('review '+session.id);
+    calls.at(-1)!.fail(new Error('CLI_MISSING'));
+    await tick();
+  }
+  expect(active.queue.list()[0].retrying).toBe(true);
+  stopped.stop();
+  await Bun.sleep(2200);
+  expect(calls.map(c=>c.text)).toEqual(['review '+active.id,'review '+stopped.id,'review '+active.id]);
+  calls[2].start(); calls[2].answer('ok'); await tick();
+  expect(history(active)).toEqual(['user review '+active.id]);
+});
+
+test('a continuation cannot become an unbounded chain after repeated crashes', async () => {
+  const a = setup();
+  const worker = await a.create();
+  worker.send('review'); a.calls[0].start();
+  const b = setup(a.db);
+  b.sessions.resumePending();
+  b.calls[0].start();
+  const c = setup(a.db);
+  c.sessions.resumePending();
+  expect(c.calls).toHaveLength(0);
+});
+
+test('exhausted retry budget survives restart, manual delivery still works', async () => {
+  const first = setup();
+  const s = await first.create();
+  s.send('one'); s.send('two');
+  const id = s.queue.list()[0].id;
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  first.calls[0].fail(new Error('CLI_MISSING')); await tick();
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const worker = next.sessions.get(s.id);
+  worker.sendQueued(id);
+  next.calls[0].start(); next.calls[0].answer('ok'); await tick();
+  expect(next.calls.map(c=>c.text)).toEqual(['one','two']);
+});
+
+test('новая работа и расписание не обходят лимит автоматических повторов', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('первая');
+  const id = worker.queue.list()[0].id;
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
+  calls[0].fail(new Error('CLI_MISSING')); await tick();
+  worker.send('вторая');
+  worker.enqueueScheduled('напоминание', () => {});
+  expect(calls).toHaveLength(1);
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[1].text).toBe('вторая');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(calls).toHaveLength(2);
+  expect(worker.info.status).toBe('interrupted');
+  worker.sendQueued(id);
+  expect(calls[2].text).toBe('первая');
+});
+
+test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  calls[0].end(false); await tick();
+  const [a,b] = worker.queue.list();
+  db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
+  calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.launchFailures(a)).toBe(3);
+  expect(worker.queue.launchFailures(b)).toBe(1);
+  worker.sendQueued(b.id);
+  expect(calls[2].text).toBe('второе');
+  worker.stop();
+});
+
+test('приостановленное продолжение можно повторить вручную после возврата папки', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('проверить');
+  first.calls[0].start();
+  const second = setup(first.db);
+  second.sessions.resumePending();
+  second.calls[0].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  const third = setup(first.db);
+  third.sessions.resumePending();
+  const restored = third.sessions.get(worker.id);
+  const [item] = restored.queue.list();
+  expect(item?.text).toBe('Продолжить прерванную работу');
+  expect(third.calls).toHaveLength(0);
+  restored.sendQueued(item.id);
+  expect(third.calls[0].text).toContain('Secretary перезапустился');
+  third.calls[0].start(); third.calls[0].answer('готово'); await tick();
+  expect(restored.queue.list()).toHaveLength(0);
+});
+
+test('явный повтор одной срочной задачи не возобновляет соседнюю с отказом запуска', async () => {
+  const {create, calls} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('первая', undefined, true);
+  worker.send('вторая', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.sendQueued(worker.queue.list()[1].id);
+  expect(calls[2].text).toBe('вторая');
+  calls[2].start(); calls[2].answer('готово'); await tick();
+  expect(calls).toHaveLength(3);
+  expect(worker.queue.list().map(item=>item.text)).toEqual(['первая']);
+});
+
+test.each(['stop', 'interrupt'] as const)('%s: отмена waiting фиксируется до публикации и сигнала', async action => {
+  const { db, calls, create } = setup();
+  const s = await create();
+  s.send('waiting');
+  const committed: boolean[] = [];
+  s.onEvent(event => {
+    if (event.type === 'cancelled') committed.push(!db.inTransaction);
+  });
+  calls[0].options[action].addEventListener('abort', () => committed.push(!db.inTransaction && !pending(db)));
+  s[action]();
+  expect(committed).toEqual([true, true]);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
+});
+
+test('stop: ошибка отмены у вложенного Worker откатывает всё дерево до первого сигнала', async () => {
+  const { db, sessions, calls, create } = setup();
+  const root = await create({ parentId: 1 });
+  const worker = await create({ parentId: root.id });
+  const nested = await create({ parentId: worker.id });
+  root.send('accepted'); calls[0].start();
+  root.send('later');
+  worker.send('dispatched'); calls[1].options.onDispatching();
+  nested.send('waiting');
+  db.run(`CREATE TRIGGER crash BEFORE DELETE ON pending_messages WHEN OLD.session_id = ${nested.id}
+    BEGIN SELECT RAISE(ABORT, 'crash'); END`);
+  expect(() => sessions.stop(root.id)).toThrow('crash');
+  expect(calls.some(c => c.options.stop.aborted)).toBe(false);
+  expect(pending(db)).toBe(3);
+  expect(db.query('SELECT session_id FROM active_turns').all()).toEqual([{ session_id: root.id }]);
+  expect(history(root)).toEqual(['user accepted']);
+  db.run('DROP TRIGGER crash');
+
+  const idle = await create({ parentId: worker.id });
+  const snapshots: Uint8Array[] = [];
+  for (const call of calls) call.options.stop.addEventListener('abort', () => {
+    if (!db.inTransaction) snapshots.push(db.serialize());
+  });
+  sessions.stop(root.id);
+  expect(snapshots).toHaveLength(3);
+  const next = setup(Database.deserialize(snapshots[0]));
+  expect(next.sessions.get(idle.id).info.status).toBe('stopped');
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  expect(history(next.sessions.get(root.id))).toEqual(['user accepted', 'cancelled later']);
+  expect(history(next.sessions.get(worker.id))).toEqual(['delivery_uncertain dispatched']);
+  expect(history(next.sessions.get(nested.id))).toEqual(['cancelled waiting']);
+});
+
+test('OpenCode: после сбоя восстановления сохраняется id для повторной загрузки', () => {
+  const { db, sessions, calls } = setup();
+  sessions.get(1).send('work'); calls[0].start();
+  db.run("UPDATE sessions SET harness = 'opencode' WHERE id = 1");
+  db.run("CREATE TRIGGER crash BEFORE INSERT ON pending_messages BEGIN SELECT RAISE(ABORT, 'crash'); END");
+  expect(() => setup(db)).toThrow('crash');
+  expect(sessions.get(1).info.harness_session_id).toBe('thread-1');
+  db.run('DROP TRIGGER crash');
+  const next = setup(db);
+  expect(next.sessions.get(1).info.harness_session_id).toBeNull();
+  expect(pending(db)).toBe(1);
+});
+
+test('interrupt до отправки сохраняет следующее сообщение при перезапуске', async () => {
+  const { db, create } = setup();
+  const s = await create();
+  s.send('waiting');
+  s.send('later');
+  s.interrupt();
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(call => call.text)).toEqual(['later']);
+  expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
+});
+
+test('сбой записи финала сохраняет checkpoint и не публикует ответ', async () => {
+  const {db, create, calls, published} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  db.run("CREATE TRIGGER reject_final BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  expect(() => calls[0].options.onEvent({type:'result', result:'готово'})).toThrow('disk full');
+  db.run('DROP TRIGGER reject_final');
+  expect(published.some(e => e.result)).toBe(false);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([expect.stringContaining('Продолжи работу')]);
+});
+
+test.each(['result','final_answer','turn/completed'])('после %s восстанавливается лишь один отчёт до finish', async kind => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'result') emit({type:'result', result:'готово'});
+  else {
+    emit(codexMessage('готово','final_answer'));
+    if (kind === 'turn/completed') emit({method:kind, params:{turn:{status:'completed'}}});
+  }
+  expect(setup(db).calls).toHaveLength(0);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
+  next.calls[0].start();
+  next.calls[0].answer('NO_REPLY');
+  await tick();
+  const again = setup(db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+});
+
+test.each(['stop','interrupt','NO_REPLY','failed','error'])('после перезапуска нет отчёта для %s', async kind => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'error') emit({type:'result', result:'raw', is_error:true});
+  else emit(codexMessage(kind,'final_answer'));
+  if (kind === 'failed') emit({method:'turn/completed',params:{turn:{status:'failed'}}});
+  if (kind === 'stop') child.stop();
+  if (kind === 'interrupt') child.interrupt();
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('сбой подтверждения отчёта откатывает постановку в очередь родителя', async () => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  child.send('задача');
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'готово'});
+  db.run("CREATE TRIGGER reject_ack BEFORE DELETE ON pending_reports BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  calls[0].end(true);
+  await tick();
+  expect(pending(db)).toBe(0);
+  db.run('DROP TRIGGER reject_ack');
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
+});
+
+test('при публикации ошибки принятого хода уже можно восстановить только безопасный отчёт', async () => {
+  const {db, create, calls} = setup();
+  const child = await create({parentId:1});
+  let restored: string[] = [];
+  child.onEvent(event => {
+    if (event.type !== 'error') return;
+    const copy = new Database(db.serialize());
+    const next = setup(copy);
+    next.sessions.resumePending();
+    restored = next.calls.map(c => c.text);
+    copy.close();
+  });
+  child.send('задача');
+  calls[0].start();
+  calls[0].fail(new Error('private details'));
+  await tick();
+  expect(restored).toEqual([expect.stringContaining('Ход упал:')]);
+  expect(restored[0]).not.toContain('private details');
+});
+
+test.each(['internal','commentary'])('скрытый результат не будит родителя после сбоя (%s)', async kind => {
+  const {db, create, calls} = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  const emit = calls[0].options.onEvent;
+  if (kind === 'commentary') {
+    emit(codexMessage('проверяю','commentary'));
+    emit({method:'turn/completed', params:{turn:{status:'completed'}}});
+  } else emit({type:'result', result:'готово', internalAnswer:kind === 'internal'});
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test('stop дерева во время повтора продолжения останавливает все процессы', async () => {
+  const first = setup();
+  const root = await first.create({ parentId: 1 });
+  const active = await first.create({ parentId: root.id });
+  const paused = await first.create({ parentId: root.id });
+  paused.send('продолжить');
+  first.calls[0].start();
+  const { sessions, calls } = setup(first.db);
+  sessions.resumePending();
+  calls[0].fail(new Error('CLI_MISSING'));
+  await tick();
+  expect(sessions.get(paused.id).queue.list()[0].retrying).toBe(true);
+  sessions.get(root.id).send('родитель');
+  sessions.get(active.id).send('работа');
+  expect(calls).toHaveLength(3);
+  sessions.stop(root.id);
+  expect(calls.slice(1).every(call => call.options.stop.aborted)).toBe(true);
+  expect(sessions.get(paused.id).queue.list()).toEqual([]);
+});
+
+test('новая реплика не разрешает запуск старой прерванной очереди без счётчика', async () => {
+  const first = setup();
+  const child = await first.create();
+  child.queue.add('старое', [], false);
+  first.db.run("UPDATE sessions SET status='interrupted' WHERE id=?", [child.id]);
+  first.db.run('UPDATE pending_messages SET launch_failures=NULL');
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  const restored = next.sessions.get(child.id);
+  restored.send('новое');
+  expect(next.calls).toHaveLength(0);
+  restored.sendQueued(restored.queue.list()[0].id);
+  expect(next.calls[0].text).toBe('старое');
+});
+
+test('stop после сбоя доставки отчёта не пробуждает родителя при рестарте', async () => {
+  const {db, sessions, create, calls} = setup();
+  const parent = await create({parentId:1});
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  db.run("CREATE TRIGGER reject_ack BEFORE DELETE ON pending_reports BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  calls[0].answer('готово');
+  await tick();
+  db.run('DROP TRIGGER reject_ack');
+  expect(db.query('SELECT id FROM pending_reports').all()).toHaveLength(1);
+  sessions.stop(parent.id);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+});
+
+test.each(['child', 'parent'])('видимость треда не влияет на доставку отчёта после сбоя (%s)', async kind => {
+  const {db, create, calls} = setup();
+  const parent = await create();
+  const child = await create({parentId:parent.id});
+  child.send('задача');
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'готово'});
+  (kind === 'child' ? child : parent).setHidden(true);
+  const next = setup(db);
+  next.sessions.resumePending();
+  expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
 });

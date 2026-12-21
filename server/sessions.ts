@@ -4,7 +4,7 @@ import { Sudo } from './sudo';
 import { Schedules } from './schedules';
 import { recall } from './database';
 import type { Database } from 'bun:sqlite';
-import { chatHistory, reportText, usageLimitText, visibleAnswer } from './chat';
+import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { EXPERIMENTAL_PROMPT, SECRETARY_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
@@ -107,21 +107,41 @@ export class Sessions {
       // навсегда выкидывает инструменты secretary из её каталога, а resume их не возвращает —
       // лечит только session/new. Поэтому после рестарта opencode-сессии начинают заново,
       // а история подставляется из базы тем же путём, что при смене harness.
-      const hadHarnessSession = row.harness_session_id;
-      if (row.harness === 'opencode' && row.harness_session_id) {
-        row.harness_session_id = null;
-        this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
-      }
-      const session = this.attach(row);
-      if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+      const session = this.db.transaction(() => {
+        const hadHarnessSession = row.harness_session_id;
+        if (row.harness === 'opencode' && row.harness_session_id) {
+          row.harness_session_id = null;
+          this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(row.id);
+        }
+        const session = this.attach(row);
+        if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+        return session;
+      })();
       if (session.revoked) this.revoke(session);
     }
+    for (const {id} of this.db.query('SELECT id FROM pending_reports ORDER BY rowid').all() as {id:string}[]) {
+      this.deliverReport(id, true);
+    }
+  }
+
+  private deliverReport(id: string, loading = false) {
+    const report = this.db.query('SELECT * FROM pending_reports WHERE id = ?').get(id) as
+      { child_id: number; parent_id: number; text: string } | null;
+    if (!report) return;
+    const parent = this.all.get(report.parent_id);
+    const commit = () => { this.db.query('DELETE FROM pending_reports WHERE id = ?').run(id); };
+    const child = this.all.get(report.child_id);
+    if (!parent || !child || parent.revoked || child.revoked) return commit();
+    const source = child.info, target = parent.info;
+    if (source.parent_id !== parent.id || target.orphaned_worker) return commit();
+    if (loading) parent.queue.add(report.text, [], false, false, undefined, [], false, commit);
+    else parent.enqueueScheduled(report.text, commit);
   }
 
   // Messages confirmed before a restart go now. Call once adapters listen.
   resumePending(nodeId?: string) {
     for (const session of this.all.values()) {
-      if (nodeId === undefined || session.info.node_id === nodeId) session.resumePending();
+      if (nodeId === undefined || session.info.node_id === nodeId) session.resumePending(true);
     }
   }
 
@@ -146,8 +166,9 @@ export class Sessions {
 
   stop(id: unknown) {
     const session = this.get(id);
-    session.stop();
-    for (const child of this.children(session.id)) this.stop(child.id);
+    const descendants = this.children(session.id);
+    for (const child of descendants) descendants.push(...this.children(child.id));
+    session.stop(descendants);
   }
 
   async create(settings: NewSession) {
@@ -251,14 +272,13 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = (answer, reply) => {
-      const info = session.info;
+    session.onComplete = (answer, reply, reportId) => {
       if (reply) {
         const { cursor, seen } = reply;
         this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
         if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
       }
-      if (info.parent_id && visibleAnswer(answer)) this.all.get(info.parent_id)?.send(reportText(info, answer));
+      if (reportId) this.deliverReport(reportId);
     };
     return session;
   }

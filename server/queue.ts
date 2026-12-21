@@ -3,7 +3,7 @@ import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
-export type Message = { id: number; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; speechTarget?: (message: object) => void };
+export type Message = { retrying?: boolean; id: number; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; speechTarget?: (message: object) => void };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
@@ -25,13 +25,45 @@ export class MessageQueue {
   }
 
   get length() { return this.items.length; }
-  list() { return this.items.filter(item => !item.system).map(({ speechTarget, ...item }) => item); }
+  private visible(item: Message) {
+    return !item.system || this.launchFailures(item) !== 0;
+  }
+
+  list() {
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, ...item }) =>
+      item.system ? {...item, text:'Продолжить прерванную работу'} : item);
+  }
+
+  retrying(batch: Message[]) {
+    for (const item of this.items) {
+      if (batch.includes(item)) item.retrying = true;
+      else delete item.retrying;
+    }
+    this.publishQueue();
+  }
   has(item: Message) { return this.items.includes(item); }
+
+  launchFailures(item: Message) {
+    const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
+    return row.launch_failures;
+  }
+
+  recordFailure(batch: Message[], transient: boolean) {
+    return this.db.transaction(() => {
+      let next = Infinity;
+      for (const item of batch) {
+        const attempts = Math.max(0, this.launchFailures(item) ?? 0) + 1;
+        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
+        next = Math.min(next, attempts);
+      }
+      return next;
+    })();
+  }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: (message: object) => void, files: FileAttachment[] = [], system = false, commit?: () => void) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice) VALUES (?, ?, ?, ?, ?)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system}), voice ? 1 : 0);
       commit?.();
       return row;
     })();
@@ -41,7 +73,7 @@ export class MessageQueue {
   }
 
   private waiting(id: unknown, active: Message[]) {
-    const item = this.items.find(item => item.id === id && !item.system && !active.includes(item));
+    const item = this.items.find(item => item.id === id && this.visible(item) && !active.includes(item));
     if (!item) throw new Error('Сообщение уже отправляется или отсутствует в очереди');
     return item;
   }
@@ -52,7 +84,7 @@ export class MessageQueue {
 
   promote(id: unknown, active: Message[]) {
     const item = this.waiting(id, active);
-    this.db.query('UPDATE pending_messages SET urgent = 1 WHERE id = ?').run(item.id);
+    this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);
     this.publishQueue();
@@ -67,16 +99,18 @@ export class MessageQueue {
     this.db.transaction(() => { for (const item of batch) this.db.query('UPDATE pending_messages SET in_flight = 1 WHERE id = ?').run(item.id); })();
   }
 
-  accept(batch: Message[]) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }));
+  accept(batch: Message[], commit: () => void) {
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
-  drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent)) {
+  drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
     const outcomeOf = typeof outcome === 'function' ? outcome : () => outcome;
-    return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }));
+    return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }), { afterCommit });
   }
 
-  dropAll(outcome: (item: Message) => Unsent) { return this.drop(this.items, outcome); }
+  dropAll(outcome: (item: Message) => Unsent, afterCommit: (() => void)[]) {
+    this.drop(this.items, outcome, afterCommit);
+  }
 
   // The Session is being deleted together with its history: no events.
   discard() {
@@ -84,7 +118,7 @@ export class MessageQueue {
     this.items = [];
   }
 
-  private resolve(batch: Message[], eventOf: (item: Message) => object) {
+  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
     const events = live.map(eventOf);
@@ -95,10 +129,15 @@ export class MessageQueue {
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         this.db.query('DELETE FROM pending_messages WHERE id = ?').run(item.id);
       });
+      commit?.();
     })();
-    this.items = this.items.filter(item => !live.includes(item));
-    events.forEach((event, i) => this.publish(event, cursors[i]));
-    this.publishQueue();
+    const apply = () => {
+      this.items = this.items.filter(item => !live.includes(item));
+      events.forEach((event, i) => this.publish(event, cursors[i]));
+      this.publishQueue();
+    };
+    if (afterCommit) afterCommit.push(apply);
+    else apply();
     return live.length;
   }
 

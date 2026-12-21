@@ -38,3 +38,17 @@ test('отчёт остаётся в чате, одинаковые сообще
   expect(waiting.map(item => [item.id, item.sendNow])).toEqual([[8,false], [5,true]]);
   expect(waiting[1].images[0].name).toBe('план.pdf');
 });
+
+test('после сбоя запуска срочная задача и отчёт допускают повтор по исходному ID', () => {
+  const {waiting, reports} = splitQueue([
+    {id: 4, urgent:true, text:'Проверить'},
+    {id: 5, urgent:true, text:'[report #8 codex /tmp/demo] Готово'}
+  ], 'interrupted');
+  expect(waiting[0]).toMatchObject({id:4, sendNow:true, caption:'Отправка приостановлена'});
+  expect(reports[0].queueId).toBe(5);
+});
+
+test('во время задержки до автоматического повтора ручная отправка недоступна', () => {
+  const {waiting} = splitQueue([{id:1,text:'задача',retrying:true}], 'interrupted');
+  expect(waiting[0]).toMatchObject({sendNow:false,caption:'Автоматический повтор…'});
+});
