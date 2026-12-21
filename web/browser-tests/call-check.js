@@ -58,17 +58,10 @@ async function check(sheet, width) {
       asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
       tts:{selected:'piper', options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
     }});
-    if (path === '/settings/voice' && width === 320) {
-      if (route.request().method() === 'POST') return route.fulfill({status:405});
-      if (route.request().method() === 'PUT') {
-        writes.push([path, route.request().postData()]);
-        return route.fulfill({status:204});
-      }
-    }
-    if (['/settings/voice', '/settings/tts'].includes(path) && route.request().method() === 'POST') {
-      const data = route.request().postDataJSON();
+    if (['/settings/voice', '/settings/tts'].includes(path) && route.request().method() === 'PUT') {
+      const data = route.request().postData();
       writes.push([path, data]);
-      return route.fulfill({status:data.engine === 'other' ? 400 : 204});
+      return route.fulfill({status:data === 'other' ? 400 : 204});
     }
     if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
@@ -90,6 +83,7 @@ async function check(sheet, width) {
         const context = window.tone = new AudioContext();
         const output = context.createMediaStreamDestination();
         const tone = context.createOscillator();
+        tone.frequency.value = 180;
         tone.connect(output);
         tone.start(context.currentTime + 0.2);
         tone.stop(context.currentTime + 0.9);
@@ -152,7 +146,7 @@ async function check(sheet, width) {
     await tts.selectOption('other');
     await visible('Смена настройки не подтверждена.');
     assert.equal(await tts.inputValue(), 'piper');
-    assert.deepEqual(writes, [['/settings/voice', width === 320 ? 'whisper' : {model:'whisper'}], ['/settings/tts', {engine:'other'}]]);
+    assert.deepEqual(writes, [['/settings/voice', 'whisper'], ['/settings/tts', 'other']]);
     await button('Обновить').click();
   }
   if (!sheet) {
