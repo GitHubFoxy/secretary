@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 const {chromium} = await import(process.env.PLAYWRIGHT || 'playwright-core');
-const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']});
 try {
   for (const width of [320, 1280]) {
     const page = await browser.newPage({viewport:{width,height:640}, serviceWorkers:'block'});
@@ -11,11 +11,19 @@ try {
       {kind:'call', cursor:1, callId:'first', durationMs:90999},
       {kind:'call', cursor:3, callId:'second', durationMs:4000},
     ];
-    let queried = [], publish;
+    const starts = [], ends = [], queried = [];
+    let publish, socket;
+    const first = Promise.withResolvers(), second = Promise.withResolvers(), ended = Promise.withResolvers();
     await page.routeWebSocket('**/*', ws => {
+      socket = ws;
       publish = msg => ws.send(JSON.stringify(msg));
       ws.onMessage(data => {
         const {type, requestId, callId} = JSON.parse(data);
+        if (type === 'callStart') {
+          starts.push(callId);
+          (starts.length === 1 ? first : second).resolve();
+        }
+        if (type === 'callEnd') { ends.push(callId); ended.resolve(); }
         if (type === 'callTranscript') {
           queried.push(callId);
           if (queried.length === 1) return publish({type:'error', requestId, message:'offline'});
@@ -48,6 +56,16 @@ try {
     await page.getByText('Обычное сообщение').waitFor();
     assert.deepEqual(queried,['first','first','second']);
     assert.equal(await button(/Голосовой звонок/).count(),2);
+    await button('Позвонить').click();
+    const within = promise => Promise.race([promise, page.waitForTimeout(5000).then(() => assert.fail('Нет события звонка'))]);
+    await within(first.promise);
+    await socket.close();
+    await within(second.promise);
+    await button(/^Завершить звонок$/).click();
+    await within(ended.promise);
+    assert.equal(starts.length, 2);
+    assert.notEqual(starts[0], starts[1]);
+    assert.deepEqual(ends, [starts[1]]);
     await page.close();
   }
 } finally { await browser.close(); }
