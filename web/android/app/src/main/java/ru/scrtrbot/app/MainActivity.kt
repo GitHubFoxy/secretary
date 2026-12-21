@@ -85,10 +85,10 @@ class MainActivity : BridgeActivity() {
     }
 
     private fun openReply(intent: Intent?) {
-        if (intent?.getBooleanExtra("secretary_reply", false) == true) {
-            intent.removeExtra("secretary_reply")
-            HostAddress.get(this)?.let { bridge.webView.loadUrl("$it/?secretary") }
-        }
+        val host = HostAddress.get(this) ?: return
+        val path = replyPath(intent?.action, ReplyService.currentScope(this)) ?: return
+        intent?.action = null
+        bridge.webView.loadUrl(host + path)
     }
 
     private fun share(intent: Intent?) {
@@ -96,9 +96,7 @@ class MainActivity : BridgeActivity() {
     }
 
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openReply(intent); share(intent) }
-    override fun onStart() { super.onStart(); ReplyService.visible = true }
     public override fun onStop() {
-        ReplyService.visible = false
         CookieManager.getInstance().flush()
         super.onStop()
     }
