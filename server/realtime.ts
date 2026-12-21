@@ -279,7 +279,22 @@ class Stream {
     };
   }
 
-  private activity(waiting = this.waiting) {
+  // RMS alone cannot distinguish sustained background noise from speech.
+  // Count only connected time and carry it across idle reconnects.
+  private unconfirmedMs = 0;
+  private listeningSince?: number;
+
+  private armNoiseLimit() {
+    clearTimeout(this.timer);
+    this.listeningSince = performance.now();
+    this.timer = setTimeout(() => this.close('Не удалось распознать речь. Уменьшите фоновый шум и подключитесь снова.'), 90000 - this.unconfirmedMs);
+  }
+
+  private activity(waiting: boolean, confirmed = true) {
+    if (confirmed) {
+      this.unconfirmedMs = 0;
+      this.armNoiseLimit();
+    }
     this.waiting = waiting;
     const ws = this.ws;
     clearTimeout(this.idle);
@@ -292,6 +307,10 @@ class Stream {
 
   private disconnect() {
     const ws = this.ws;
+    if (this.listeningSince !== undefined) {
+      this.unconfirmedMs += performance.now() - this.listeningSince;
+      this.listeningSince = undefined;
+    }
     this.ws = undefined;
     this.started = false;
     this.loud = 0;
@@ -372,7 +391,7 @@ class Stream {
       this.bridge!.audio(this.preroll);
       this.preroll = Buffer.alloc(0);
     }
-    if (speech && this.started) this.activity();
+    if (speech && this.started) this.activity(this.waiting, false);
     this.bridge!.audio(data,this.queued);
   }
 
@@ -451,8 +470,9 @@ class Stream {
       this.started = true;
       clearTimeout(this.timer);
       if (this.bridge) {
+        this.armNoiseLimit();
         this.bridge.start();
-        this.activity(false);
+        this.activity(false, false);
       } else {
         this.timer = setTimeout(() => this.close('Истекло время Realtime'), 15 * 60_000);
         this.markReady();
