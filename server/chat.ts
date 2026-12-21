@@ -199,7 +199,7 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
     return { kind: 'error', text: friendlyErrorMessage(event.params.turn.error.message || 'Неизвестная ошибка') };
   }
   if (event?.type === 'model_switch') return { kind: 'switch', from: event.from, to: event.to };
-  if (event?.type === 'agent_preview') {
+  if (event?.type === 'agent_preview' && typeof event.url === 'string') {
     const { id, name, url, pinned, expires_at } = event;
     const preview = id == null ? { url, expires_at } : { id, name, url, pinned, expires_at };
     return { kind: 'agent', text: '', preview };

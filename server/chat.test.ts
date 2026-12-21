@@ -181,6 +181,10 @@ test('OpenCode: обновления дочерних сессий показы�
     .toEqual({ kind: 'step', tool: 'read', summary: 'src/app.ts' });
 });
 
+test('текстовый поток ACP не создаёт карточек приложения', () => {
+  for (const text of ['начало', null]) expect(chatMessage({ type: 'agent_preview', text })).toBeNull();
+});
+
 test('agent_preview сохраняет формат временной ссылки и показывает данные приложения', () => {
   const link = { url: 'https://preview.example.com/a/', expires_at: '2026-12-17T00:00:00Z' };
   const app = { ...link, id: 'a', name: 'Календарь', pinned: false };
