@@ -3,6 +3,8 @@ const build = process.env.HISTORY_TEST_BUILD;
 if (!build)
   throw new Error("Set HISTORY_TEST_BUILD to an isolated build directory");
 const seen = [];
+let host, unread, offline = false;
+const pages = [];
 let mode = "ok",
   clients = new Set(),
   requests = [],
@@ -20,9 +22,25 @@ const sessions = [
 ];
 Bun.serve({
   port,
+  hostname: "127.0.0.1",
   fetch(req, s) {
     let u = new URL(req.url);
+    if (u.pathname === "/ws" && offline) return new Response(null, {status:503});
     if (u.pathname === "/ws" && s.upgrade(req)) return;
+    if (u.pathname === "/cards") {
+      const params = u.searchParams;
+      if (params.has("host")) {
+        host = params.get("host");
+        unread = JSON.parse(params.get("unread"));
+        pages.length = 0;
+      }
+      if (params.has("seen")) unread = unread.filter(id => id !== Number(params.get("seen")));
+      if (params.has("offline")) {
+        offline = params.get("offline") === "1";
+        if (offline) for (const w of clients) w.close();
+      }
+      return Response.json(pages);
+    }
     if (u.pathname === "/seen") return Response.json(seen);
     if (u.pathname === "/control") {
       mode = u.searchParams.get("mode") || mode;
@@ -39,7 +57,7 @@ Bun.serve({
   websocket: {
     open(w) {
       clients.add(w);
-      if (mode === "replies") w.send(JSON.stringify({type:"hello",replyHost:"demo",replyCursor:60}));
+      if (mode === "replies") w.send(JSON.stringify({type:"hello",replyHost:host ?? "demo",replyCursor:60}));
       w.send(JSON.stringify({ type: "sessions", sessions }));
     },
     close(w) {
@@ -47,7 +65,21 @@ Bun.serve({
     },
     message(w, data) {
       let c = JSON.parse(data);
-      if (c.type === "replySeen") seen.push(c.cursor);
+      if (c.type === "replySeen") {
+        seen.push(c.cursor);
+        if (host) unread = unread.filter(id => id !== c.cursor);
+      }
+      if (c.type === "replies" && host) {
+        pages.push(c.after);
+        const remaining = unread.filter(id => id > c.after);
+        const items = remaining.slice(0, 10).map(cursor => ({cursor, text: host + " " + cursor}));
+        const hasMore = remaining.length > items.length;
+        w.send(JSON.stringify({
+          type: "reply", requestId: c.requestId, items, hasMore,
+          through: hasMore ? items.at(-1).cursor : 60,
+        }));
+        return;
+      }
       if (c.type !== "read") {
         w.send(
           JSON.stringify({ type: "reply", requestId: c.requestId, text: "" }),
@@ -95,7 +127,7 @@ function reply(w, c) {
       mode.startsWith("group") && i >= Number(mode.slice(5) || 0)
         ? "thinking"
         : mode === "replies" ? "agent" : "user",
-    text: `synthetic ${start + i}`,
+    text: `${host ?? "synthetic"} ${start + i}`,
     cursor: start + i,
     images: [],
   }));
