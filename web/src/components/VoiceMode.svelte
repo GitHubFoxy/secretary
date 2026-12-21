@@ -29,10 +29,7 @@
     if (next === streamingAsr) return;
     streamingAsr = next;
     // Loading the catalog must not discard an utterance already being recorded.
-    if (connected && !model && listening && recording?.startSeconds == null) {
-      finish(false);
-      listen();
-    }
+    if (connected && !model && listening && !live?.busy && recording?.startSeconds == null) finish(false, true);
   }
   const selected = $derived(catalog.find(item => item.id === model));
   const talking = $derived(model ? phase === 'Озвучиваю' : speaking);

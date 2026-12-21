@@ -38,10 +38,13 @@ function turn() {
     result, packets, pending, call, disconnect() { active = false; },
     async speak() {
       await call.start();
+      expect(call.busy).toBe(false);
       const tone = Float32Array.from({length:600}, (_, i) => Math.sin(i * Math.PI / 60) * 0.1);
       for (let i = 0; i < 16; i++) call.frame(tone);
+      expect(call.busy).toBe(true);
       for (let i = 0; i < 40; i++) call.frame(new Float32Array(600));
       expect(commits).toBe(1);
+      expect(call.busy).toBe(true);
     },
   };
 }

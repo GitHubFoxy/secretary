@@ -42,6 +42,7 @@ export function streamRecognition(api, media, {active, speaking, interrupt, onLe
   });
 
   return {
+    get busy() { return input.streaming || committing; },
     async start() {
       await api.start();
       if (stopped) return;
