@@ -61,3 +61,25 @@ export function createUpdateChecker({currentVersion, fetchVersion, isBusy, prepa
     stop() { stopped = true; },
   };
 }
+
+// Keep both DOM input and native Share delivery locked until commit or cancellation.
+export function switchDocument(win, url, lock) {
+  lock(true);
+  try {
+    if (win.navigation?.navigate) {
+      win.navigation.navigate(url.href, {history:'replace'}).committed.catch(() => lock(false));
+      return;
+    }
+    win.location.replace(url.href);
+    // Older WebViews don't expose navigation cancellation. Stop a stalled
+    // navigation before allowing any changes to the snapshotted document.
+    const timer = win.setTimeout(() => {
+      win.stop();
+      lock(false);
+    }, 15000);
+    win.addEventListener('pagehide', () => win.clearTimeout(timer), {once:true});
+  } catch (error) {
+    lock(false);
+    throw error;
+  }
+}

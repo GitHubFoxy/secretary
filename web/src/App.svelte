@@ -9,7 +9,7 @@
   import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
-  import { createUpdateChecker, prepareUpdate, takeUpdate } from './updates.js';
+  import { createUpdateChecker, prepareUpdate, takeUpdate, switchDocument } from './updates.js';
   import QueuePanel from './components/QueuePanel.svelte';
   import { splitQueue, shouldShowActivity } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
@@ -141,7 +141,7 @@
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
   const attachmentDrafts = new Map();
-  let composer, shared = [], shareBusy = false;
+  let composer, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
     catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
@@ -167,7 +167,8 @@
     finally { shareBusy = false; }
   }
   $: secretaryForShare = sessions.find(s => s.secretary);
-  $: if (shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
+  // Share.pending survives navigation. Only the receiving document may acknowledge it.
+  $: if (!switching && shared.length && secretaryForShare && !shareBusy) applyShared(shared[0], secretaryForShare);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
   const pendingResetStorage = 'secretary:codex-reset-attempt';
@@ -230,11 +231,10 @@
     replace: version => {
       const url = new URL(location.href);
       url.searchParams.set('update', version);
-      // Block new input between the final state snapshot and document commit.
-      const root = document.getElementById('app');
-      root.inert = true;
-      setTimeout(() => { root.inert = false; }, 3000);
-      location.replace(url);
+      switchDocument(window, url, locked => {
+        switching = locked;
+        document.getElementById('app').inert = locked;
+      });
     },
   });
   const connection = createConnection({

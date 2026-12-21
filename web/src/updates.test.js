@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createUpdateChecker, takeUpdate, prepareUpdate } from './updates.js';
+import { createUpdateChecker, takeUpdate, prepareUpdate, switchDocument } from './updates.js';
 
 function setup() {
   const values = new Map(), navigations = [];
@@ -82,4 +82,34 @@ test('stop, denied storage, quota and no controlling worker prevent navigation',
   await createUpdateChecker({...options, prepare:prepareUpdate}).check();
   expect(takeUpdate('b', new URL('https://localhost/?update=b'), denied)).toBeUndefined();
   expect(navigations).toEqual([]);
+});
+
+test('slow navigation holds input and native shares until cancellation', async () => {
+  const events = [];
+  let reject;
+  const committed = new Promise((_, cancel) => { reject = cancel; });
+  const win = {navigation:{navigate:(_, options) => {
+    events.push(options.history);
+    return {committed};
+  }}};
+  switchDocument(win, new URL('https://localhost/'), value => events.push(value));
+  expect(events).toEqual([true, 'replace']);
+  reject(Error('aborted'));
+  await Promise.resolve();
+  expect(events).toEqual([true, 'replace', false]);
+});
+
+test('WebView cancels a stalled navigation before unlocking the old document', () => {
+  const events = [];
+  let expire;
+  const win = {
+    location:{replace:() => events.push('replace')},
+    stop:() => events.push('stop'),
+    setTimeout:fn => { expire = fn; },
+    addEventListener:() => {},
+  };
+  switchDocument(win, new URL('https://localhost/'), value => events.push(value));
+  expect(events).toEqual([true, 'replace']);
+  expire();
+  expect(events).toEqual([true, 'replace', 'stop', false]);
 });
