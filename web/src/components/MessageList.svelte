@@ -30,8 +30,8 @@
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
+    const atBottom = pinned;
     loading = true;
-    pinned = false;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
     const height = list.scrollHeight;
@@ -39,7 +39,8 @@
       await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
-      if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
+      if (atBottom && pinned) list.scrollTop = list.scrollHeight;
+      else if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
     } finally { loading = false; }
   }
@@ -50,7 +51,7 @@
     if (!scroller) return;
     const observer = new ResizeObserver(() => { if (scroller && pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
     observer.observe(scroller);
-    observer.observe(content);
+    observer.observe(content, {box:'border-box'});
     return () => observer.disconnect();
   });
 
