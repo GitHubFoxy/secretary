@@ -346,3 +346,76 @@ test('rate limit ends the stream without retry, success or provider details', as
     db.close();
   }
 });
+
+test('close before ASR pairs confirmed playback with an explicit missing transcript', async () => {
+  const {rt, calls, cmd, send, receive, db} = fixture();
+  const ready = rt.start(cmd, send);
+  receive('session.updated');
+  await ready;
+  const stream = rt.stream(cmd, send);
+  const id = crypto.randomUUID();
+  stream.audio(audio);
+  stream.commit(id);
+  receive('input_audio_buffer.committed', {item_id:'u'});
+  receive('response.created', {response:{id:'r'}});
+  receive('response.output_audio.delta', {response_id:'r', item_id:'a', delta:audio});
+  receive('response.output_audio_transcript.done', {response_id:'r', transcript:'Ответ'});
+  receive('response.done', {response:{id:'r', status:'completed'}});
+  stream.played(id);
+  expect(calls.transcript(cmd).messages).toEqual([]);
+  rt.close(send);
+  receive('conversation.item.input_audio_transcription.completed', {item_id:'u', transcript:'Поздно'});
+  expect(calls.transcript(cmd).messages).toEqual([
+    {role:'user', text:'[Расшифровка недоступна]'}, {role:'assistant', text:'Ответ'},
+  ]);
+  db.close();
+});
+
+for (const early of [false, true]) {
+  test(`commit during cancellation preserves PCM and waits for done, early cancel: ${early}`, async () => {
+    const {rt, calls, cmd, send, sent, events, receive, db} = fixture();
+    const ready = rt.start(cmd, send);
+    receive('session.updated');
+    await ready;
+    const stream = rt.stream(cmd, send);
+    const first = crypto.randomUUID(), second = crypto.randomUUID();
+    stream.audio(audio);
+    stream.commit(first);
+    if (!early) receive('response.created', {response:{id:'old'}});
+    stream.cancel(0, first);
+    const next = Buffer.alloc(4800, 1).toString('base64');
+    stream.audio(next);
+    stream.commit(second);
+    stream.audio(audio);
+    expect(sent.slice(-3)).toEqual([
+      {type:'input_audio_buffer.append', audio:next},
+      {type:'input_audio_buffer.commit'},
+      {type:'input_audio_buffer.append', audio},
+    ]);
+    if (early) receive('response.created', {response:{id:'old'}});
+    receive('input_audio_buffer.committed', {item_id:'u1'});
+    receive('input_audio_buffer.committed', {item_id:'u2'});
+    receive('conversation.item.input_audio_transcription.completed', {item_id:'u2', transcript:'Второй'});
+    receive('response.output_audio.delta', {response_id:'old', item_id:'a', delta:audio});
+    expect(sent.filter(e => e.type === 'response.cancel')).toEqual([{type:'response.cancel', response_id:'old'}]);
+    const creates = () => sent.filter(e => e.type === 'response.create');
+    expect(creates()).toHaveLength(1);
+    receive('response.done', {response:{id:'old', status:'cancelled'}});
+    expect(creates()).toHaveLength(2);
+    receive('error', {error:{code:'response_cancel_not_active'}});
+    receive('response.created', {response:{id:'new'}});
+    receive('response.done', {response:{id:'old', status:'cancelled'}});
+    receive('response.output_text.done', {response_id:'new', text:'Ответ'});
+    receive('response.done', {response:{id:'new', status:'completed'}});
+    receive('conversation.item.input_audio_transcription.completed', {item_id:'u1', transcript:'Первый'});
+    expect(creates()).toHaveLength(2);
+    expect(events.map(e => [e.kind,e.turnId])).toEqual([
+      ['ready',undefined], ['thinking',first], ['thinking',second], ['done',first], ['done',second],
+    ]);
+    expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual([
+      'Первый', '[Ответ воспроизведён не полностью]', 'Второй', 'Ответ',
+    ]);
+    rt.close(send);
+    db.close();
+  });
+}
