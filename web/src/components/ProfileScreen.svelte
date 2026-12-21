@@ -43,7 +43,8 @@
     browserNotifications = notificationsEnabled();
     event.target.checked = browserNotifications;
   }
-  let screen = $state(initialMachines ? 'nodes' : 'main');
+  let screen = $state('main');
+  if (initialMachines) screen = 'nodes';
   let specialistModel = $state(undefined);
   let editedOwner = $state(ownerName);
   let ownerStatus = $state('');
@@ -96,7 +97,7 @@
 {/snippet}
 
 {#if screen === 'nodes'}
-  <Nodes {onthread} {nodes} {connected} {request} onback={() => (screen = 'main')} />
+  <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
 {:else if screen === 'schedules'}
   <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
 {:else if screen === 'agent-view'}

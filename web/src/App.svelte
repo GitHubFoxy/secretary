@@ -517,7 +517,7 @@
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
   $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
-  $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, canCancel:remote && !readOnly && !node?.online, sendNow:(!remote || node?.online) && shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:remote && !node?.online ? 'В очереди на Host' : queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
+  $: queueHere = queue.map(item => ({kind:'queued', id:item.id, text:item.text, images:[...item.images, ...(item.files || [])], urgent:item.urgent, canCancel:remote && !readOnly && !ready, sendNow:(!remote || ready) && shouldShowSendNow({urgent:item.urgent, firstSeen:queueFirstSeen.get(item.id), now:nowMs, sessionStatus:current?.status}), caption:remote && !ready ? 'В очереди на Host' : queuedCaption(item.urgent), key:`${selected}:queue:${item.id}`}));
   $: pendingHere = queueHere.length + preparingHere.length;
   $: messages = [
     ...groupedHistory,
@@ -593,7 +593,7 @@
     {ownerName}
     secretary={sessions.find(s => s.secretary)}
     bind:dirty={instructionsDirty}
-    onback={() => (profileOpen = false)}
+    onback={() => { profileOpen = false; drawerOpen = profileMachines; }}
     onownerchange={name => (ownerName = name)}
     onsaveTtsEngine={saveTtsEngine}
     onsaveVoiceModel={saveVoiceModel}
