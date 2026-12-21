@@ -9,12 +9,26 @@
   fill="#49250f" stroke-linecap="round" stroke-linejoin="round"
   class:listening class:thinking class:muted style:--level={level}>
   <defs>
-    <radialGradient id="{id}-gold" cx=".4" cy=".24" r=".78">
-      <stop stop-color="#fff596"/>
-      <stop offset=".46" stop-color="#ffdc40"/>
-      <stop offset=".82" stop-color="#ffb619"/>
-      <stop offset="1" stop-color="#ed860c"/>
+    <radialGradient id="{id}-gold" cx=".46" cy=".35" r=".66">
+      <stop stop-color="#fff385"/>
+      <stop offset=".48" stop-color="#ffdc37"/>
+      <stop offset=".80" stop-color="#ffb416"/>
+      <stop offset=".95" stop-color="#ed8012"/>
+      <stop offset="1" stop-color="#d96010"/>
     </radialGradient>
+    <radialGradient id="{id}-shine">
+      <stop stop-color="#fffde1" stop-opacity=".85"/>
+      <stop offset="1" stop-color="#fffde1" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="{id}-ink" x2="0" y2="1">
+      <stop stop-color="#301527"/>
+      <stop offset=".63" stop-color="#512511"/>
+      <stop offset="1" stop-color="#8b4919"/>
+    </linearGradient>
+    <linearGradient id="{id}-lip" x2="0" y2="1">
+      <stop stop-color="#40142a"/>
+      <stop offset="1" stop-color="#a53329"/>
+    </linearGradient>
     <radialGradient id="{id}-blush">
       <stop stop-color="#fa622a" stop-opacity=".58"/>
       <stop offset="1" stop-color="#ff8021" stop-opacity="0"/>
@@ -27,16 +41,19 @@
 
   <g class="head">
     <circle r="89" fill="url(#{id}-gold)"/>
-    <path d="M-59 -47 Q-30 -84 15 -75 Q-29 -74 -59 -47" fill="#fff" opacity=".45"/>
+    <ellipse cx="0" cy="-57" rx="60" ry="28" fill="url(#{id}-shine)" transform="rotate(-16)"/>
+    <path d="M-59 -54 Q-38 -79 -2 -80 Q-36 -75 -59 -54" fill="#fff" opacity=".72"/>
     {#each [-1, 1] as side}
-      <ellipse cx={side * 51} cy="21" rx="26" ry="21" fill="url(#{id}-blush)"/>
+      <ellipse cx={side * 51} cy="21" rx="30" ry="23" fill="url(#{id}-blush)"/>
       <g transform="translate({side * 31} -10)">
-        <path class="brow" style:--lift="{side * 6 - 4}px" d="M-14 -30 Q0 -42 14 -31"
-          fill="none" stroke="#79400e" stroke-width="5"/>
+        <path class="brow" style:--lift="{side * 6 - 4}px" d="M-13 -30 Q0 -41 13 -31"
+          fill="none" stroke="#83400f" stroke-width="5.5"/>
         <g class="gaze" class:scanning={mood === 'recognize'}>
           <g class="eye">
-            <ellipse rx="11" ry="16"/>
-            <circle cx="-3" cy="-6" r="3.7" fill="#fffbe7"/>
+            <ellipse cy="1.7" rx="11.5" ry="16.8" fill="#fff197"/>
+            <ellipse rx="11.8" ry="16.5" fill="url(#{id}-ink)"/>
+            <ellipse cx="-3.3" cy="-7" rx="4" ry="4.6" fill="#fff"/>
+            <circle cx="4.5" cy="6" r="1.9" fill="#ffeac2" opacity=".64"/>
           </g>
           {#if muted}
             <path d="M-12 0 Q0 10 12 0" fill="none" stroke="#49250f" stroke-width="5"/>
@@ -49,8 +66,8 @@
       <g transform="translate(0 35)">
         <g class="voice">
           <g class="mouth">
-            <path d="M-28 -9 C-29 -20 29 -20 28 -9 C25 32 -25 32 -28 -9" fill="#572018"/>
-            <path d="M-17 10 Q0 0 17 10 Q0 26 -17 10" fill="#ff8584"/>
+            <path d="M-28 -9 C-29 -20 29 -20 28 -9 C25 32 -25 32 -28 -9" fill="url(#{id}-lip)"/>
+            <path d="M-17 10 Q0 -1 17 10 Q0 26 -17 10" fill="#ff8584"/>
           </g>
         </g>
       </g>
@@ -60,7 +77,7 @@
           y={31 - height} width="6" height={height * 2} rx="3"/>
       {/each}
     {:else}
-      <path d={thinking ? 'M-20 29 Q-6 22 15 26' : 'M-25 27 Q0 49 25 27'}
+      <path d={thinking ? 'M-20 29 Q-6 22 15 26' : 'M-28 25 C-16 42 13 43 28 24'}
         transform={listening ? 'translate(-7)' : undefined}
         fill="none" stroke="#49250f" stroke-width="6"/>
     {/if}
@@ -102,6 +119,7 @@
   .listening .head { transform: rotate(7deg); }
   .listening .gaze { transform: translateX(-6px) scaleY(1.09); }
   .listening .brow { transform: translateY(-5px); }
+  .listening .ear { animation: perk 3.8s ease-in-out infinite; }
   .ear { transform: scale(calc(1 + .055 * var(--level))); transition: transform 90ms; }
   .thinking .head { transform: rotate(-6deg); }
   .thinking .gaze { transform: translate(7px, -7px); }
@@ -114,6 +132,7 @@
   .voice { transform: scaleY(calc(.55 + .65 * var(--level))); transition: transform 80ms; }
   .mouth { animation: talk .72s ease-in-out infinite; }
 
+  @keyframes perk { 35%,60% { rotate:0deg; } 45% { rotate:-8deg; } 50% { rotate:3deg; } }
   @keyframes breathe { 50% { scale: .986; } }
   @keyframes blink { 0%, 46%, 50%, 100% { transform: scaleY(1); } 48% { transform: scaleY(.08); } }
   @keyframes ponder { 50% { transform: translateY(-3px); } }

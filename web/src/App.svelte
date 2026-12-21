@@ -137,13 +137,10 @@
   function finishForExit() {
     voiceMode = false;
     finishCall();
-    if (overlay && (drafts.busy || notesBusy || (profileOpen && instructionsDirty) ||
-      images.length || preparing.length || voiceMessages.some(item => !item.speech) || composer?.recordingMedia())) {
-      error = 'Звонок завершён. Сохраните изменения перед закрытием.';
-      return false;
-    }
-    return true;
+    return !overlay || !(pendingInput || composer?.recordingMedia());
   }
+  $: pendingInput = draftBusy || notesBusy || (profileOpen && instructionsDirty) ||
+    images.length || preparing.length || voiceMessages.some(item => !item.speech);
   function overlayBack(event) {
     if (!finishForExit()) event.preventDefault();
   }
@@ -200,7 +197,7 @@
     catch { assistantStatus = 'Обновите приложение'; }
   }
   let drawerOpen = false, settingsOpen = false, renameOpen = false, newName = '', images = [], preparing = [];
-  let composer, shared = [], shareBusy = false;
+  let composer, recordingActive = false, shared = [], shareBusy = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
     catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
@@ -356,7 +353,8 @@
       }
     }
   }
-  const drafts = createDrafts({request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+  let draftBusy = false;
+  const drafts = createDrafts({onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
   function setSessionUrl(id, method) {
     if (!useSessionUrl) return;
@@ -911,6 +909,8 @@
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
     {#if overlay && !voiceMode}
       <button class="btn" onclick={endVoiceMode}>Закрыть окно</button>
+      {#if recordingActive}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Завершите запись сообщения перед закрытием.</p>
+      {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <TopBar
       {title}
@@ -989,7 +989,7 @@
           {#if speaking && current?.secretary}
             <SpeakingPill onstop={stopSpeech} />
           {/if}
-          <Composer calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer bind:recordingActive calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
         </div>
       </div>
     </div>

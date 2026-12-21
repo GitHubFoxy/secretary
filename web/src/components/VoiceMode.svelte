@@ -21,7 +21,7 @@
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
-  let demoVideo = $state(false);
+  const hasMedia = !!navigator.mediaDevices?.getUserMedia;
   let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
 
   const saved = savedRoute();
@@ -171,7 +171,7 @@
 
   function stopCamera() { cameraRequest++; camera?.getTracks().forEach(track => track.stop()); camera = null; }
   async function openCamera() {
-    stopCamera(); demoVideo = false; cameraStatus = '';
+    stopCamera(); cameraStatus = '';
     const request = cameraRequest;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:facing}, audio:false});
@@ -362,11 +362,6 @@
     if (camera) stopCamera();
     else openCamera();
   }
-  function toggleVideoDemo() {
-    stopCamera();
-    cameraStatus = '';
-    demoVideo = !demoVideo;
-  }
 </script>
 
 <svelte:window onpagehide={() => { finish(false); stopCamera(); }}
@@ -378,14 +373,14 @@
   {/snippet}
   {#snippet controls()}
     <div class="flex items-center justify-center gap-5">
-      <button class="control" disabled={!connected} aria-label={camera ? 'Выключить камеру' : 'Камера'}
+      <button class="control" disabled={!connected || !hasMedia} aria-label={camera ? 'Выключить камеру' : 'Камера'}
         aria-pressed={!!camera} onclick={toggleCamera}><Icon name="camera" /></button>
       <button class="control mic" aria-label={micLabel} title={micLabel}
-        aria-pressed={listening} disabled={!connected || unavailable} onclick={toggleMic}>
+        aria-pressed={listening} disabled={!connected || unavailable || !hasMedia} onclick={toggleMic}>
         <Icon name={listening || starting ? 'microphone' : 'microphone-off'} class="size-6" />
       </button>
-      <button class="control relative" aria-label="Видео (демо)" aria-pressed={demoVideo} onclick={toggleVideoDemo}>
-        <Icon name="video" /><span class="absolute -bottom-1 text-[10px]">демо</span>
+      <button class="control" disabled aria-label="Видео недоступно" title="Видео недоступно">
+        <Icon name="video" />
       </button>
     </div>
   {/snippet}
@@ -418,8 +413,6 @@
         <button aria-label="Переключить камеру" onclick={() => { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }}>↻</button>
         <button aria-label="Снимок" title="Отправить снимок в чат" disabled={!connected} onclick={snapshot}><Icon name="camera" /></button>
       </div>
-    {:else if demoVideo}
-      <div class="mock">Видео · демо</div>
     {/if}
 {/snippet}
 
@@ -428,12 +421,8 @@
   .control[aria-pressed=true] { background:#ffd58b;color:#211912 }
   .control.mic {width:60px;height:60px}
   .mic[aria-pressed=false] {background:#ff9684;color:#34150e}
-  .control:disabled {opacity:.55}
-  .camera,.mock {width:100%;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
+  .control:disabled,.camera button:disabled {background:#ffffff08;color:#858585;cursor:not-allowed;opacity:.62}
+  .camera {width:100%;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
   .camera video {width:100%;height:clamp(54px,12dvh,100px);object-fit:cover}
   .camera button {width:50%;height:44px;display:grid;place-items:center;font-size:22px}
-  .mock {position:relative;isolation:isolate;padding:8px;font-size:11px;height:110px;background:linear-gradient(#804735,#f1b58b 70%,#412523 70%)}
-  .mock::after {content:"";position:absolute;z-index:-1;top:38%;left:10%;width:40px;height:40px;border-radius:50%;background:#ffdd91;animation:sunset 3s ease-in-out infinite alternate}
-  @keyframes sunset {to{transform:translate(38px,12px)}}
-  @media(prefers-reduced-motion:reduce){.mock::after{animation:none}}
 </style>
