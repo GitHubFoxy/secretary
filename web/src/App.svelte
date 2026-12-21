@@ -42,12 +42,14 @@
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
   const openSecretaryOnLaunch = overlay || launchParams.has('secretary');
+  let requestedHost = launchParams.get('replyHost');
   const requestedReply = Number(launchParams.get('reply'));
   let replyTarget = openSecretaryOnLaunch && Number.isSafeInteger(requestedReply) && requestedReply > 0 ? requestedReply : null;
   if (replyTarget) {
     cached = null;
     const url = new URL(location.href);
     url.searchParams.delete('reply');
+    url.searchParams.delete('replyHost');
     window.history.replaceState(null, '', url);
   }
   const useSessionUrl = !openSecretaryOnLaunch && !Capacitor.isNativePlatform();
@@ -347,7 +349,12 @@
   function handleMessage(msg) {
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (['hello', 'secretary_reply', 'replySeen'].includes(msg.type)) replies.receive(msg);
-    if (msg.type === 'hello') { messageReceipts = msg.messageReceipts === 1; return; }
+    if (msg.type === 'hello') {
+      if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
+      requestedHost = null;
+      messageReceipts = msg.messageReceipts === 1;
+      return;
+    }
     if (camera.receive(msg)) return;
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
