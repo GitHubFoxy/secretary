@@ -2,6 +2,7 @@ const port = Number(process.env.HISTORY_TEST_PORT || 5198);
 const build = process.env.HISTORY_TEST_BUILD;
 if (!build)
   throw new Error("Set HISTORY_TEST_BUILD to an isolated build directory");
+const seen = [];
 let mode = "ok",
   clients = new Set(),
   requests = [],
@@ -22,6 +23,7 @@ Bun.serve({
   fetch(req, s) {
     let u = new URL(req.url);
     if (u.pathname === "/ws" && s.upgrade(req)) return;
+    if (u.pathname === "/seen") return Response.json(seen);
     if (u.pathname === "/control") {
       mode = u.searchParams.get("mode") || mode;
       if (mode === "disconnect") for (const w of clients) w.close();
@@ -37,6 +39,7 @@ Bun.serve({
   websocket: {
     open(w) {
       clients.add(w);
+      if (mode === "replies") w.send(JSON.stringify({type:"hello",replyHost:"demo",replyCursor:60}));
       w.send(JSON.stringify({ type: "sessions", sessions }));
     },
     close(w) {
@@ -44,6 +47,7 @@ Bun.serve({
     },
     message(w, data) {
       let c = JSON.parse(data);
+      if (c.type === "replySeen") seen.push(c.cursor);
       if (c.type !== "read") {
         w.send(
           JSON.stringify({ type: "reply", requestId: c.requestId, text: "" }),
@@ -90,7 +94,7 @@ function reply(w, c) {
     kind:
       mode.startsWith("group") && i >= Number(mode.slice(5) || 0)
         ? "thinking"
-        : "user",
+        : mode === "replies" ? "agent" : "user",
     text: `synthetic ${start + i}`,
     cursor: start + i,
     images: [],

@@ -1,18 +1,274 @@
 const key = 'browser-notifications';
+const settings = new EventTarget();
+const epochKey = key + ':epoch';
 export function notificationsEnabled() {
   try { return localStorage.getItem(key) === 'true' && globalThis.Notification?.permission === 'granted'; }
   catch { return false; }
 }
 export async function setNotificationsEnabled(enabled) {
   try {
-    if (!enabled) { localStorage.removeItem(key); return ''; }
+    if (!enabled) {
+      localStorage.removeItem(key);
+      localStorage.setItem(epochKey, crypto.randomUUID());
+      return '';
+    }
     if (!globalThis.Notification) return 'Уведомления недоступны в этом браузере';
+    const before = localStorage.getItem(epochKey);
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'Разрешите уведомления в настройках браузера' : '';
-    localStorage.setItem(key, 'true');
+    if (before === localStorage.getItem(epochKey)) {
+      localStorage.setItem(key, 'true');
+      settings.dispatchEvent(new Event('enabled'));
+    }
     return '';
   } catch { return 'Уведомления недоступны в этом браузере'; }
 }
 export function shouldNotify({enabled, permission, text, visibility, native}) {
   return enabled && permission === 'granted' && !!text?.trim() && visibility !== 'visible' && !native;
+}
+
+const valid = n => Number.isSafeInteger(n) && n >= 0;
+const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item.text === 'string';
+
+// Give the visible chat time to render and broadcast replySeen.
+const grace = 1200;
+
+// Web Locks do not synchronize localStorage snapshots across Chromium processes.
+// Read and write the cursor in the same serialized IndexedDB transaction.
+function updateReplies(name, commit) {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(key + ':replies', 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('hosts');
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const db = opening.result;
+      try {
+        const tx = db.transaction('hosts', 'readwrite');
+        let result;
+        tx.onabort = () => reject(tx.error);
+        tx.oncomplete = () => resolve(result);
+        const store = tx.objectStore('hosts');
+        const read = store.get(name);
+        read.onsuccess = () => {
+          try { result = commit(read.result, store); }
+          catch (error) { reject(error); }
+        };
+      } catch (error) { reject(error); }
+      finally { db.close(); }
+    };
+  });
+}
+
+export function createReplyNotifications({request, open, native}) {
+  let current, destroyed = false;
+  const cards = new Map();
+  const timers = new Map();
+  let lastHost, pendingClick;
+  const enabled = () => {
+    try { current?.enable?.(); } catch { /* Storage may be unavailable. */ }
+  };
+  settings.addEventListener('enabled', enabled);
+
+  function waitForSeen() {
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        timers.delete(timer);
+        resolve();
+      }, grace);
+      timers.set(timer, resolve);
+    });
+  }
+
+  function closeCards() {
+    for (const {card} of cards.values()) card.close();
+    cards.clear();
+  }
+
+  function show(host, cursor, text) {
+    if (!text.trim()) return;
+    const tag = cursor ? `secretary-reply:${host}:${cursor}` : 'secretary-reply';
+    const card = new Notification('Secretary', {body:text.slice(0,200), tag});
+    cards.set(tag, {card, cursor});
+    card.onclose = () => {
+      if (cards.get(tag)?.card === card) cards.delete(tag);
+    };
+    card.onclick = () => {
+      if (cards.get(tag)?.card !== card) return;
+      cards.delete(tag);
+      card.close();
+      globalThis.window?.focus?.();
+      if (destroyed || host !== lastHost) return;
+      if (current) open(cursor);
+      else pendingClick = {host, cursor};
+    };
+  }
+
+  function disconnect() {
+    current = null;
+    for (const [timer, resolve] of timers) {
+      clearTimeout(timer);
+      resolve();
+    }
+    timers.clear();
+  }
+
+  function connect(host, maximum) {
+    disconnect();
+    if (host !== lastHost) closeCards();
+    lastHost = host;
+    const session = current = {host};
+    const click = pendingClick;
+    pendingClick = null;
+    if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
+    if (native) return;
+    if (!host) {
+      session.live = ({text}) => {
+        if (typeof text === 'string' && shouldNotify({enabled:notificationsEnabled(),
+          permission:globalThis.Notification?.permission, visibility:document.visibilityState, text, native})) {
+          try { show(null, undefined, text); } catch {}
+        }
+      };
+      return;
+    }
+
+    let latest = maximum;
+    const name = key + ':' + host;
+
+    function epoch() {
+      try {
+        if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
+        return null;
+      } catch { return null; }
+    }
+
+    // Only the synchronous read/modify/write needs a lock. Never block seen on network or timers.
+    async function update(version, change, {persistOnDisconnect = false} = {}) {
+      if (version === null) return;
+      return updateReplies(name, (state, store) => {
+        if ((!persistOnDisconnect && current !== session) || epoch() !== version) return;
+        // Migrate the previous cursor on first use only.
+        if (state === undefined) {
+          try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
+        }
+        if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
+            !(state.through === null || valid(state.through))) {
+          state = {version, through:null, ids:[]};
+        }
+        try {
+          change(state);
+        } finally {
+          // A later Notification on the same page can fail after earlier cards were shown.
+          state.ids = state.ids.filter(id => id > state.through).slice(-256);
+          store.put(state, name);
+        }
+        return state.through;
+      });
+    }
+
+    session.read = cursor => {
+      const tag = `secretary-reply:${host}:${cursor}`;
+      cards.get(tag)?.card.close();
+      cards.delete(tag);
+      return update(epoch(), state => {
+        if (!state.ids.includes(cursor)) state.ids.push(cursor);
+      }).catch(() => {});
+    };
+
+    function process(state, item) {
+      if (item.cursor <= state.through || state.ids.includes(item.cursor)) return;
+      show(host, item.cursor, item.text);
+      state.ids.push(item.cursor);
+    }
+
+    async function replay(version) {
+      let after = await update(version, state => {
+        // A restored database can reuse cursors beyond the new maximum.
+        state.through = Math.min(state.through ?? maximum, maximum);
+        state.ids = state.ids.filter(id => id <= maximum);
+      });
+      if (current !== session || !valid(after)) return;
+      // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
+      const active = new Map(cards);
+      for (const [tag, {card, cursor}] of active) {
+        if (cursor > maximum) {
+          cards.delete(tag);
+          active.delete(tag);
+          card.close();
+        } else after = Math.min(after, cursor - 1);
+      }
+      if (after >= maximum) return;
+      while (current === session && epoch() === version && valid(after)) {
+        const {items, through, hasMore} = await request({type:'replies', after});
+        if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
+            !Array.isArray(items) || !items.every(item => validReply(item) && item.cursor <= through)) return;
+        if (current !== session) return;
+        for (const [tag, entry] of active) {
+          if (entry.cursor > through) continue;
+          active.delete(tag);
+          if (cards.get(tag) === entry && !items.some(item => item.cursor === entry.cursor)) {
+            cards.delete(tag);
+            entry.card.close();
+          }
+        }
+        if (items.length) await waitForSeen();
+        await update(version, state => {
+          for (const item of items) process(state, item);
+          state.through = Math.max(state.through, through);
+        });
+        if (!hasMore) break;
+        after = through;
+      }
+    }
+
+    // A user can enable notifications after hello and disconnect before any live reply.
+    session.enable = () => {
+      const version = epoch();
+      if (version === null) return;
+      const baseline = latest;
+      update(version, state => { state.through ??= baseline; }, {persistOnDisconnect:true}).catch(() => {});
+    };
+    const initial = epoch();
+    const ready = replay(initial).catch(() => {});
+    session.live = item => {
+      if (!validReply(item)) return;
+      const previous = latest;
+      latest = Math.max(latest, item.cursor);
+      const version = epoch();
+      if (version === null) return;
+      waitForSeen().then(async () => {
+        if (current !== session) return;
+        if (version === initial) await ready;
+        await update(version, state => {
+          process(state, item);
+          // Only advance from a confirmed predecessor. A failed card or page
+          // leaves a gap for replay, including when enabled after hello.
+          if (state.through >= previous) state.through = Math.max(state.through, item.cursor);
+        }).catch(() => {});
+      });
+    };
+  }
+
+  function receive(msg) {
+    if (destroyed) return;
+    if (msg.type === 'hello') {
+      const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
+      connect(host, msg.replyCursor);
+    } else if (msg.type === 'secretary_reply') current?.live?.(msg);
+    else if (msg.type === 'replySeen' && valid(msg.cursor)) current?.read?.(msg.cursor);
+  }
+
+  async function seen(cursor) {
+    if (!current?.host || !valid(cursor) || !cursor) return;
+    current.read?.(cursor);
+    try { await request({type:'replySeen', cursor}); } catch { /* Socket closed. */ }
+  }
+
+  function destroy() {
+    settings.removeEventListener('enabled', enabled);
+    destroyed = true;
+    disconnect();
+    closeCards();
+  }
+
+  return {receive, seen, disconnect, destroy};
 }

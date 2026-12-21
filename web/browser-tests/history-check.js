@@ -32,7 +32,7 @@ const ev = async (expression) => {
 };
 const until = async (expr, label) => {
   for (let i = 0; i < 150; i++) {
-    if (await ev(expr)) {
+    if (await ev(`document.body && (${expr})`)) {
       console.log("PASS", label);
       return;
     }
@@ -310,4 +310,44 @@ await until(
   "Forward restores other Session",
 );
 
+// Переход из системного уведомления за пределы двух начальных страниц.
+await mode("replies");
+await send("Page.navigate", {url: server + "/?secretary&reply=7"});
+await until(
+  `(() => {
+    const row = [...document.querySelectorAll('[data-message]')].find(el => el.textContent.trim() === 'synthetic 7');
+    if (!row) return false;
+    const rect = row.getBoundingClientRect();
+    return rect.top >= document.querySelector('header').getBoundingClientRect().bottom &&
+      rect.bottom <= document.querySelector('#message').getBoundingClientRect().top;
+  })()`,
+  "notification opens the exact older reply above the composer",
+);
+
+const failures = [];
+await ev(`document.querySelector('[data-reply="6"]').style.height = '1300px'`);
+await Bun.sleep(300);
+if (await ev(`document.querySelector('[data-reply="7"]').getBoundingClientRect().top > 120`))
+  failures.push("late image displaced target");
+await ev(`(() => {
+  const chat = document.querySelector('[aria-live="polite"].overflow-y-auto');
+  const cover = document.createElement('div');
+  cover.setAttribute('role','dialog');
+  cover.setAttribute('aria-modal','true');
+  cover.style.cssText='position:fixed;inset:0;z-index:90;background:black';
+  chat.append(cover);
+  chat.dispatchEvent(new WheelEvent('wheel'));
+  chat.scrollTop = chat.scrollHeight;
+})()`);
+await Bun.sleep(300);
+const seen = async () => (await (await fetch(server + '/seen')).json()).includes(60);
+if (await seen()) failures.push("covered reply marked read");
+await ev(`document.querySelector('[aria-modal="true"]').remove()`);
+await Bun.sleep(300);
+if (!await seen()) failures.push("uncovered reply not read");
+await send("Page.navigate", {url: server + "/?secretary&reply=7&replyHost=previous"});
+await Bun.sleep(600);
+if (await ev(`!!document.querySelector('[data-reply="7"]')`)) failures.push("stale host cursor opened");
+if (failures.length) throw Error(failures.join(', '));
+console.log("PASS late layout, dialog and stale notification");
 ws.close();

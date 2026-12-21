@@ -6,12 +6,62 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { reportState, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { reportState, replyTarget, onlocated, onseen, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onsendQueued, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);
   let loading = false;
+  let replyAnchor;
+  function releaseAnchor() { replyAnchor = null; }
+  function alignReply() {
+    if (!replyAnchor?.isConnected) return;
+    scroller.scrollTop += replyAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+  }
+
+  let visible = $state(document.visibilityState === 'visible');
+
+  $effect(() => {
+    if (!replyTarget || !historyLoaded || historyLoading || !scroller) return;
+    const row = scroller.querySelector(`[data-reply="${replyTarget}"]`);
+    if (row) {
+      pinned = false;
+      replyAnchor = row;
+      alignReply();
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+        row.animate([{backgroundColor:'#155e7555'}, {backgroundColor:'transparent'}], {duration:1800});
+    }
+    onlocated();
+  });
+
+  $effect(() => {
+    if (!onseen || !visible || !connected || !historyLoaded || historyLoading || !scroller) return;
+    void messages;
+    // IntersectionObserver sees through fullscreen attachments inside a message.
+    const covered = () => scroller.querySelector('[aria-modal="true"]');
+    const observer = new IntersectionObserver(entries => {
+      if (covered()) return;
+      for (const {target, intersectionRect} of entries) {
+        if (intersectionRect.height < 1 || !target.isConnected || document.hidden) continue;
+        observer.unobserve(target);
+        onseen?.(Number(target.dataset.reply));
+      }
+    }, {root:scroller, rootMargin:`0px 0px -${bottomInset}px 0px`});
+    function observeRows() {
+      for (const row of scroller.querySelectorAll('[data-reply]')) observer.observe(row);
+    }
+    let blocked = !!covered();
+    if (!blocked) observeRows();
+    const dialogs = new MutationObserver(() => {
+      const next = !!covered();
+      if (blocked === next) return;
+      blocked = next;
+      if (blocked) observer.disconnect();
+      else observeRows();
+    });
+    dialogs.observe(scroller, {childList:true, subtree:true});
+    return () => { dialogs.disconnect(); observer.disconnect(); };
+  });
 
   export function readingPosition() {
     if (pinned) return null;
@@ -55,7 +105,11 @@
   // Прокрутка мгновенная: плавную браузер прерывает в фоновой вкладке, и её промежуточные события сбрасывали pinned.
   $effect(() => {
     if (!scroller) return;
-    const observer = new ResizeObserver(() => { if (scroller && pinned && !loading) scroller.scrollTop = scroller.scrollHeight; });
+    const observer = new ResizeObserver(() => {
+      if (!scroller || loading) return;
+      if (replyAnchor?.isConnected) alignReply();
+      else if (pinned) scroller.scrollTop = scroller.scrollHeight;
+    });
     observer.observe(scroller);
     observer.observe(content);
     return () => observer.disconnect();
@@ -68,7 +122,13 @@
   });
 </script>
 
-<div bind:this={scroller} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
+<svelte:document onvisibilitychange={() => visible = !document.hidden} />
+
+<svelte:window onpointerdown={releaseAnchor} onkeydown={e => {
+  if (['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key)) releaseAnchor();
+}} />
+
+<div bind:this={scroller} onwheel={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6" style="padding-bottom: {bottomInset + 24}px">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
