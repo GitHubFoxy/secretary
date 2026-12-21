@@ -144,6 +144,11 @@ function reply(w, c) {
     cursor: start + i,
     images: [],
   }));
+  if (mode === "bottom" && end === 60) {
+    for (let cursor = 52; cursor < 60; cursor++)
+      messages[cursor - start] = {kind:"step", tool:"bash", cursor};
+    messages[60 - start] = {kind:"agent", text:"Готово. Проверки прошли.", cursor:60};
+  }
   w.send(
     JSON.stringify({
       type: "reply",

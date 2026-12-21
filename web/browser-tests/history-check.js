@@ -67,6 +67,20 @@ await send("Emulation.setDeviceMetricsOverride", {
   mobile: true,
 });
 
+// При сворачивании шагов остаток прокрутки уменьшается без события scroll.
+await reset("bottom");
+const arrow = `document.querySelector('[aria-label="К последнему сообщению"]')`;
+await until(`document.body.innerText.includes('Шаги завершены')`, "steps loaded");
+await ev(`window.list = document.querySelector('.overscroll-contain');
+  window.steps = list.querySelector('button[aria-expanded]');
+  steps.click()`);
+await until(`list.querySelector("ol") && !${arrow}`, "expanded at bottom");
+await ev(`list.scrollTop = list.scrollHeight - list.clientHeight - list.querySelector('ol').offsetHeight - 16`);
+await until(arrow, "scroll up shows arrow");
+await ev("window.readTop = list.scrollTop; steps.click()");
+await until(`!list.querySelector("ol") && !${arrow}`, "collapse hides stale arrow");
+if (await ev("list.scrollTop !== readTop")) throw Error("collapse moved reading position");
+
 // --- Открытие: сразу окно ~30+ (две страницы), кнопок нет ---
 await reset("ok");
 await until(`document.body.innerText.includes('synthetic 60')`, "initial page");

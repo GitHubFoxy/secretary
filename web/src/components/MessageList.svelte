@@ -28,6 +28,7 @@
       pinned = false;
       replyAnchor = row;
       alignReply();
+      syncBottom();
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
         row.animate([{backgroundColor:'#155e7555'}, {backgroundColor:'transparent'}], {duration:1800});
     }
@@ -74,11 +75,17 @@
     const anchor = position.key && [...content.children].find(el => el.dataset.message === position.key);
     if (anchor) scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset;
     else scroller.scrollTop = position.top;
+    syncBottom();
+  }
+
+  // После сворачивания шагов высота списка может измениться без события scroll.
+  function syncBottom() {
+    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
   }
 
   async function onscroll() {
     if (!scroller) return;
-    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    syncBottom();
     if (!shouldPrefetch({connected, hasMore: historyHasMore, loading: historyLoading, loadingOlder: historyLoadingOlder || loading, scrollTop: scroller.scrollTop})) return;
     await loadOlder();
   }
@@ -98,7 +105,10 @@
       if (scroller !== list || !list.isConnected) return;
       if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
-    } finally { loading = false; }
+    } finally {
+      loading = false;
+      if (scroller === list && list.isConnected) syncBottom();
+    }
   }
 
   // Пока пользователь внизу, любое изменение размеров — новое сообщение, картинка, поле ввода, клавиатура — оставляет его внизу.
@@ -109,9 +119,10 @@
       if (!scroller || loading) return;
       if (replyAnchor?.isConnected) alignReply();
       else if (pinned) scroller.scrollTop = scroller.scrollHeight;
+      syncBottom();
     });
     observer.observe(scroller);
-    observer.observe(content);
+    observer.observe(content, {box:'border-box'});
     return () => observer.disconnect();
   });
 
