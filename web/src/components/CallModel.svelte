@@ -22,8 +22,7 @@
   import { modelLabel } from '../agents.js';
   let {session, connected, busy, onasr, onchangeModel, catalog = [], model = '', voice = '', onchoose, routeBusy = false} = $props();
   let open = $state(false), saving = $state(false), notice = $state('');
-  const direct = $derived(ordered('direct', catalog).filter(item => item.voices.length));
-  const selected = $derived(direct.find(item => item.id === model));
+  const selected = $derived(catalog.find(item => item.id === model));
   const locked = $derived(!connected || routeBusy || saving || !onchoose);
   const title = $derived(model ? selected?.name ?? 'Модель недоступна' : session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model));
   const current = item => item.id === session.model || !!item.aliases?.includes(session.model);
@@ -62,18 +61,19 @@
       <p class="my-2 text-xs text-neutral-400">Автопрофили недоступны. Устойчивость звонков и запас квот не подтверждены.</p>
       <div class="grid grid-cols-2 rounded-xl bg-black/40 p-1">
         <button aria-pressed={!model} disabled={locked || !model} onclick={() => onchoose('', '')}>Каскад</button>
-        <button aria-pressed={!!model} disabled={locked || !!model || !direct.length}
-          onclick={() => onchoose(direct[0].id, direct[0].voices[0])}>Прямой голос</button>
+        <button aria-pressed={!!model} disabled={locked || !!model || !catalog.length}
+          onclick={() => onchoose(catalog[0].id, catalog[0].voices[0])}>Прямой голос</button>
       </div>
       {#if !connected}<p role="status">Нет подключения</p>
       {:else if routeBusy}<p role="status">Сейчас нельзя сменить режим и голос.</p>{/if}
-      {#if !direct.length}<p class="py-2 text-xs text-neutral-400">На этом сервере нет доступных моделей с прямым голосом.</p>{/if}
+      {#if !catalog.length}<p class="py-2 text-xs text-neutral-400">На этом сервере нет доступных моделей с прямым голосом.</p>{/if}
       {#if model}
+        <p class="py-2 text-xs text-neutral-300">Прямой голос поддерживает разговор без доступа к файлам и поручениям Secretary.</p>
         <label>Модель
-          <select disabled={locked || !direct.length} value={model}
-            onchange={e => { const item = direct.find(m => m.id === e.currentTarget.value); onchoose(item.id, item.voices[0]); }}>
+          <select disabled={locked || !catalog.length} value={model}
+            onchange={e => { const item = catalog.find(m => m.id === e.currentTarget.value); onchoose(item.id, item.voices[0]); }}>
             {#if !selected}<option disabled value={model}>Недоступна</option>{/if}
-            {#each direct as item}<option value={item.id}>{item.name}</option>{/each}
+            {#each catalog as item}<option value={item.id}>{item.name}</option>{/each}
           </select>
         </label>
         {#if selected}

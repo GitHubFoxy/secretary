@@ -1,3 +1,5 @@
+import { ordered } from './components/call-order.js';
+
 // localStorage is origin-scoped. Store no endpoints, tokens or call identifiers.
 const key = 'secretary.call.route.v1';
 
@@ -18,15 +20,8 @@ export function saveRoute(id, voice) {
   } catch { return false; }
 }
 
-const order = ['openai/gpt-live-1', 'google/gemini-live-1', 'openai/gpt-realtime-mini'];
-function rank(id) {
-  const pos = order.findIndex(name => name === id || name.split('/')[1] === id);
-  return pos < 0 ? order.length : pos;
-}
-
 export function directModels(list) {
-  return list.filter(item => item?.id && item.available !== false && Array.isArray(item.voices) && item.voices.length)
-    .sort((a, b) => rank(a.id) - rank(b.id));
+  return ordered('direct', list.filter(item => item?.id && item.available !== false && Array.isArray(item.voices) && item.voices.length));
 }
 
 export function supportsVoice(catalog, id, voice) {

@@ -17,7 +17,7 @@ export const hasRateLimit = id => matches(id, oss);
 
 export function ordered(kind, options) {
   const rank = ({id}) => {
-    const index = priority[kind].findIndex(candidate => matches(id, candidate));
+    const index = priority[kind].findIndex(candidate => matches(id, candidate) || (kind === 'direct' && candidate.split('/')[1] === id));
     return index < 0 ? Infinity : index;
   };
   return [...options].sort((a, b) => rank(a) - rank(b));
