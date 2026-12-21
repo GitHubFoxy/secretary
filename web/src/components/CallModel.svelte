@@ -17,6 +17,7 @@
 </script>
 
 <script>
+  import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
   let {session, connected, busy, onchangeModel} = $props();
   let open = $state(false), saving = $state(false), notice = $state('');
@@ -38,14 +39,14 @@
   }
 </script>
 
-<div class="mx-auto max-w-sm text-sm">
-  <button class="inline-flex min-h-11 max-w-full items-center gap-2 rounded-full bg-white/10 px-4 disabled:opacity-60"
+<div class="relative mx-auto w-full max-w-sm divide-y divide-white/10 rounded-2xl bg-white/10 text-sm">
+  <button class="flex min-h-11 w-full items-center gap-2 px-3 disabled:opacity-60"
     disabled={!connected || saving} aria-expanded={open} aria-label="Модель звонка, {session.model}"
     onclick={() => { open = !open; notice = ''; }}>
-    <span class="truncate">{modelLabel(session.model)}</span><span aria-hidden="true">{open ? '▴' : '▾'}</span>
+    <span class="mr-auto shrink-0 text-neutral-300">Модель</span><span class="truncate">{session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model)}</span><span aria-hidden="true">{open ? '▴' : '▾'}</span>
   </button>
   {#if open}
-    <div class="mt-2 max-h-[28dvh] overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-2">
+    <div class="absolute inset-x-0 bottom-full z-10 mb-1 max-h-[25dvh] overflow-y-auto rounded-2xl border border-white/10 bg-neutral-800 p-2">
       {#await models(session.harness)}
         <p role="status">Загружаю модели…</p>
       {:then list}
@@ -64,5 +65,6 @@
       {/await}
     </div>
   {/if}
+  <CallVoice {connected} />
   <p role="status" class="text-teal-200">{saving ? 'Меняю модель…' : notice}</p>
 </div>

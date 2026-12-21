@@ -28,11 +28,12 @@ async function checkSignal(page, selector = 'header .signal:visible') {
 }
 
 async function check(sheet, width) {
-  const page = await browser.newPage({viewport:{width,height:800}, isMobile:width < 600, serviceWorkers:'block'});
+  const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
+  const writes = [];
   let requests = 0, socket, settings;
   const send = message => socket.send(JSON.stringify(message));
   const publish = () => send({type:'sessions', sessions:[session]});
@@ -45,6 +46,7 @@ async function check(sheet, width) {
     });
     publish();
   });
+  const recognition = Promise.withResolvers();
   const catalog = Promise.withResolvers();
   await page.route('**/*', async route => {
     const url = new URL(route.request().url());
@@ -52,7 +54,23 @@ async function check(sheet, width) {
     const path = url.pathname;
     if (path === '/' || path.startsWith('/assets/') || path === '/build-version.json')
       return route.fulfill({path:join(process.argv[2], path === '/' ? 'index.html' : path)});
-    if (path === '/voice') return route.fulfill({status:500, body:'private-script'});
+    if (path === '/voice/options') return route.fulfill({json:{
+      asr:{selected:'gigaam', options:[{id:'gigaam', label:'GigaAM', available:true}, {id:'whisper', label:'Whisper', available:true}]},
+      tts:{selected:'piper', options:[{id:'piper', label:'Piper', available:true}, {id:'other', label:'Другой', available:true}, {id:'missing', label:'Нет голоса', available:false}]},
+    }});
+    if (path === '/settings/voice' && width === 320) {
+      if (route.request().method() === 'POST') return route.fulfill({status:405});
+      if (route.request().method() === 'PUT') {
+        writes.push([path, route.request().postData()]);
+        return route.fulfill({status:204});
+      }
+    }
+    if (['/settings/voice', '/settings/tts'].includes(path) && route.request().method() === 'POST') {
+      const data = route.request().postDataJSON();
+      writes.push([path, data]);
+      return route.fulfill({status:data.engine === 'other' ? 400 : 204});
+    }
+    if (path === '/voice') { await recognition.promise; return route.fulfill({status:500, body:'private-script'}); }
     if (path === '/model-details') {
       requests++;
       await catalog.promise;
@@ -60,8 +78,8 @@ async function check(sheet, width) {
     }
     return route.fulfill({json:{}});
   });
-  await page.addInitScript(sheet => {
-    window.SecretaryOverlay = {openApp:() => window.chatOpened = true};
+  await page.addInitScript(({sheet, width}) => {
+    if (width !== 320) window.SecretaryOverlay = {openApp:() => window.chatOpened = true};
     window.tracks = [];
     const media = navigator.mediaDevices;
     const get = media.getUserMedia.bind(media);
@@ -81,7 +99,7 @@ async function check(sheet, width) {
       if (window.delayMedia) await new Promise(resolve => window.releaseMedia = resolve);
       return stream;
     };
-  }, sheet);
+  }, {sheet, width});
   const button = name => page.getByRole('button', {name, exact:true});
   const visible = text => page.getByText(text, {exact:true}).waitFor();
   const stopped = () => page.waitForFunction(() => tracks.length && tracks.every(t => t.readyState === 'ended'));
@@ -111,6 +129,32 @@ async function check(sheet, width) {
     assert.notEqual(quiet.filter, loud.filter);
   }
   assert.equal(requests, 0);
+  const call = page.getByRole('region', {name:'Звонок с Secretary'});
+  const asr = call.getByRole('combobox', {name:'Распознавание'});
+  const tts = call.getByRole('combobox', {name:'Озвучка'});
+  await asr.waitFor();
+  assert.deepEqual(await call.boundingBox(), {x:0, y:0, ...page.viewportSize()});
+  assert(await call.evaluate(el => {
+    const pane = el.querySelector('.overflow-y-auto');
+    return getComputedStyle(el.parentElement).backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+      pane.scrollWidth === pane.clientWidth && pane.scrollHeight === pane.clientHeight;
+  }));
+  assert(await tts.locator('option[value=missing]').isDisabled());
+  if (!sheet) {
+    await visible('Слушаю');
+    send({type:'speech_start'});
+    send({type:'speech_audio', rate:16000, data:Buffer.alloc(32000).toString('base64')});
+    await visible('Озвучиваю');
+    send({type:'speech_cancel'});
+    await visible('Слушаю');
+    await asr.selectOption('whisper');
+    await page.waitForFunction(() => document.querySelector('select').value === 'whisper');
+    await tts.selectOption('other');
+    await visible('Смена настройки не подтверждена.');
+    assert.equal(await tts.inputValue(), 'piper');
+    assert.deepEqual(writes, [['/settings/voice', width === 320 ? 'whisper' : {model:'whisper'}], ['/settings/tts', {engine:'other'}]]);
+    await button('Обновить').click();
+  }
   if (!sheet) {
     await button('Свернуть звонок').click();
     await button('Развернуть звонок').click();
@@ -121,16 +165,20 @@ async function check(sheet, width) {
   catalog.resolve();
   if (sheet) {
     await visible('Доступна одна модель');
+    await visible('Распознаю речь');
+    recognition.resolve();
     await visible('Не удалось распознать речь. Повторите или напишите в чат.');
     await page.reload();
     await button('Выключить микрофон').waitFor();
     send({type:'speech_error', message:'private-script'});
     await visible('Озвучка недоступна. Прочитайте ответ в чате.');
     await button('Завершить звонок и открыть чат').click();
-    await page.waitForFunction(() => window.chatOpened);
+    if (width === 320) await page.waitForURL('http://127.0.0.1:5187/');
+    else await page.waitForFunction(() => window.chatOpened);
   } else {
     session.status = 'running';
     publish();
+    await visible('Готовлю ответ');
     await visible('Сменить модель можно после ответа');
     assert(await button('beta').isDisabled());
     session.status = 'idle';
@@ -171,10 +219,15 @@ async function check(sheet, width) {
     await stopped();
     await button('Включить микрофон').waitFor();
   }
-  await stopped();
+  if (!sheet || width !== 320) await stopped();
   assert(!(await page.locator('body').innerText()).includes('private-script'));
   assert.deepEqual(errors, []);
   await page.close();
-  console.log(sheet ? 'sheet OK' : 'full OK');
+  console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
-try { await check(false, 390); await check(true, 375); await check(false, 1280); } finally { await browser.close(); }
+try {
+  for (const width of [320, 390, 1280]) {
+    await check(false, width);
+    await check(true, width);
+  }
+} finally { await browser.close(); }
