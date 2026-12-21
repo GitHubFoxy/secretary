@@ -1,3 +1,4 @@
+import { LiveChat } from './live-chat';
 import { chatTranscript } from './chat';
 import { expect, test, afterEach } from 'bun:test';
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -230,6 +231,24 @@ test('отказ проверки reasoning не оставляет сессию
   setSpecialistModel(folder, { harness:'claude', model:'opus', reasoning:'high' });
   await new LiveTasks(sessions, db).run('start', 0, 'задача', 'retry');
   expect(calls).toHaveLength(1);
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  db.close();
+});
+
+test('поручение в существующий тред не уходит Worker или в служебную папку, повтор не запускает второй ход', async () => {
+  const {db,sessions,folder,calls} = setup();
+  const chat = new LiveChat(sessions, db);
+  const settings = {folder, harness:'claude' as const, model:'default', reasoning:null, parentId:1};
+  const target = await sessions.create(settings);
+  const worker = await sessions.create({...settings,parentId:target.id});
+  const internal = await sessions.create({...settings,folder:join(folder,'.secretary')});
+  expect(chat.threads().map(row=>row.id).sort()).toEqual([1,target.id]);
+  for (const id of [worker.id,internal.id,999]) expect(()=>chat.send('Нет','bad',id)).toThrow();
+  for (let i=0;i<2;i++) chat.send('Привет','same',target.id);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.folder).toBe(folder);
+  expect(target.queue.length).toBe(0);
   calls[0].finish(true);
   await Bun.sleep(0);
   db.close();
