@@ -6,6 +6,7 @@ const lastAttempt = 'secretary-update-attempt';
 export function prepareUpdate(version) {
   const worker = navigator.serviceWorker?.controller;
   if (!worker) return false;
+  const hosted = new URL(worker.scriptURL).search === '?hosted';
   return new Promise(resolve => {
     const {port1, port2} = new MessageChannel();
     const timeout = setTimeout(() => finish(false), 30000);
@@ -14,7 +15,9 @@ export function prepareUpdate(version) {
       port1.close();
       resolve(ready && worker === navigator.serviceWorker.controller);
     }
-    port1.onmessage = ({data}) => finish(data?.ready === true && data.version === version);
+    // Older hosted workers acknowledge the download but still navigate over the network.
+    port1.onmessage = ({data}) => finish(data?.ready === true && data.version === version &&
+      (!hosted || data.hosted === true));
     try { worker.postMessage({type:'prepareUpdate', version}, [port2]); }
     catch { finish(false); }
   });
@@ -64,6 +67,8 @@ export function createUpdateChecker({currentVersion, fetchVersion, isBusy, prepa
 
 // Keep both DOM input and native Share delivery locked until commit or cancellation.
 export function switchDocument(win, url, lock) {
+  // The Gateway adds this flag on entry. Login navigations bypass the worker.
+  if (url.pathname === '/hosted/chat') url.searchParams.delete('login');
   lock(true);
   try {
     if (win.navigation?.navigate) {
