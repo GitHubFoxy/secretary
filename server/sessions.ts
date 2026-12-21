@@ -44,7 +44,12 @@ export class Sessions {
 
   constructor(private db: Database, private options: Options) { this.schedules = new Schedules(db, this); }
 
-  get nodes() { return this.options.nodes?.list() ?? []; }
+  get nodes() {
+    const enabled = this.harnesses;
+    return (this.options.nodes?.list() ?? []).map(node => ({
+      ...node, harnesses: node.harnesses.filter(h => enabled.includes(h)),
+    }));
+  }
 
   get harnesses() { return Object.keys(this.options.turns); }
 

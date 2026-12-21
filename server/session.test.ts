@@ -808,3 +808,9 @@ test('после закрытия SQLite сохраняются Node, квита
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('список машин учитывает отключённые на Host агенты', () => {
+  const { sessions, node } = machines();
+  node.harnesses.push('opencode');
+  expect(sessions.nodes[0].harnesses).toEqual(['claude']);
+});
