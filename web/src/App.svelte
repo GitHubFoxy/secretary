@@ -15,7 +15,7 @@
   import { keyboardInset } from './viewport.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
-  import { activityStatus } from './activity-status.js';
+  import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -39,7 +39,16 @@
   const share = registerPlugin('Share');
 
   let cached;
-  try { cached = JSON.parse(localStorage.getItem('last-chat')); } catch {}
+  try {
+    cached = JSON.parse(localStorage.getItem('last-chat'));
+    if (cached) {
+      cached.history = cacheHistory(cached.history);
+      localStorage.setItem('last-chat', JSON.stringify(cached));
+    }
+  } catch {
+    cached = null;
+    try { localStorage.removeItem('last-chat'); } catch {}
+  }
   // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
   const launchParams = new URLSearchParams(location.search);
   const overlay = launchParams.has('overlay');
@@ -197,7 +206,7 @@
   const connection = createConnection({
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onOpen: () => { connected = true; apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check(); },
-    onClose: () => { replies.disconnect(); connected = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+    onClose: () => { replies.disconnect(); connected = false; sessionsReceived = false; messageReceipts = false; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   const replies = createReplyNotifications({
@@ -577,25 +586,27 @@
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
-  function groupSteps(items, running) {
-    const grouped = [];
-    for (const item of items) {
-      if (item.kind === 'writing') continue;
-      if (item.kind !== 'step' && item.kind !== 'thinking') { grouped.push(item); continue; }
-      let group = grouped[grouped.length - 1];
-      if (group?.kind !== 'steps') {
-        group = {kind:'steps', key:item.key, steps:[], thinking:''};
-        grouped.push(group);
-      }
-      if (item.kind === 'step') group.steps.push(item);
-      else if (item.kind === 'thinking') group.thinking = item.text;
+  let showProgress = progressEnabled();
+  let resumedProgress;
+  function changeProgress(value) {
+    // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
+    if (value && current?.status === 'running') {
+      resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
-    // Only the last group of a running turn is live; finished turns show what the agent did, not «thinks».
-    const last = grouped.at(-1);
-    if (last?.kind === 'steps' && running) grouped[grouped.length - 1] = {...last, live:true, activity:activityStatus('running', history)};
-    return grouped;
+    showProgress = value;
+    if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
-  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(history, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), current?.status === 'running');
+  $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
+  $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
+    ? resumedProgress.through : 0;
+  $: visibleHistory = resumeThrough ? history.filter(item =>
+    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+    !['step', 'writing', 'thinking'].includes(item.kind)) : history;
+  $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
+  // Queued messages are not accepted by the agent yet, so they come after history.
+  // Оптимистично: очередь — то же своё сообщение, статус тихо на нём самом.
+  // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.
+  $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(visibleHistory, pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:`${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected)), showProgress, runningHere, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: pending = splitQueue(queue, current?.status);
   $: pendingHere = pending.waiting.length + preparingHere.length;
@@ -604,12 +615,12 @@
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...pending.reports,
     ...preparingHere.map(item => ({...item, kind:'preparing', key:`preparing:${item.id}`})),
-    ...(shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:activityStatus('running', history), key:`${selected}:activity`}] : []),
+    ...(progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
   const userKinds = ['user', 'voice', 'preparing', 'cancelled', 'uncertain'];
   $: turn = messages.slice(Math.max(0, messages.findLastIndex(m => userKinds.includes(m.kind))));
   $: if (historyLoaded && selected !== null) {
-    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:history.slice(-30).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
+    try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: voiceProps = {turn, sessionId:selected, running:current?.status === 'running', processing:voiceMessages.some(item => item.id === selected && item.speech && !item.error), speaking:playing, speechFinishedId, connected, openedAt:voiceOpenedAt, onstart:() => { micPress(); recordStart(); }, onvoice:item => sendVoice({...item, speech:true}), onphoto:image => connection.request({type:'send', id:selected, text:'Снимок с камеры', images:[image]}), oncamera:camera.set, onscreenshot:overlayBridge?.screenshot ? async () => { const data = await overlayBridge.screenshot(); if (!data) throw new Error('Снимок экрана недоступен'); await connection.request({type:'send', id:selected, text:'Экран на момент нажатия Power', images:[{type:'image/jpeg', data}]}); } : undefined, onstopspeech:stopSpeech};
@@ -655,6 +666,7 @@
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
   <ProfileScreen
+    {showProgress} onchangeprogress={changeProgress}
     {connected}
     request={value => connection.request(value)}
     {ttsEngine}
