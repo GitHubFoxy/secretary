@@ -29,6 +29,7 @@ async function profile(browser, native, plugin) {
         calls.push([method, options]);
         if (method === 'current') return { versionName: '1.0', versionCode: 12 };
         if (method === 'check') return window.release;
+        if (window.failure) throw Error(window.failure);
         return { status: window.statusMock };
       },
     };
@@ -65,6 +66,11 @@ async function profile(browser, native, plugin) {
   await page.getByText(/Открыт установщик/).waitFor();
   assert.deepEqual(await page.evaluate(() => calls.filter(([m]) => m === 'install')),
     [['install', { sha256 }], ['install', { sha256 }]]);
+  for (const reason of ['Пакет или подпись APK не совпадает с установленным приложением', 'Не удалось получить обновление. Проверьте подключение и свободное место']) {
+    await page.evaluate(message => window.failure = message, reason);
+    await install.click();
+    await page.getByText(reason, { exact: true }).waitFor();
+  }
   await page.evaluate(() => delete window.release.sha256);
   await check.click();
   await page.getByText(/Не хватает данных/).waitFor();
