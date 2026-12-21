@@ -2,20 +2,24 @@ export const VAD = { preroll:700, window:25, speech:300, interrupt:250, silence:
 
 // Ищем повторение звуковой волны в диапазоне основного тона речи.
 // Для оценки достаточно примерно 8 кГц даже на входе 48 кГц.
-export function hasVoice(samples, rate, correlation = 0.6) {
+export function hasVoice(samples, rate, correlation = 0.6, normalize = false) {
   const step = Math.max(1, Math.round(rate / 8000));
   const size = Math.floor(samples.length / step);
   const maxLag = Math.min(Math.floor(size / 2), Math.floor(rate / step / 80));
   let crossedZero = false;
   for (let lag = Math.floor(rate / step / 800); lag <= maxLag; lag++) {
-    let cross = 0, energy = 0;
+    let cross = 0, energy = 0, delayedEnergy = 0;
     for (let i = lag * step; i < samples.length; i += step) {
       const a = samples[i], b = samples[i - lag * step];
       cross += a * b;
-      energy += a * a + b * b;
+      energy += a * a;
+      delayedEnergy += b * b;
     }
     if (cross < 0) crossedZero = true;
-    if (crossedZero && lag >= rate / step / 400 && 2 * cross > correlation * energy) return true;
+    if (!crossedZero || lag < rate / step / 400) continue;
+    // После шумного согласного амплитуда гласной может резко измениться за один период.
+    const scale = normalize ? Math.sqrt(energy * delayedEnergy) : (energy + delayedEnergy) / 2;
+    if (cross > correlation * scale) return true;
   }
   return false;
 }
@@ -28,9 +32,8 @@ export function microphoneFrame(state, samples, rate, speaking, pause) {
     if (speaking && i >= step) difference += (samples[i] - samples[i - step]) ** 2;
   }
   const rms = Math.sqrt(energy / samples.length);
-  const voiced = rms >= VAD.floor && hasVoice(samples, rate, state.onset ? 0.5 : undefined);
-  // A noisy consonant can precede a very short voiced segment.
   const noisy = difference > 0.6 * energy;
+  const voiced = rms >= VAD.floor && hasVoice(samples, rate, state.onset ? 0.5 : undefined, !!state.onset && !noisy);
   const hiss = noisy && !voiced && rms > Math.max(VAD.floor, state.noise * VAD.noiseFactor);
   const next = voiceActivity(state, rms, speaking, voiced && !noisy, hiss);
   if (!next.interrupted && next.candidate !== state.candidate) pause?.(next.candidate);

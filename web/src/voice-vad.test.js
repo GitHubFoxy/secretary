@@ -130,3 +130,18 @@ test('шумный импульс с периодической составля
   }
   expect(state.interrupted).toBe(false);
 });
+
+test('#369 early/390-stop: затухание гласной после шипения не теряет третий голосовой кадр', () => {
+  for (const rate of [24000, 44100, 48000]) {
+    let seed = 12;
+    const size = rate === 24000 ? 600 : 1024;
+    const hiss = Float32Array.from({length:size}, () => ((seed = seed * 16807 % 2147483647) / 2147483647 - 0.5) * 0.05);
+    const tone = hiss.map((_, i) => 0.2 * Math.sin(2 * Math.PI * 180 * i / rate));
+    const fading = tone.map((x, i) => x * (1 - i / size) ** 5);
+    let state = initialVoiceActivity();
+    for (const frame of [hiss, tone, tone]) state = microphoneFrame(state, frame, rate, true);
+    expect(state.candidate).toBe(true);
+    expect(state.interrupt).toBe(false);
+    expect(microphoneFrame(state, fading, rate, true).interrupt).toBe(true);
+  }
+});
