@@ -1,3 +1,4 @@
+import { publicTool } from './tool-label.js';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -10,8 +11,7 @@ export type ChatMessage =
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
   | { kind: 'error'; text: string }
-  | { kind: 'step'; tool: string; summary: string }
-  | { kind: 'thinking'; text: string }
+  | { kind: 'step'; tool: string }
   | { kind: 'writing' }
   | { kind: 'report'; text: string; report: { id: number; harness: string; folder: string } }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
@@ -180,35 +180,20 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
     return { kind, id: event.id, command: event.command, reason: event.reason };
   }
   if (event?.type === 'assistant' && Array.isArray(event.message?.content)) {
-    const block = event.message.content.find((b: any) => b.type === 'tool_use' || b.type === 'thinking' || b.type === 'text');
-    if (block?.type === 'text') return { kind: 'writing' };
-    if (block?.type === 'thinking' && typeof block.thinking === 'string') return { kind: 'thinking', text: block.thinking.slice(0, 2000) };
-    if (block?.type === 'tool_use') {
-      const input = block.input || {};
-      const value = block.name === 'Bash' ? input.command
-        : ['Read', 'Edit', 'Write'].includes(block.name) ? input.file_path
-        : ['Grep', 'Glob'].includes(block.name) ? input.pattern
-        : block.name === 'mcp__secretary__send' ? `→ ${input.name ?? '#' + input.id}` : '';
-      return { kind: 'step', tool: block.name, summary: String(value ?? '').slice(0, 120) };
-    }
+    const blocks = event.message.content;
+    const tool = blocks.find((b: any) => b.type === 'tool_use');
+    if (tool) return { kind: 'step', tool: publicTool(tool.name) };
+    if (blocks.some((b: any) => b.type === 'text')) return { kind: 'writing' };
   }
   const item = event?.params?.item;
   if (event?.method === 'item/started' && item?.type === 'agentMessage') return { kind: 'writing' };
   if (event?.method === 'item/started') {
     const tool = item?.type === 'commandExecution' ? 'Bash' : item?.type === 'fileChange' ? 'Edit' : item?.type === 'mcpToolCall' ? item.tool : null;
-    const summary = item?.type === 'commandExecution' ? item.command : item?.type === 'fileChange' ? item.changes?.[0]?.path : '';
-    if (tool) return { kind: 'step', tool, summary: String(summary ?? '').slice(0, 120) };
+    if (tool) return { kind: 'step', tool: publicTool(tool) };
   }
-  if (event?.method === 'item/completed' && item?.type === 'reasoning' && Array.isArray(item.summary))
-    return { kind: 'thinking', text: item.summary.join('\n').slice(0, 2000) };
-  const sessionUpdate = event?.params?.update?.sessionUpdate;
-  const content = event?.params?.update?.content;
-  if (sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
-  if (sessionUpdate === 'agent_thought_chunk' && typeof content?.text === 'string') return { kind: 'thinking', text: content.text.slice(0, 2000) };
-  if (sessionUpdate === 'tool_call') {
-    const raw = event.params.update.rawInput ?? {};
-    return { kind: 'step', tool: String(event.params.update.name ?? event.params.update.kind ?? 'tool'), summary: String(raw.command ?? raw.path ?? raw.file ?? '').slice(0, 120) };
-  }
+  const update = event?.params?.update;
+  if (update?.sessionUpdate === 'agent_message_chunk') return { kind: 'writing' };
+  if (update?.sessionUpdate === 'tool_call') return { kind: 'step', tool: publicTool(update.name ?? update.kind) };
   if (event?.type === 'result' && event.terminal_reason === 'aborted_streaming') return null;
   if (event?.type === 'result' && event.is_error) {
     if (event.result === 'Not logged in · Please run /login') return { kind: 'error', text: 'Claude Code не вошёл в подписку. На Host выполните: claude auth login' };

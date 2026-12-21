@@ -44,12 +44,12 @@
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
   {:else if m.kind === 'steps'}
     <div class="max-w-[85%] text-sm text-neutral-400">
-      <p class="truncate">{m.live ? m.activity : 'Рассуждения и шаги'}</p>
-      {#if m.thinking}<p class="mt-1 line-clamp-3 whitespace-pre-wrap text-neutral-500">{m.thinking}</p>{/if}
-      {#if m.steps.length}
-        {@const last = m.steps[m.steps.length - 1]}
-        <button type="button" class="mt-1 max-w-full break-words text-left" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>{stepsOpen ? '▾' : '▸'} {m.steps.length} шагов · {last.tool}{last.summary ? `: ${last.summary}` : ''}</button>
-        {#if stepsOpen}<ul class="mt-1 space-y-1 pl-4">{#each m.steps as step}<li class="break-words">{step.tool}{step.summary ? `: ${step.summary}` : ''}</li>{/each}</ul>{/if}
+      <button type="button" class="rounded-xl border border-neutral-800 px-3 py-2 hover:text-neutral-200" aria-expanded={stepsOpen} onclick={() => stepsOpen = !stepsOpen}>
+        <span aria-hidden="true">{stepsOpen ? '▾' : '▸'}</span>
+        {m.live ? 'В работе · ' + m.steps.at(-1) : 'Шаги завершены'} · {m.steps.length}
+      </button>
+      {#if stepsOpen}
+        <ol class="mt-1 list-decimal space-y-1 pl-7">{#each m.steps as label}<li>{label}</li>{/each}</ol>
       {/if}
     </div>
   {:else if m.kind === 'compaction'}
