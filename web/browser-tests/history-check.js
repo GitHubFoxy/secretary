@@ -70,7 +70,7 @@ await send("Emulation.setDeviceMetricsOverride", {
 // При сворачивании шагов остаток прокрутки уменьшается без события scroll.
 await reset("bottom");
 const arrow = `document.querySelector('[aria-label="К последнему сообщению"]')`;
-await until(`document.body.innerText.includes('Шаги завершены')`, "steps loaded");
+await until(`!!document.querySelector('.overscroll-contain button[aria-expanded]')`, "steps loaded");
 await ev(`window.list = document.querySelector('.overscroll-contain');
   window.steps = list.querySelector('button[aria-expanded]');
   steps.click()`);
