@@ -1,4 +1,5 @@
 <script module>
+  import { ordered, hasRateLimit } from './call-order.js';
   const catalogs = new Map();
   function models(harness) {
     if (!catalogs.has(harness)) {
@@ -7,7 +8,7 @@
           if (!response.ok) throw new Error();
           const list = await response.json();
           if (!Array.isArray(list) || !list.length) throw new Error();
-          return list;
+          return ordered('llm', list);
         })
         .catch(error => { catalogs.delete(harness); throw error; });
       catalogs.set(harness, request);
@@ -19,52 +20,103 @@
 <script>
   import CallVoice from './CallVoice.svelte';
   import { modelLabel } from '../agents.js';
-  let {session, connected, busy, onasr, onchangeModel} = $props();
+  let {session, connected, busy, onasr, onchangeModel, catalog = [], model = '', voice = '', onchoose, routeBusy = false} = $props();
   let open = $state(false), saving = $state(false), notice = $state('');
-  const current = model => model.id === session.model || !!model.aliases?.includes(session.model);
+  const direct = $derived(ordered('direct', catalog).filter(item => item.voices.length));
+  const selected = $derived(direct.find(item => item.id === model));
+  const locked = $derived(!connected || routeBusy || saving || !onchoose);
+  const title = $derived(model ? selected?.name ?? 'Модель недоступна' : session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model));
+  const current = item => item.id === session.model || !!item.aliases?.includes(session.model);
 
-  async function choose(model) {
-    if (busy || saving || !connected || current(model)) return;
+  async function choose(item, select, previous) {
+    select.value = previous;
+    if (!item || busy || saving || !connected || current(item)) return;
     saving = true;
     notice = '';
     try {
-      await onchangeModel(model);
-      notice = 'Модель изменена';
+      await onchangeModel(item);
     } catch {
       catalogs.delete(session.harness);
       notice = 'Смена модели не подтверждена. Проверьте текущую модель.';
     } finally {
-      saving = open = false;
+      saving = false;
     }
   }
 </script>
 
-<div class="relative mx-auto w-full max-w-sm divide-y divide-white/10 rounded-2xl bg-white/10 text-sm">
-  <button class="flex min-h-11 w-full items-center gap-2 px-3 disabled:opacity-60"
-    disabled={!connected || saving} aria-expanded={open} aria-label="Модель звонка, {session.model}"
+<div class="selector mx-auto w-full max-w-md rounded-2xl border border-white/10 bg-neutral-900 text-left text-sm [color-scheme:dark]">
+  <button class="flex min-h-12 w-full items-center gap-2 px-3" aria-expanded={open}
     onclick={() => { open = !open; notice = ''; }}>
-    <span class="mr-auto shrink-0 text-neutral-300">Модель</span><span class="truncate">{session.model?.includes('/') ? session.model.split('/').at(-1) : modelLabel(session.model)}</span><span aria-hidden="true">{open ? '▴' : '▾'}</span>
+    <span class="shrink-0 rounded-lg bg-teal-300/10 px-2 py-1 text-xs font-medium text-teal-200">{model ? 'Прямой голос' : 'Каскад'}</span>
+    <span class="flex-1 truncate">{title}</span>
+    <svg aria-hidden="true" class="size-4 text-neutral-300" class:rotate-180={open} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3 6 5 5 5-5"/></svg>
   </button>
   {#if open}
-    <div class="absolute inset-x-0 bottom-full z-10 mb-1 max-h-[25dvh] overflow-y-auto rounded-2xl border border-white/10 bg-neutral-800 p-2">
-      {#await models(session.harness)}
-        <p role="status">Загружаю модели…</p>
-      {:then list}
-        {#if list.length === 1 && current(list[0])}
-          <p>Доступна одна модель</p>
-        {:else}
-          {#if busy}<p role="status">Сменить модель можно после ответа</p>{/if}
-          {#each list as model}
-            <button class="block min-h-11 w-full rounded-xl px-2 wrap-anywhere enabled:hover:bg-white/10 disabled:opacity-60"
-              aria-pressed={current(model)} disabled={!connected || saving || busy || current(model)}
-              onclick={() => choose(model)}>{current(model) ? '✓ ' : ''}{model.id}</button>
-          {/each}
+    <div class="border-t border-white/10 p-3 pb-0">
+      <div class="grid grid-cols-2 gap-1 text-xs">
+        <span class="rounded-lg bg-teal-300/10 p-2 text-teal-200">✓ Ручной</span>
+        {#each ['Баланс', 'Максимум качества', 'Минимум задержки'] as profile}
+          <button disabled class="rounded-lg bg-white/5 px-1 py-2 text-neutral-400">{profile}</button>
+        {/each}
+      </div>
+      <p class="my-2 text-xs text-neutral-400">Автопрофили недоступны. Устойчивость звонков и запас квот не подтверждены.</p>
+      <div class="grid grid-cols-2 rounded-xl bg-black/40 p-1">
+        <button aria-pressed={!model} disabled={locked || !model} onclick={() => onchoose('', '')}>Каскад</button>
+        <button aria-pressed={!!model} disabled={locked || !!model || !direct.length}
+          onclick={() => onchoose(direct[0].id, direct[0].voices[0])}>Прямой голос</button>
+      </div>
+      {#if !connected}<p role="status">Нет подключения</p>
+      {:else if routeBusy}<p role="status">Сейчас нельзя сменить режим и голос.</p>{/if}
+      {#if !direct.length}<p class="py-2 text-xs text-neutral-400">На этом сервере нет доступных моделей с прямым голосом.</p>{/if}
+      {#if model}
+        <label>Модель
+          <select disabled={locked || !direct.length} value={model}
+            onchange={e => { const item = direct.find(m => m.id === e.currentTarget.value); onchoose(item.id, item.voices[0]); }}>
+            {#if !selected}<option disabled value={model}>Недоступна</option>{/if}
+            {#each direct as item}<option value={item.id}>{item.name}</option>{/each}
+          </select>
+        </label>
+        {#if selected}
+          <label>Голос
+            <select disabled={locked} value={voice} onchange={e => onchoose(model, e.currentTarget.value)}>
+              {#if !selected.voices.includes(voice)}<option disabled value={voice}>Недоступен</option>{/if}
+              {#each selected.voices as name}<option value={name}>{name}</option>{/each}
+            </select>
+          </label>
         {/if}
-      {:catch}
-        <p role="alert">Модели недоступны. Откройте список ещё раз.</p>
-      {/await}
+      {/if}
     </div>
   {/if}
-  <CallVoice {onasr} {connected} />
-  <p role="status" class="text-teal-200">{saving ? 'Меняю модель…' : notice}</p>
+  <CallVoice {onasr} {connected} {routeBusy} visible={open && !model}>
+    {#await models(session.harness)}
+      <p role="status">Загружаю модели…</p>
+    {:then list}
+      {@const active = list.find(current)}
+      <label>Модель
+        <select disabled={!connected || saving || busy} value={active?.id ?? ''}
+          onchange={e => choose(list.find(m => m.id === e.currentTarget.value), e.currentTarget, active?.id ?? '')}>
+          {#if !active}<option disabled value="">Недоступна</option>{/if}
+          {#each list as item}
+            <option value={item.id}>{item.id}{hasRateLimit(item.id) ? ' · 429 в тесте' : ''}</option>
+          {/each}
+        </select>
+      </label>
+      {#if hasRateLimit(active?.id)}<p class="text-xs text-amber-200">В тесте GPT-OSS через Vercel звонок прервался из-за лимита запросов (429).</p>{/if}
+      {#if busy}<p role="status">Сменить модель можно после ответа</p>{/if}
+    {:catch}
+      <p role="alert">Модели недоступны. Откройте список ещё раз.</p>
+    {/await}
+    {#if saving || notice}<p role="status">{saving ? 'Меняю модель…' : notice}</p>{/if}
+  </CallVoice>
 </div>
+
+<style>
+  button[aria-pressed] { min-height: 44px; border-radius: 9px; }
+  button[aria-pressed=true] { background: #303030; color: #99f6e4; }
+  button[aria-pressed=false]:disabled { color: #999; }
+  .selector :global(label) { display: flex; align-items: center; gap: .5rem; min-height: 44px; color: #ccc; }
+  .selector :global(select) { min-width: 0; flex: 1; height: 44px; text-align: right; text-overflow: ellipsis; }
+  .selector :global(select:not(.text-amber-200)) { color: white; }
+  .selector :global(select:disabled) { opacity: .7; }
+  .selector :global(option) { background: #222; }
+</style>
