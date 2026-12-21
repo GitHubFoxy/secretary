@@ -1,6 +1,7 @@
 import './voice-env';
 import { LiveChat } from './live-chat';
 import { LiveTasks } from './live-tasks';
+import { androidUpdate } from './android-update';
 import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
@@ -280,6 +281,8 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
+    if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
+      return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
     if ((url.pathname === '/apps' && request.method === 'GET') || (app && request.method === 'POST')) {
       const result = app ? setAppPinned(app[1], app[2] === 'pin') : listApps();

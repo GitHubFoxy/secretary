@@ -1,4 +1,5 @@
 <script>
+  import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
   import { Capacitor } from '@capacitor/core';
@@ -93,7 +94,9 @@
 {/snippet}
 
 
-{#if screen === 'nodes'}
+{#if screen === 'apk'}
+  <ApkUpdateScreen onback={() => (screen = 'main')} />
+{:else if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
 {:else if screen === 'schedules'}
   <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
@@ -189,6 +192,9 @@
                 class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
             </label>
             {#if Capacitor.isNativePlatform()}
+            {#if Capacitor.isPluginAvailable('ApkUpdate')}
+              {@render row('Обновление приложения', null, () => (screen = 'apk'))}
+            {/if}
             <button type="button" class="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left text-neutral-100 hover:bg-neutral-800/60" onclick={onrequestAssistant}>
               Открывать Secretary по Power
               {#if assistantStatus}<span role="status" class="text-xs text-neutral-400">{assistantStatus}</span>{/if}
