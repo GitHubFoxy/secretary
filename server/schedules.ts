@@ -43,7 +43,7 @@ export class Schedules {
     ) DELETE FROM schedules WHERE session_id IN tree`).run(sessionId);
   }
   add(sessionId: number, text: unknown, cron: unknown, at: unknown, now = Date.now()) {
-    this.sessions.get(sessionId);
+    this.sessions.get(sessionId).requireAccess();
     if (this.cancelled(sessionId)) throw new Error('Поручение отменено');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Укажите текст');
     if ((cron === undefined) === (at === undefined)) throw new Error('Укажите cron или at');
@@ -67,6 +67,9 @@ export class Schedules {
     this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
     return { ok: true };
   }
+  disable(sessionId: number) {
+    this.db.query('UPDATE schedules SET next_run = NULL WHERE session_id = ?').run(sessionId);
+  }
   tick(now = Date.now()) {
     const due = this.db.query('SELECT * FROM schedules WHERE next_run <= ? ORDER BY next_run, id').all(now) as Schedule[];
     for (const row of due) {
@@ -77,6 +80,10 @@ export class Schedules {
         continue;
       }
       const session = this.sessions.get(row.session_id);
+      if (session.revoked) {
+        this.disable(row.session_id);
+        continue;
+      }
       const next = row.cron ? nextCron(row.cron, now) : null;
       session.enqueueScheduled(`[по расписанию] ${row.text}\nЗапланировано: ${new Date(row.next_run!).toISOString()}`, () => {
         if (row.cron) this.db.query('UPDATE schedules SET next_run = ?, last_run = ? WHERE id = ?').run(next, row.next_run, row.id);

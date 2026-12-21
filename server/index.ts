@@ -11,12 +11,9 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage, isCallTurn } from './chat';
-import { claudeTurn } from './claude';
-import { codexRateLimits, codexTurn, consumeCodexReset } from './codex';
-import { opencodeTurn } from './opencode';
-import { agyTurn } from './agy';
+import { adapters } from './adapters';
+import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
-import type { Turn } from './harness';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -31,6 +28,7 @@ import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
 import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
+import { Nodes } from './nodes';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine, setTtsVoice } from './speech';
 import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from './voice';
@@ -55,11 +53,16 @@ let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
 const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
-const allTurns: Record<Harness, Turn> = { claude: claudeTurn, codex: codexTurn, opencode: opencodeTurn, agy: agyTurn };
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
-const turns = Object.fromEntries(Object.entries(allTurns).filter(([name]) => enabled.has(name as Harness)));
+const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
+const nodesEvent = () => ({type:'nodes', nodes:sessions.nodes, revoked:nodes.revoked()});
+const nodes = new Nodes(db, connectedId => {
+  publish(nodesEvent());
+  if (connectedId) sessions.resumePending(connectedId);
+});
 const sessions = new Sessions(db, {
+  nodes,
   turns,
   checkModel: checkReasoning,
   onChange: publishSessions,
@@ -100,6 +103,8 @@ function stopRecognition(send: Client) {
 const liveTasks = new LiveTasks(sessions, db);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), process.env, undefined, liveTasks, new LiveChat(sessions, db));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  pairNode: cmd => nodes.issue(cmd.name),
+  revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -107,13 +112,13 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
   references: async cmd => {
-    const session = sessions.get(cmd.id);
+    const session = sessions.getLocal(cmd.id);
     const query = cmd.query;
     const files = await findFiles(session.info.folder, query);
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder} = sessions.get(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
+  slashCommands: async cmd => { const {harness, folder} = sessions.getLocal(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),
@@ -170,6 +175,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!cmd.values || keys.some(key => cmd.values[key] !== null && (!Number.isFinite(cmd.values[key]) || cmd.values[key] < 0))) throw new Error('Некорректный замер Voice Call');
     console.log('Voice Call ms', JSON.stringify(Object.fromEntries(keys.map(key => [key, cmd.values[key]]))));
   },
+  cancelQueued: cmd => { sessions.get(cmd.id).cancelQueued(cmd.messageId); },
   sendQueued: cmd => { sessions.get(cmd.id).sendQueued(cmd.messageId); },
   speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
@@ -178,7 +184,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
-  create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder })).id }),
+  create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
   settings: cmd => sessions.configure(cmd.id, { harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null }),
 };
 
@@ -196,8 +202,11 @@ const server = Bun.serve({
   },
   websocket: {
     maxPayloadLength: 30 * 1024 * 1024,
-    open(socket) { socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+    open(socket) {
+      if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
     close(socket) {
+      if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
       camera.remove(send);
       stopRecognition(send);
@@ -205,6 +214,7 @@ const server = Bun.serve({
       calls.close(send);
     },
     async message(socket, message) {
+      if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
       let cmd: any;
       try {
         cmd = JSON.parse(String(message));
@@ -233,6 +243,12 @@ const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' '
 
 function handleRequest(request: Request, server: any) {
     const url = new URL(request.url);
+    if (url.pathname === '/node/pair') return nodes.pair(request);
+    if (url.pathname === '/node') {
+      const nodeId = nodes.authorize(request);
+      if (!nodeId) return new Response(null, {status:401});
+      return server.upgrade(request, {data:{nodeId}}) ? undefined : new Response(null,{status:400});
+    }
     if (url.pathname === '/health' && request.method === 'GET')
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')

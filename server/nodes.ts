@@ -1,0 +1,216 @@
+import type { Database } from 'bun:sqlite';
+import { isHarness } from './harnesses';
+import { harnessTiming, type Turn, type TurnOptions } from './harness';
+
+type Socket = { send(data:string):number; close(code?:number):void };
+type Active = {
+  options: TurnOptions; seq:number; accepted:boolean; harness:string;
+  finish(ok:boolean, error?:string):void;
+};
+type Link = {
+  id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
+  last:number; ready:boolean;
+};
+type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
+const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
+const clean = (value:unknown, max:number): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+
+export class Nodes {
+  private codes = new Map<string,{name:string,expiresAt:number}>();
+  private links = new Map<string,Link>();
+
+  onRevoke?: (id:string) => void;
+
+  constructor(private db:Database, private changed:(connectedId?:string)=>void) {
+    db.exec(`CREATE TABLE IF NOT EXISTS nodes(
+      id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE,
+      platform TEXT NOT NULL DEFAULT '', home TEXT NOT NULL DEFAULT '', harnesses TEXT NOT NULL DEFAULT '[]'
+    )`);
+    if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
+      db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
+  }
+
+  revoked() {
+    return this.db.query("SELECT id,COALESCE(revoked_name,'') AS name FROM nodes WHERE token_hash IS NULL ORDER BY name,id").all() as {id:string; name:string}[];
+  }
+
+  list() {
+    const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
+    return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+  }
+
+  issue(name:string) {
+    name = typeof name === 'string' ? name.trim() : '';
+    if (!clean(name,48) || /[\[\]\/]/.test(name)) throw new Error('Проверьте имя машины');
+    const same = (value:string) => value.toLowerCase() === name.toLowerCase();
+    if (this.list().some(n => same(n.name)) || ['host','local'].some(same)) throw new Error('Имя машины занято');
+    for (const [code,item] of this.codes) if (item.expiresAt <= Date.now() || same(item.name)) this.codes.delete(code);
+    const code = crypto.randomUUID().replaceAll('-','');
+    const expiresAt = Date.now()+600000;
+    this.codes.set(code,{name,expiresAt});
+    return {code,expiresAt};
+  }
+
+  async pair(req:Request) {
+    if (req.method !== 'POST' || req.headers.has('origin') || Number(req.headers.get('content-length') ?? Infinity)>1024)
+      return new Response(null,{status:400});
+    const {code} = await req.json().catch(()=>null) ?? {};
+    const item = this.codes.get(code);
+    this.codes.delete(code);
+    if (!item || item.expiresAt <= Date.now()) return new Response(null,{status:403});
+    const id = crypto.randomUUID(), token = crypto.randomUUID()+crypto.randomUUID();
+    this.db.query('INSERT INTO nodes(id,name,token_hash) VALUES(?,?,?)').run(id,item.name,digest(token));
+    this.changed();
+    return Response.json({id,token},{headers:{'Cache-Control':'no-store'}});
+  }
+
+  revoke(id:string) {
+    if (typeof id !== 'string') throw new Error('Некорректный id Node');
+    const result = this.db.query("UPDATE nodes SET token_hash=NULL,revoked_name=name,name='revoked/'||id WHERE id=? AND token_hash IS NOT NULL").run(id);
+    if (!result.changes) return;
+    try {
+      this.onRevoke?.(id);
+    } finally {
+      const link = this.links.get(id);
+      if (link) this.close(link);
+      if (!link?.ready) this.changed();
+    }
+  }
+
+  authorize(req:Request) {
+    const token = req.headers.get('authorization')?.match(/^Bearer (\S+)$/)?.[1];
+    if (!token || req.headers.has('origin')) return;
+    return (this.db.query('SELECT id FROM nodes WHERE token_hash=?').get(digest(token)) as {id:string}|null)?.id;
+  }
+
+  connect(id:string, socket:Socket) {
+    // A second process may still be running a harness. Do not evict a healthy link.
+    if (this.links.has(id) || !this.list().some(n=>n.id===id)) return socket.close(1008);
+    const link:Link = {id,socket,ready:false,last:Date.now(),active:new Map(),timer:setInterval(()=>{
+      if (Date.now()-link.last>13000) this.close(link);
+      else if (link.ready) this.write(link,{type:'ping'});
+    },4000)};
+    this.links.set(id,link);
+  }
+
+  disconnect(id:string,socket:Socket) {
+    const link = this.links.get(id);
+    if (link?.socket===socket) this.close(link);
+  }
+
+  private close(link:Link) {
+    if (this.links.get(link.id)!==link) return;
+    this.links.delete(link.id);
+    clearInterval(link.timer);
+    for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
+    link.socket.close();
+    if (link.ready) this.changed();
+  }
+
+  private write(link:Link, data:object) {
+    if (this.links.get(link.id)!==link) return;
+    try { if (link.socket.send(JSON.stringify(data))!==0) return; } catch {}
+    this.close(link);
+  }
+
+  receive(id:string,socket:Socket,raw:string|Buffer) {
+    const link=this.links.get(id);
+    if (link?.socket!==socket) return;
+    try {
+      if (raw.length>2_000_000) return this.close(link);
+      const msg=JSON.parse(String(raw));
+      if (!link.ready) {
+        if (msg.type!=='hello' || !clean(msg.platform,64) || !clean(msg.home,4096) || !msg.home.startsWith('/') ||
+            !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
+        this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
+        link.ready=true;
+        this.write(link,{type:'ready'});
+        this.changed(id);
+        return;
+      }
+      if (msg.type==='pong') { link.last=Date.now(); return; }
+      const turn=link.active.get(msg.turnId);
+      if (!turn) return;
+      if (msg.type==='mcp') return void this.proxy(link,turn,msg);
+      if (!Number.isSafeInteger(msg.seq) || msg.seq>turn.seq+1) return this.close(link);
+      if (msg.seq<=turn.seq) return;
+      turn.seq=msg.seq;
+      const o=turn.options;
+      switch (msg.type) {
+        case 'accepted':
+          if (!turn.accepted) { o.onAccepted(); turn.accepted=true; }
+          break;
+        case 'sessionId':
+          if (clean(msg.id,512)) o.onSessionId(msg.id);
+          break;
+        case 'event':
+          if (harnessEvent(turn.harness,msg.event)) o.onEvent(msg.event);
+          break;
+        case 'finish':
+          turn.finish(msg.ok===true && (turn.accepted || !!o.compact), clean(msg.error,1024) ? msg.error : undefined);
+          break;
+        default: this.close(link);
+      }
+    } catch { this.close(link); }
+  }
+
+  private async proxy(link:Link,turn:Active,{turnId,requestId,body}:any) {
+    const o=turn.options;
+    if (!clean(requestId,128) || !o.mcpUrl || !o.mcpToken || o.mcpRole!=='specialist' ||
+        (!turn.accepted && !['initialize','notifications/initialized','tools/list'].includes(body?.method)) ||
+        o.stop.aborted || o.interrupt.aborted) {
+      this.write(link,{type:'mcpResult',turnId,requestId,status:403,body:''});
+      return;
+    }
+    let status=502, result='';
+    try {
+      const response=await fetch(o.mcpUrl,{method:'POST',redirect:'error',headers:{
+        Authorization:'Bearer '+o.mcpToken,'Content-Type':'application/json'
+      },body:JSON.stringify(body),signal:AbortSignal.any([o.stop,o.interrupt,AbortSignal.timeout(30000)])});
+      result=await response.text();
+      status=response.status;
+    } catch {}
+    if (link.active.get(turnId)===turn) this.write(link,{type:'mcpResult',turnId,requestId,status,body:result});
+  }
+
+  turn(nodeId:string,sessionId:number,harness:string):Turn {
+    return (o,text,images)=>new Promise<boolean>((resolve,reject)=>{
+      const link=this.links.get(nodeId);
+      if (!link?.ready || !this.list().find(n=>n.id===nodeId)?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
+      if (images.length || o.secretary) throw new Error('Недопустимый удалённый ход');
+      if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
+      const turnId=crypto.randomUUID();
+      const {folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt}=o;
+      let deadline:ReturnType<typeof setTimeout> | undefined;
+      const cancel=(type:'stop'|'interrupt')=>{
+        // Heartbeats prove connectivity, not that the harness has stopped.
+        deadline ??= setTimeout(()=>this.close(link), harnessTiming.interruptDeadlineMs);
+        this.write(link,{type,turnId});
+      };
+      const stop=()=>cancel('stop');
+      const interrupt=()=>cancel('interrupt');
+      o.onDispatching();
+      link.active.set(turnId,{seq:0,accepted:false,harness,options:o,finish(ok,error){
+        clearTimeout(deadline);
+        link.active.delete(turnId);
+        o.stop.removeEventListener('abort',stop);
+        o.interrupt.removeEventListener('abort',interrupt);
+        if (error) reject(new Error(error));
+        else resolve(ok);
+      }});
+      o.stop.addEventListener('abort',stop);
+      o.interrupt.addEventListener('abort',interrupt);
+      this.write(link,{type:'start',turnId,sessionId,harness,text,
+        options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
+    });
+  }
+}
+
+// Never accept Host lifecycle, files, approvals or owner messages from a Node.
+function harnessEvent(harness:string,e:any) {
+  if (!e || typeof e!=='object' || Array.isArray(e)) return false;
+  if (harness==='claude') return ['result','assistant','system'].includes(e.type);
+  if (!e.type) return typeof e.method==='string' && !!e.params;
+  return (harness==='opencode' || harness==='agy') && e.type===harness+'_result' && typeof e.text==='string';
+}

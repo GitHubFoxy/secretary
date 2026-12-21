@@ -44,7 +44,7 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return { ...env, PATH: process.env.PATH || `${homedir()}/.bun/bin:${homedir()}/.local/bin:/usr/local/bin:/usr/bin:/bin` };
 }
 
-// On Linux setsid puts the harness in its own process group, so one signal stops it together with the tools it started.
+// macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
 export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: Pick<TurnOptions, 'interrupt' | 'stop'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
@@ -53,7 +53,9 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: P
   if (!existsSync(cwd)) throw new Error(`SESSION_FOLDER_MISSING: нет папки ${cwd}`);
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...args] : args, { cwd, env: safeEnv(env), stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' });
+    child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...args] : args, {
+      cwd, detached: process.platform === 'darwin', env: safeEnv(env), stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+    });
   } catch (error) {
     if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`);
     throw error;
@@ -68,10 +70,11 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: P
   // a pid that is still a process group id, so the group kill below still reaches leftovers and nothing else.
   const kill = () => {
     if (closed) return;
-    try {
-      if (process.platform === 'linux') process.kill(-child.pid, 'SIGKILL');
-      else child.kill('SIGKILL');
-    } catch {}
+    if (process.platform === 'linux' || process.platform === 'darwin') {
+      try { process.kill(-child.pid, 'SIGKILL'); return; }
+      catch { /* stop can arrive before setsid creates the group */ }
+    }
+    child.kill('SIGKILL');
   };
   onAbort(stop, kill);
   onAbort(interrupt, () => { deadline = setTimeout(kill, harnessTiming.interruptDeadlineMs); });

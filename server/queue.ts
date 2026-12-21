@@ -60,9 +60,18 @@ export class MessageQueue {
     return item;
   }
 
-  promote(id: unknown, active: Message[]) {
-    const item = this.items.find(item => item.id === id && !active.includes(item));
+  private waiting(id: unknown, active: Message[]) {
+    const item = this.items.find(item => item.id === id && !item.system && !active.includes(item));
     if (!item) throw new Error('Сообщение уже отправляется или отсутствует в очереди');
+    return item;
+  }
+
+  cancel(id: unknown, active: Message[]) {
+    this.resolve([this.waiting(id, active)], item => ({ type: 'cancelled', byOwner: true, text: item.text, images: item.images, files: item.files }));
+  }
+
+  promote(id: unknown, active: Message[]) {
+    const item = this.waiting(id, active);
     this.db.query('UPDATE pending_messages SET urgent = 1 WHERE id = ?').run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);

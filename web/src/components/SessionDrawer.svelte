@@ -1,11 +1,12 @@
 <script>
   import { prefersReducedMotion } from 'svelte/motion';
+  import { machineLabel } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
   import Icon from './Icon.svelte';
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { open = false, sessions = [], selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   let hiddenOpen = $state(false);
   let offset = $state(0), dragging = $state(false);
@@ -80,9 +81,16 @@
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
       </span>
+      {#if s.node_id != null || nodes.length}
+        <span class="block truncate pl-3.5 text-xs text-neutral-400">{machineLabel(s.node_id, nodes, connected, revoked)}</span>
+      {/if}
       {#if active}
         <span class="mt-0.5 block truncate pl-3.5 text-xs text-neutral-500">{statusText[s.status] ?? s.status} · {modelLabel(s.model)}{#if s.reasoning}{' · '}{s.reasoning}{/if}</span>
-        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.folder}</span>
+      {/if}
+      {#if active || s.node_id != null || (nodes.length && !s.secretary)}
+        <span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-400" dir="rtl" title={s.folder}><bdi>{s.folder}</bdi></span>
+      {/if}
+      {#if active}
         {#if s.branch}<span class="block truncate pl-3.5 font-mono text-[11px] text-neutral-600">{s.branch}</span>{/if}
       {/if}
     </button>
@@ -151,6 +159,7 @@
         </button>
       </div>
     {/snippet}
+    {@render menuItem('machine', 'Подключить машину', onmachines)}
     {@render menuItem('apps', 'Приложения', onapps)}
     {#if Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Downloads')}
       {@render menuItem('download', 'Загрузки', ondownloads)}

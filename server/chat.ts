@@ -5,7 +5,7 @@ import type { FileAttachment } from './files';
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'agent'; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
@@ -120,6 +120,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   const lower = clean.toLowerCase();
   if (!clean) return 'Неожиданная ошибка — попробуйте повторить. Если повторяется, загляните в журнал службы на Host.';
   // Already actionable: keep author's hint, just drop the leading "Error:".
+  if (clean === 'Связь с машиной потеряна. Ход прерван.') return clean;
   if (/на host выполните/i.test(clean)) return clean;
   if (/агент завершился без подтверждения|не удалось сжать контекст/i.test(clean)) return clean;
   if (/database is locked|database is busy|sqlite.*locked/.test(lower)) return 'База данных временно занята — попробуйте повторить через пару секунд.';
@@ -224,7 +225,7 @@ export function chatMessage(event: any, time = ''): ChatMessage | null {
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
+    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
   return null;
 }
 
