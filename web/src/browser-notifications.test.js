@@ -10,8 +10,7 @@ test('уведомление только для непустого ответа
 const hello = (replyCursor, replyHost = 'A') => ({type:'hello', replyHost, replyCursor});
 const live = cursor => ({type:'secretary_reply', cursor, text:'Ответ ' + cursor});
 const page = (through, cursors, hasMore = false) => ({through, items:cursors.map(live), hasMore});
-let inTransaction = false;
-let storage, shown, commands, opened, clients, timers, restore, reply;
+let records, storage, shown, commands, opened, clients, timers, restore, reply;
 function client(native = false) {
   const c = createReplyNotifications({native, open:id => opened.push(id), request:async command => {
     commands.push(command);
@@ -29,6 +28,7 @@ beforeEach(async () => {
   reply = undefined;
   storage = new Map();
   shown = []; commands = []; opened = []; clients = []; timers = []; restore = [];
+  records = new Map();
   let lock = Promise.resolve();
   const globals = {
     localStorage:{getItem:k => storage.get(k) ?? null, setItem:(k,v) => storage.set(k,String(v)), removeItem:k => storage.delete(k)},
@@ -42,13 +42,19 @@ beforeEach(async () => {
       const db = {
         close() {},
         transaction() {
-          const tx = {objectStore:() => ({get:() => request})};
-          const request = {};
-          lock = lock.then(() => {
-            inTransaction = true;
-            try { request.onsuccess(); } finally { inTransaction = false; }
-            tx.oncomplete?.();
-          });
+          const store = {
+            get(key) {
+              const request = {};
+              lock = lock.then(() => {
+                request.result = structuredClone(records.get(key));
+                request.onsuccess();
+                tx.oncomplete?.();
+              });
+              return request;
+            },
+            put(value,key) { records.set(key,structuredClone(value)); },
+          };
+          const tx = {objectStore:() => store};
           return tx;
         },
       };
@@ -88,7 +94,7 @@ test('две видимые вкладки, другой чат, клик и п�
   shown[0].onclick();
   expect(opened).toEqual([6]);
   expect(commands).toEqual([{type:'replySeen',cursor:5}]);
-  expect(JSON.stringify([...storage])).not.toContain('Ответ');
+  expect(JSON.stringify([...storage,...records])).not.toContain('Ответ');
 });
 
 test('граница переживает перезагрузку, страницы и live пересекаются', async () => {
@@ -278,8 +284,8 @@ test('включение в открытой вкладке сохраняет �
   expect(shown.map(x => x.body)).toEqual(['Ответ 6']);
 });
 
-test.each(['Web Locks','IndexedDB'])('после включения ошибка первой карточки оставляет пробел до переподключения (%s)', async mode => {
-  if (mode === 'IndexedDB') navigator.locks = undefined;
+test.each(['с Web Locks','без Web Locks'])('после включения ошибка первой карточки оставляет пробел до переподключения (%s)', async mode => {
+  if (mode === 'без Web Locks') navigator.locks = undefined;
   await setNotificationsEnabled(false);
   const c = client();
   c.receive(hello(4));
@@ -314,16 +320,28 @@ test('после отката базы новый ответ может повт
   expect(shown.map(x => x.body)).toEqual(['Ответ 12']);
 });
 
-test('без Web Locks две вкладки показывают одну карточку при одновременном чтении', async () => {
-  navigator.locks = undefined;
+test.each(['с Web Locks','без Web Locks'])('две вкладки с устаревшим localStorage %s', async mode => {
+  if (mode === 'без Web Locks') navigator.locks = undefined;
   const a = client(), b = client();
-  for (const c of [a,b]) c.receive(hello(1));
+  for (const c of [a,b]) c.receive(hello(14));
   await tick();
-  // Без транзакции обе вкладки видят один и тот же снимок до записи соседа.
+  // Chromium может передать блокировку до обновления localStorage другого процесса.
   const snapshot = new Map(storage);
-  const read = localStorage.getItem;
-  localStorage.getItem = k => inTransaction ? read(k) : snapshot.get(k) ?? null;
-  for (const c of [a,b]) c.receive(live(3));
+  localStorage.getItem = k => snapshot.get(k) ?? null;
+  for (const c of [a,b]) c.receive(live(19));
   await tick();
-  expect(shown.map(x => x.body)).toEqual(['Ответ 3']);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 19']);
+});
+
+test('при переходе на IndexedDB старую границу и показанные ответы переносим один раз', async () => {
+  const name = 'browser-notifications:A';
+  storage.set(name, JSON.stringify({version:'',through:4,ids:[14]}));
+  const c = client();
+  reply = () => page(19,[9,14,19]);
+  c.receive(hello(19));
+  await tick();
+  c.receive(hello(19));
+  await tick();
+  expect(commands).toEqual([{type:'replies',after:4}]);
+  expect(shown.map(x => x.body)).toEqual(['Ответ 9','Ответ 19']);
 });

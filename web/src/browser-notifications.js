@@ -33,23 +33,25 @@ const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item
 // Give the visible chat time to render and broadcast replySeen.
 const grace = 1200;
 
-function exclusive(name, commit) {
-  if (globalThis.navigator?.locks) return navigator.locks.request(name, commit);
-  // Overlapping readwrite transactions run serially across tabs. The first
-  // request succeeds only once the transaction actually owns the store.
+// Web Locks do not synchronize localStorage snapshots across Chromium processes.
+// Read and write the cursor in the same serialized IndexedDB transaction.
+function updateReplies(name, commit) {
   return new Promise((resolve, reject) => {
-    const opening = indexedDB.open(key, 1);
-    opening.onupgradeneeded = () => opening.result.createObjectStore('locks');
+    const opening = indexedDB.open(key + ':replies', 1);
+    opening.onupgradeneeded = () => opening.result.createObjectStore('hosts');
     opening.onerror = () => reject(opening.error);
     opening.onsuccess = () => {
       const db = opening.result;
       try {
-        const tx = db.transaction('locks', 'readwrite');
+        const tx = db.transaction('hosts', 'readwrite');
         let result;
         tx.onabort = () => reject(tx.error);
         tx.oncomplete = () => resolve(result);
-        tx.objectStore('locks').get(name).onsuccess = () => {
-          try { result = commit(); } catch (error) { reject(error); }
+        const store = tx.objectStore('hosts');
+        const read = store.get(name);
+        read.onsuccess = () => {
+          try { result = commit(read.result, store); }
+          catch (error) { reject(error); }
         };
       } catch (error) { reject(error); }
       finally { db.close(); }
@@ -126,17 +128,19 @@ export function createReplyNotifications({request, open, native}) {
     function epoch() {
       try {
         if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
-        localStorage.removeItem(name);
         return null;
       } catch { return null; }
     }
 
     // Only the synchronous read/modify/write needs a lock. Never block seen on network or timers.
     async function update(version, change, {persistOnDisconnect = false} = {}) {
-      function commit() {
-        if ((!persistOnDisconnect && current !== session) || version === null || epoch() !== version) return;
-        let state;
-        try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
+      if (version === null) return;
+      return updateReplies(name, (state, store) => {
+        if ((!persistOnDisconnect && current !== session) || epoch() !== version) return;
+        // Migrate the previous cursor on first use only.
+        if (state === undefined) {
+          try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
+        }
         if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
             !(state.through === null || valid(state.through))) {
           state = {version, through:null, ids:[]};
@@ -146,11 +150,10 @@ export function createReplyNotifications({request, open, native}) {
         } finally {
           // A later Notification on the same page can fail after earlier cards were shown.
           state.ids = state.ids.filter(id => id > state.through).slice(-256);
-          localStorage.setItem(name, JSON.stringify(state));
+          store.put(state, name);
         }
         return state.through;
-      }
-      return exclusive(name, commit);
+      });
     }
 
     session.read = cursor => {
