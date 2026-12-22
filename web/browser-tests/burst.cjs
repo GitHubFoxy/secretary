@@ -128,7 +128,7 @@ async function run(browser) {
       if (stage === 'burst') {
         await page.reload();
         await input.waitFor();
-        await page.getByText('Отправляется…', { exact: true }).first().waitFor();
+        await page.getByLabel('Очередь сообщений').getByText(texts[1], { exact: true }).waitFor();
       }
       fs.unlinkSync(gate);
       await until(
