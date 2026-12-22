@@ -32,6 +32,7 @@ try {
   await button('Cascade').waitFor();
   assert(await button('Native GPT-Live').isDisabled());
   assert.deepEqual(await page.evaluate(() => starts), []);
+  assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts), [{model:{mode:'cascade',asr:'first',llm:'one',tts:'cloud'},voice:'a'}]);
@@ -47,10 +48,12 @@ try {
   assert.equal(await page.locator('select:enabled').count(), 0);
   await page.goto(url);
   await page.evaluate(() => { Storage.prototype.setItem = () => { throw Error(); }; });
+  assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await page.getByText(/Не удалось сохранить режим/).waitFor();
   assert.equal(await voice.inputValue(), 'B');
   await page.goto(url);
+  assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await field('Распознавание (ASR)').selectOption('second');
   await field('Модель (LLM)').selectOption('two');
@@ -67,6 +70,9 @@ try {
   await button('Прослушать голос').click();
   await page.getByText(/Образец недоступен/).waitFor();
   assert.deepEqual(await page.evaluate(() => previews), [['other','c'],['other','b']]);
+  await page.goto(url + '?call&deny');
+  await page.getByText(/Разрешите доступ к микрофону/).first().waitFor();
+  assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await page.goto(url + '?call');
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts), [{model,voice:'b'}]);
@@ -86,11 +92,12 @@ try {
   assert.deepEqual(await page.evaluate(() => starts[2]), {model:'openai/gpt-live-1',voice:'default'});
   await page.getByText('Слушаю').waitFor();
   await button('Завершить звонок').click();
-  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop','start','stop','start','stop']);
   await page.goto(url + '?call&cascadeOnly');
   await page.getByText(/Сохранённая модель или голос недоступны/).waitFor();
   assert.deepEqual(await page.evaluate(() => starts), []);
   assert.deepEqual(await page.evaluate(() => savedRoute()), {id:'openai/gpt-live-1',voice:'default'});
+  assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await button('Включить микрофон').click();
   await page.getByText('Слушаю').waitFor();

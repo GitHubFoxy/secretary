@@ -47,7 +47,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
 
     private var callAudio: CallAudioRoute? = null
 
-    private fun endCallAudio() {
+    internal fun endCallAudio() {
         callAudio?.close()
         callAudio = null
     }

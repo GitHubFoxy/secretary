@@ -35,6 +35,7 @@ const realtime = {
 const props = {connected:true, realtime};
 if (location.search.startsWith('?call')) {
   navigator.mediaDevices.getUserMedia = async () => {
+    if (location.search.includes('deny')) throw new DOMException('Denied','NotAllowedError');
     const context = new AudioContext();
     const output = context.createMediaStreamDestination();
     window.speak = () => {

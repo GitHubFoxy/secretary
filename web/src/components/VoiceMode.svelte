@@ -42,20 +42,7 @@
     if (resume) listen();
   }
 
-  let focused = true, releaseRoute;
-  $effect(() => {
-    if (!connected || disposed) return;
-    focused = !window.SecretaryCallAudio;
-    releaseRoute = watchCallAudioRoute({
-      recover: () => resumeAudio(audio),
-      onFocus(value) {
-        focused = value;
-        live?.focus(value);
-      },
-    });
-    return () => { releaseRoute?.(); releaseRoute = undefined; };
-  });
-
+  let releaseRoute;
   let taskNotice = $state('');
   function toggleMic() {
     if (!live || starting || live.streaming) {
@@ -99,7 +86,7 @@
         if (change.latency) latency = change.latency;
         if ('rms' in change) onLevel(change.rms);
       }, fail);
-      call.focus(focused);
+      call.focus(!window.SecretaryCallAudio);
       await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
       if (signal.aborted || microphone !== media) return;
       const node = new AudioWorkletNode(context, 'microphone', {
@@ -115,6 +102,10 @@
         } catch { fail('Не удалось передать звук'); }
       };
       context.createMediaStreamSource(media).connect(node);
+      releaseRoute = watchCallAudioRoute({
+        recover: () => resumeAudio(context),
+        onFocus: value => call.focus(value),
+      });
       starting = false;
       listening = true;
     } catch { fail('Не удалось подключить потоковое аудио'); }
@@ -201,6 +192,8 @@
     microphone?.getTracks().forEach(track => track.stop());
     microphone = null;
     taskNotice = '';
+    releaseRoute?.();
+    releaseRoute = undefined;
     live?.stop();
     live = null;
     phase = '';
@@ -211,8 +204,6 @@
   function shutdown() {
     if (disposed) return;
     disposed = true;
-    releaseRoute?.();
-    releaseRoute = undefined;
     finish();
     stopCamera();
     oncamera?.(null);

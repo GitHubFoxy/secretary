@@ -47,6 +47,11 @@ class MainActivity : BridgeActivity() {
         registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                (view as ComposerWebView).endCallAudio()
+                super.onPageStarted(view, url, favicon)
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 (view as ComposerWebView).imageRequest(request) ?: super.shouldInterceptRequest(view, request)
         }

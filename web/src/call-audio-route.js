@@ -1,4 +1,4 @@
-// One binding per connected VoiceMode, independent of microphone restarts and PCM source.
+// Bind only after the microphone and the audio pipeline have started.
 // Native shares its audio clock with capture. Only the caller can pause output safely.
 export function watchCallAudioRoute({recover, onFocus}, view = window) {
   const bridge = view.SecretaryCallAudio;
