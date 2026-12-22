@@ -35,10 +35,10 @@
 </script>
 
 {#if callActive}
-  <p role="status" class="text-sm text-teal-200">Идёт звонок. Изменить настройки можно после его завершения.</p>
+  <p role="status" class="text-sm text-neutral-100">Идёт звонок. Изменить настройки можно после его завершения.</p>
 {/if}
 <CallModel {session} {connected} readOnly={callActive} busy={session.status === 'running'}
   {onchangeModel} {catalog} {checked} {catalogError} model={route.id} voice={route.voice} onchoose={choose} />
 {#if storageError}
-  <p role="alert" class="text-sm text-amber-200">Не удалось сохранить режим и голос на этом устройстве.</p>
+  <p role="alert" class="text-sm text-neutral-200">Не удалось сохранить режим и голос на этом устройстве.</p>
 {/if}

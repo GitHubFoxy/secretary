@@ -166,7 +166,7 @@
       </section>
 
       <section class="flex flex-col gap-2">
-        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Звонки</h2>
+        <h2 class="text-[11px] uppercase tracking-wide text-neutral-400">Звонки</h2>
         {#if secretary}
           <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
         {:else}
@@ -174,13 +174,13 @@
         {/if}
         <label class="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-sm">
           Кадры видео
-          <select class="bg-neutral-900 py-1 text-right text-neutral-400 disabled:opacity-40"
+          <select class="bg-neutral-900 py-1 text-right text-neutral-200 disabled:text-neutral-400"
             value={videoInterval} disabled={!videoInterval || callActive} onchange={onsaveVideoInterval}>
             <option value="1">1 в секунду</option>
             <option value="2">1 в 2 секунды</option>
           </select>
         </label>
-        {#if voiceStatus}<p role="alert" class="text-sm text-red-400">{voiceStatus}</p>{/if}
+        {#if voiceStatus}<p role="alert" class="text-sm font-medium text-neutral-100">{voiceStatus}</p>{/if}
       </section>
 
         <section class="flex flex-col gap-2">
