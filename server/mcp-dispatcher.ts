@@ -462,6 +462,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   }
 
   return {
+    get androidRegistration() { return device && android.registrationFor(device); },
     schemas: (): { name: string; description: string; inputSchema: any }[] => schemas(definitions()),
     execute,
   };

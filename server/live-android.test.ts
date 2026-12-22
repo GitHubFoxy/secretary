@@ -34,7 +34,7 @@ test('internal без устройства не выбирает единств�
   } finally {db.close();}
 });
 
-for (const mode of ['native','cascade']) test(mode+' → точное подтверждение → только устройство звонка', async()=>{
+for (const mode of ['native','cascade']) test(mode+' → после смены регистрации на том же сокете действует только новое подтверждение', async()=>{
   const {db,sessions,android,foreign,other} = fixture();
   const chat = new LiveChat(sessions,db);
   const calls = new VoiceCalls(db,()=>{});
@@ -53,7 +53,7 @@ for (const mode of ['native','cascade']) test(mode+' → точное подтв
     catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'b',name:'B'}],tts:[{id:'c',name:'C',voices:['default']}]}),
     openAsr:()=>({ready:Promise.resolve(),audio(){},finish:()=>final.promise,stop(){}}),
     async generateCloud(){generations++;return 'answer';},
-    async speakCloud(_,voice,text){provider.push(text);},
+    async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
   },(device,display)=>new VoiceTools(db,chat,createDispatcher(sessions,{android,device}),display));
   const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),voice:'default',
     model:mode==='native'?native:{mode:'cascade' as const,asr:'a',llm:'b',tts:'c'}};
@@ -89,7 +89,38 @@ for (const mode of ['native','cascade']) test(mode+' → точное подтв
     const {token,tool} = proposals()[0];
     const args = {action:'swipe_up',target:'telegram'};
     expect(tool).toEqual({name:'android_action',args});
-    const decision = {token,action:'tool' as const,name:'android_action',args};
+    const previous = (await android.run({action:'capabilities'},owner) as any).registration;
+    expect(previous).toBeString();
+    android.remove(owner);
+    android.register(owner,['telegram','youtube']);
+    const current = (await android.run({action:'capabilities'},owner) as any).registration;
+    expect(current).toBeString();
+    expect(current).not.toBe(previous);
+    const stale = {token,action:'tool' as const,name:'android_action',args};
+    await expect(stream.decision({...stale,args:{...args,registration:current}})).rejects.toThrow();
+    const forged = {...stale,registration:current};
+    const rejected = stream.decision(forged);
+    expect(actions()).toHaveLength(0);
+    await rejected;
+    expect(events.some(e=>e.kind==='task' && e.message.includes('Действие не выполнялось'))).toBe(true);
+    await expect(stream.decision(stale)).rejects.toThrow();
+    expect(actions()).toHaveLength(0);
+
+    const next = crypto.randomUUID();
+    if (mode==='native') {
+      receive('session.input_transcript.delta',{delta:text});
+      receive('session.delegation.created',{delegation:{id:next,target:'client'}});
+    } else {
+      stream.audio(pcm.toString('base64'));
+      stream.commit(next);
+      await Bun.sleep(0);
+    }
+    expect(proposals()).toHaveLength(2);
+    expect(generations).toBe(0);
+    const fresh = proposals()[1];
+    expect(fresh.token).not.toBe(token);
+    expect(fresh.tool).toEqual(tool);
+    const decision = {...stale,token:fresh.token};
     expect(()=>rt.stream(cmd,other)).toThrow();
     for (const change of [{target:'youtube'},{action:'scroll_down'},{device:'other'}])
       await expect(stream.decision({...decision,args:{...args,...change}})).rejects.toThrow();
@@ -107,6 +138,10 @@ for (const mode of ['native','cascade']) test(mode+' → точное подтв
     expect(actions()).toHaveLength(1);
     expect(foreign).toEqual([]);
     expect(provider.join('')).not.toContain('elapsedMs');
+    for (const registration of [previous,current]) {
+      expect(JSON.stringify(events)).not.toContain(registration);
+      expect(provider.join('')).not.toContain(registration);
+    }
   } finally {rt.close(owner); calls.close(owner); db.close();}
 });
 
@@ -145,12 +180,16 @@ test('без подтверждённого результата повтор и
     const {name,args} = tools.suggest('Прокрути вниз в YouTube')!;
     await expect(tools.execute('invalid',name,{...args,action:'tap'})).rejects.toThrow();
     await expect(tools.execute('missing',name,{action:'open'})).rejects.toThrow();
+    const absent = tools.androidRegistration;
     android.register(device,['youtube']);
-    const first = tools.execute('repeat',name,args);
+    expect(await tools.execute('absent',name,args,absent)).toContain('Действие не выполнялось');
+    expect(sent).toHaveLength(0);
+    const registration = tools.androidRegistration;
+    const first = tools.execute('repeat',name,args,registration);
     expect(sent[0]).toMatchObject({action:'scroll_down',target:'youtube'});
     android.remove(device);
     expect(await first).toContain('неизвестен');
-    expect(await tools.execute('new',name,args)).toContain('Нет подтверждения');
+    expect(await tools.execute('new',name,args,registration)).toContain('Действие не выполнялось');
     android.register(device,['youtube']);
     expect(await tools.execute('repeat',name,args)).toContain('Повтор исключён');
     expect(sent).toHaveLength(1);

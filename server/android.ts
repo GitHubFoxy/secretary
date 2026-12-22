@@ -35,6 +35,10 @@ export class AndroidActions {
     });
   }
 
+  registrationFor(send: Send) {
+    return this.devices.get(send)?.id;
+  }
+
   remove(send: Send) {
     this.devices.delete(send);
     this.pending.get(send)?.finish('disconnected');

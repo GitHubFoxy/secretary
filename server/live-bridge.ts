@@ -28,15 +28,16 @@ function publicStatus({task,status,result}:LiveTaskStatus) {
 type Send = (event:object) => void;
 type ToolCall = {name:string;args:Record<string,unknown>};
 type Tools = {
+  readonly androidRegistration?:string;
   suggest(text:string): ToolCall | undefined;
-  execute(id:string,name:string,args:Record<string,unknown>): Promise<string>;
+  execute(id:string,name:string,args:Record<string,unknown>,registration?:string): Promise<string>;
   schemas(): {name:string}[];
 };
 export type Decision =
   | {token:string;action:string;task:number;text:string;thread?:number;name?:never;args?:never}
   | ({token:string;action:'tool';task?:never;text?:never;thread?:never} & ToolCall);
 type Preview = {action:'report'|'context'|'status';task:number;payload:string; details:boolean};
-type Proposal = {tool:boolean;android?:ToolCall['args'];preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
+type Proposal = {tool:boolean;android?:{args:ToolCall['args'];registration?:string};preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
 
 export function liveStart(model:string, context = '') {
   return {type:'session.start',session:{model,store:false,delegation:{type:'client'},
@@ -232,7 +233,8 @@ export class LiveBridge {
     const token = crypto.randomUUID();
     const threads = this.chat?.threads(tasks) ?? [];
     const tool = preview ? undefined : this.tools?.suggest(text);
-    const android = tool?.name === 'android_action' ? {...tool.args} : undefined;
+    const android = tool?.name === 'android_action'
+      ? {args:{...tool.args},registration:this.tools?.androidRegistration} : undefined;
     const tools = preview ? undefined : this.tools?.schemas().filter(t=>(t.name==='android_action') === !!android);
     this.proposal = {id,token,threads,android,tool:!!tool,ids:tasks.map(t=>t.id),preview};
     this.expiry = setTimeout(() => {
@@ -260,9 +262,8 @@ export class LiveBridge {
       throw new Error('Проверьте инструмент и параметры запроса');
     if (action !== 'reject' && (p.android || name === 'android_action')) {
       if (!p.android || action !== 'tool' || name !== 'android_action' || !args ||
-          Object.keys(args).length !== 2 || args.action !== p.android.action || args.target !== p.android.target)
+          Object.keys(args).length !== 2 || args.action !== p.android.args.action || args.target !== p.android.args.target)
         throw new Error('Действие Android или приложение изменилось');
-      args = p.android;
     }
     if (action === 'secretary') {
       const shown = p.threads.find(t=>t.id===thread);
@@ -293,7 +294,9 @@ export class LiveBridge {
         return this.reply(p.id,'Повтор исключён. Проверь состояние через статус.');
       }
       if (action === 'tool') {
-        const message = await this.tools!.execute(p.id,name!,args!);
+        const message = p.android
+          ? await this.tools!.execute(p.id,'android_action',p.android.args,p.android.registration)
+          : await this.tools!.execute(p.id,name!,args!);
         if (this.closed || this.seen.get(p.id) !== this.generation) return;
         this.sharedPrivateData = true;
         this.send({kind:'task',message});
