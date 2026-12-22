@@ -24,6 +24,7 @@
   import SettingsPanel from './components/SettingsPanel.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
+  import { createVoiceDelivery } from './voice-delivery.js';
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
@@ -332,6 +333,7 @@
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
       clearTimeout(attemptTimer);
+      voiceDelivery.setConnected(false);
       reconnecting = false;
       replies.disconnect(); sessionsReceived = false;
       delivery.setReady(false);
@@ -604,7 +606,7 @@
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
       if (voiceMode) startCall();
-      for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
+      voiceDelivery.setConnected(true);
       apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
       return;
     }
@@ -694,16 +696,13 @@
     voiceMessages = voiceMessages.filter(v => v.key !== item.key);
     for (const image of item.images ?? []) if (image.url) URL.revokeObjectURL(image.url);
   }
-  async function checkCallReceipt(item) {
-    try {
-      const result = await connection.request({type:'callReceipt', id:item.id, callId:item.checkCall, clientMessageId:item.key}, 15000);
-      if (result.received) discardVoice(item);
-      else if (result.received === false) voiceMessages = voiceMessages.map(v => v.key === item.key
-        ? {...v, checkCall:null, error:'Фраза не доставлена. Можно отправить её отдельно в чат.'} : v);
-    } catch {
-      // The next reconnect or manual check can confirm the receipt without resending the turn.
-    }
+  function updateVoice(key, changes) {
+    voiceMessages = voiceMessages.map(v => v.key === key ? {...v, ...changes} : v);
   }
+  const voiceDelivery = createVoiceDelivery({
+    items:() => voiceMessages, update:updateVoice, discard:discardVoice,
+    forget:delivery.forget, request:connection.request, send:deliverVoice,
+  });
 
   let chatAction = null, delegated = null;
   const chatPending = [];
@@ -737,12 +736,13 @@
   }
 
   async function sendVoice(item) {
-    if (item.checkCall) return checkCallReceipt(item);
+    if (item.kind === 'voice') return voiceDelivery.retry(item);
+    return deliverVoice(item);
+  }
+  async function deliverVoice(item) {
     const call = item.speech ? activeCall : null;
     if (item.speech && !call) return;
-    const update = changes => {
-      voiceMessages = voiceMessages.map(v => v.key === item.key ? {...v, ...changes} : v);
-    };
+    const update = changes => updateVoice(item.key, changes);
     if (item.kind === 'voice') update({error:''});
     else {
       if (!call && item.id === selected) {
@@ -809,16 +809,7 @@
       else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
-      if (call && (call.controller.signal.reason === 'offline' || err.disconnected || err.uncertain)) {
-        // Preserve the recording in memory. An explicit retry becomes a normal voice note
-        // with the same UUID, never a continuation on a different call.
-        delivery.forget(item.key);
-        const checkCall = err.disconnected || err.uncertain ? call.callId : null;
-        update({speech:false, immediate:false, timing:undefined, signal:undefined, checkCall,
-          error:checkCall ? 'Доставка фразы не подтверждена. Проверьте её в чате.' : 'Связь прервалась. Можно отправить фразу отдельно в чат.'});
-        if (connected && checkCall) checkCallReceipt({...item, checkCall});
-        return;
-      }
+      if (call && voiceDelivery.recover(item.key, call, err)) return;
       if (call && (call.controller.signal.aborted || item.signal?.aborted)) {
         discardVoice(item);
         return;
