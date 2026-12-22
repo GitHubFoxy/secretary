@@ -31,7 +31,7 @@ class MainActivity : BridgeActivity() {
     public override fun onPause() { resumed = null; super.onPause() }
 
     override fun load() {
-        HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).enableImages(it) }
+        HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).bindHost(it) }
         super.load()
     }
 

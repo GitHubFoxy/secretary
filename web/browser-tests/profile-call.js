@@ -7,6 +7,8 @@ window.savedRoute = savedRoute;
 window.previews = [];
 window.starts = [];
 window.frames = 0;
+window.volumeEvents = [];
+window.SecretaryCallVolume = {postMessage:action=>volumeEvents.push(action)};
 const options = (...ids) => ids.map(id => ({id, name:id}));
 const realtime = {
   models:async () => [{id:'openai/gpt-live-1', voices:['default','B']}],

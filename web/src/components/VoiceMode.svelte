@@ -4,6 +4,7 @@
   import { callCatalog } from '../call-catalog.svelte.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
   import { nativeOnly, savedRoute, saveRoute, supportsRoute } from '../call-route.js';
+  import { watchCascadeVolume } from '../speech.js';
   import CallSurface from './CallSurface.svelte';
   import CallFace from './CallFace.svelte';
   import { onDestroy, untrack } from 'svelte';
@@ -40,6 +41,7 @@
     if (resume) listen();
   }
 
+  let releaseVolume;
   let taskNotice = $state('');
   function toggleMic() {
     if (!live || starting || live.streaming) {
@@ -98,6 +100,7 @@
         } catch { fail('Не удалось передать звук'); }
       };
       context.createMediaStreamSource(media).connect(node);
+      if (model.mode === 'cascade') releaseVolume = watchCascadeVolume(window);
       starting = false;
       listening = true;
     } catch { fail('Не удалось подключить потоковое аудио'); }
@@ -177,6 +180,8 @@
 
   function finish() {
     captureController.abort();
+    releaseVolume?.();
+    releaseVolume = undefined;
     captureController = new AbortController();
     inPhrase = false;
     starting = false; listening = false;

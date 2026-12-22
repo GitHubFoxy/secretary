@@ -94,7 +94,7 @@ class AssistantSession(private val service: AssistantSessionService) : VoiceInte
         }
         webView?.let { root.removeView(it); it.destroy() }
         val sheet = ComposerWebView(service, null).apply {
-            enableImages(host)
+            bindHost(host)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createSpeechPlayer, watchCallAudio } from './speech.js';
+import { createSpeechPlayer, watchCallAudio, watchCascadeVolume } from './speech.js';
 
 test('планирует PCM по порядку, сохраняет неполный сэмпл и останавливает звук', () => {
   const played = [], states = [], playing = [];
@@ -100,4 +100,16 @@ test('возврат после остановки не активирует а�
   player.stop();
   player.recover();
   expect(resumes).toBe(1);
+});
+
+test('каскад возвращает кнопки Android при уходе со страницы и завершении звонка', () => {
+  const view = new EventTarget(), actions = [];
+  expect(watchCascadeVolume(view)).toBeUndefined();
+  view.SecretaryCallVolume = {postMessage:action => actions.push(action)};
+  const finish = watchCascadeVolume(view);
+  view.dispatchEvent(new Event('pagehide'));
+  view.dispatchEvent(new Event('pageshow'));
+  finish();
+  view.dispatchEvent(new Event('pageshow'));
+  expect(actions).toEqual(['start', 'stop', 'start', 'stop']);
 });

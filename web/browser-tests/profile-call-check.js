@@ -60,6 +60,7 @@ try {
   await page.goto(url + '?call');
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts), [{model,voice:'b'}]);
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start']);
   await page.evaluate(() => speak());
   await page.waitForFunction(() => frames > 0);
   assert(await field('Cascade').isDisabled());
@@ -69,6 +70,9 @@ try {
   await field('Cascade').selectOption('one');
   await page.waitForFunction(() => starts.length === 2);
   assert.deepEqual(await page.evaluate(() => starts[1]), {model:{...model,llm:'one'},voice:'b'});
+  await page.getByText('Слушаю').waitFor();
+  await button('Завершить звонок').click();
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop','start','stop']);
   assert.deepEqual(writes, []);
 } finally {
   await browser.close();

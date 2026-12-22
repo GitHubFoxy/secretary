@@ -59,6 +59,21 @@ export function resumeAudio(context) {
   });
 }
 
+export function watchCascadeVolume(view) {
+  const volume = view.SecretaryCallVolume;
+  if (!volume) return;
+  const start = () => volume.postMessage('start');
+  const stop = () => volume.postMessage('stop');
+  start();
+  view.addEventListener('pagehide', stop);
+  view.addEventListener('pageshow', start);
+  return () => {
+    view.removeEventListener('pagehide', stop);
+    view.removeEventListener('pageshow', start);
+    stop();
+  };
+}
+
 export function watchCallAudio(page, view, recover) {
   function restore() {
     if (!page.hidden) recover();

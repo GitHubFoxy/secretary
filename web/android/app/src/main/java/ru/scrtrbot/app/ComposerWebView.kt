@@ -1,7 +1,9 @@
 package ru.scrtrbot.app
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
+import android.view.KeyEvent
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
@@ -44,9 +46,19 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         super.addJavascriptInterface(obj, name)
     }
 
-    fun enableImages(host: String) {
+    private var cascadeCall = false
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (cascadeCall && trusted() && CallVolume.handle(context.getSystemService(AudioManager::class.java), event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
+    fun bindHost(host: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         origin = Uri.parse(host)
+        WebViewCompat.addWebMessageListener(this, "SecretaryCallVolume", setOf(host)) { _, message, _, mainFrame, _ ->
+            if (mainFrame && trusted()) cascadeCall = message.data == "start"
+        }
         WebViewCompat.addWebMessageListener(this, "SecretaryIme", setOf(host)) { _, message, _, isMainFrame, proxy ->
             if (!isMainFrame || !trusted()) return@addWebMessageListener
             val data = try { JSONObject(message.data ?: "") } catch (_: Exception) { return@addWebMessageListener }
@@ -151,6 +163,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
     }
 
     override fun onDetachedFromWindow() {
+        cascadeCall = false
         focused = false
         reply = null
         files.values.forEach { it.first.delete() }
