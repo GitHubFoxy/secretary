@@ -110,9 +110,9 @@ const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
   catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
-}, (owner,display)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+}, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   cameraFrame:()=>camera.request(owner),
-}),display));
+}),display,callId));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },

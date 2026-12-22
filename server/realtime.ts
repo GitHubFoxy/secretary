@@ -119,7 +119,7 @@ export class Realtime {
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
-    private tools?:(owner:Send,display:(value:string)=>void)=>VoiceTools) {
+    private tools?:(owner:Send,display:(value:string)=>void,callId:string)=>VoiceTools) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
@@ -150,7 +150,7 @@ export class Realtime {
     const tools = this.tools?.(send, value=>{
       if (this.active?.streamId === cmd.streamId && this.active.callId === cmd.callId && this.active.send === send)
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value});
-    });
+    },cmd.callId);
     if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
       if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
       this.active = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,

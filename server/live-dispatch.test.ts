@@ -243,7 +243,7 @@ test(mode+(direct?' — #543, прямое обращение к специал�
       return direct ? 'answer' : 'delegate';
     },
     async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
-  },(_,display)=>new VoiceTools(db,chat,createDispatcher(sessions),display));
+  },(_,display,callId)=>new VoiceTools(db,chat,createDispatcher(sessions),display,callId));
   try {
     const secretary = sessions.get(1);
     secretary.send('Вопрос из чата');
@@ -279,6 +279,7 @@ test(mode+(direct?' — #543, прямое обращение к специал�
     expect(calls.transcript(cmd).messages.filter(m=>m.text===question)).toHaveLength(1);
     if (target) {
       expect(proposal.tool).toMatchObject({name:'send',args:{id:target.id}});
+      expect(db.query('SELECT call_id FROM voice_operations WHERE target=?').all(target.id)).toEqual([{call_id:cmd.callId}]);
       expect(tasks.list()).toHaveLength(0);
       expect(turns).toHaveLength(2);
       expect(provider.join('')).toContain('принял сообщение');

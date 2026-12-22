@@ -7,7 +7,7 @@ import { Sessions } from './sessions';
 import { VoiceTools } from './voice-tools';
 import type { TurnOptions } from './harness';
 
-function fixture(db = openDatabase(':memory:')) {
+function fixture(db = openDatabase(':memory:'), callId = 'original') {
   const turns:{options:TurnOptions; text:string; finish:(answer:string)=>void}[] = [];
   const sessions = new Sessions(db,{
     turns:{claude:(options,text)=>new Promise(resolve=>{
@@ -33,7 +33,7 @@ function fixture(db = openDatabase(':memory:')) {
       if (result.isError) throw new Error('Отказ MCP');
       return JSON.parse(result.content[0].text);
     },
-  },text=>display.push(text));
+  },text=>display.push(text),callId);
   return {tools,turns,display,sessions,db,async close(){
     server.stop(true);
     sessions.stop(1);
@@ -65,8 +65,16 @@ test('#543: голосовой запрос напрямую тестовому 
     turn.finish('Блокер: у меня нет доступа к адресату.');
     await Bun.sleep(0);
     expect(await receipt()).toContain('не выполнено');
+    const other = fixture(Database.deserialize(f.db.serialize()), 'other');
+    try {
+      for (const args of [{},{id:target.id}])
+        expect(await other.tools.execute(crypto.randomUUID(),'delivery',args)).toContain('Нет квитанции');
+      expect(await other.tools.execute(key,req.name,req.args)).toContain('Нет квитанции');
+      expect(other.turns).toHaveLength(0);
+    } finally { await other.close(); }
     const previous = fixture(Database.deserialize(f.db.serialize()));
     try {
+      expect(await previous.tools.execute(crypto.randomUUID(),'delivery',{})).toContain('не выполнено');
       expect(await previous.tools.execute(key,req.name,req.args)).toContain('не выполнено');
       expect(previous.turns).toHaveLength(0);
       await expect(previous.tools.execute(key,'send',{id:target.id,message:'подмена'})).rejects.toThrow();

@@ -27,7 +27,7 @@ const hash = (text:string)=>createHash('sha256').update(text).digest('hex');
 
 export class VoiceTools {
   constructor(private db:Database, private chat:LiveChat, private dispatcher:Dispatcher,
-    private display:(value:string)=>void) {}
+    private display:(value:string)=>void, private callId:string = crypto.randomUUID()) {}
 
   schemas() {
     const tools = this.dispatcher.schemas().filter(t=>allowed.has(t.name)).map(tool=>{
@@ -38,7 +38,7 @@ export class VoiceTools {
       const {raw,...visible} = properties;
       return {...tool,inputSchema:{...schema,properties:visible}};
     });
-    return [...tools,{name:'delivery',description:'Проверить отправку последнего сообщения',
+    return [...tools,{name:'delivery',description:'Проверить последнюю отправку в этом звонке',
       inputSchema:{type:'object',properties:{id:{type:'integer',description:'Номер специалиста'}},required:[]}}];
   }
 
@@ -60,11 +60,11 @@ export class VoiceTools {
   }
 
   private delivery(target?:number,key?:string) {
-    const row = this.db.query<Receipt,[number|null,number|null,string|null,string|null]>(
-      'SELECT key,target,status FROM voice_operations WHERE target IS NOT NULL AND (? IS NULL OR target=?) AND (? IS NULL OR key=?) ORDER BY rowid DESC LIMIT 1'
-    ).get(target??null,target??null,key??null,key??null);
+    const row = this.db.query<Receipt,[string,number|null,number|null,string|null,string|null]>(
+      'SELECT key,target,status FROM voice_operations WHERE call_id=? AND target IS NOT NULL AND (? IS NULL OR target=?) AND (? IS NULL OR key=?) ORDER BY rowid DESC LIMIT 1'
+    ).get(this.callId,target??null,target??null,key??null,key??null);
     if (!row) return 'Нет квитанции об отправке.';
-    return 'Адресат №'+row.target+'. '+labels[row.status];
+    return (key ? 'Адресат №' : 'Последняя отправка в этом звонке, адресат №')+row.target+'. '+labels[row.status];
   }
 
   async execute(id:string,name:string,args:Args) {
@@ -89,8 +89,8 @@ export class VoiceTools {
     }
     this.db.transaction(()=>{
       if (!this.chat.claim(id)) throw new Error('Запрос уже зарегистрирован');
-      this.db.query("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES(?,?,?,?,'pending')")
-        .run(key,intent,uuid,target);
+      this.db.query("INSERT INTO voice_operations(key,intent,client_id,target,call_id,status) VALUES(?,?,?,?,?,'pending')")
+        .run(key,intent,uuid,target,this.callId);
     })();
     const mark = (status:string)=>this.db.query("UPDATE voice_operations SET status=? WHERE key=? AND status='pending'").run(status,key);
     if (['send','stop','read'].includes(name) && !this.chat.threads().some(t=>t.id===args.id && t.id!==1)) {

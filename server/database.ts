@@ -91,6 +91,8 @@ export function openDatabase(path: string) {
   db.run(`CREATE TABLE IF NOT EXISTS voice_operations (
     key TEXT PRIMARY KEY, intent TEXT NOT NULL, client_id TEXT UNIQUE NOT NULL, target INTEGER, status TEXT NOT NULL
   )`);
+  addColumn('voice_operations', 'call_id TEXT');
+  db.run('CREATE INDEX IF NOT EXISTS operations_by_call ON voice_operations(call_id)');
   addColumn('message_receipts', 'pending_id INTEGER');
   db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);

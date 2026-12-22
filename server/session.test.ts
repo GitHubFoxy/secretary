@@ -2675,7 +2675,7 @@ test.each(['codex','claude'])('голосовая квитанция ждёт з
   const {db,create,calls} = setup();
   const s = await create({harness,parentId:1});
   const id = crypto.randomUUID();
-  db.query("INSERT INTO voice_operations VALUES ('op','intent',?,?,'pending')").run(id,s.id);
+  db.query("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')").run(id,s.id);
   const status = () => db.query("SELECT status FROM voice_operations WHERE key='op'").get();
   s.send('задача', undefined, false, false, undefined, undefined, id);
   const call = calls[0];
@@ -2694,7 +2694,7 @@ test.each(['codex','claude'])('голосовая квитанция ждёт з
 
 test('после сбоя до вызова инструмента квитанция неопределённая, автоматического повтора нет',()=>{
   const {db} = setup();
-  db.run("INSERT INTO voice_operations VALUES ('op','intent','unused',1,'pending')");
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent','unused',1,'pending')");
   const restored = setup(db);
   expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'uncertain'});
   expect(restored.calls).toHaveLength(0);
