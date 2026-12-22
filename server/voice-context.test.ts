@@ -189,3 +189,15 @@ test('сравнивает принятые и ожидающие отчёты �
   expect(text.length).toBe(6000);
   expect(text.endsWith('…')).toBe(true);
 });
+
+test('компактная история оставляет место соседним репликам, подробности тоже фильтруются', () => {
+  user('начало');
+  user('я'.repeat(500)+' пароль');
+  user('ю'.repeat(500)+' конец');
+  const compact = voice.publicContext();
+  expect(compact).toContain('начало');
+  expect(compact).toEndWith('…');
+  expect(compact).not.toContain('яя');
+  expect(voice.publicContext(true)).toEndWith('конец');
+  expect(voice.publicContext(true)).not.toContain('яя');
+});

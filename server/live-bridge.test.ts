@@ -215,3 +215,35 @@ test('GPT-Live может завершить список из отчёта то
   bridge.close();
   expect(events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
 });
+
+test('Cascade предлагает исходный ASR один раз, выполняет только исправленный текст', async () => {
+  const {bridge,events,runs,sent,turns} = fixture();
+  bridge.offerRequest('asr','Уточни задачу 43');
+  bridge.offerRequest('asr','Другое');
+  expect(events).toHaveLength(1);
+  expect(events[0]).toMatchObject({kind:'proposal',text:'Уточни задачу 43',action:'followup',task:43});
+  expect([runs,sent,turns]).toEqual([[],[],[]]);
+  await bridge.decide({...events[0],text:'Добавь пятницу'});
+  expect(runs).toEqual([['followup',43,'Добавь пятницу','live:asr']]);
+  expect(sent).toEqual([{type:'session.commentary.append',delegation_id:'asr',content:'{"task":43,"status":"running"}'}]);
+  bridge.close();
+  bridge.offerRequest('late','Позвони');
+  expect(events.map(e=>e.kind)).toEqual(['proposal','dismiss','task']);
+  expect(turns.some(e=>e.liveTranscript)).toBe(false);
+});
+
+test('память и инструменты запрашиваются через подтверждённое сообщение Secretary', async () => {
+  const events:any[] = [], sent:any[] = [], messages:any[] = [];
+  const chat = {threads:()=>[{id:1}],claim:()=>true,send:(...args:any[])=>{messages.push(args);return 'Принято'}};
+  const bridge = new LiveBridge({list:()=>[]} as any,e=>sent.push(e),e=>events.push(e),()=>{},chat as any);
+  for (const text of ['Что ты помнишь обо мне?', 'Обнови память', 'Используй инструмент календаря']) {
+    bridge.offerRequest(text,text);
+    const proposal = events.at(-1);
+    expect(proposal.action).toBe('secretary');
+    expect(messages.length).toBe(sent.length);
+    await bridge.decide({...proposal,thread:1});
+    expect(messages.at(-1)).toEqual([text,text,1]);
+    expect(JSON.parse(sent.at(-1).content)).toEqual({action:'secretary',data:'Принято'});
+  }
+  bridge.close();
+});
