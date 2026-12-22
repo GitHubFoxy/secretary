@@ -201,3 +201,97 @@ test('GPT-Live → подтверждение владельца → насто�
     rt.close(owner); calls.close(owner); db.close(); rmSync(root,{recursive:true,force:true});
   }
 });
+
+for (const mode of ['native','cascade']) test(mode+' — текстовый ход, голосовое поручение и уточнение после закрытия звонка', async()=>{
+  const root = mkdtempSync(join(tmpdir(),'parallel-call-'));
+  const db = openDatabase(':memory:');
+  const turns:{options:TurnOptions;text:string;finish:(answer:string)=>void}[] = [];
+  const sessions = new Sessions(db,{
+    turns:{claude:(options,text)=>new Promise(resolve=>{
+      options.onSessionId(crypto.randomUUID());
+      options.onDispatching();
+      options.onAccepted();
+      turns.push({options,text,finish(answer){options.onEvent({type:'result',result:answer}); resolve(true);}});
+      options.stop.addEventListener('abort',()=>resolve(false),{once:true});
+    })},
+    checkModel:async()=>{},onEvent(){},onChange(){},
+  });
+  sessions.load(root);
+  setSpecialistModel(root,{harness:'claude',model:'opus',reasoning:'high'});
+  const calls = new VoiceCalls(db,()=>{});
+  const tasks = new LiveTasks(sessions, db);
+  const events:any[] = [], provider:string[] = [];
+  const owner = (e:object)=>events.push(e);
+  const question = 'Проверь календарь';
+  const native = 'openai/gpt-live-1';
+  const ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(s),
+    close(){ws.onclose!(new CloseEvent('close'));}} as unknown as WebSocket;
+  const receive = (type:string,fields={})=>ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type,...fields})}));
+  const rt = new Realtime(calls,e=>sessions.get(1).emit(e),{
+    SECRETARY_REALTIME_MODEL:native,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/live/sessions',SECRETARY_REALTIME_KEY:'test',
+  },()=>ws,tasks,new LiveChat(sessions,db),{
+    catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'b',name:'B'}],tts:[{id:'c',name:'C',voices:['default']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},finish:async()=>question,stop(){}}),
+    async generateCloud(_,messages,_signal,delta) {
+      provider.push(JSON.stringify(messages));
+      delta('Уже сделано');
+      return 'delegate';
+    },
+    async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
+  });
+  try {
+    const secretary = sessions.get(1);
+    secretary.send('Вопрос из чата');
+    await Bun.sleep(10);
+    expect(turns[0].text).toContain('Вопрос из чата');
+    const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),voice:'default',
+      model:mode==='native'?native:{mode:'cascade' as const,asr:'a',llm:'b',tts:'c'}};
+    calls.start(cmd,owner);
+    await rt.start(cmd,owner);
+    const stream = rt.stream(cmd,owner);
+    const speech = Buffer.alloc(4800);
+    for(let i=0;i<2400;i++) speech.writeInt16LE(Math.round(4000*Math.sin(i/15)),2*i);
+    stream.audio(speech.toString('base64'));
+    if (mode==='native') {
+      ws.onopen!(new Event('open'));
+      receive('session.started');
+      receive('session.input_transcript.delta',{delta:question});
+      receive('session.delegation.created',{delegation:{target:'client',id:'parallel'}});
+    } else {
+      stream.commit(crypto.randomUUID());
+      await Bun.sleep(5);
+    }
+    const proposal = events.find(e=>e.kind==='proposal');
+    expect(proposal?.text).toBe(question);
+    expect(provider.join('')).not.toContain('Вопрос из чата');
+    expect(provider.join('')).not.toContain('Уже сделано');
+    expect(tasks.list()).toHaveLength(0);
+    await stream.decision(proposal);
+    await expect(stream.decision(proposal)).rejects.toThrow();
+    expect(turns[1].text).toContain(question);
+    expect(turns[0].options.stop.aborted).toBeFalse();
+    expect(calls.transcript(cmd).messages.filter(m=>m.text===question)).toHaveLength(1);
+    const [task] = tasks.list();
+    sessions.get(task.id).send('Только среда');
+    turns[0].finish('Ответ в чате');
+    await Bun.sleep(10);
+    expect(provider.join('')).not.toContain('Ответ в чате');
+    rt.close(owner); calls.close(owner);
+    if (mode==='native') receive('session.closed',{usage:{seconds:1}});
+    expect(turns[1].options.stop.aborted).toBeFalse();
+    const before = provider.length;
+    turns[1].finish('Проверил календарь');
+    await Bun.sleep(15);
+    const followups = turns.filter(t=>t.text.includes('Только среда'));
+    expect(followups).toHaveLength(1);
+    followups[0].finish('В среду свободно');
+    await Bun.sleep(15);
+    expect(provider).toHaveLength(before);
+    expect(tasks.list()).toHaveLength(1);
+  } finally {
+    rt.close(owner); calls.close(owner);
+    sessions.stop(1);
+    await Bun.sleep(10);
+    db.close(); rmSync(root,{recursive:true,force:true});
+  }
+});
