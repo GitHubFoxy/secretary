@@ -3,7 +3,6 @@ on:
   pull_request:
     paths:
       - '.github/workflows/windows-node.yml'
-      - 'scripts/windows-node-smoke.ts'
       - 'tests/machines/**'
       - 'server/session*.ts'
       - 'server/queue.ts'
@@ -29,7 +28,7 @@ jobs:
           $bun = (Get-Command bun).Source
           $sandbox = New-Item -ItemType Directory -Path 'test home'
           $env:HOME = $env:USERPROFILE = $sandbox.FullName
-          & $bun scripts/windows-node-smoke.ts --windows
+          & $bun tests/machines/windows-node-smoke.ts --windows
   roundtrip:
     strategy:
       fail-fast: false

@@ -18,22 +18,16 @@
 
 ## Windows PowerShell
 
-Используйте локальный диск. Bun собирает синтетический CLI в claude.exe. Код сопряжения поступает через stdin. Интерактивный ввод не проверяется.
+В отдельном сеансе PowerShell из корня тестовой копии на локальном диске запустите проверку Node. Она использует временный профиль, локальный сервер и синтетический codex.exe. Код сопряжения поступает через stdin. Интерактивный ввод и графический интерфейс в эту проверку не входят.
 
 ```powershell
-$d = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
-try {
-  git archive HEAD -o "$d/source.tar"
-  if ($LASTEXITCODE) { throw 'git archive' }
-  tar -xf "$d/source.tar" -C $d.FullName
-  if ($LASTEXITCODE) { throw 'tar' }
-  Push-Location $d.FullName
-  try {
-    bun tests/machines/machines-e2e.ts
-    if ($LASTEXITCODE) { throw 'machines-e2e' }
-  } finally { Pop-Location }
-} finally { Remove-Item -LiteralPath $d.FullName -Recurse -Force }
+$bun = (Get-Command bun).Source
+$sandbox = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid().ToString()))
+$env:HOME = $env:USERPROFILE = $sandbox.FullName
+& $bun tests/machines/windows-node-smoke.ts --windows
 ```
+
+Сценарий проверяет подключение, доставку в папку с пробелами, запрет второго экземпляра, обрыв и повторный start после переподключения и перезапуска, отзыв доступа и остановку дерева процессов.
 
 ## Что проверяет сценарий
 
