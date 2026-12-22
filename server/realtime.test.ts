@@ -1,3 +1,4 @@
+import { chatTranscript } from './chat';
 import { expect, test } from 'bun:test';
 import { VoiceCalls } from './calls';
 import { openDatabase, writeEvent } from './database';
@@ -244,7 +245,7 @@ test('late ASR preserves confirmed turns and stale acknowledgements cannot finis
   const first = crypto.randomUUID(), second = crypto.randomUUID();
   for (const id of [first, second]) {
     stream.audio(audio);
-    if (id === second) expect(() => stream.commit(first)).toThrow();
+    if (id === second) stream.commit(first);
     stream.commit(id);
     receive('input_audio_buffer.committed', {item_id:id});
     receive('response.created', {response:{id}});
@@ -281,6 +282,7 @@ test('completed text without PCM needs no playback confirmation in either protoc
     receive('response.done', {response:{id, status:'completed'}});
   }
   expect(calls.transcript(cmd).messages.map(m => m.text)).toEqual(['Вопрос', 'legacy', 'Вопрос', 'modern']);
+  expect(chatTranscript(db,1)).toBe('');
   rt.close(send);
   db.close();
 });
@@ -396,7 +398,7 @@ test('GA и Cascade используют одни идентификаторы �
     const call = {...cmd,streamId:crypto.randomUUID(),model:{mode:'cascade' as const,asr:'a',llm:'l',tts:'t'},voice:'v'};
     await rt.start(call,send);
     const stream = rt.stream(call,send);
-    stream.audio(audio);
+    stream.audio(audio,id);
     stream.commit(id);
     await Bun.sleep(0);
     rt.close(send);
@@ -409,8 +411,10 @@ test('GA и Cascade используют одни идентификаторы �
     ws.onopen!(new Event('open'));
     receive('session.created'); receive('session.updated'); await ready;
     const stream = rt.stream(cmd,send);
-    stream.audio(audio);
-    expect(()=>stream.commit(prior)).toThrow('turnId');
+    stream.audio(audio,next);
+    stream.audio(audio,prior);
+    stream.commit(prior);
+    expect(sent.filter(m=>m.type==='input_audio_buffer.append')).toHaveLength(1);
     stream.commit(next);
     rt.close(send);
     await cascade(next);

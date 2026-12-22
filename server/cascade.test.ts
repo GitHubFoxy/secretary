@@ -81,11 +81,17 @@ test('сброс незаконченной реплики не отправля
     if (!('discardInput' in s)) throw new Error('Нет сброса ASR');
     const id = crypto.randomUUID();
     s.audio(packet); s.commit(id); await tick(); s.played(id);
-    s.audio(packet);
-    s.discardInput();
+    const long = crypto.randomUUID();
+    s.audio(packet,long);
+    s.discardInput(long);
     expect(f.counts()).toEqual([2,2]);
     expect(f.requests).toHaveLength(1);
-    s.audio(packet); s.commit(crypto.randomUUID()); await tick();
+    const next = crypto.randomUUID();
+    s.audio(packet,next);
+    s.discardInput(long);
+    s.audio(packet,long);
+    s.commit(long);
+    s.commit(next); await tick();
     expect(f.requests[1].slice(1).map((m:any)=>m.content)).toEqual(['Как дела?','Всё хорошо.','Как дела?']);
   } finally {f.close();}
 });
@@ -150,9 +156,9 @@ test('смена модели в том же звонке не позволяе�
     first.played(id); first.close();
     f.cmd.streamId = crypto.randomUUID();
     const next = f.start();
-    next.audio(packet); next.commit(id); await tick();
+    next.audio(packet,id); next.commit(id); await tick();
     expect(f.requests).toHaveLength(1);
-    expect(f.counts()).toEqual([2,2]);
+    expect(f.counts()).toEqual([1,1]);
     next.audio(packet); next.commit(crypto.randomUUID()); await tick();
     expect(f.requests[1]).toHaveLength(2);
   } finally {f.close();}
@@ -247,7 +253,8 @@ for (const [action,status,expected] of [
   ['start','running','Поручение №77 · в работе'],
   ['cancel','cancelled','Поручение №77 · отменено'],
   ['status','blocked','Поручение №77 · заблокировано'],
-]) test('Cascade один раз сохраняет результат решения: '+action,async()=>{
+  ['status','running','Поручение №77 · в работе'],
+]) test('Cascade один раз сохраняет результат решения: '+action+' '+status,async()=>{
   const f = setup({async generateCloud(){return 'delegate';}},undefined,status);
   try {
     const s = f.start();
@@ -260,6 +267,7 @@ for (const [action,status,expected] of [
     if (action === 'status') await decide();
     await tick();
     const id = f.events.findLast(e=>e.kind==='answer').turnId;
+    if (status === 'blocked') s.cancel(0,id);
     s.played(id); s.played(id);
     expect(f.calls.transcript(f.cmd).messages.map(m=>m.text)).toEqual(['Как дела?',expected]);
     expect(f.spoken).toEqual([expected]);
@@ -274,10 +282,13 @@ for (const split of [false,true]) test('Cascade диктует без LLM, дв�
   const f = setup({openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>lines.shift()!})},target.chat);
   try {
     const s = f.start();
+    let previous:string|undefined;
     while (lines.length) {
       const id = crypto.randomUUID();
-      s.audio(packet);
+      s.audio(packet,id);
+      if (previous) s.commit(previous);
       s.commit(id);
+      previous = id;
       await tick();
       expect(f.requests).toEqual([]);
       if (lines.length) expect(f.events.some(e=>e.kind==='proposal')).toBe(false);

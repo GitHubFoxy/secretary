@@ -6,11 +6,11 @@ const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
 
 function mock(model = 'model') {
-  const turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
+  const packetIds = [], turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
   let receive, commits = 0;
   const api = {
     async start(model, voice, callback) { receive = callback; },
-    audio(data) { sent.push(atob(data)); },
+    audio(data,id) { packetIds.push(id); sent.push(atob(data)); },
     commit(id) { turns.push(id); commits++; },
     played(id) { played.push(id); },
     cancel(ms) { cancelled.push(ms); },
@@ -32,7 +32,7 @@ function mock(model = 'model') {
   const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
   call.start(model, 'voice');
   const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
-  return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
+  return {packetIds, turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
 
 test('PCM16 LE сохраняет тихое начало до подтверждения речи после короткой паузы', () => {
@@ -274,7 +274,7 @@ test('Cascade отбрасывает длинную реплику целико�
   await Promise.resolve();
   expect(commands.filter(c => c.type === 'realtimeCommit')).toHaveLength(0);
   expect(commands.filter(c => c.type === 'realtimeDiscard')).toEqual([
-    expect.objectContaining({streamId:commands[0].streamId}),
+    expect.objectContaining({streamId:commands[0].streamId,turnId:commands[1].turnId}),
   ]);
   expect(updates.filter(u => u.task)).toEqual([{task:expect.stringMatching(/повторите короче/i)}]);
   const count = commands.length;
@@ -291,6 +291,9 @@ test('Cascade отбрасывает длинную реплику целико�
   expect(next.type).toBe('realtimeCommit');
   expect(next.streamId).toBe(commands[0].streamId);
   expect(commands.slice(count).filter(c => c.type === 'realtimeAudio' && c.streamId === next.streamId)).toHaveLength(48);
+  const packets = commands.filter(c=>c.type === 'realtimeAudio');
+  expect(commands[1].turnId).toBeTruthy();
+  expect([...new Set(packets.map(c=>c.turnId))]).toEqual([commands[1].turnId,next.turnId]);
   expect(errors).toEqual([]);
   call.stop();
 });

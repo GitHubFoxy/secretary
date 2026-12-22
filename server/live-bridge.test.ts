@@ -541,3 +541,16 @@ test('schedule_add сверяет маршрут Secretary при явном и 
     expect(calls).toHaveLength(2);
   } finally { bridge.close(); }
 });
+
+test('истечение подтверждения закрывает предложение без выполнения действия',()=>{
+  const clock = liveTestClock();
+  const {bridge,events,runs,sent,turns} = fixture();
+  try {
+    bridge.offerRequest('expired','Проверь календарь');
+    clock.advance(60000);
+    expect(events.map(e=>e.kind)).toEqual(['proposal','dismiss']);
+    expect(sent[0].content).toContain('Время подтверждения истекло');
+    expect(runs).toEqual([]);
+    expect(turns).toEqual([]);
+  } finally { bridge.close(); clock.restore(); }
+});
