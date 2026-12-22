@@ -769,11 +769,13 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
+        const privateInput = memoryEvents.privateInput || !!turn.pilot;
         const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
-          message: memoryEvents.privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
+          ...(turn.pilot && {summaryPilot:true}),
+          message: privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
         if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
-          turn.errorReport = `Ход упал: ${friendlyErrorMessage(memoryEvents.privateInput ? event.message : failure)}`;
+          turn.errorReport = `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
         } else this.emit(event);

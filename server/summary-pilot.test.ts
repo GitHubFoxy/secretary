@@ -478,3 +478,22 @@ test('после начала передачи поправки рестарт �
   await Bun.sleep(0);
   checkRestart(snapshot,'delivery_uncertain');
 });
+
+for (const accepted of [false,true]) {
+  test('ошибка изолированного адаптера скрыта от MCP и не сохраняет промпт, accepted=' + accepted, async () => {
+    using f = fixture();
+    await f.finish(f.begin(task('PilotPrivate')), 'Закрытый ответ');
+    const call = f.begin(correction, accepted);
+    expect(call.options.systemPrompt).toContain('Закрытый ответ');
+    call.reject(new Error('ETIMEDOUT ' + call.options.systemPrompt));
+    await Bun.sleep(0);
+    if (!accepted) f.parent.stop();
+    const errors = f.parent.events().filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(JSON.stringify(errors)).not.toContain('Закрытый ответ');
+    const result = await f.rpc(f.parent.context.mcpToken!, 'read', {id:1, raw:true, limit:100});
+    const history = JSON.parse(result.content[0].text);
+    expect(history.some(event => event.type === 'error')).toBe(false);
+    expect(JSON.stringify(history)).not.toContain('PilotPrivate');
+  });
+}
