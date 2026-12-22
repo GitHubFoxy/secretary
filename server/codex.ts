@@ -42,6 +42,8 @@ export const codexTurn: Turn = async (options, text, images) => {
   let dispatched = false;
   let threadId: string;
   let turnId: string | undefined;
+  type Completion = { method: string; params: { turn: { status: string } } };
+  const earlyCompletions = new Map<string, Completion>();
   let finished = false;
   let steering = false;
   const pending = new Set<Promise<unknown>>();
@@ -52,6 +54,12 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
   let finish!: (value: boolean) => void;
   const completed = new Promise<boolean>(resolve => { finish = resolve; });
+  function complete(message: Completion) {
+    finished = true;
+    disableSteer();
+    finish(message.params.turn.status === 'completed');
+    options.onEvent(message);
+  }
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
@@ -59,11 +67,14 @@ export const codexTurn: Turn = async (options, text, images) => {
       if (!message.method) return;
       if (message.method === 'turn/completed') {
         const { threadId: source, turn } = message.params;
-        if (!dispatched || (source != null && source !== threadId)) return;
-        if (!options.compact && (!turnId || turn.id !== turnId)) return;
-        finished = true;
-        disableSteer();
-        finish(turn.status === 'completed');
+        if (!dispatched || finished || (source != null && source !== threadId)) return;
+        if (!options.compact && turnId === undefined) {
+          // Only the turn/start reply identifies which early completion belongs to this request.
+          if (turn.id && !earlyCompletions.has(turn.id)) earlyCompletions.set(turn.id, message);
+          return;
+        }
+        if (options.compact || turn.id === turnId) complete(message);
+        return;
       }
       options.onEvent(message);
     },
@@ -97,11 +108,14 @@ export const codexTurn: Turn = async (options, text, images) => {
     options.onDispatching();
     await request('turn/start', turn, started => {
       turnId = started.turn.id;
-      if (started.turn.status && started.turn.status !== 'inProgress') {
+      options.onAccepted();
+      const early = earlyCompletions.get(started.turn.id);
+      earlyCompletions.clear();
+      if (early) complete(early);
+      else if (started.turn.status && started.turn.status !== 'inProgress') {
         finished = true;
         finish(started.turn.status === 'completed');
       }
-      options.onAccepted();
     });
     onAbort(options.interrupt, () => {
       disableSteer();

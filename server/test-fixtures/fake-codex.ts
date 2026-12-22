@@ -61,6 +61,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model, summary:params.summary }) + '\n');
     if (text.includes('HANG')) return;
     const turn = { id: 'turn-1' };
+    if (text.startsWith('EARLY-')) {
+      const notify = (threadId: string, id: string, status: string) =>
+        send({method:'turn/completed', params:{threadId, turn:{id, status}}});
+      notify('other', turn.id, 'failed');
+      notify(thread.id, turn.id, text.slice(6));
+      notify(thread.id, 'old', 'failed');
+      busy = turn.id;
+      return send({id, result:{turn:{...turn, status:'inProgress'}}});
+    }
     if (text === 'FAST') {
       const completed = { method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } };
       return process.stdout.write(JSON.stringify({ id, result: { turn } }) + '\n' + JSON.stringify(completed) + '\n');

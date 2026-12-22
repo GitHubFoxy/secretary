@@ -47,7 +47,7 @@ function run(text: string) {
       events.push('returned');
       if (text === 'OLD' || text === 'STALE') void delivery.then(() => interrupt.abort());
     },
-  }, text === 'FAST' ? text : 'LONG', []);
+  }, text === 'FAST' || text.startsWith('EARLY') ? text : 'LONG', []);
   return { events, timeline, result, delivery: () => delivery, saved: () => saved,
     requests: () => readFileSync(join(folder, 'steer.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) };
 }
@@ -84,3 +84,12 @@ test('чужие turn/completed не попадают в onEvent и не зав�
   expect(await t.delivery()).toBe('accepted');
   expect(t.timeline).toEqual(['clear', 'codex-thread/turn-1/completed']);
 });
+
+for (const status of ['completed', 'failed']) {
+  test(`Codex учитывает ранний turn/completed (${status}) только своего хода до открытия steer`, async () => {
+    const t = run('EARLY-' + status);
+    expect(await t.result).toBe(status === 'completed');
+    expect(t.events).toEqual(['accepted']);
+    expect(t.timeline).toEqual(['codex-thread/turn-1/' + status]);
+  });
+}
