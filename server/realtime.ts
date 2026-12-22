@@ -488,13 +488,12 @@ class Stream {
     if (this.bridge) {
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт', e);
       if (!this.started) return;
-      if (e.type === 'session.output_audio.delta') {
-        const pcm = pcmBytes(e.delta);
-        if (audible(pcm)) this.activity(false);
-      }
+      const pcm = e.type === 'session.output_audio.delta' ? pcmBytes(e.delta) : undefined;
+      if (this.bridge.receive(e) === false) return;
+      if (pcm && audible(pcm)) this.activity(false);
       if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) this.activity(true);
       if (e.type === 'session.output_transcript.delta' && e.delta?.trim()) this.activity(false);
-      return this.bridge.receive(e);
+      return;
     }
     if (e.type === 'input_audio_buffer.committed') {
       const input = this.turns.find(t => !t.inputId);
