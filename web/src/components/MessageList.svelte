@@ -7,7 +7,7 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = 0, reportState, replyTarget, onlocated, onseen, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onsendQueued, loadTranscript, scrollRequest = 0, reportState, replyTarget, onlocated, onseen, sessionId, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
@@ -20,7 +20,11 @@
     scroller.scrollTop += replyAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
   }
 
-  let visible = $state(document.visibilityState === 'visible');
+  function active() {
+    return document.visibilityState === 'visible' && document.hasFocus();
+  }
+  let foreground = $state(active());
+  function refreshFocus() { foreground = active(); }
 
   $effect(() => {
     if (!replyTarget || !historyLoaded || historyLoading || !scroller) return;
@@ -36,33 +40,70 @@
     onlocated();
   });
 
+  function readable(row, bounds) {
+    const rect = row.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    const top = Math.max(rect.top, bounds.top, viewport?.offsetTop ?? 0);
+    const bottom = Math.min(rect.bottom, bounds.bottom - bottomInset,
+      viewport ? viewport.offsetTop + viewport.height : innerHeight);
+    // У длинного ответа достаточно нескольких строк, короткий должен помещаться почти весь.
+    if (!rect.height || bottom - top < Math.min(64, rect.height * 0.9)) return false;
+    const y = (top + bottom) / 2;
+    return [0.2, 0.5, 0.8].every(x => row.contains(document.elementFromPoint(rect.left + rect.width * x, y)));
+  }
+
   $effect(() => {
-    if (!onseen || !visible || !connected || !historyLoaded || historyLoading || !scroller) return;
-    void messages;
-    // IntersectionObserver sees through fullscreen attachments inside a message.
-    const covered = () => scroller.querySelector('[aria-modal="true"], dialog[open]');
-    const observer = new IntersectionObserver(entries => {
-      if (covered()) return;
-      for (const {target, intersectionRect} of entries) {
-        if (intersectionRect.height < 1 || !target.isConnected || document.hidden) continue;
-        observer.unobserve(target);
-        onseen?.(Number(target.dataset.reply));
-      }
-    }, {root:scroller, rootMargin:`0px 0px -${bottomInset}px 0px`});
-    function observeRows() {
-      for (const row of scroller.querySelectorAll('[data-reply]')) observer.observe(row);
+    const list = scroller;
+    const id = sessionId;
+    if (!onseen || id == null || !foreground || !connected || !historyLoaded || historyLoading || !list) return;
+    const pending = new Map();
+    const reported = new WeakSet();
+    let timer;
+    function reset() {
+      for (const row of pending.keys()) pending.set(row, null);
     }
-    let blocked = !!covered();
-    if (!blocked) observeRows();
-    const dialogs = new MutationObserver(() => {
-      const next = !!covered();
-      if (blocked === next) return;
-      blocked = next;
-      if (blocked) observer.disconnect();
-      else observeRows();
+    function check() {
+      timer = undefined;
+      if (!pending.size) return;
+      const blocked = !active() || document.querySelector('[aria-modal="true"], dialog[open]');
+      const bounds = list.getBoundingClientRect();
+      const now = performance.now();
+      for (const [row, since] of pending) {
+        if (!list.contains(row)) pending.delete(row);
+        else if (blocked || !readable(row, bounds)) pending.set(row, null);
+        else if (since === null) pending.set(row, now);
+        else if (now - since >= 400) {
+          pending.delete(row);
+          reported.add(row);
+          observer.unobserve(row);
+          onseen(Number(row.dataset.reply), id);
+        }
+      }
+      if (pending.size) timer = setTimeout(check, 150);
+    }
+    // Пересечение лишь отбирает строки. Фокус, перекрытие и движение внутри
+    // длинного ответа могут меняться без нового события IntersectionObserver.
+    const observer = new IntersectionObserver(entries => {
+      for (const {target, isIntersecting} of entries) {
+        if (!isIntersecting) pending.delete(target);
+        else if (!reported.has(target) && !pending.has(target)) pending.set(target, null);
+      }
+      if (!timer) check();
+    }, {root:list, rootMargin:`0px 0px -${bottomInset}px 0px`});
+    $effect(() => {
+      void messages;
+      for (const row of list.querySelectorAll('[data-reply]')) {
+        if (!reported.has(row)) observer.observe(row);
+      }
     });
-    dialogs.observe(scroller, {childList:true, subtree:true, attributeFilter:['open']});
-    return () => { dialogs.disconnect(); observer.disconnect(); };
+    list.addEventListener('scroll', reset);
+    return () => {
+      list.removeEventListener('scroll', reset);
+      clearTimeout(timer);
+      observer.takeRecords();
+      observer.disconnect();
+      pending.clear();
+    };
   });
 
   export function readingPosition() {
@@ -141,9 +182,9 @@
   });
 </script>
 
-<svelte:document onvisibilitychange={() => visible = !document.hidden} />
+<svelte:document onvisibilitychange={refreshFocus} />
 
-<svelte:window onpointerdown={releaseAnchor} onkeydown={e => {
+<svelte:window onfocus={refreshFocus} onblur={() => foreground = false} onpageshow={refreshFocus} onpagehide={() => foreground = false} onpointerdown={releaseAnchor} onkeydown={e => {
   if (['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key)) releaseAnchor();
 }} />
 
