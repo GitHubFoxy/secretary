@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/guard.sh"
 ip -br addr
 avd=$HOME/.android/avd
 mkdir -p "$avd/route.avd"
@@ -29,7 +30,7 @@ adb start-server
   -no-boot-anim -gpu swiftshader_indirect -no-metrics >results/emulator.log 2>&1 &
 emu=$!
 cleanup() {
-  adb emu kill || kill "$emu" || true
+  kill "$emu" || true
   wait "$emu" || true
   adb devices
   adb kill-server
@@ -37,10 +38,13 @@ cleanup() {
 trap cleanup EXIT
 timeout 300 adb wait-for-device
 timeout 300 adb shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+check_emulator
 adb shell input keyevent 82
 adb shell getprop ro.build.fingerprint
 adb shell dumpsys webviewupdate
-for rev in 2a9233d 75bd480; do
+for rev in negative candidate; do
+  [[ $rev != negative || -d negative ]] || continue
+  echo "$rev $(cat "results/$rev.sha")"
   (
     cd "$rev/web"
     mkdir -p dist
@@ -49,7 +53,9 @@ for rev in 2a9233d 75bd480; do
   )
   bash fixture/run-case.sh "$rev"
 done
-grep -q 'FAIL reattached' results/2a9233d/test.log
-grep -q 'FAIL route events' results/2a9233d/test.log
-grep -q 'DONE failures=2$' results/2a9233d/test.log
-grep -q 'DONE failures=0$' results/75bd480/test.log
+if [[ -d negative ]]; then
+  grep -q 'FAIL reattached' results/negative/test.log
+  grep -q 'FAIL route events' results/negative/test.log
+  grep -q 'DONE failures=2$' results/negative/test.log
+fi
+grep -q 'DONE failures=0$' results/candidate/test.log

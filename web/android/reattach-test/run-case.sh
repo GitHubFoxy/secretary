@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+source "$(dirname "$0")/guard.sh"
+[[ $# == 1 && ( $1 == candidate || $1 == negative ) && -d $1 && ! -L $1 ]] || exit 2
 out=$PWD/results/$1
 cd "$1"
 mkdir -p "$out"
@@ -13,6 +15,7 @@ cp ../fixture/AndroidManifest.xml "$debug/"
 ) >"$out/build.log" 2>&1 || { tail -40 "$out/build.log"; exit 1; }
 apk=web/android/app/build/outputs/apk/debug/app-debug.apk
 sha256sum "$apk" >"$out/apk.sha256"
+check_emulator
 adb install -r "$apk"
 adb shell am force-stop ru.scrtrbot.app
 adb logcat -c
