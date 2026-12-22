@@ -1,0 +1,155 @@
+import { writeEvent } from './database';
+import type { Database } from 'bun:sqlite';
+import { AutoSkills } from './auto-skills';
+import { Facts } from './facts';
+import type { Memory } from './memory';
+import { isSpecialist, SECRETARY_ID, type SessionRow } from './session';
+import type { Sessions } from './sessions';
+
+// A Host database belongs to one Owner. Paths and human-readable names are never capabilities.
+type Binding = { scope: string; after_event: number };
+type Target = { id: number; scope: string };
+type Edit = Target & { key: string; value: string; version: number; file?: string; fileVersion?: string };
+
+export class FactAccess {
+  private facts: Facts;
+  readonly skills: AutoSkills;
+
+  constructor(private db: Database, private sessions: Sessions) {
+    this.skills = new AutoSkills(db);
+    this.facts = new Facts(db);
+    db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
+      session_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0
+    )`);
+    db.run('CREATE INDEX IF NOT EXISTS fact_scope ON fact_bindings(scope)');
+  }
+
+  private eligible(row: SessionRow) {
+    // Remote execution requires an explicit machine identity policy before enabling memory.
+    return row.node_id === null &&
+      (row.id === SECRETARY_ID || isSpecialist(row));
+  }
+
+  private binding(row: SessionRow): Binding {
+    if (!this.eligible(row)) throw new Error('Память недоступна для этой сессии');
+    const saved = this.db.query('SELECT scope, after_event FROM fact_bindings WHERE session_id=?').get(row.id) as Binding | null;
+    if (saved) return saved;
+    const scope = crypto.randomUUID();
+    this.db.run('INSERT INTO fact_bindings(session_id,scope) VALUES (?,?)', [row.id, scope]);
+    return {scope, after_event:0};
+  }
+
+  private members(scope: string) {
+    const rows = this.db.query('SELECT session_id FROM fact_bindings WHERE scope=?').all(scope) as {session_id:number}[];
+    return rows.map(row => this.sessions.get(row.session_id));
+  }
+
+  private canJoin(row: SessionRow, scope: string) {
+    return isSpecialist(row) && this.members(scope).length === 1 && !row.harness_session_id &&
+      !this.sessions.get(row.id).queue.length && !this.db.query('SELECT 1 FROM events WHERE session_id=? LIMIT 1').get(row.id) &&
+      !this.facts.list(scope).length;
+  }
+
+  // Only the authenticated Owner UI calls these management methods.
+  view(id: number) {
+    const row = this.sessions.get(id).info;
+    const {scope} = this.binding(row);
+    const projects = this.sessions.list().filter(s => this.eligible(s) && isSpecialist(s)).map(s =>
+      ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
+    return {scope, projects, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts:this.facts.list(scope), canJoin:this.canJoin(row, scope)};
+  }
+
+  decide(cmd: Target & {action:string; version:number; revision:number}) {
+    if (this.checked(cmd).id !== SECRETARY_ID) throw new Error('Только для основного чата');
+    this.change(cmd.scope, () => this.skills.decide(cmd.action, cmd.version, cmd.revision));
+  }
+
+  private checked({id, scope}: Target) {
+    const row = this.sessions.get(id).info;
+    if (id !== row.id || this.binding(row).scope !== scope) throw new Error('Область памяти изменилась. Обновите список.');
+    return row;
+  }
+
+  join(cmd: Target & {from:number; fromScope:string}) {
+    const row = this.checked(cmd);
+    const source = this.checked({id:cmd.from, scope:cmd.fromScope});
+    if (row.id === source.id || !isSpecialist(source) || source.folder !== row.folder || !this.canJoin(row, cmd.scope))
+      throw new Error('Связать можно только новый пустой тред с проектом в этой папке');
+    this.db.run('UPDATE fact_bindings SET scope=? WHERE session_id=?', [cmd.fromScope, row.id]);
+    this.sessions.renewToken(row.id);
+  }
+
+  save(cmd: Edit, markdown: Memory) {
+    const row = this.checked(cmd);
+    let source = 'Владелец · #' + row.id;
+    if (cmd.file !== undefined) {
+      const file = markdown.read(cmd.file);
+      if (cmd.version !== 0 || !file.text || file.version !== cmd.fileVersion ||
+          typeof cmd.value !== 'string' || !file.text.includes(cmd.value.trim()))
+        throw new Error('Проверьте выделенный фрагмент и версию файла');
+      source = 'Markdown · ' + cmd.file;
+    }
+    this.change(cmd.scope, () => {
+      const saved = this.facts.save(cmd.scope, {key:cmd.key, value:cmd.value, version:cmd.version, source});
+      return cmd.version !== 0 && saved.version !== cmd.version;
+    });
+  }
+
+  forget(cmd: Target & {key:string; version:number}) {
+    this.checked(cmd);
+    this.change(cmd.scope, () => {
+      this.facts.forget(cmd.scope, cmd.key, cmd.version);
+      return true;
+    });
+  }
+
+  private change(scope: string, write: () => boolean) {
+    const members = this.members(scope);
+    if (members.some(s => s.busy || s.info.status === 'running' || s.queue.length))
+      throw new Error('Дождитесь завершения работы и очереди связанных тредов');
+    // Old answers may paraphrase the value. Keep them in the Owner UI, but never replay
+    // earlier events into the model after a correction or deletion.
+    const reset = this.db.transaction(() => {
+      if (!write()) return false;
+      for (const {id} of members) {
+        writeEvent(this.db, id, {type:'context_reset'});
+        this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
+        this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
+          (SELECT MAX(rowid) FROM events WHERE session_id=?),0) WHERE session_id=?`, [id,id]);
+      }
+      return true;
+    })();
+    if (reset) for (const member of members) {
+      member.clearResume();
+      this.sessions.renewToken(member.id);
+    }
+  }
+
+  beforeDelete(row: SessionRow) {
+    if (!this.eligible(row)) return;
+    const {scope} = this.binding(row);
+    if (this.members(scope).length === 1 && this.facts.list(scope).length)
+      throw new Error('Сначала удалите факты проекта или свяжите с ним другой тред');
+  }
+
+  afterEvent(id: number) {
+    return (this.db.query('SELECT after_event FROM fact_bindings WHERE session_id=?').get(id) as Binding | null)?.after_event ?? 0;
+  }
+
+  search(id: number, query: string) {
+    const {scope} = this.binding(this.sessions.get(id).info);
+    return this.facts.search(scope, query, 5);
+  }
+
+  context(row: SessionRow, query: string) {
+    if (!this.eligible(row) || !query.trim() || query.trimStart().startsWith('/')) return '';
+    const results = this.facts.search(this.binding(row).scope, query, 5);
+    let block = '';
+    for (const {key, value} of results) {
+      const line = JSON.stringify([key, value]).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
+      const next = block + line + '\n';
+      if (Buffer.byteLength(next) <= 460) block = next;
+    }
+    return block ? '<memory-data>\n' + block + '</memory-data>\n\n' : '';
+  }
+}

@@ -62,6 +62,15 @@
   {#if proposal.preview}
     <p class="mt-3">Голосовому сервису будут переданы следующие данные. При изменении текста потребуется повторное подтверждение.</p>
     <pre class="my-3 max-h-[45dvh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black p-3 text-xs">{proposal.preview}</pre>
+  {:else if suggested?.name === 'android_action'}
+    <p class="mt-3">На устройстве этого звонка</p>
+    <p class="mt-2 text-base font-semibold">{proposal.text}</p>
+    {#if decision}
+      <dl class="mt-2 rounded-lg bg-black p-3">
+        <dt>Действие</dt><dd>{decision.args.action}</dd>
+        <dt>Приложение</dt><dd>{decision.args.target}</dd>
+      </dl>
+    {/if}
   {:else}
   <label>Действие
     <select bind:value={action} onchange={() => values = {}}>

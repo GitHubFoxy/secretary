@@ -1,3 +1,4 @@
+import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
 import { LiveTasks } from './live-tasks';
@@ -41,6 +42,7 @@ import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from '
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
+const android = new AndroidActions();
 const camera = cameraRequests(secretaryFolder);
 const memory = new Memory(secretaryFolder);
 const externalMcp = new ExternalMcp(secretaryFolder);
@@ -111,7 +113,7 @@ const liveChat = new LiveChat(sessions, db);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
   catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
 }, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
-  cameraFrame:()=>camera.request(owner),
+  android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
@@ -121,10 +123,18 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     sessions.replySeen(cmd.cursor);
     publish({type:'replySeen', cursor:cmd.cursor});
   },
+  facts: cmd => sessions.facts.view(cmd.id),
+  autoSkillDecision: cmd => sessions.facts.decide(cmd),
+  factJoin: cmd => sessions.facts.join(cmd),
+  factSave: cmd => sessions.facts.save(cmd, memory),
+  factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
+  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidRun: (cmd, send) => android.run(cmd.args, send),
+  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -187,7 +197,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, true);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -227,6 +237,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      android.remove(send);
       camera.remove(send);
       stopRecognition(send);
       realtime.close(send);
@@ -249,7 +260,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: camera.request });
+serveMcp(sessions, { android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();

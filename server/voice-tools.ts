@@ -1,3 +1,4 @@
+import { parseAndroid } from './android-command.js';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
 import type { LiveChat } from './live-chat';
@@ -8,8 +9,8 @@ type Dispatcher = {
   execute(name:string,args:Args):Promise<unknown>;
 };
 
-const allowed = new Set(['list','send','read','stop','recall','schedule_list','schedule_add','schedule_remove',
-  'note_list','note_get','note_save','send_file','camera_frame']);
+const allowed = new Set(['list','send','read','stop','memory_search','auto_skill','recall','schedule_list','schedule_add','schedule_remove',
+  'note_list','note_get','note_save','send_file','camera_frame','android_action']);
 const labels = {
   pending:'Подтверждения отправки пока нет. Не повторяйте запрос автоматически.',
   queued:'Сообщение в очереди. Исполнитель ещё не подтвердил приём.',
@@ -40,10 +41,18 @@ export class VoiceTools {
 
   schemas() {
     const tools = this.dispatcher.schemas().filter(t=>allowed.has(t.name)).map(tool=>{
+      if (tool.name === 'android_action') {
+        const {action,target} = tool.inputSchema.properties;
+        return {...tool,description:'Подтвердите действие на устройстве звонка.',inputSchema:{
+          type:'object',required:['action','target'],additionalProperties:false,
+          properties:{action:{...action,enum:action.enum.filter((a:string)=>a!=='capabilities')},target},
+        }};
+      }
       if (tool.name !== 'send' && tool.name !== 'read') return tool;
       const {properties,...schema} = tool.inputSchema;
       if (tool.name === 'send') return {...tool,inputSchema:{...schema,required:['id','message'],
         properties:{id:properties.id,message:properties.message}}};
+      if (tool.name==='auto_skill') return {...tool,inputSchema:{...schema,required:['text']}};
       const {raw,...visible} = properties;
       return {...tool,inputSchema:{...schema,properties:visible}};
     });
@@ -52,6 +61,9 @@ export class VoiceTools {
   }
 
   suggest(text:string) {
+    const android = parseAndroid(text);
+    if (android && this.dispatcher.schemas().some(t=>t.name==='android_action'))
+      return {name:'android_action',args:android};
     const threads = this.chat.threads().filter(t=>t.id!==1);
     const numbers = new Set([...text.matchAll(/(?:#|№)\s*(\d+)/g)].map(m=>Number(m[1])));
     const word = String.raw`[\p{L}\p{M}\p{N}_]`;
@@ -67,6 +79,9 @@ export class VoiceTools {
     if (/список специалистов|кто доступен/iu.test(text)) return {name:'list',args:{}};
     if (/покажи расписание/iu.test(text)) return {name:'schedule_list',args:{}};
     if (/покажи заметки/iu.test(text)) return {name:'note_list',args:{}};
+    const memory = text.match(/(?:найди в памяти|что ты помнишь о)\s+(.+)/iu);
+    if (memory) return {name:'memory_search',args:{query:memory[1]}};
+    if (/^сводка выполненных/iu.test(text)) return {name:'auto_skill',args:{text}};
     if (/вспомни/iu.test(text)) return {name:'recall',args:{query:text.replace(/вспомни/iu,'').trim()}};
     if (/сделай снимок|кадр с камеры/iu.test(text)) return {name:'camera_frame',args:{}};
     if (addressed && /прочитай|покажи переписку/iu.test(text)) return {name:'read',args};
@@ -85,6 +100,8 @@ export class VoiceTools {
     const schema = this.schemas().find(t=>t.name===name)?.inputSchema;
     if (!schema || Object.keys(args).some(k=>!Object.hasOwn(schema.properties,k)) ||
         schema.required.some((k:string)=>args[k]===undefined)) throw new Error('Недоступная команда или параметры');
+    if (name==='android_action' && Object.entries(args).some(([k,v])=>!schema.properties[k].enum.includes(v)))
+      throw new Error('Проверьте действие и приложение');
     if (args.id !== undefined && ['delivery','send','read','stop'].includes(name) &&
         (!Number.isSafeInteger(args.id) || Number(args.id)<1)) throw new Error('Проверьте номер');
     if (name==='schedule_add' && args.session_id !== undefined &&
@@ -120,8 +137,17 @@ export class VoiceTools {
         mark(receipt?'queued':'uncertain');
         return this.delivery(target,key);
       }
+      if (name==='android_action') {
+        const status = (result as {status?:string})?.status;
+        const outcome = status==='verified' ? 'succeeded' : status==='blocked' ? 'blocked' : 'uncertain';
+        mark(outcome);
+        this.display(JSON.stringify({action:args.action,target:args.target,result},null,2));
+        if (outcome==='succeeded') return labels.succeeded;
+        return outcome==='blocked' ? 'Действие на Android заблокировано.' : 'Результат действия на Android неизвестен. Повторять не буду.';
+      }
       mark('reported');
       // Keep returned notes, files, raw text and paths on the authenticated device.
+      if (name==='auto_skill' && !result) return 'Нет подходящего одобренного навыка.';
       if (valid()) this.display((JSON.stringify(result??{},null,2)).slice(0,16000));
       if (name==='stop') return 'Команда остановки принята. Фактическое завершение надо проверить.';
       return 'Получен ответ инструмента. Подробности на экране.';

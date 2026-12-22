@@ -1,6 +1,27 @@
 <script>
   import Icon from './Icon.svelte';
-  let { onback, dirty = $bindable(false) } = $props();
+  let { onback, oncopy, destination, dirty = $bindable(false) } = $props();
+  let editor = $state();
+  // В textarea перенос CRLF занимает одну позицию, в исходном файле — две.
+  function fileOffset(offset) {
+    for (const match of saved.matchAll(/\r\n/g)) {
+      if (match.index >= offset) break;
+      offset++;
+    }
+    return offset;
+  }
+  function copySelection() {
+    const value = saved.slice(fileOffset(editor.selectionStart), fileOffset(editor.selectionEnd)).trim();
+    if (!value) {
+      status = 'Выдели текст в файле.';
+      return;
+    }
+    if (value.length > 300) {
+      status = 'Выдели фрагмент до 300 символов.';
+      return;
+    }
+    oncopy({ value, file: name, fileVersion: version });
+  }
   let files = $state([]), name = $state(''), text = $state(''), saved = $state(''), version = $state('');
   let status = $state(''), busy = $state(false);
   $effect(() => { dirty = !!name && text !== saved; });
@@ -50,12 +71,19 @@
 <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
   <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
     <button class="icon-btn" aria-label="Назад" onclick={back}><Icon name="back" /></button>
-    <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">{name || 'Память'}</h1>
+    <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">{name || 'Файлы Markdown'}</h1>
     {#if name}<button class="btn px-3 py-1.5 text-xs" disabled={!dirty || busy} onclick={save}>Сохранить</button>{/if}
   </header>
   <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
     {#if name}
-      <textarea class="field min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed" aria-label={`Память: ${name}`} spellcheck="false" bind:value={text}></textarea>
+      <textarea bind:this={editor} class="field min-h-0 flex-1 resize-none font-mono text-xs leading-relaxed" aria-label={`Память: ${name}`} spellcheck="false" bind:value={text}></textarea>
+      {#if destination}
+        <p class="text-xs text-neutral-400 [overflow-wrap:anywhere]">
+          {dirty ? 'Сначала сохрани файл.' : 'Выдели текст и проверь его перед сохранением.'}
+          Куда копируем — {destination}. Оригинал останется в файле.
+        </p>
+        <button class="btn" disabled={busy || dirty} onclick={copySelection}>Выделенное в факт</button>
+      {/if}
       <button class="self-start text-sm text-red-400" disabled={busy} onclick={remove}>Удалить файл</button>
     {:else}
       <p class="text-xs text-neutral-500">Файлы памяти агентов на Host.</p>

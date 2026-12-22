@@ -166,3 +166,20 @@ test('расписание из звонка не принимает скрыт�
     expect(f.sessions.schedules.list([s.id])).toHaveLength(1);
   } finally { await f.close(); }
 });
+
+test('голосовой поиск показывает память только на устройстве, без передачи фактов провайдеру',async()=>{
+  const f = fixture();
+  try {
+    const { Memory } = await import('./memory');
+    const { facts } = f.sessions;
+    const { scope } = facts.view(1);
+    facts.save({id:1,scope,key:'альбом',value:'PRIVATE_MARKER',version:0},new Memory('/nonexistent'));
+    const voice = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),createDispatcher(f.sessions),t=>f.display.push(t));
+    const suggestion = voice.suggest('Найди в памяти альбом')!;
+    expect(suggestion.name).toBe('memory_search');
+    const message = await voice.execute(crypto.randomUUID(),suggestion.name,suggestion.args);
+    expect(f.display.join('')).toContain('PRIVATE_MARKER');
+    expect(message).not.toContain('PRIVATE_MARKER');
+    expect(await voice.execute(crypto.randomUUID(),'auto_skill',{text:'Сводка выполненных за вчера'})).toContain('Нет подходящего');
+  } finally { await f.close(); }
+});

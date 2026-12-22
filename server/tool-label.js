@@ -47,6 +47,7 @@ const labels = {
   schedule_list: 'Просмотр расписаний',
   schedule_remove: 'Удаление расписания',
   sudo_run: 'Запуск команды с sudo',
+  android_action: 'Действие на Android',
   camera_frame: 'Получение кадра с камеры',
   list: 'Список агентов',
   send: 'Отправка сообщения агенту',

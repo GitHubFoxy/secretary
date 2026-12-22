@@ -1,5 +1,7 @@
 export const toolLabels = {
+  android_action: 'Действие на Android',
   list: 'Показать треды', send: 'Отправить сообщение в тред', read: 'Прочитать тред',
+  memory_search: 'Найти в памяти', auto_skill: 'Применить навык сводки',
   stop: 'Остановить выполнение в треде', recall: 'Найти в истории',
   schedule_list: 'Показать расписания', schedule_add: 'Создать расписание',
   schedule_remove: 'Удалить расписание', note_list: 'Показать заметки',

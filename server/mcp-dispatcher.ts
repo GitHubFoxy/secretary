@@ -1,3 +1,4 @@
+import { AndroidActions, androidSchema } from './android';
 import { listAllNotes, listNotes, saveNote } from './notes';
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
@@ -37,13 +38,15 @@ type ToolContext = {
   skills: Skills;
   root: string;
   previewBase: string | undefined;
+  android: AndroidActions;
+  device?: (event:object)=>void;
   cameraFrame?: () => Promise<string>;
   recheckSend: () => void;
   resolveTarget: (id: unknown, allowSelf?: boolean) => ReturnType<Sessions['get']>;
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, camera = false, nodeId: string | null = null) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, camera = false, nodeId: string | null = null, independentVoice = false) {
   const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
@@ -86,6 +89,20 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ['skill_propose', 'Предложить владельцу создать или изменить skill.', { name: { type: 'string' }, content: { type: 'string' }, reason: { type: 'string' } }, ['name', 'content', 'reason'],
       async ({ callerId, skills }: ToolContext, args: any) => {
         return skills.propose(callerId, args.name, args.content, args.reason);
+      },
+    ],
+    ...(isSecretary ? [[
+      'auto_skill', 'Применить одобренный навык к текущей реплике. Для отдельной голосовой сессии укажите текст сводки.', {text:{type:'string'}}, [],
+      async ({sessions, callerId}: ToolContext, args: any) => {
+        if (!independentVoice) return sessions.get(callerId).currentSkill();
+        if (typeof args.text !== 'string' || args.text.length > 16000) throw new Error('Проверьте текст сводки');
+        return sessions.facts.skills.run(args.text);
+      },
+    ]] : []),
+    ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
+      async ({sessions, callerId}: ToolContext, args: any) => {
+        if (typeof args.query !== 'string') throw new Error('Укажите query');
+        return sessions.facts.search(callerId, args.query);
       },
     ],
     ['recall', 'Найти сообщения в истории своей Session.', { query: { type: 'string' } }, ['query'],
@@ -249,7 +266,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
         }
         if (args.raw === true) {
-          return target.events(limit).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
+          return target.events(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
         return sessions.chatHistory(target.id, limit).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },
@@ -345,6 +362,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       'Только в голосовом ходе Secretary. Запусти одно фоновое поручение по реплике (start, message). Сохрани числовой taskId для status, update (новое полное задание в message) или cancel в том же звонке. Результат придёт отчётом.',
       {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
       async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
+    ], ['android_action', 'По прямой просьбе владельца. Сначала capabilities. Для действия обязателен target. Нужны включённая служба специальных возможностей, /android on и разблокированный экран. Только verified подтверждает результат. Не повторяй при неопределённом исходе.', androidSchema, ['action'],
+      async ({android, device}: ToolContext, args: any) => {
+        // Only HTTP MCP may fall back to the sole registered phone.
+        if (independentVoice && !device) throw new Error('Нет устройства звонка');
+        return android.run(args, device);
+      },
     ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!cameraFrame) throw new Error('Неизвестный инструмент');
@@ -387,6 +410,8 @@ export type McpOptions = {
   root?: string;
   previewBase?: string;
   onAppsChanged?: () => void;
+  android?: AndroidActions;
+  device?: (event:object)=>void;
   cameraFrame?: () => Promise<string>;
 };
 
@@ -396,7 +421,7 @@ export function createDispatcher(sessions: Sessions, options: McpOptions = {}) {
 
 export function dispatcherFor(sessions: Sessions, callerId: number, {
   listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl,
-  onAppsChanged = () => {}, cameraFrame,
+  onAppsChanged = () => {}, cameraFrame, android = new AndroidActions(), device,
 }: McpOptions, transport: 'internal' | { reauthorize: () => void }) {
   const { sudo, secrets, skills } = sessions.approvals;
 
@@ -420,7 +445,9 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const nodes = sessions.nodes;
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-    const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId);
+    const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal');
+    if (transport !== 'internal' && isSecretary && secretary.skillToken && (!sessions.voiceMcp || secretary.callSource))
+      return tools.filter(tool => ['memory_search','auto_skill','reply_to_user'].includes(String(tool.name)));
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task') : tools;
@@ -451,7 +478,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
 
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, recheckSend, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(String(args.action))) onAppsChanged();
     return result;
   }
