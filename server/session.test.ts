@@ -5,7 +5,7 @@ import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { openDatabase, recall, writeEvent } from './database';
 import { getDraft, saveDraft } from './drafts';
@@ -38,7 +38,7 @@ function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secre
   });
   sessions.load(folder);
   const create = (extra = {}) => sessions.create({ harness: 'claude', model: 'm', reasoning: null, folder: '/tmp', ...extra });
-  return { db, calls, published, sessions, create };
+  return { db, calls, published, sessions, create, turn };
 }
 const tick = () => Bun.sleep(0);
 const history = (s: Session) => s.events().filter(e => ['user', 'cancelled', 'delivery_uncertain'].includes(e.type)).map(e => `${e.type} ${e.text ?? e.message.content}`);
@@ -268,6 +268,57 @@ test('сбой запуска оставляет сообщение в очер�
   calls[3].start(); calls[3].answer('ok'); await tick();
   expect(history(s)).toEqual(['user a', 'delivery_uncertain b', 'user c']);
 });
+
+for (const restart of [false, true]) {
+  test(`сводка за вчера опирается на приём до полуночи ${restart ? 'после перезапуска' : 'в живой очереди'}`, async () => {
+    const before = setup();
+    const skills = before.sessions.facts.skills;
+    skills.decide('enable', 0, 0);
+    const title = 'Сводка выполненных за вчера';
+    const row = (id: string, day: number) =>
+      `${id} | готово | 2026-05-01T00:00Z | ${new Date(2026, 4, day, 12).toISOString()}`;
+    const correction = 'Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество';
+    let cursor = 0;
+    for (const id of ['A', 'B']) {
+      const task = skills.begin({requestId:crypto.randomUUID(), text:title + '\n' + row(id, 10)})!;
+      skills.finish(task, 'Ответ', ++cursor);
+      const change = skills.begin({requestId:crypto.randomUUID(), text:correction})!;
+      change.proposal!.submit({auto: {
+        v:1, basis:'completed_at', state:'done_only', order:'by_id', missing:'separate', check:'count_and_ids',
+      }});
+      skills.finish(change, 'Принято', ++cursor);
+    }
+    skills.decide('approve', 1, 2);
+    const clock = spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 12, 23, 59).getTime());
+    try {
+      const session = before.sessions.get(1);
+      session.send('занято');
+      before.calls[0].options.onDispatching();
+      session.send([title, row('C', 11), row('D', 12)].join('\n'), [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+      expect(before.calls).toHaveLength(1);
+      clock.mockReturnValue(new Date(2026, 4, 13, 0, 1).getTime());
+      const after = restart ? setup(before.db) : before;
+      const prompts: string[] = [];
+      after.turn.isolatedSummary = async options => {
+        options.onDispatching();
+        options.onAccepted();
+        prompts.push(options.systemPrompt);
+        return 'готово';
+      };
+      if (restart) after.sessions.resumePending();
+      else {
+        before.calls[0].options.onAccepted();
+        before.calls[0].answer('готово');
+      }
+      await tick();
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain('Контроль Host ' + JSON.stringify({ids:['C'], count:1, separate:[]}));
+    } finally {
+      clock.mockRestore();
+      before.db.close();
+    }
+  });
+}
 
 test('очередь переживает перезапуск, отправленное до падения не повторяется', async () => {
   const before = setup();
