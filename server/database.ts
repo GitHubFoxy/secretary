@@ -78,8 +78,12 @@ export function openDatabase(path: string) {
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
   db.run('CREATE INDEX IF NOT EXISTS replies_by_session ON secretary_replies(session_id, cursor)');
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
-  // Older builds notified Android about replies visible only in the call card. Keep the delivery cursor.
-  db.run('UPDATE secretary_replies SET seen=1 WHERE seen=0 AND session_id=1 AND cursor IN (SELECT event_id FROM call_turns WHERE session_id=1)');
+  // Legacy call replies still advance Android's cursor, but have no message to read in chat.
+  db.run('CREATE INDEX IF NOT EXISTS call_turns_by_event ON call_turns(session_id, event_id)');
+  db.run(`CREATE TEMP VIEW chat_replies AS
+    SELECT r.* FROM secretary_replies r WHERE NOT EXISTS (
+      SELECT 1 FROM call_turns c WHERE c.session_id = r.session_id AND c.event_id = r.cursor
+    )`);
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;
   END`);
