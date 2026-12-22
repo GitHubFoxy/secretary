@@ -362,8 +362,11 @@
       loadHistory(id, older, sync);
     }, delay);
   }
+  // Между страницами звонок может завершиться или получить первую реплику.
+  let callsDuringRead;
   async function loadHistory(id, older = false, sync = false) {
     const token = ++historyToken;
+    callsDuringRead = new Map();
     if (older) historyLoadingOlder = true;
     else historyLoading = true;
     try {
@@ -430,6 +433,10 @@
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
+      if (callsDuringRead.size) history = history.map(m => {
+        const change = m.kind === 'call' && callsDuringRead.get(m.callId);
+        return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
+      });
     } catch (err) {
       if (token !== historyToken || selected !== id) return;
       // Офлайн/разрыв: молча ждём переподключения (после hello обновим историю), лишних повторов нет.
@@ -437,6 +444,7 @@
       scheduleHistoryRetry(id, older, sync);
     }
     finally {
+      if (token === historyToken) callsDuringRead = undefined;
       // Во время паузы автоповтора спиннер остаётся: догрузка выглядит как обычная фоновая подгрузка.
       if (token === historyToken && !historyRetryTimer) {
         if (older) historyLoadingOlder = false;
@@ -641,9 +649,16 @@
       restoreSessionFromUrl();
     }
     if (msg.type === 'callChanged' && msg.sessionId === selected) {
+      callsDuringRead?.set(msg.callId, {...callsDuringRead.get(msg.callId), hasTurns:true});
       history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, hasTurns:true, revision:(m.revision ?? 0) + 1} : m);
     }
-    if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
+    if (msg.type === 'message' && msg.sessionId === selected) {
+      const m = msg.message;
+      if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
+        callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
+      }
+      history = receiveMessage(history, m);
+    }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
