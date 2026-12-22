@@ -294,10 +294,11 @@ export class Session {
 
   sendQueued(id: unknown) {
     this.requireAccess();
-    const item = this.queue.promote(id, this.turn?.items ?? []);
+    const manual = this.queue.promote(id, this.turn?.items ?? []);
     this.stopped = false;
-    // A delayed retry click may change priority but must not interrupt a new turn.
-    this.startOrInterrupt(!item.mode || !this.turn);
+    if (this.retry) void this.next({ manual });
+    // A delayed retry click must not interrupt a new turn.
+    else this.startOrInterrupt(!manual.mode || !this.turn);
   }
 
   private startOrInterrupt(urgent: boolean) {
@@ -409,7 +410,7 @@ export class Session {
 
   resumePending(automatic = false) {
     if (this.turn || this.deleted || this.stopped || this.retry || !this.queue.length) return;
-    if (automatic && (this.info.orphaned_worker || this.revoked)) return;
+    if (this.cancelled() || (automatic && (this.info.orphaned_worker || this.revoked))) return;
     void this.next(automatic && this.row.node_id === null ? this.recoveryMode() : 'resume');
   }
 
@@ -443,10 +444,20 @@ export class Session {
     else apply();
   }
 
+  private scheduleRetry(items: Message[], delay: number) {
+    this.retry = setTimeout(() => {
+      this.cancelRetry();
+      this.resumePending(true);
+    }, delay);
+    this.retry.unref();
+    this.queue.retrying(items);
+  }
+
   private async next(mode: Selection = 'next') {
     this.cancelRetry();
     if (!this.queue.length) return;
-    const items = this.queue.select(mode);
+    const { items, delay } = this.queue.select(mode);
+    if (delay) return this.scheduleRetry(items, delay);
     if (!items.length) {
       if (this.info.status !== 'interrupted') this.setStatus('interrupted');
       return;
@@ -605,15 +616,9 @@ export class Session {
     if (!this.stopped && !turn.stop.signal.aborted && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     const launchFailed = turn.items.some(item => this.queue.has(item));
     if (launchFailed && !this.stopped && this.row.node_id === null) {
-      const retry = this.queue.recordFailure(turn.items, turn.limit ? undefined : failure);
-      if (retry) {
-        this.retry = setTimeout(() => {
-          this.cancelRetry();
-          this.resumePending(true);
-        }, retry.delay);
-        this.retry.unref();
-        this.queue.retrying(retry.items);
-      }
+      this.queue.recordFailure(turn.items, turn.limit ? undefined : failure);
+      const { items, delay } = this.queue.select('retry');
+      if (items.length) this.scheduleRetry(items, delay);
     }
     if (launchFailed && !this.retry) this.queue.retrying([]);
     const errorReport = !this.retry && !this.stopped && turn.errorReport;

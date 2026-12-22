@@ -14,7 +14,7 @@ function priority(item: Message) {
 export type Message = { uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
-export type Selection = 'next' | 'resume' | 'retry';
+export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
 
 const retryDelays = [2000, 10000];
 const legacyInterrupted = -2;
@@ -37,12 +37,16 @@ export class MessageQueue {
       db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
     }
     const rows = db.query(`
-      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, r.id AS clientMessageId
+      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, p.launch_failures, r.id AS clientMessageId
       FROM pending_messages p LEFT JOIN message_receipts r ON r.session_id = p.session_id AND r.pending_id = p.id
       WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
-    `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
+    `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
+      // Older versions persisted the counter but not the deadline.
+      if (!row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
+        this.saveFailure(row.id, row.launch_failures, Date.now());
+      }
       return { mode:saved.mode, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     this.items.sort((a,b) => priority(a) - priority(b));
@@ -54,7 +58,7 @@ export class MessageQueue {
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
   get length() { return this.items.length; }
   private visible(item: Message) {
-    return !item.system || this.launchFailures(item) !== 0;
+    return !item.system || this.launchState(item).failures !== 0;
   }
 
   list() {
@@ -85,40 +89,47 @@ export class MessageQueue {
     if (changed) this.publishQueue();
   }
 
-  private launchFailures(item: Message) {
-    const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
-    return row.launch_failures;
+  private launchState(item: Message) {
+    return this.db.query(`
+      SELECT launch_failures AS failures,
+        CASE WHEN launch_failures > 0 THEN json_extract(images, '$.retryAt') END AS retryAt
+      FROM pending_messages WHERE id = ?
+    `).get(item.id) as { failures: number | null; retryAt: number | null };
   }
 
   select(mode: Selection) {
-    const batch = this.peek();
-    // A schedule, a new message or completion of a different turn cannot renew a spent budget.
-    const eligible = batch.filter(item => {
-      const failures = this.launchFailures(item) ?? 0;
-      if (mode === 'retry' || failures > 0) return retryDelay(failures) !== undefined;
+    if (typeof mode === 'object') return { items: [mode.manual], delay: 0 };
+    const eligible = this.peek().map(item => ({ item, ...this.launchState(item) })).filter(({item, failures}) => {
+      if (mode === 'retry' || (failures ?? 0) > 0) return retryDelay(failures) !== undefined;
       if (failures === legacyInterrupted) return false;
-      return failures === 0 || !item.urgent || mode === 'resume';
+      return !failures || !item.urgent || mode === 'resume';
     });
     // Never combine a one-shot recovery instruction with a new owner turn.
-    return eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);
+    const group = eligible[0]?.item.system ? eligible.slice(0, 1) : eligible.filter(entry => !entry.item.system);
+    const deadline = group.reduce((latest, entry) => Math.max(latest, entry.retryAt ?? 0), 0);
+    return { items: group.map(entry => entry.item), delay: Math.max(0, deadline - Date.now()) };
   }
 
   recordFailure(batch: Message[], failure?: string) {
     const transient = !!failure && /^(?:CLI_MISSING|SPAWN_FAILED)|\b(?:EAGAIN|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EMFILE|ENFILE)\b/i.test(failure);
-    return this.db.transaction(() => {
-      const items: Message[] = [];
-      let delay = Infinity;
+    this.db.transaction(() => {
+      const now = Date.now();
       for (const item of batch) {
-        const attempts = transient ? Math.max(0, this.launchFailures(item) ?? 0) + 1 : permanentFailure;
-        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(attempts, item.id);
-        const next = retryDelay(attempts);
-        if (next !== undefined) {
-          items.push(item);
-          delay = Math.min(delay, next);
-        }
+        const attempts = transient ? Math.max(0, this.launchState(item).failures ?? 0) + 1 : permanentFailure;
+        this.saveFailure(item.id, attempts, now);
       }
-      return items.length ? { items, delay } : undefined;
     })();
+  }
+
+  private saveFailure(id: number, failures: number, now: number) {
+    const delay = retryDelay(failures);
+    // Older rows stored the image array directly instead of a message envelope.
+    this.db.query(`
+      UPDATE pending_messages SET launch_failures = ?, images = json_set(
+        CASE json_type(images) WHEN 'array' THEN json_object('images', json(images)) ELSE images END,
+        '$.retryAt', ?
+      ) WHERE id = ?
+    `).run(failures, delay === undefined ? null : now + delay, id);
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
@@ -146,7 +157,7 @@ export class MessageQueue {
 
   promote(id: unknown, active: Message[]) {
     const item = this.waiting(id, active);
-    this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
+    this.db.query("UPDATE pending_messages SET urgent = 1, launch_failures = 0, images = json_remove(images, '$.retryAt') WHERE id = ?").run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => priority(a) - priority(b) || a.id - b.id);
     return item;
@@ -158,7 +169,7 @@ export class MessageQueue {
     if (!first?.urgent || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
-        const retry = available.find(item => item.id < first.id && retryDelay(this.launchFailures(item)) !== undefined);
+        const retry = available.find(item => item.id < first.id && retryDelay(this.launchState(item).failures) !== undefined);
         if (retry) return [retry];
       }
       return available.slice(0, 1);
