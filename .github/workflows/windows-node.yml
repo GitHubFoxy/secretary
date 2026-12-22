@@ -9,6 +9,9 @@ on:
       - 'server/node*.ts'
       - 'server/node-folder.js'
       - 'server/harness.ts'
+      - 'server/codex.ts'
+      - 'server/config.ts'
+      - 'server/test-fixtures/fake-codex.ts'
       - 'web/src/thread-form.js'
 permissions:
   contents: read

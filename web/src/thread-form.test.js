@@ -53,6 +53,6 @@ test('Windows: только абсолютная локальная папка �
     for (const id of [null, 'a', 'unknown']) expect(valid(folder, id)).toBe(false);
   }
   for (const folder of ['/work', '\\work', 'C:work', 'work', '\\\\host\\share', '//host/share',
-    '\\\\?\\C:\\work', '\\\\.\\pipe\\name', 'C:/NUL.txt', 'D:\\aux\\a', 'C:/COM1', 'C:/a:b', 'C:/a\0b'])
+    '\\\\?\\C:\\work', '\\\\.\\pipe\\name', 'C:/NUL.txt', 'D:\\aux\\a', 'C:/COM1', 'C:/demo.', 'C:/demo ', 'C:/demo /work', 'C:/a:b', 'C:/a\0b'])
     expect(valid(folder)).toBe(false);
 });

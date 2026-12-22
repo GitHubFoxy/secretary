@@ -4,6 +4,6 @@ export function validNodeFolder(folder, platform) {
   if (platform !== 'win32') return /^\/(?![\\/])/.test(folder);
   if (!/^[a-z]:[\\/]/i.test(folder)) return false;
   return folder.slice(3).split(/[\\/]/).every(part =>
-    !/[<>:"|?*]/.test(part) &&
+    !/[. ]$/.test(part) && !/[<>:"|?*]/.test(part) &&
     !/^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i.test(part));
 }
