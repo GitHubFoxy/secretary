@@ -1,4 +1,5 @@
 <script>
+  import MachineSetupHint from './MachineSetupHint.svelte';
   import Icon from './Icon.svelte';
   import ModelPicker from './ModelPicker.svelte';
   import { machineLabel } from '../nodes.js';
@@ -88,6 +89,7 @@
     {/if}
     <label class="text-sm">Папка на машине
       <input class="field mt-1 w-full font-mono" placeholder="Абсолютный путь" bind:value={thread.folder} />
+      <span class="mt-1 block text-xs text-neutral-400">Папка на выбранной машине проверяется при запуске задания. Если путь неверный, создайте новый тред. Если папка удалена, восстановите её по тому же пути и повторите отправку.</span>
     </label>
     {#if !session.secretary && thread.nodeId === (session.node_id ?? null) && !revoked}
       <button type="button" class="break-all text-left text-xs text-neutral-300 underline" onclick={() => thread.folder = session.folder}>
@@ -101,7 +103,7 @@
     {#if revoked}
       <p class="text-sm text-amber-300">Машина недоступна. Выберите другую машину.</p>
     {:else if options && !options.length}
-      <p class="text-sm text-amber-300">Нет доступных агентов</p>
+      <MachineSetupHint online={connected && nodes.find(n => n.id === thread.nodeId)?.online} />
     {:else}
       {#key thread.nodeId}
         {@const draft = thread}
@@ -112,8 +114,8 @@
       <div class="max-h-[15dvh] overflow-auto break-all text-sm text-neutral-300" aria-live="polite">
         {revoked ? 'Машина недоступна' : machineLabel(thread.nodeId, nodes, connected)}
         <code class="block">{thread.folder.trim() || 'Укажите папку'}</code>
-        {#if thread.folder.trim() && !validFolder(thread.folder)}
-          <span class="text-amber-300">Введите абсолютный путь от /</span>
+        {#if thread.folder.trim() && !validFolder(thread, nodes)}
+          <span class="text-amber-300">Введите абсолютный путь на выбранной машине</span>
         {/if}
       </div>
       <button type="button" class="btn w-full rounded-xl" disabled={!ready} onclick={() => ready && oncreate({ ...thread, name, folder: thread.folder.trim() })}>Создать тред</button>

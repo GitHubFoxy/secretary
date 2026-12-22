@@ -63,7 +63,10 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-codex.ts" "$@"
     send!({ type: 'ready' });
     send!({ type: 'ping' });
     const start = { type: 'start', turnId: 'a', sessionId: 1, harness: 'codex', text: 'LONG', mcp: false,
-      options: { folder: '~', model: 'm', reasoning: null, resumeId: null } };
+      options: { folder: home, model: 'm', reasoning: null, resumeId: null } };
+    send!({ ...start, turnId: 'invalid', options: { ...start.options, folder: 'C:\\work' } });
+    await until(() => frames.some(f => f.turnId === 'invalid'));
+    expect(frames.find(f => f.turnId === 'invalid')).toMatchObject({ type: 'finish', ok: false, error: 'Неверный путь на Node' });
     send!(start);
     send!(start);
     await until(() => frames.some(f => f.type === 'accepted'));
@@ -179,7 +182,7 @@ test('Node заменяет конфиг только явно, после ус�
     async fetch(req) {
       if (req.method === 'POST') {
         pairs++;
-        if (pairs === 1) return new Response('private-code', { status: 403 });
+        if (pairs === 1) return new Response('private-reason', { status: 403 });
         if (pairs === 2) return Response.json({ token: 'private-new' });
         await release.promise;
         return Response.json({ id: 'new', token: 'private-new' });
@@ -197,8 +200,10 @@ test('Node заменяет конфиг только явно, после ус�
   const pair = async (exit: number, ...flags: string[]) => {
     const proc = cli('pair', host.url.origin, ...flags);
     expect(await proc.exited).toBe(exit);
-    expect(await proc.stdout.text() + await proc.stderr.text()).not.toContain('private-');
+    const output = await proc.stdout.text() + await proc.stderr.text();
+    expect(output).not.toContain('private-');
     if (exit) expect(readFileSync(config, 'utf8')).toBe(old);
+    return output;
   };
   const agent = cli('run');
   try {
@@ -218,7 +223,9 @@ test('Node заменяет конфиг только явно, после ус�
     await pair(1, '--replace');
     renameSync(saved, config);
     expect(pairs).toBe(0);
-    await pair(1, '--replace');
+    const denied = await pair(1, '--replace');
+    expect(denied).toContain('HTTP 403');
+    expect(denied).toContain('Проверьте адрес Host и получите новый код сопряжения');
     await pair(1, '--replace');
     const replacing = pair(0, '--replace');
     await until(() => pairs === 3);

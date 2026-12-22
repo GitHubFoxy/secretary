@@ -3,7 +3,7 @@ import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
 import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
@@ -759,6 +759,35 @@ function machines(db = openDatabase(':memory:')) {
   }));
   return { ...env, node, routes };
 }
+
+test('Windows: маршрут и формат папки задаёт привязанная Node', async () => {
+  const { create, node, calls, routes } = machines();
+  const folder = 'C:\\Users\\Demo Name\\work';
+  for (const nodeId of [null, 'n', 'missing'])
+    await expect(create({ nodeId, folder, platform: 'win32' })).rejects.toThrow();
+  node.platform = 'win32';
+  await expect(create({ nodeId: 'n', folder: '/tmp', platform: 'linux' })).rejects.toThrow();
+  const s = await create({ nodeId: 'n', folder });
+  node.platform = 'linux';
+  s.send('test');
+  expect(routes).toEqual([]);
+  expect(calls).toHaveLength(0);
+  node.platform = 'win32';
+  s.resumePending();
+  expect(routes).toEqual(['n/' + s.id + '/claude']);
+  expect(calls[0].options.folder).toBe(folder);
+  calls[0].start();
+  calls[0].answer('ok');
+});
+
+test('локальные папки по-прежнему разрешаются от HOME, чужие Windows-пути не становятся локальными', async () => {
+  const {create} = machines();
+  for (const folder of ['~/project', 'project']) {
+    expect((await create({folder})).info.folder).toBe(join(homedir(), 'project'));
+  }
+  for (const folder of ['C:/project', '\\\\server\\share', 'C:project'])
+    await expect(create({folder})).rejects.toThrow();
+});
 
 test('Node сохраняет привязку, ждёт связи и получает ход Worker с отчётом родителю', async () => {
   const { sessions, create, node, routes, calls } = machines();
