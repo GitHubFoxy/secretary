@@ -99,6 +99,11 @@ test('формы звонка поддерживают все доступные
     const tools = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),
       createDispatcher(f.sessions,{cameraFrame:async()=>'/tmp/frame'}),()=>{});
     const schemas = tools.schemas();
+    const skill = schemas.find(t=>t.name==='auto_skill')!;
+    expect(skill.inputSchema).toMatchObject({
+      required:['text'],properties:{text:{type:'string',minLength:1,maxLength:16000}},
+    });
+    expect(toolDecision(skill,fieldsFor(skill),{},[])).toBeNull();
     expect(schemas.map(s=>s.name)).toContain('camera_frame');
     expect(availableTools(schemas)).toEqual(schemas);
     const send = schemas.find(t=>t.name==='send')!;
@@ -124,5 +129,40 @@ test('голосовой поиск показывает память тольк
     expect(f.display.join('')).toContain('PRIVATE_MARKER');
     expect(message).not.toContain('PRIVATE_MARKER');
     expect(await voice.execute(crypto.randomUUID(),'auto_skill',{text:'Сводка выполненных за вчера'})).toContain('Нет подходящего');
+  } finally { await f.close(); }
+});
+
+test('auto_skill требует текст до регистрации ID и использует только сводку звонка',async()=>{
+  const f = fixture();
+  try {
+    const {facts} = f.sessions;
+    const target = {id:1,scope:facts.view(1).scope};
+    facts.decide({...target,action:'enable',revision:0,version:0});
+    const summary = (id:string)=>`Сводка выполненных за вчера\n${id} | готово | 2026-05-10T09:00Z | –`;
+    for (const id of ['A','B']) {
+      facts.skills.finish(summary(id));
+      facts.skills.finish('Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество');
+    }
+    facts.decide({...target,action:'approve',revision:2,version:1});
+    const parent = f.sessions.get(1);
+    parent.send(summary('CHAT'),[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    f.turns[0].options.onDispatching();
+    f.turns[0].options.onAccepted();
+    expect(parent.currentSkill()?.control.ask).toEqual(['CHAT']);
+
+    const voice = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),createDispatcher(f.sessions),t=>f.display.push(t));
+    const key = crypto.randomUUID();
+    const run = (args:Record<string,unknown>)=>voice.execute(key,'auto_skill',args);
+    await expect(run({text:summary('VOICE'),id:1})).rejects.toThrow();
+    await expect(voice.execute(key,'autoSkillDecision',{action:'approve'})).rejects.toThrow();
+    for (const args of [{},{text:null},{text:42},{text:''},{text:'  '},{text:'x'.repeat(16001)}])
+      await expect(run(args)).rejects.toThrow();
+    expect(f.display).toHaveLength(0);
+    const args = {text:summary('VOICE')};
+    const message = await run(args);
+    expect(message).not.toContain('VOICE');
+    expect(JSON.parse(f.display[0]).control.ask).toEqual(['VOICE']);
+    expect(await run(args)).toContain('Повтор исключён');
+    expect(f.display).toHaveLength(1);
   } finally { await f.close(); }
 });
