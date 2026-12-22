@@ -9,7 +9,7 @@ import type { FileAttachment } from './files';
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -20,13 +20,22 @@ export type ChatMessage =
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
-  | { kind: 'report'; text: string; report: { id: number; harness: string; folder: string } }
+  | { kind: 'report'; text: string; report: Child }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
   | { kind: 'switch'; from: AgentSettings; to: AgentSettings };
 
 export type AgentSettings = { harness: string; model: string; reasoning: string | null };
 
-type Child = { id: number; harness: string; folder: string };
+export type Child = { id: number; harness: string; folder: string };
+
+// Старые клиенты сами снимают заголовок с text в очереди и при отмене.
+export function chatReport(source: { plainMessage?: boolean; clientMessageId?: string; callId?: string }, text: string) {
+  if (source.plainMessage || source.clientMessageId || source.callId || typeof text !== 'string') return;
+  const match = reportPattern.exec(text);
+  if (!match) return;
+  const [, id, harness, folder, answer] = match;
+  return { report: { id: Number(id), harness, folder }, reportText: answer };
+}
 
 export function reportText(child: Child, answer: string) {
   return `[report #${child.id} ${child.harness} ${child.folder}] ${answer}`;
@@ -241,13 +250,24 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
-    const report = !event.callId && !event.clientMessageId && reportPattern.exec(text);
-    if (report) return { kind: 'report', text: report[4], report: { id: Number(report[1]), harness: report[2], folder: report[3] } };
+    const report = chatReport(event, text);
+    if (report) {
+      const { reportText: answer, ...author } = report;
+      return { kind: 'report', ...author, text: answer };
+    }
     return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
-  if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', images, ...(files.length ? {files} : {}) } : null;
+  if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
+    if (!event.text && !images.length && !files.length) return null;
+    const report = chatReport(event, event.text);
+    return {
+      kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
+      text: event.text || '', images, ...(files.length ? {files} : {}),
+      ...(report && { ...report, queueId: event.queueId }),
+    };
+  }
   return null;
 }
 
