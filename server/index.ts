@@ -1,3 +1,4 @@
+import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
 import { LiveTasks } from './live-tasks';
@@ -38,6 +39,7 @@ import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from '
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
+const android = new AndroidActions();
 const camera = cameraRequests(secretaryFolder);
 const memory = new Memory(secretaryFolder);
 const externalMcp = new ExternalMcp(secretaryFolder);
@@ -117,6 +119,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
+  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidRun: (cmd, send) => android.run(cmd.args, send),
+  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -217,6 +222,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      android.remove(send);
       camera.remove(send);
       stopRecognition(send);
       realtime.close(send);
@@ -239,7 +245,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: () => camera.request() });
+serveMcp(sessions, { android, onAppsChanged: appsChanged, cameraFrame: () => camera.request() });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();

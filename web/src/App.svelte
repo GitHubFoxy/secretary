@@ -1,4 +1,5 @@
 <script>
+  import { androidActions } from './android-actions.js';
   import { onMount, tick } from 'svelte';
   import { createReplyNotifications } from './browser-notifications.js';
   import { createStreamAsr } from './stream-asr.js';
@@ -331,6 +332,7 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      android.reset();
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
       reconnecting = false;
@@ -339,6 +341,9 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
+  let androidStatus = '';
+  const android = androidActions(Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null,
+    connection.request, status => androidStatus = status);
   const replies = createReplyNotifications({
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
@@ -471,6 +476,7 @@
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
+    if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
@@ -608,6 +614,10 @@
       try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
       return;
     }
+    if (!video && !attachments.length && current.secretary && android.handle(message)) {
+      message = ''; scheduleDraft(''); drafts.save(selected);
+      return;
+    }
     const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images:attachments, immediate};
     if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); drafts.save(selected); }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
@@ -729,6 +739,10 @@
             open.text = [open.text, transcript].filter(Boolean).join(' ');
             if (open === chatAction) chatAction = open;
           }
+          return false;
+        }
+        if (!item.text && !item.images?.length && sessions.some(s => s.id === item.id && s.secretary) && android.handle(transcript, true)) {
+          discardVoice(item);
           return false;
         }
         if (item.timing) voiceTimings.set(item.key, item.timing);
@@ -1100,6 +1114,9 @@
       </div>
     </Modal>
 
+    {#if androidStatus}
+      <button class="px-4 py-2 text-sm" onclick={() => androidStatus = ''}>{androidStatus} ×</button>
+    {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
