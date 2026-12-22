@@ -17,7 +17,6 @@
   let {
     connected = false,
     realtime,
-    onchangeModel,
     callActive = false,
     showProgress, onchangeprogress,
     videoInterval = '1',
@@ -167,11 +166,7 @@
 
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-400">Звонки</h2>
-        {#if secretary}
-          <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
-        {:else}
-          <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>
-        {/if}
+        <CallSettings {connected} {realtime} {callActive} />
         <label class="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-sm">
           Кадры видео
           <select class="bg-neutral-900 py-1 text-right text-neutral-200 disabled:text-neutral-400"

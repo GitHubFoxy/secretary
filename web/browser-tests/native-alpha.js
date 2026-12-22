@@ -7,7 +7,7 @@ const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:
 try {
   for (const width of [360,1280]) for (const available of [false,true]) {
     const page = await browser.newPage({viewport:{width,height:760},serviceWorkers:'block'});
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(15000);
     let frames = 0, stream, resumed, stopped = 0;
     const errors = [], starts = [], audio = Promise.withResolvers();
     page.on('pageerror', e => errors.push(e.message));

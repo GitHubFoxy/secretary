@@ -1,5 +1,5 @@
 import {test, expect} from 'bun:test';
-import {directModels, supportsVoice, savedRoute, saveRoute} from './call-route.js';
+import {cascadeModels, supportsRoute, directModels, supportsVoice, savedRoute, saveRoute} from './call-route.js';
 
 test('only offered routes with the exact selected voice can resume', () => {
   const list = ['other','gpt-realtime-mini','google/gemini-live-1','openai/gpt-live-1'].map(id => ({id, voices:['a']}));
@@ -20,12 +20,27 @@ test('direct choice persists until explicit cascade selection, storage errors ar
     expect(savedRoute().id).toBe('');
     expect(saveRoute('m','a')).toBe(true);
     expect(savedRoute()).toEqual({id:'m',voice:'a'});
+    const id = {mode:'cascade',asr:'a',llm:'l',tts:'t'};
+    expect(saveRoute(id,'v')).toBe(true);
+    expect(savedRoute()).toEqual({id,voice:'v'});
     saveRoute('', '');
-    expect(savedRoute().id).toBe('');
+    expect(savedRoute()).toEqual({id:'openai/gpt-live-1',voice:'default'});
     delete globalThis.localStorage;
     expect(saveRoute('m','a')).toBe(false);
   } finally {
     if (old) Object.defineProperty(globalThis, 'localStorage', old);
     else delete globalThis.localStorage;
   }
+});
+
+test('Cascade never substitutes an unavailable component or a voice from another engine', () => {
+  const cascade = cascadeModels({
+    asr:[{id:'a'}], llm:[{id:'l'}, {id:'gone',available:false}],
+    tts:[{id:'t', voices:['v']}, {id:'other',voices:['b']}],
+  });
+  const model = {mode:'cascade',asr:'a',llm:'l',tts:'t'};
+  const valid = (changes, voice = 'v') => supportsRoute({cascade}, {...model,...changes}, voice);
+  expect(valid({})).toBe(true);
+  for (const key of ['asr','llm','tts']) expect(valid({[key]:'gone'})).toBe(false);
+  expect(valid({},'b')).toBe(false);
 });
