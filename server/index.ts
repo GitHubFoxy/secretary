@@ -10,7 +10,7 @@ import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
-import { publishUnread, replies, replyHello } from './replies';
+import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage, hasCallTurns, isCallTurn } from './chat';
@@ -109,9 +109,10 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replies: cmd => replies(db, cmd.after),
-  replySeen: cmd => {
-    sessions.replySeen(cmd.cursor);
-    publish({type:'replySeen', cursor:cmd.cursor});
+  replySeen: async cmd => {
+    if (cmd.sessionId !== undefined && cmd.replyHost === undefined) throw new Error('Не указан replyHost');
+    const committed = await sessions.replySeen(cmd.cursor, cmd.sessionId, cmd.replyHost);
+    if (!committed) throw new Error('Ответ не сохранён');
   },
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
@@ -213,7 +214,14 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      socket.subscribe('events');
+      socket.send(JSON.stringify(nodesEvent()));
+      socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify(unreadCounts(db)));
+      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
+      socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
+    },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
