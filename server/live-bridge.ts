@@ -6,14 +6,18 @@ import { DIALOGUE_PROMPT } from './persona';
 import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
 const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
-const interrupt = /^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu;
+const interrupts = ['стоп','погоди','подожди','замолчи','хватит','stop'];
+const interrupt = new RegExp('^('+interrupts.join('|')+')[.!?,…\\s]*$', 'iu');
 const cancel = /^отмена[.!?…\s]*$/iu;
+const stopWords = [...interrupts,'отмена'];
 const inputGap = 2000;
 // Live may interleave the assistant's first packets with a partial word.
 // This only delays ambiguous output. Only asksDelivery can request a receipt.
 const deliveryWords = 'скажи проверь подскажи и а ты вы уже точно всё-таки отправили передали сообщение письмо оно отправлено доставлены дошло покажи квитанция'.split(' ');
 function possibleDelivery(input:string) {
-  return input.toLowerCase().split(/[\s,№#\d]+/u).every(part=>deliveryWords.some(word=>word.startsWith(part)));
+  const words = input.toLowerCase().split(/[\s,№#\d.:;!?…—–]+/u).filter(Boolean);
+  if (!words.every(part=>deliveryWords.some(word=>word.startsWith(part)))) return;
+  return words.length && words.every(word=>deliveryWords.includes(word)) ? 'complete' : 'fragment';
 }
 
 const detailRequest = /подробн|детали/iu;
@@ -65,7 +69,7 @@ export class LiveBridge {
   private seen = new Map<string,number|null>();
   private localReceipts = new Set<string>();
   private suppression?: 'receipt' | 'dictation' | 'interrupted';
-  private partial?: {packets:{type:string;delta:string}[]; size:number};
+  private partial?: {packets:{type:string;delta:string}[]; size:number; stop:string};
   private earlyDelegation?:string;
   private proposal?: Proposal;
   private history = '';
@@ -201,7 +205,9 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
-    if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string') this.finishDictation();
+    // A provider reply can start in the middle of a dictated word.
+    if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string' && this.suppression === 'dictation' &&
+        !this.input.trim().replace(chatPrefix,'')) this.finishDictation();
     if (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta') {
       if (this.proposal || this.busy || this.suppression) return false;
       if (this.partial) {
@@ -257,34 +263,42 @@ export class LiveBridge {
       return;
     }
     if (!this.input.trim()) return;
-    const stopped = interrupt.test(delta.trim()) || cancel.test(delta.trim());
-    if (interrupt.test(this.input.trim()) || ((this.partial || this.suppression) && stopped))
-      return this.discardInput();
+    const stop = ((this.partial?.stop ?? '') + delta).trim().toLowerCase();
+    if (interrupt.test(this.input.trim()) || ((this.partial || this.suppression) &&
+        (interrupt.test(stop) || cancel.test(stop)))) return this.finishPartial('discard');
 
     // Live has no response end marker. A new utterance releases the previous tail.
     this.suppression = asksDelivery(this.input) ? 'receipt' : undefined;
+    const delivery = this.suppression ? undefined : possibleDelivery(this.input);
+    const ended = /[.!?…]\s*$/u.test(this.input);
+    if (delivery === 'fragment' && ended) return this.finishPartial('discard');
+    const stopping = this.partial && stopWords.some(word=>word.startsWith(stop));
     if (this.suppression) this.partial = undefined;
-    else if (possibleDelivery(this.input)) this.partial ??= {packets:[],size:0};
-    else if (this.partial) {
-      // Only a continuation that rules out a receipt makes buffered speech safe.
-      const {packets} = this.partial;
+    else if ((delivery && !ended) || stopping) {
+      this.partial ??= {packets:[],size:0,stop:''};
+      this.partial.stop = stopping ? stop : '';
+    } else if (this.partial) {
+      if (!this.earlyDelegation) return this.finishPartial('play');
       this.partial = undefined;
-      if (!this.earlyDelegation) {
-        for (const packet of packets) this.receive(packet);
-      }
     }
     if (this.suppression || this.partial || this.earlyDelegation)
       this.quiet = setTimeout(()=>{
         this.quiet = undefined;
-        if (this.partial) return this.discardInput();
+        // Silence ends a short phrase («А ты»), but cannot complete a cut word («Ты отпра»).
+        if (this.partial) return this.finishPartial(delivery === 'complete' && !this.earlyDelegation ? 'play' : 'discard');
         this.finishDelegation(this.earlyDelegation);
       },inputGap);
   }
 
-  private discardInput() {
+  private finishPartial(action:'play'|'discard') {
+    const partial = this.partial;
+    this.partial = undefined;
+    if (action === 'play') {
+      for (const packet of partial?.packets ?? []) this.receive(packet);
+      return;
+    }
     this.suppression = 'interrupted';
     if (this.earlyDelegation) this.seen.set(this.earlyDelegation,null);
-    this.partial = undefined;
     this.earlyDelegation = undefined;
     this.input = this.question = '';
     this.archive();

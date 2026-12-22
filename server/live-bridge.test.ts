@@ -724,3 +724,60 @@ test('Native #543: диктовка в две реплики без вопрос
     expect(events[1]).toMatchObject({action:'secretary',text:'Ты отправил'});
   } finally { bridge.close(); clock.restore(); }
 });
+
+for (const tail of [['.'], ['…'], [' Ст','оп!'], ['Ст','оп!'], [' От','мена!']]) {
+  test('Native #522: обрыв вопроса и '+JSON.stringify(tail)+' не выпускают ответ',()=>{
+    const clock = liveTestClock();
+    const {bridge,say,events,turns} = fixture();
+    try {
+      say('Ты отпра');
+      bridge.receive({type:'session.output_audio.delta',delta:'claim'});
+      bridge.receive({type:'session.output_transcript.delta',delta:'Отправил'});
+      for (const part of tail) say(part);
+      clock.advance(2100);
+      bridge.receive({type:'session.output_audio.delta',delta:'tail'});
+      say('Какая погода?');
+      bridge.receive({type:'session.output_audio.delta',delta:'weather'});
+      bridge.pause();
+      expect(events.map(e=>e.audio)).toEqual(['weather']);
+      expect(turns.filter(t=>t.type==='result')).toEqual([]);
+    } finally { bridge.close(); clock.restore(); }
+  });
+}
+
+for (const parts of [['А ты'],['Точно'],['Точн','о']]) test('Native #522: обычный ответ без пунктуации '+JSON.stringify(parts),()=>{
+  const clock = liveTestClock();
+  const {bridge,say,events,turns} = fixture();
+  try {
+    for (const part of parts) say(part);
+    bridge.receive({type:'session.output_audio.delta',delta:'first'});
+    bridge.receive({type:'session.output_transcript.delta',delta:'Конечно'});
+    bridge.receive({type:'session.output_audio.delta',delta:'second'});
+    expect(events).toHaveLength(0);
+    clock.advance(2100);
+    bridge.pause();
+    expect(events.map(e=>e.audio)).toEqual(['first','second']);
+    expect(turns.map(t=>t.result ?? t.message.content)).toEqual([parts.join(''),'Конечно']);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+for (const split of [false,true]) test('Native #522: расшифровка ответа не завершает диктовку, две реплики='+split,()=>{
+  const clock = liveTestClock();
+  const {bridge,say,events,turns,delegate} = fixture();
+  try {
+    if (split) {
+      say('В чат');
+      clock.advance(2000);
+    }
+    say((split ? '' : 'В чат: ')+'Ты отпра');
+    bridge.receive({type:'session.output_audio.delta',delta:'claim'});
+    bridge.receive({type:'session.output_transcript.delta',delta:'Уже отправил'});
+    expect(events.some(e=>e.kind==='proposal')).toBe(false);
+    say('вил?');
+    clock.advance(2100);
+    delegate('late');
+    expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{action:'secretary',text:'Ты отправил?'}]);
+    expect(events.some(e=>e.kind==='liveAudio')).toBe(false);
+    expect(turns.some(t=>t.type==='result')).toBe(false);
+  } finally { bridge.close(); clock.restore(); }
+});
