@@ -125,7 +125,7 @@
     inset: 0 0 var(--voice-preview-bottom, 0px);
     z-index: 50;
     pointer-events: none;
-    color: #faf8f3;
+    color: #fafafa;
     user-select: none;
     --t: max(12px, env(safe-area-inset-top));
     --b: max(12px, env(safe-area-inset-bottom));
@@ -134,13 +134,13 @@
     --size: min(80vw, 332px, 46dvh);
   }
   button { background: transparent; padding: 0; border: 0; color: inherit; cursor: pointer; min-width: 44px; min-height: 44px; }
-  button:focus-visible { outline: 2px solid #ffc766; outline-offset: -2px; }
+  button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
   svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
-  .shade { position: absolute; inset: 0; background: #100b0855; backdrop-filter: blur(2px); opacity: 0; transition: opacity var(--motion); }
+  .shade { position: absolute; inset: 0; background: #0008; backdrop-filter: grayscale(1) blur(2px); opacity: 0; transition: opacity var(--motion); }
   .panel .shade { pointer-events: auto; opacity: 1; touch-action: none; }
   .hint {
     position: absolute; left: calc(50% - 11px); bottom: calc(var(--b) + var(--height) + 6px);
-    opacity: 0; color: #fff7; transition: opacity .2s;
+    opacity: 0; color: #eee; transition: opacity .2s;
   }
   .surface {
     position: absolute; overflow: hidden; pointer-events: auto; touch-action: none;
@@ -148,20 +148,20 @@
     top: calc((100% - var(--b) - var(--height)) * (1 - var(--p)));
     bottom: calc(var(--b) * (1 - var(--p)));
     border-radius: calc(34px * (1 - var(--p)));
-    background: radial-gradient(ellipse at 50% 40%, #28221b, #121211 74%);
+    background: radial-gradient(ellipse at 50% 40%, #282828, #121212 74%);
     box-shadow: 0 12px 45px #0005, inset 0 0 0 1px #ffffff18;
     transition: all var(--motion);
   }
   .surface::before {
     content: ''; position: absolute; top: 7px; left: calc(50% - 19px); width: 38px; height: 4px;
-    background: #ffffff45; border-radius: 4px; opacity: 0; transition: opacity .2s;
+    background: #ffffff80; border-radius: 4px; opacity: 0; transition: opacity .2s;
   }
   .panel .hint, .panel .surface::before { opacity: calc(1 - var(--p) * 6); }
   .full .surface { box-shadow: none; }
   .ball .surface {
     left: calc(100% - 78px); right: 12px;
     bottom: min(var(--clearance), 100% - 66px); top: max(0px, 100% - var(--clearance) - 66px);
-    border-radius: 50%; box-shadow: 0 6px 21px #29140155;
+    border-radius: 50%; box-shadow: 0 6px 21px #0008;
   }
   header, .face, .footer, .camera, .exit { position: absolute; transition: all var(--motion); }
   header { inset: 10px 10px auto; display: flex; align-items: center; gap: 6px; height: 44px; z-index: 2; }
@@ -173,7 +173,7 @@
     letter-spacing: -.4px; border-radius: 12px; margin-left: calc(7px + 41px * var(--p));
     transition: margin-left var(--motion);
   }
-  time { font: 12px monospace; letter-spacing: 1px; margin-top: 3px; color: #e3c18e; }
+  time { font: 12px monospace; letter-spacing: 1px; margin-top: 3px; color: #ddd; }
   .face {
     left: 50%; top: calc(126px + (44% - 126px) * var(--p)); transform: translate(-50%, -50%);
     --diameter: calc(142px + (var(--size) - 142px) * var(--p));
@@ -188,8 +188,8 @@
     inset-inline: 6px; bottom: calc(15px + (51px + var(--b)) * var(--p));
     display: flex; flex-direction: column; align-items: center; gap: 6px;
   }
-  .details { text-align: center; font-size: 14px; color: #b9b5ad; overflow-wrap: anywhere; max-width: 100%; }
-  .exit { left: 50%; transform: translateX(-50%); bottom: 0; opacity: 0; white-space: nowrap; color: #b9b5ad; font-size: 14px; }
+  .details { text-align: center; font-size: 14px; color: #ccc; overflow-wrap: anywhere; max-width: 100%; }
+  .exit { left: 50%; transform: translateX(-50%); bottom: 0; opacity: 0; white-space: nowrap; color: #ccc; font-size: 14px; }
   .full .exit { bottom: var(--b); opacity: 1; }
   .full .menu { opacity: 1; transition-delay: .28s; }
   .ball :is(header, .footer, .camera) { opacity: 0; visibility: hidden; transition-duration: .13s; }

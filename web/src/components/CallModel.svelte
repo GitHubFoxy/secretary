@@ -57,19 +57,19 @@
 <div class="selector mx-auto w-full max-w-md rounded-2xl border border-white/10 bg-neutral-900 text-left text-sm [color-scheme:dark]">
   <button class="flex min-h-12 w-full items-center gap-2 px-3" aria-expanded={open}
     onclick={() => { open = !open; notice = ''; }}>
-    <span class="shrink-0 rounded-lg bg-teal-300/10 px-2 py-1 text-xs font-medium text-teal-200">{model ? 'Прямой голос' : 'Каскад'}</span>
+    <span class="shrink-0 rounded-lg bg-white/10 px-2 py-1 text-xs font-medium text-neutral-100">{model ? 'Прямой голос' : 'Каскад'}</span>
     <span class="flex-1 truncate">{title}</span>
     <svg aria-hidden="true" class="size-4 text-neutral-300" class:rotate-180={open} viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="m3 6 5 5 5-5"/></svg>
   </button>
   {#if open}
     <div class="border-t border-white/10 p-3 pb-0">
       {#if catalogError}
-        <p role="alert" class="mb-2 text-xs text-amber-200">Не удалось загрузить модели прямого голоса. Откройте профиль ещё раз.</p>
+        <p role="alert" class="mb-2 text-xs text-neutral-200">Не удалось загрузить модели прямого голоса. Откройте профиль ещё раз.</p>
       {:else if connected && !catalog.length}
-        <p role="status" class="mb-2 text-xs text-amber-200">{checked ? 'На этом сервере нет доступных моделей с прямым голосом.' : 'Проверяю доступность прямого голоса…'}</p>
+        <p role="status" class="mb-2 text-xs text-neutral-200">{checked ? 'На этом сервере нет доступных моделей с прямым голосом.' : 'Проверяю доступность прямого голоса…'}</p>
       {/if}
       <div class="grid grid-cols-2 gap-1 text-xs">
-        <span class="rounded-lg bg-teal-300/10 p-2 text-teal-200">✓ Ручной</span>
+        <span class="rounded-lg bg-white/10 p-2 text-neutral-100">✓ Ручной</span>
         {#each ['Баланс', 'Максимум качества', 'Минимум задержки'] as profile}
           <button disabled class="rounded-lg bg-white/5 px-1 py-2 text-neutral-400">{profile}</button>
         {/each}
@@ -122,7 +122,7 @@
           {/each}
         </select>
       </label>
-      {#if hasRateLimit(active?.id)}<p class="text-xs text-amber-200">В тесте GPT-OSS через Vercel звонок прервался из-за лимита запросов (429).</p>{/if}
+      {#if hasRateLimit(active?.id)}<p class="text-xs text-neutral-200">В тесте GPT-OSS через Vercel звонок прервался из-за лимита запросов (429).</p>{/if}
       {#if busy}<p role="status">Сменить модель можно после ответа</p>{/if}
     {:catch}
       <p role="alert">Модели недоступны. Откройте список ещё раз.</p>
@@ -133,11 +133,11 @@
 
 <style>
   button[aria-pressed] { min-height: 44px; border-radius: 9px; }
-  button[aria-pressed=true] { background: #303030; color: #99f6e4; }
+  button[aria-pressed=true] { background: #eee; color: #171717; }
   button[aria-pressed=false]:disabled { color: #999; }
   .selector :global(label) { display: flex; align-items: center; gap: .5rem; min-height: 44px; color: #ccc; }
   .selector :global(select) { min-width: 0; flex: 1; height: 44px; text-align: right; text-overflow: ellipsis; }
-  .selector :global(select:not(.text-amber-200)) { color: white; }
+  .selector :global(select:not(.text-neutral-200)) { color: white; }
   .selector :global(select:disabled) { opacity: .7; }
   .selector :global(option) { background: #222; }
 </style>
