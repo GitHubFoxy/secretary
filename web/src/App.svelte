@@ -923,9 +923,12 @@
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
     ? resumedProgress.through : 0;
-  $: visibleHistory = resumeThrough ? history.filter(item =>
-    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
-    !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
+  // Keep empty calls in history: callChanged may reveal the first turn after hangup.
+  $: visibleHistory = history.filter(item => {
+    if (item.kind === 'call' && item.hasTurns === false && (item.durationMs != null || item.interrupted)) return false;
+    return !resumeThrough || item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+      !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind);
+  });
   $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.

@@ -50,9 +50,7 @@ export function receiveMessage(history, message) {
 
 export function uniqueMessages(history) {
   const ids = new Set();
-  // Keep the cursor in history so a late callChanged can reveal this card in place.
-  return history.filter(({clientMessageId, kind, hasTurns, durationMs, interrupted}) => {
-    if (kind === 'call' && hasTurns === false && (durationMs != null || interrupted)) return false;
+  return history.filter(({clientMessageId}) => {
     if (!clientMessageId) return true;
     if (ids.has(clientMessageId)) return false;
     ids.add(clientMessageId);

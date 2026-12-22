@@ -129,6 +129,6 @@ test('устаревшая страница не скрывает уже пол�
   const empty = {kind:'call', cursor:8, callId:'late', durationMs:0, hasTurns:false};
   const real = {...empty, hasTurns:true, revision:1};
   const after = mergeHistory([real], [empty], 8);
-  expect(uniqueMessages(after.messages)).toEqual([real]);
-  expect(uniqueMessages(mergeHistory([empty], [real], 8).messages)).toEqual([real]);
+  expect(after.messages).toEqual([real]);
+  expect(mergeHistory([empty], [real], 8).messages).toEqual([real]);
 });
