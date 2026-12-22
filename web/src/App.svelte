@@ -7,8 +7,8 @@
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
-  import { mergeHistory, insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
-  import { HISTORY_INITIAL_LIMIT, retryDelay, mergeOlder, needsInitialTopup } from './history-prefetch.js';
+  import { insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
+  import { createHistoryLoader } from './history-loader.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker, prepareUpdate, takeUpdate, switchDocument } from './updates.js';
@@ -180,9 +180,8 @@
   const handoff = takeUpdate(__SECRETARY_BUILD_ID__, new URL(location.href), () => sessionStorage);
   const resumed = cacheChat ? handoff : null;
   if (resumed) cached = resumed;
-  let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0, historyToken = 0;
+  let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
-  let historyRetryTimer = null, historyRetryAttempt = 0;
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
@@ -277,7 +276,7 @@
   let lastInteraction = performance.now();
   function updateBlocked() {
     if (!connected || connection.pending || !sessionsReceived || !current || sessionUnavailable || !historyLoaded ||
-        historyLoading || historyLoadingOlder || historyRetryTimer || !messageList || replyTarget) return true;
+        historyLoading || historyLoadingOlder || !messageList || replyTarget) return true;
     // Shared hosted origins must reload from the authenticated Host, never from another account’s snapshot.
     if (!cacheChat && (messageList.readingPosition() || returnToChat || message.trim())) return true;
     if (voiceMode || speaking || playing || voiceMessages.length || composer?.busyForUpdate() ||
@@ -351,99 +350,28 @@
   const command = value => connection.request(value).catch(err => { error = err.message; });
   const sendQueued = id => command({type:'sendQueued', id:selected, messageId:id});
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
-  function clearHistoryRetry() { if (historyRetryTimer) { clearTimeout(historyRetryTimer); historyRetryTimer = null; } }
-  function scheduleHistoryRetry(id, older, sync) {
-    clearHistoryRetry();
-    const delay = retryDelay(historyRetryAttempt++);
-    historyRetryTimer = setTimeout(() => {
-      historyRetryTimer = null;
-      if (selected !== id) return;
-      if (older && !historyHasMore) { historyLoadingOlder = false; return; }
-      loadHistory(id, older, sync);
-    }, delay);
-  }
-  async function loadHistory(id, older = false, sync = false) {
-    const token = ++historyToken;
-    if (older) historyLoadingOlder = true;
-    else historyLoading = true;
-    try {
-      if (older) {
-        const page = await connection.request({type:'read', id, before: history[0]?.cursor}, 15000);
-        if (token !== historyToken || selected !== id) return;
-        history = mergeOlder(history, page.messages);
-        setQueue(page.queue);
-        historyHasMore = page.hasMore;
-        historyLoaded = true;
-        historyRetryAttempt = 0;
-      } else if (!sync || history.length === 0) {
-        // Открытие чата: грузим сразу окно 30 (две серверные страницы по 20 с дедупом),
-        // показываются последние ~10, остальные — запас для быстрой прокрутки вверх.
-        const first = await connection.request({type:'read', id}, 15000);
-        if (token !== historyToken || selected !== id) return;
-        setQueue(first.queue);
-        let messages = first.messages;
-        let hasMore = first.hasMore;
-        if (needsInitialTopup(messages, hasMore, HISTORY_INITIAL_LIMIT) && messages.length) {
-          const second = await connection.request({type:'read', id, before: messages[0].cursor}, 15000);
-          if (token !== historyToken || selected !== id) return;
-          messages = mergeOlder(messages, second.messages);
-          setQueue(second.queue ?? queue);
-          hasMore = second.hasMore;
-        }
-        // Keep a continuous conversation between the clicked reply and the newest page.
-        while (replyTarget && hasMore && messages[0]?.cursor > replyTarget) {
-          const before = messages[0].cursor;
-          const page = await connection.request({type:'read', id, before}, 15000);
-          if (token !== historyToken || selected !== id) return;
-          if (!(page.messages[0]?.cursor < before)) break;
-          messages = mergeOlder(messages, page.messages);
-          hasMore = page.hasMore;
-        }
-        history = mergeHistory(history, messages, undefined).messages;
-        if (replyTarget && !history.some(m => m.cursor === replyTarget)) {
-          replyTarget = null;
-          error = 'Ответ из уведомления недоступен';
-        }
-        historyHasMore = hasMore;
-        historyLoaded = true;
-        historyVersion++;
-        historyRetryAttempt = 0;
-      } else {
-        const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
-        const refreshCalls = history.filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
-        const page = await connection.request({type:'read', id, refreshCalls:refreshCalls.length ? refreshCalls : undefined}, 15000);
-        if (token !== historyToken || selected !== id) return;
-        // While reading an older row, bridge the gap left by a full page of new messages.
-        let batch = page;
-        const pages = [page.messages];
-        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
-          const before = batch.messages[0].cursor;
-          batch = await connection.request({type:'read', id, before}, 15000);
-          if (token !== historyToken || selected !== id) return;
-          if (!batch.messages.length || batch.messages[0].cursor >= before) break;
-          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
-        }
-        resumeCursor = undefined;
-        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor, page.refreshedCalls);
-        history = merged.messages; setQueue(batch.queue);
-        if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
-        historyLoaded = true;
-        historyRetryAttempt = 0;
+  const historyLoader = createHistoryLoader({
+    selected: () => selected,
+    history: () => history,
+    target: () => replyTarget,
+    position: resumed?.position,
+    request: (value, timeout) => connection.request(value, timeout),
+    setQueue,
+    loading(mode) {
+      historyLoadingOlder = mode === 'older';
+      historyLoading = mode !== null && !historyLoadingOlder;
+    },
+    commit({messages, hasMore, replace, missing}) {
+      history = messages;
+      historyLoaded = true;
+      if (hasMore !== undefined) historyHasMore = hasMore;
+      if (replace) historyVersion++;
+      if (missing) {
+        replyTarget = null;
+        error = 'Ответ из уведомления недоступен';
       }
-    } catch (err) {
-      if (token !== historyToken || selected !== id) return;
-      // Офлайн/разрыв: молча ждём переподключения (после hello обновим историю), лишних повторов нет.
-      if (err.disconnected) return;
-      scheduleHistoryRetry(id, older, sync);
-    }
-    finally {
-      // Во время паузы автоповтора спиннер остаётся: догрузка выглядит как обычная фоновая подгрузка.
-      if (token === historyToken && !historyRetryTimer) {
-        if (older) historyLoadingOlder = false;
-        else historyLoading = false;
-      }
-    }
-  }
+    },
+  });
   let draftBusy = false;
   const drafts = createDrafts({onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
@@ -461,7 +389,6 @@
   }
   let workingSheet, sheetOpen = false, editorOpen = false, messageList;
   let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
-  let resumeCursor = resumed?.position ? history.at(-1)?.cursor : undefined;
   let reportState = new Map(resumed?.reports);
   $: working = sessions.filter(s => !s.secretary && s.status === 'running');
   function openWorkingThread(id) {
@@ -482,28 +409,27 @@
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
-      clearHistoryRetry(); historyRetryAttempt = 0;
       history = []; setQueue([]); agentPreview = ''; message = '';
       machineOpen = false;
       selected = id;
       drafts.select(id);
     }
-    historyLoaded = false; historyHasMore = false; historyLoading = false; historyLoadingOlder = false; historyRetryAttempt = 0; drawerOpen = false;
-    resumeCursor = undefined;
+    historyLoaded = false; historyHasMore = false; drawerOpen = false;
     if (returnToChat?.id === id) {
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
       history = saved.history;
-      if (saved.position) resumeCursor = history.at(-1)?.cursor;
+      historyLoader.reset(saved.position);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
       historyLoaded = true;
       if (saved.position != null) tick().then(() => { if (selected === id) messageList?.restorePosition(saved.position); });
-      loadHistory(id, false, true);
+      historyLoader.sync();
     } else {
       reportState = new Map();
-      loadHistory(id);
+      historyLoader.reset();
+      historyLoader.open();
     }
   }
   let sessionsReceived = false;
@@ -573,7 +499,7 @@
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
-        resumeCursor = undefined;
+        historyLoader.reset();
         // A saved draft still belongs to the previous Host. Clear before enabling
         // sends, even if the new Host never answers the draft request.
         if (historyHost !== undefined || (resumed && historyHost === resumed.replyHost)) {
@@ -597,7 +523,12 @@
       delivery.setReady(true);
       if (voiceMode) startCall();
       for (const item of voiceMessages) if (item.checkCall) checkCallReceipt(item);
-      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect(); if (selected !== null) loadHistory(selected, false, historyLoaded); updates.check();
+      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect();
+      if (selected !== null) {
+        if (historyLoaded) historyLoader.sync();
+        else historyLoader.open();
+      }
+      updates.check();
       return;
     }
     if (msg.type === 'agent_preview') {
@@ -1032,7 +963,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); clearHistoryRetry(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -1170,7 +1101,7 @@
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
-          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => loadHistory(selected, true)} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
