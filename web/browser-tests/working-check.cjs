@@ -34,7 +34,7 @@ async function check(browser, width) {
       return route.fulfill({path:path.join(process.argv[2], pathname === '/' ? 'index.html' : pathname)});
     return route.fulfill({json:{}});
   });
-  let update, broadcast, includeReply = false;
+  let disconnect, offline = false, update, broadcast, includeReply = false;
   const seen = [];
   await page.exposeFunction('wasSeen', cursor => seen.includes(cursor));
   await page.addInitScript(() => {
@@ -47,6 +47,8 @@ async function check(browser, width) {
   });
   const drafts = new Map();
   await page.routeWebSocket('**/*', ws => {
+    if (offline) return;
+    disconnect = () => { offline = true; return ws.close(); };
     const send = event => ws.send(JSON.stringify(event));
     ws.onMessage(data => {
       const {type, id, requestId, text, cursor} = JSON.parse(data);
@@ -78,6 +80,18 @@ async function check(browser, width) {
   const input = page.locator('textarea:visible');
   await chat.getByText('Сообщение 30', {exact:true}).waitFor();
   assert.equal(await counter(8).count(), 1, await header.innerText());
+  async function checkRows(status, n) {
+    const title = header.getByRole('heading', {name:'Secretary'});
+    const name = await title.boundingBox();
+    const state = await status.boundingBox();
+    assert(state.x > name.x + name.width && Math.abs(state.y + state.height/2 - name.y - name.height/2) < 2);
+    for (const el of [title, status]) assert(await el.evaluate(e => e.scrollWidth <= e.clientWidth));
+    assert(state.x + state.width <= (await header.getByRole('button',{name:/Заметки/}).boundingBox()).x);
+    if (!n) return assert.equal(await header.getByRole('button',{name:/агент/}).count(), 0);
+    const count = await counter(n).boundingBox();
+    assert.equal(count.x, name.x);
+    assert(count.y >= name.y + name.height && count.y + count.height <= (await header.boundingBox()).height);
+  }
   for (const n of [0,1,2,5,7,11,21]) {
     const list = sessions(n);
     list[0].status = 'idle';
@@ -85,8 +99,9 @@ async function check(browser, width) {
     const status = header.getByRole('status', {name:'Связь с Host установлена'});
     await status.getByText('На связи', {exact:true}).waitFor();
     if (n) await counter(n).waitFor();
-    assert.equal((await status.innerText()).replace(/\s+/g,' ').trim(), n ? 'На связи · ' + n + ' ' + forms[n] : 'На связи');
-    assert(await status.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.children].every(c => c.scrollWidth <= c.clientWidth)));
+    assert.equal((await status.innerText()).trim(), 'На связи');
+    await checkRows(status, n);
+    if (!n) await shot('zero');
     if (n === 7) {
       await shot('seven');
       await press(counter(n));
@@ -162,7 +177,7 @@ async function check(browser, width) {
   await row(names[0]).waitFor();
   assert.equal(await dialog.getByRole('button').count(), 2);
   update(0);
-  await header.getByText('Работаю…', {exact:true}).waitFor();
+  await header.getByText('На связи', {exact:true}).waitFor();
   await dialog.getByText('Все завершили работу').waitFor();
   assert.equal(await dialog.getByRole('button').count(), 1);
   await shot('empty');
@@ -242,6 +257,14 @@ async function check(browser, width) {
   await press(editor.getByRole('button', {name:'Закрыть'}));
   await editor.waitFor({state:'hidden'});
   await page.waitForFunction(cursor => window.wasSeen(cursor), reply.cursor);
+  update(7);
+  await counter(7).waitFor();
+  await disconnect();
+  const lost = header.getByRole('status', {name:'Нет связи с Host'});
+  await lost.waitFor();
+  assert.match(await lost.innerText(), /Нет связи/);
+  await checkRows(lost, 7);
+  await shot('offline');
   assert.deepEqual(errors, []);
   await page.close();
   console.log(width, 'OK');

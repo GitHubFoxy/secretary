@@ -1104,7 +1104,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar working={working.length} onworking={() => workingSheet.open()}
+    <TopBar secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
