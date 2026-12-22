@@ -4,7 +4,7 @@ import { hostPath, mcpPort, secretaryFolder, previewUrl } from './config';
 import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
 import { storeFile } from './files';
 import { modelDetails } from './models';
-import { specialistModel } from './persona';
+import { deliveryGuide, specialistModel } from './persona';
 import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
 import type { Sessions } from './sessions';
 import { createWorktree } from './worktree';
@@ -119,7 +119,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       {
         message: { type: 'string', description: 'Текст задачи или сообщения' },
         id: { type: 'number', description: `id существующего ${target}` },
-        mode: { type: 'string', enum: deliveryModes, description: 'follow_up — очередь (единственный режим создания), steer — уточнить текущий ход без прерывания, interrupt — прервать и отправить сразу. Явный mode возвращает queueId, mode и delivery.' },
+        mode: { type: 'string', enum: deliveryModes, description: deliveryGuide + ' Явный mode возвращает queueId, mode и delivery.' },
         clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре с id и mode. После обрыва повтори тот же запрос с тем же UUID. Повтор создания может породить дубль.' },
         immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
