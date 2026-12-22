@@ -1368,3 +1368,28 @@ for (const mode of [false, true]) test('сбой и промежуточный N
     expect(delivered).toEqual([]);
   }
 });
+test('после забывания факта read скрывает старый контекст и в raw, сохраняя новые события', async () => {
+  const {Memory} = await import('./memory');
+  const { db, sessions, server, calls, callTool } = setup();
+  servers.push(server);
+  const thread = await sessions.create({harness:'claude', model:'opus', reasoning:null, folder:'/tmp', name:'Проект'});
+  const id = thread.id;
+  const facts = sessions.facts;
+  const target = {id, scope:facts.view(id).scope, key:'поставка'};
+  facts.save({...target, value:'PRIVATE', version:0}, new Memory('/nonexistent'));
+  thread.send('первый');
+  calls[0].start();
+  calls[0].answer('PRIVATE');
+  await flush();
+  facts.forget({...target, version:facts.view(id).facts[0].version});
+  thread.send('второй');
+  calls[1].start();
+  calls[1].answer('PUBLIC');
+  await flush();
+  for (const raw of [false, true]) {
+    const reply = await callTool(1, 'read', {id, raw});
+    expect(JSON.stringify(reply.data)).toContain('PUBLIC');
+    expect(JSON.stringify(reply.data)).not.toContain('PRIVATE');
+  }
+  expect(chatPage(db, id).messages.some(m => m.kind === 'agent' && m.text === 'PRIVATE')).toBe(true);
+});
