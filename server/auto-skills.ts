@@ -6,46 +6,73 @@ type Rule = { order: 'by_id' | 'by_completion'; missing: 'ask' | 'separate'; ver
 type Version = Rule & { id: number; state: 'pending' | 'approved' | 'rejected' };
 const host: Access = { capabilities: ['summary.text'], permissions: [] };
 
-function validDate(value: string) {
-  return /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value)) &&
-    new Date(value).toISOString() === value.slice(0,-1) + ':00.000Z';
+function timestamp(value: string) {
+  const match = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match) return;
+  const day = new Date(match[1] + 'T00:00Z');
+  if (!Number.isFinite(day.getTime()) || !day.toISOString().startsWith(match[1])) return;
+  const time = Date.parse(value);
+  if (Number.isFinite(time)) return time;
+}
+
+function periodOf(title: string) {
+  const words = title.toLowerCase().replaceAll('ё','е').split(/[\s\p{P}]+/u).filter(Boolean);
+  let summary = 0, completed = 0;
+  let period: string | undefined;
+  for (const [i, word] of words.entries()) {
+    if (['сводка','сводку','отчет','итоги'].includes(word)) summary++;
+    else if (['выполненных','выполненного','завершенных','завершенным','закрытых'].includes(word)) completed++;
+    else if (word === 'сегодня' || word === 'вчера' || (word === 'неделю' && words[i-1] === 'за')) {
+      if (period) return;
+      period = word;
+    } else if (!['составь','подготовь','покажи','сделай','дай','по','за','задач','работ','дел','пожалуйста','список','списку','из'].includes(word)) return;
+  }
+  if (summary === 1 && completed === 1) return period;
+}
+
+function ascii(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 function summary(text: string) {
   const [title, ...rows] = text.trim().split(/\r?\n/);
-  if (!/^(?:(?:сделай|подготовь|составь|покажи) )?(?:сводк[ау]|отчет|итоги) (?:выполненных|завершенных|закрытых)(?: работ| задач)? (?:за )?(?:сегодня|вчера|неделю):?$/.test(title.toLowerCase().replaceAll('ё','е'))) return;
-  if (!rows.length || rows.length > 100) return;
+  const period = periodOf(title);
+  if (!period || !rows.length || rows.length > 100) return;
   const ids = new Set<string>();
-  const normalized = [];
+  const normalized: [string, string, number, number|null][] = [];
   const completed = [];
   const unknown = [];
   for (const row of rows) {
     const fields = row.split('|').map(v => v.trim());
     const [id, status, created, done] = fields;
-
-    if (fields.length !== 4 || !/^[a-z0-9_-]{1,32}$/i.test(id) || ids.has(id) ||
-        !['готово','в работе','открыто'].includes(status) || !validDate(created) ||
-        (!['–','-'].includes(done) && !validDate(done))) return;
+    if (fields.length !== 4 || !/^[a-zA-Z0-9-]{1,32}$/.test(id) || ids.has(id) ||
+        !['готово','открыто'].includes(status)) return;
+    const start = timestamp(created);
+    const time = done === '–' ? null : timestamp(done);
+    if (start === undefined || time === undefined) return;
     ids.add(id);
-    const absent = done === '–' || done === '-';
     if (status === 'готово') {
-      if (absent) unknown.push(id);
-      else completed.push({id, time: Date.parse(done)});
+      if (time === null) unknown.push(id);
+      else completed.push({id, time});
     }
-    normalized.push([id.toUpperCase(),status,created,absent ? '-' : done].join('|'));
+    normalized.push([id,status,start,time]);
   }
-  const digest = createHash('sha256').update(normalized.sort().join('\n')).digest('hex');
-  return {digest, title: title.toLowerCase(), completed, unknown};
+  normalized.sort(([a],[b]) => ascii(a,b));
+  const digest = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
+  return {digest, period, completed, unknown: unknown.sort(ascii)};
 }
 
 function control(task: NonNullable<ReturnType<typeof summary>>, rule: Rule, now: number) {
-  const {title, completed, unknown} = task;
+  const {period, completed, unknown} = task;
   if (unknown.length && rule.missing === 'ask') return {ask: unknown};
-  const day = 86_400_000;
-  const end = (Math.floor(now / day) + (title.includes('вчера') ? 0 : 1)) * day;
-  const start = end - (title.includes('неделю') ? 7 : 1) * day;
+  const date = new Date(now);
+  const week = period === 'неделю';
+  const offset = week ? (date.getDay() + 6) % 7 : period === 'вчера' ? 1 : 0;
+  const midnight = (days: number) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - offset + days).getTime();
+  const start = midnight(0);
+  const end = midnight(week ? 7 : 1);
   const ids = completed.filter(row => row.time >= start && row.time < end)
-    .sort((a,b) => (rule.order === 'by_completion' && a.time - b.time) || a.id.localeCompare(b.id,'en'))
+    .sort((a,b) => (rule.order === 'by_completion' && a.time - b.time) || ascii(a.id,b.id))
     .map(row => row.id);
   return {ids, count: ids.length, separate: unknown};
 }
@@ -59,7 +86,7 @@ function compile({order, missing, verify}: Rule) {
   const check = verify === 'count' ? 'количество' : 'номера и количество';
   return {
     name: 'summary/completed-period', capabilities: ['summary.text'], permissions: [] as string[],
-    instruction: `Считай только готовые работы по дате завершения (четвёртый столбец) за указанный период UTC, исключая правую границу. Если даты нет, ${unknown}. Сортируй ${direction}. Сверь и укажи ${check}. Только текст.`,
+    instruction: `Считай только готовые работы по дате завершения (четвёртый столбец) за указанный период в часовом поясе Host, исключая правую границу. Если даты нет, ${unknown}. Сортируй ${direction}. Сверь и укажи ${check}. Только текст.`,
   };
 }
 
@@ -102,24 +129,30 @@ export class AutoSkills {
       this.previous = {digest, time: now};
       return;
     }
-    if (!previous || now - previous.time > 30 * 60_000) return;
+    if (!previous || now < previous.time || now - previous.time >= 30 * 60_000) return;
     const match = /^считай только готовые по дате завершения, без даты (отдельно|уточняй), по (номеру|времени завершения), (?:сверь|проверь) (номера и количество|количество)[.!]?$/.exec(text.trim().toLowerCase());
     if (!match) return;
     const order = match[2] === 'номеру' ? 'by_id' : 'by_completion';
     const missing = match[1] === 'уточняй' ? 'ask' : 'separate';
     const verify = match[3] === 'количество' ? 'count' : 'count_and_ids';
     const key = [order,missing,verify].join('/');
+    if (this.db.query("SELECT 1 FROM summary_versions WHERE state='rejected' AND direction=? AND missing=? AND verify=?")
+        .get(order, missing, verify)) return;
     const versions = this.versions();
     if (versions.some(v => v.state === 'pending')) return;
     const same = versions.some(v => v.id === active && v.order === order && v.missing === missing && v.verify === verify);
-    const evidence = key + ':' + previous.digest;
-    if (!same && sample?.startsWith(key + ':') && sample !== evidence) {
+    if (same) return;
+    // Legacy samples have no timestamp and cannot establish freshness.
+    const [firstKey, firstDigest, recorded] = sample?.split(':') ?? [];
+    const age = now - Number(recorded);
+    if (firstKey === key && age >= 0 && age < 30 * 86_400_000) {
+      if (firstDigest === previous.digest) return;
       compile({order, missing, verify});
       this.db.transaction(() => {
         this.db.run("INSERT INTO summary_versions(direction,missing,verify,state) VALUES (?,?,?,'pending')", [order,missing,verify]);
         this.db.run('UPDATE summary_settings SET sample=NULL, revision=revision+1');
       })();
-    } else this.db.run('UPDATE summary_settings SET sample=?', [same ? null : evidence]);
+    } else this.db.run('UPDATE summary_settings SET sample=?', [key + ':' + previous.digest + ':' + now]);
   }
 
   decide(action: string, version: number, revision: number) {
