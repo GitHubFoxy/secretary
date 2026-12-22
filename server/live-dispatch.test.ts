@@ -226,7 +226,7 @@ test(mode+(direct?' — #543, прямое обращение к специал�
   const events:any[] = [], provider:string[] = [];
   const owner = (e:object)=>events.push(e);
   const target = direct ? await sessions.create({parentId:1,folder:root,harness:'claude',name:'Тестовый наставник',model:'opus',reasoning:null}) : undefined;
-  const question = target ? 'Передай специалисту №'+target.id+' тестовый вопрос' : 'Проверь календарь';
+  let question = target ? 'Передай специалисту №'+target.id+' тестовый вопрос' : 'Проверь календарь';
   const chat = new LiveChat(sessions,db);
   const native = 'openai/gpt-live-1';
   const ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(s),
@@ -286,6 +286,21 @@ test(mode+(direct?' — #543, прямое обращение к специал�
       turns[1].finish('Блокер: нет доступа к тестовой системе');
       await Bun.sleep(10);
       expect(provider.join('')).not.toContain('тестовой системе');
+      question = 'Ты отправил сообщение?';
+      if (mode === 'native') {
+        receive('session.input_transcript.delta',{delta:question});
+        receive('session.delegation.created',{delegation:{target:'client',id:'check-delivery'}});
+      } else {
+        stream.audio(speech.toString('base64'));
+        stream.commit(crypto.randomUUID());
+        await Bun.sleep(5);
+      }
+      const check = events.findLast(e=>e.kind==='proposal');
+      expect(check?.tool?.name).toBe('delivery');
+      await stream.decision({token:check.token,action:'tool',...check.tool});
+      expect(provider.join('')).toContain('не выполнено');
+      expect(provider.join('')).not.toContain('Уже сделано');
+      expect(turns).toHaveLength(2);
       expect(turns[0].options.stop.aborted).toBeFalse();
       turns[0].finish('Ответ в чате');
       await Bun.sleep(10);

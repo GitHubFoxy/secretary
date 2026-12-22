@@ -1,3 +1,4 @@
+import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
 import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT } from './persona';
@@ -205,7 +206,7 @@ export class LiveBridge {
       return this.reply(id,'Ничего не принято. Дождись подтверждения предыдущего запроса или попроси повторить.');
     const tasks = this.tasks.list();
     const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(text) ? 'cancel'
-      : /^(?:а\s+)?ты\s+отправил[аи]?(?!\p{L})|квитанци/iu.test(text) ? 'secretary'
+      : asksDelivery(text) ? 'secretary'
       : /памят|помнишь|запомни|вспомни|инструмент|^(?:передай\s+)?в чат(?!\p{L})/iu.test(text) ? 'secretary'
       : /отч[её]т/iu.test(text) ? 'report'
       : /истори[ияю]|контекст|предыдущ.*чат/iu.test(text) ? 'context'

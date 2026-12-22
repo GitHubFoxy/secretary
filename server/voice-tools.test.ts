@@ -50,7 +50,10 @@ test('#543: голосовой запрос напрямую тестовому 
     expect(await receipt()).toContain('Нет квитанции');
     const req = f.tools.suggest('Отправь тестовое сообщение специалисту №'+target.id)!;
     expect(req.name).toBe('send');
-    expect(f.tools.suggest('Ты отправил?')?.name).toBe('delivery');
+    for (const phrase of ['Ты отправил?', 'А ты уже отправила сообщение?', 'Письмо дошло?', 'Проверь, доставлено ли сообщение'])
+      expect(f.tools.suggest(phrase)?.name).toBe('delivery');
+    expect(f.tools.suggest('Я отправил сообщение')).toBeUndefined();
+    expect(f.tools.suggest('Передай №'+target.id+' что я отправил письмо')?.name).toBe('send');
     const key = crypto.randomUUID();
     const send = ()=>f.tools.execute(key,req.name,req.args);
     await Promise.all([send(),send()]);

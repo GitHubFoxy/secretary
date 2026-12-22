@@ -26,6 +26,13 @@ const labels = {
 type Receipt = {key:string; target:number; status:keyof typeof labels};
 const hash = (text:string)=>createHash('sha256').update(text).digest('hex');
 
+export function asksDelivery(text:string) {
+  const question = text.trim().replace(/^(?:скажи|проверь|подскажи)[, ]+/iu, '');
+  return /^(?:а\s+)?(?:(?:ты|вы|уже|точно|всё-таки)\s+)*(?:отправил[аи]?|передал[аи]?)(?!\p{L})/iu.test(question)
+    || /^(?:(?:сообщение|письмо|оно|уже)\s+)*(?:отправлено|доставлен[аоы]?|дошло)(?!\p{L})/iu.test(question)
+    || /^(?:покажи\s+)?квитанци[яию](?!\p{L})/iu.test(question);
+}
+
 export class VoiceTools {
   constructor(private db:Database, private chat:LiveChat, private dispatcher:Dispatcher,
     private display:(value:string)=>void, private callId:string = crypto.randomUUID()) {}
@@ -48,7 +55,7 @@ export class VoiceTools {
     const numbers = [...text.matchAll(/(?:#|№)\s*(\d+)/g)].map(m=>Number(m[1]));
     const targets = threads.filter(t=>numbers.includes(t.id) || text.toLowerCase().includes(t.name.toLowerCase()));
     const args = targets.length===1 ? {id:targets[0].id} : {};
-    if (/отправил[аи]?\s*(?:ли|уже|\?|$)|доставлен|дошло|передал[аи]?\s*\?/iu.test(text))
+    if (asksDelivery(text))
       return {name:'delivery',args};
     if (/напиши|передай|отправь|сообщи/iu.test(text) && (targets.length || numbers.length))
       return {name:'send',args:{...args,message:text}};
