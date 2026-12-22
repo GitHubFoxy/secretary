@@ -34,7 +34,8 @@ async function fixture() {
   const send = (e:object)=>events.push(e);
   const model = 'gpt-live-1';
   const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'default'};
-  const rt = new Realtime({requireActive(){}} as unknown as VoiceCalls,()=>{},{
+  const call = {turnIds:new Set<string>()};
+  const rt = new Realtime({requireActive(){return call;}} as unknown as VoiceCalls,()=>{},{
     SECRETARY_REALTIME_MODEL:model,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid',SECRETARY_REALTIME_KEY:'test',
   },()=>{
     const socket = new Socket();
