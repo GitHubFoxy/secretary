@@ -1,3 +1,4 @@
+import { confirmReply } from './replies';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -81,6 +82,7 @@ export class Session {
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
+  callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
   onUsageLimit?: (limit: { resetsAt?: number }, source?: string) => void;
@@ -529,8 +531,8 @@ export class Session {
             turn.answer = this.row.parent_id ? final : answer?.text ?? turn.answer;
             if (answer || failed) {
               turn.reply?.receipt?.resolve(false);
-              const visible = this.id === SECRETARY_ID || !isInternal(this.row);
-              turn.reply = visible && !turn.voice && !event.callId && answer?.final && !failed ? { cursor } : undefined;
+              const visible = this.id === SECRETARY_ID || (!this.callTask && !isInternal(this.row));
+              turn.reply = visible && turn.delivery === 'accepted' && !turn.voice && !event.callId && !event.voice && answer?.final && !failed ? { cursor } : undefined;
             }
           }
           if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
@@ -553,11 +555,23 @@ export class Session {
         }
       }
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
+      if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
+        const { cursor, receipt } = turn.reply;
+        try {
+          confirmReply(this.db, this.id, cursor, !!receipt);
+          receipt?.resolve(true);
+        } catch (error) {
+          receipt?.resolve(false);
+          turn.reply = undefined;
+          console.error('Reply registration failed', error);
+        }
+      }
       if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
         else if (turn.delivery !== 'accepted') this.emit({type:'error', ...delivery, message:'Агент завершился без подтверждения сообщения'});
       }
     } catch (error) {
+      turn.reply?.receipt?.resolve(false);
       completed = false;
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.stop.signal.aborted && (compact || !turn.restarting)) {

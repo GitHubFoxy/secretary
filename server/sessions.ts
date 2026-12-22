@@ -1,4 +1,4 @@
-import { replyHello, unreadCounts } from './replies';
+import { restoreReplies, replyHello, unreadCounts } from './replies';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
@@ -35,7 +35,11 @@ type Options = {
 export class SessionCreationRejected extends Error {}
 
 export class Sessions {
-  readonly callTasks = new CallTasks(this, settings => this.insert(settings));
+  readonly callTasks = new CallTasks(this, settings => {
+    const session = this.insert(settings);
+    session.callTask = true;
+    return session;
+  });
   readonly schedules: Schedules;
   private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
@@ -69,7 +73,10 @@ export class Sessions {
       .get(cursor, sessionId) as {seen: number} | null;
     if (!row) throw new Error('Ответ не найден');
     if (row.seen) return true;
-    this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
+    this.db.transaction(() => {
+      const result = this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
+      if (!result.changes) throw new Error('Не удалось сохранить прочтение');
+    })();
     this.options.publish?.({type:'replySeen', cursor, sessionId});
     this.options.publish?.(unreadCounts(this.db));
     return true;
@@ -110,6 +117,7 @@ export class Sessions {
   // Loads every Session. Turns that were running when Secretary died are marked interrupted;
   // their messages already in flight become delivery_uncertain inside each queue.
   load(secretaryFolder: string) {
+    restoreReplies(this.db);
     this.folder = secretaryFolder;
     const emit = (id: number, event: object) => this.get(id).emit(event);
     this.approvals = { skills: new Skills(secretaryFolder, emit), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
@@ -335,9 +343,7 @@ export class Sessions {
       if (this.callTasks.report(session, source, answer, discard)) return;
       if (reply) {
         const { cursor, receipt } = reply;
-        this.db.query('INSERT INTO secretary_replies (cursor, seen, session_id) VALUES (?, ?, ?)').run(cursor, Number(!!receipt), session.id);
         if (receipt) {
-          receipt.resolve(true);
           this.options.publish?.({type:'replySeen', cursor, sessionId:session.id});
         } else {
           this.options.publish?.(unreadCounts(this.db));

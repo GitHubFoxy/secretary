@@ -1459,7 +1459,7 @@ test('активный звонок отличается от прерванно
 
 async function voiceTask() {
   const folder = mkdtempSync(join(tmpdir(), 'task-'));
-  const {sessions, calls, published} = setup(undefined, folder);
+  const {db, sessions, calls, published} = setup(undefined, folder);
   const parent = sessions.get(1);
   const target = Object.assign(() => {}, {signal:new AbortController().signal});
   const callId = crypto.randomUUID();
@@ -1475,7 +1475,7 @@ async function voiceTask() {
   await tick();
   say();
   return {
-    calls, published, parent, child, say,
+    db, calls, published, parent, child, say,
     update: () => sessions.callTasks.run({action:'update', taskId, message:'новое'}),
     cancel: () => sessions.callTasks.run({action:'cancel', taskId}),
     [Symbol.dispose]() { rmSync(folder, {recursive:true, force:true}); },
@@ -1487,6 +1487,7 @@ test('замена до доставки отчёта сохраняет ист�
   p.calls[1].answer('OLDRESULT');
   await tick();
   expect(p.parent.queue.length).toBe(1);
+  expect(unreadCounts(p.db).counts).toEqual({});
   expect((await p.update()).taskId).toBe(p.child.id);
   await p.update();
   expect(p.calls).toHaveLength(4);
@@ -2016,6 +2017,7 @@ test.each(['stop','interrupt','result'])('restart during %s must not revive the 
   else if (action === 'stop') s.stop();
   else s.interrupt();
   const next = setup(first.db);
+  expect(unreadCounts(first.db).counts).toEqual({});
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
 });
@@ -2755,4 +2757,83 @@ test('отложенная рассылка пропускает старую з
   expect(replies(db, 0)).toEqual({items:[], through:cursor, hasMore:false});
   expect(replies(db, cursor).items).toEqual([]);
   db.close();
+});
+
+for (const seen of [false, true]) {
+  test(`после отказа регистрации восстанавливается один подтверждённый ответ, раннее чтение ${seen}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reply-recovery-'));
+    const path = join(dir, 'history.sqlite');
+    let db = openDatabase(path);
+    try {
+      const {calls, sessions, published} = setup(db);
+      sessions.get(1).send('вопрос');
+      calls[0].start();
+      calls[0].options.onEvent({type:'result', result:'ответ'});
+      const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+      const receipts = seen ? [sessions.replySeen(cursor), sessions.replySeen(cursor)] : [];
+      db.exec("CREATE TEMP TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+      calls[0].end(true);
+      await tick();
+      expect(await Promise.all(receipts)).toEqual(seen ? [false, false] : []);
+      expect(replyHello(db).replyCursor).toBe(0);
+      expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+      expect(() => setup(db)).toThrow('disk');
+      for (let i = 0; i < 2; i++) {
+        db.close();
+        db = openDatabase(path);
+        const restored = setup(db);
+        expect(replyHello(db).replyCursor).toBe(cursor);
+        expect(replies(db, 0).items).toEqual(seen || i ? [] : [{cursor, text:'ответ'}]);
+        expect(unreadCounts(db).counts).toEqual(seen || i ? {} : {1:1});
+        expect(restored.sessions.replySeen(cursor)).toBe(true);
+        expect(restored.published.some(e => e.type === 'secretary_reply')).toBe(false);
+      }
+    } finally {
+      db.close();
+      rmSync(dir, {recursive:true, force:true});
+    }
+  });
+}
+
+test('две ранние квитанции относятся только к последнему успешному финалу', async () => {
+  const {db, calls, sessions, published} = setup();
+  const main = sessions.get(1);
+  for (const action of ['interrupt', 'stop', 'failed', 'success']) {
+    main.send('вопрос');
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent(codexMessage('первый', 'final_answer'));
+    const first = sessions.replySeen(chatPage(db, 1).messages.at(-1)!.cursor);
+    call.options.onEvent(codexMessage('второй', 'final_answer'));
+    expect(await first).toBe(false);
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipts = [sessions.replySeen(cursor), sessions.replySeen(cursor)];
+    if (action === 'interrupt') main.interrupt();
+    if (action === 'stop') main.stop();
+    if (action === 'failed') call.options.onEvent({method:'turn/completed', params:{turn:{status:'failed'}}});
+    call.end(true);
+    const ok = action === 'success';
+    expect(await Promise.all(receipts)).toEqual([ok, ok]);
+    await tick();
+    setup(db);
+    expect(replyHello(db).replyCursor).toBe(ok ? cursor : 0);
+    expect(unreadCounts(db).counts).toEqual({});
+  }
+  expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+});
+
+test('ошибка отметки прочтения не подтверждает её другому клиенту', async () => {
+  const {db, sessions, calls} = setup();
+  sessions.get(1).send('вопрос');
+  calls[0].start();
+  calls[0].answer('ответ');
+  await tick();
+  const cursor = replyHello(db).replyCursor;
+  db.exec("CREATE TRIGGER broken AFTER UPDATE ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(() => sessions.replySeen(cursor)).toThrow('disk');
+  expect(unreadCounts(db).counts).toEqual({1:1});
+  db.exec('DROP TRIGGER broken');
+  expect(sessions.replySeen(cursor)).toBe(true);
+  expect(sessions.replySeen(cursor)).toBe(true);
+  expect(unreadCounts(db).counts).toEqual({});
 });

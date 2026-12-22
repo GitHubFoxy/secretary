@@ -33,3 +33,31 @@ export async function publishUnread(db: Database, event: {type: 'secretary_reply
   await Bun.sleep(750);
   if (db.query('SELECT 1 FROM chat_replies WHERE cursor = ? AND session_id = ? AND seen = 0').get(event.cursor, SECRETARY_ID)) publish(event);
 }
+
+// A final event alone is not proof that the harness accepted and completed the turn.
+export function restoreReplies(db: Database) {
+  db.exec(`CREATE TABLE IF NOT EXISTS confirmed_replies (
+    cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, seen INTEGER NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS delete_confirmed_reply AFTER DELETE ON events BEGIN
+    DELETE FROM confirmed_replies WHERE cursor = OLD.rowid;
+  END`);
+  flushReplies(db);
+}
+
+function flushReplies(db: Database) {
+  db.transaction(() => {
+    const inserted = db.query(`INSERT INTO secretary_replies (cursor, session_id, seen)
+      SELECT cursor, session_id, seen FROM confirmed_replies WHERE true
+      ON CONFLICT(cursor) DO UPDATE SET seen = max(seen, excluded.seen)`).run();
+    const removed = db.query('DELETE FROM confirmed_replies').run();
+    if (inserted.changes !== removed.changes) throw new Error('Не удалось зарегистрировать все ответы');
+  })();
+}
+
+export function confirmReply(db: Database, sessionId: number, cursor: number, seen: boolean) {
+  // Commit separately so a failed insert or a restart can be retried on load.
+  const saved = db.query('INSERT INTO confirmed_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
+  if (!saved.changes) throw new Error('Не удалось сохранить подтверждение ответа');
+  flushReplies(db);
+}
