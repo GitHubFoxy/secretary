@@ -47,7 +47,20 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
 
     private var callAudio: CallAudioRoute? = null
 
+    private var audioPage: JavaScriptReplyProxy? = null
+
+    private fun startCallAudio() {
+        val page = audioPage ?: return
+        if (!isAttachedToWindow || destroyed || !trusted() || callAudio != null) return
+        callAudio = CallAudioRoute(context) { state ->
+            // Permanent loss needs a new gesture, even if the window is reattached.
+            if (state == "lost") audioPage = null
+            page.postMessage(state)
+        }.also { it.start() }
+    }
+
     internal fun endCallAudio() {
+        audioPage = null
         callAudio?.close()
         callAudio = null
     }
@@ -67,8 +80,8 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
             when (message.data) {
                 "start" -> {
                     endCallAudio()
-                    if (!isAttachedToWindow) return@addWebMessageListener
-                    callAudio = CallAudioRoute(context) { proxy.postMessage(it) }.also { it.start() }
+                    audioPage = proxy
+                    startCallAudio()
                 }
                 "stop" -> endCallAudio()
             }
@@ -177,8 +190,16 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         super.destroy()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startCallAudio()
+    }
+
     override fun onDetachedFromWindow() {
-        endCallAudio()
+        // Detaching the view doesn't necessarily navigate the document or fire pagehide.
+        callAudio?.close()
+        callAudio = null
+        audioPage?.postMessage("interrupted")
         focused = false
         reply = null
         files.values.forEach { it.first.delete() }

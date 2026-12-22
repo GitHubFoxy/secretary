@@ -1,7 +1,7 @@
 // Bind only after the microphone and the audio pipeline have started.
 // Native shares its audio clock with capture. Only the caller can pause output safely.
-export function watchCallAudioRoute({recover, onFocus}, view = window) {
-  const bridge = view.SecretaryCallAudio;
+export function watchCallAudioRoute({recover, onFocus, cascade = false}, view = window) {
+  const bridge = view.SecretaryCallAudio ?? (cascade && view.SecretaryCallVolume);
   if (!bridge) return;
   let active = false, focus;
 
@@ -34,7 +34,7 @@ export function watchCallAudioRoute({recover, onFocus}, view = window) {
     } else restore();
   }
 
-  bridge.onmessage = message;
+  if (view.SecretaryCallAudio) bridge.onmessage = message;
   view.addEventListener('pageshow', start);
   view.addEventListener('pagehide', stop);
   view.addEventListener('focus', restore);
@@ -43,7 +43,7 @@ export function watchCallAudioRoute({recover, onFocus}, view = window) {
   start();
   return () => {
     stop();
-    bridge.onmessage = null;
+    if (view.SecretaryCallAudio) bridge.onmessage = null;
     view.removeEventListener('pageshow', start);
     view.removeEventListener('pagehide', stop);
     view.removeEventListener('focus', restore);

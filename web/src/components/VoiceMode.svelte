@@ -103,6 +103,7 @@
       };
       context.createMediaStreamSource(media).connect(node);
       releaseRoute = watchCallAudioRoute({
+        cascade: model.mode === 'cascade',
         recover: () => resumeAudio(context),
         onFocus: value => call.focus(value),
       });

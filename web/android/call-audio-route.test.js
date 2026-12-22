@@ -73,3 +73,22 @@ test('переход с динамика на Bluetooth и обратно не �
   expect(resumed).toEqual(['speaker', 'A2DP', 'SCO', 'BLE', 'speaker']);
   expect(commands).toEqual(['start', 'stop']);
 });
+
+test('старый APK управляет громкостью только в Cascade, новый мост имеет приоритет', () => {
+  const view = new EventTarget();
+  view.document = new EventTarget();
+  const events = [];
+  view.SecretaryCallVolume = {postMessage: action => events.push(action)};
+  const connect = cascade => watchCallAudioRoute({cascade, recover() {}, onFocus() {}}, view);
+  expect(connect(false)).toBeUndefined();
+  const close = connect(true);
+  expect(events).toEqual(['start']);
+  view.dispatchEvent(new Event('pagehide'));
+  view.dispatchEvent(new Event('pageshow'));
+  close();
+  view.dispatchEvent(new Event('pageshow'));
+  expect(events).toEqual(['start','stop','start','stop']);
+  view.SecretaryCallAudio = {postMessage: action => events.push('new:'+action)};
+  connect(true)();
+  expect(events.slice(4)).toEqual(['new:start','new:stop']);
+});
