@@ -410,7 +410,8 @@
         historyRetryAttempt = 0;
       } else {
         const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
-        const page = await connection.request({type:'read', id}, 15000);
+        const refreshCalls = history.filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
+        const page = await connection.request({type:'read', id, refreshCalls:refreshCalls.length ? refreshCalls : undefined}, 15000);
         if (token !== historyToken || selected !== id) return;
         // While reading an older row, bridge the gap left by a full page of new messages.
         let batch = page;
@@ -423,7 +424,7 @@
           pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
         }
         resumeCursor = undefined;
-        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor, page.refreshedCalls);
         history = merged.messages; setQueue(batch.queue);
         if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;

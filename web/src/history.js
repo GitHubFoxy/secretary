@@ -1,8 +1,13 @@
-export function mergeHistory(current, page, lastCursor) {
+export function mergeHistory(current, page, lastCursor, refreshedCalls = []) {
   const overlap = lastCursor !== undefined && page.some(message => message.cursor === lastCursor);
   const retained = overlap ? current : current.filter(message => message.cursor > (page.at(-1)?.cursor ?? 0));
   const byCursor = new Map();
-  for (const message of [...retained, ...page]) {
+  const states = new Map(refreshedCalls.map(call => [call.callId, call]));
+  for (let message of [...retained, ...page]) {
+    const state = message.kind === 'call' && states.get(message.callId);
+    if (state) message = {...message, ...state,
+      durationMs:message.durationMs ?? state.durationMs,
+      hasTurns:message.hasTurns || state.hasTurns};
     const previous = byCursor.get(message.cursor);
     // A reply committed while the page was loading cannot become empty again.
     if (message.kind === 'call' && previous?.hasTurns && !message.hasTurns) {

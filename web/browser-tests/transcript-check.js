@@ -18,7 +18,11 @@ try {
       socket = ws;
       publish = msg => ws.send(JSON.stringify(msg));
       ws.onMessage(data => {
-        const {type, requestId, callId} = JSON.parse(data);
+        const {type, requestId, callId, refreshCalls} = JSON.parse(data);
+        if (type === 'read' && refreshCalls?.includes('aborted')) {
+          return publish({type:'reply', requestId, messages:[{kind:'user',cursor:7,text:'После подключения'}],
+            refreshedCalls:[{callId:'aborted',durationMs:null,interrupted:true,hasTurns:true}],queue:[]});
+        }
         if (type === 'callStart') {
           starts.push(callId);
           (starts.length === 1 ? first : second).resolve();
@@ -71,6 +75,13 @@ try {
     await modal.getByText('Ответ late').waitFor();
     await modal.getByRole('button',{name:'Закрыть'}).click();
     assert.equal(await button(/Голосовой звонок/).count(),3);
+    publish({type:'message',sessionId:1,message:{kind:'user',cursor:7,text:'Перед подключением'}});
+    await page.getByText('Перед подключением').waitFor();
+    await socket.close();
+    await page.getByText('После подключения').waitFor();
+    await button(/Голосовой звонок · прерван/).click();
+    await modal.getByText('Ответ aborted').waitFor();
+    await modal.getByRole('button',{name:'Закрыть'}).click();
     await button('Позвонить').click();
     const within = promise => Promise.race([promise, page.waitForTimeout(5000).then(() => assert.fail('Нет события звонка'))]);
     await within(first.promise);

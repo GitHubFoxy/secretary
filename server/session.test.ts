@@ -2413,3 +2413,20 @@ test('завершённый звонок без речи сохраняет м�
   expect(chatPage(db,1).messages).toEqual([{...live[1],hasTurns:true}]);
   expect(voice.transcript(cmd).messages).toEqual([{role:'assistant',text:'поздний ответ'}]);
 });
+
+test('синхронизация проверяет поздний ответ за пределами последней страницы без выдачи текста', () => {
+  const {db,sessions} = setup();
+  const voice = new VoiceCalls(db, () => {});
+  const cmd = {id:1,callId:crypto.randomUUID()};
+  const socket = () => {};
+  voice.start(cmd, socket);
+  voice.end({...cmd,durationMs:6000},socket);
+  const session = sessions.get(1);
+  for (let i=0; i<21; i++) session.emit({type:'result',result:String(i)});
+  session.emit({type:'result',result:'поздно',callId:cmd.callId});
+  const page = chatPage(db,1,undefined,[cmd.callId]);
+  expect(page.messages).toHaveLength(20);
+  expect(page.messages.some(m => m.kind === 'call')).toBe(false);
+  expect(page.refreshedCalls).toEqual([{callId:cmd.callId,durationMs:6000,hasTurns:true}]);
+  expect(chatPage(db,2,undefined,[cmd.callId]).refreshedCalls).toBeUndefined();
+});

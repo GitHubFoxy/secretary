@@ -132,3 +132,11 @@ test('устаревшая страница не скрывает уже пол�
   expect(after.messages).toEqual([real]);
   expect(mergeHistory([empty], [real], 8).messages).toEqual([real]);
 });
+
+test('после реконнекта ранее пустой звонок до текущей страницы снова виден в исходном месте', () => {
+  const call = {kind:'call', cursor:1, callId:'late', durationMs:6000, hasTurns:false};
+  const page = messages(2,3,4);
+  const result = mergeHistory([call,...page], page, 4, [{callId:'late',durationMs:6000,hasTurns:true}]);
+  expect(result.overlap).toBe(true);
+  expect(result.messages).toEqual([{...call,hasTurns:true},...page]);
+});
