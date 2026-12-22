@@ -1,4 +1,4 @@
-import { expect, test, setSystemTime } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { VoiceCalls } from './calls';
 import { openDatabase, writeEvent } from './database';
 import { Realtime } from './realtime';
@@ -175,52 +175,16 @@ for (const {playedMs, trailing} of [
   });
 }
 
-test('catalog shares a silent handshake and expires both success and denial', async () => {
-  const {rt, cmd, connections, ws, sent, receive, events, db} = fixture();
-  const now = Date.now();
+test('listing configured voices never initiates a provider handshake', async () => {
+  const {rt, cmd, connections, sent, events, db} = fixture();
   try {
-    setSystemTime(now);
-    let settled = false;
-    const first = rt.models(cmd).then(result => { settled = true; return result; });
-    const second = rt.models(cmd);
-    expect(connections()).toBe(1);
-    ws.onopen!(new Event('open'));
-    receive('session.created');
-    await Promise.resolve();
-    expect(settled).toBeFalse();
-    receive('session.updated');
-    const catalog = await first;
-    expect(catalog.models[0].voices).toContain(cmd.voice);
-    expect(await second).toEqual(catalog);
-    expect(await rt.models(cmd)).toEqual(catalog);
-    expect(connections()).toBe(1);
-    expect(ws.readyState).toBe(3);
-    expect(sent.map(e => e.type)).toEqual(['session.update']);
-
-    setSystemTime(now + 31000);
-    const denied = rt.models(cmd);
-    expect(connections()).toBe(2);
-    receive('error', {error:{code:'invalid_api_key', message:'private'}});
-    expect(await denied).toEqual({models:[]});
-    expect(await rt.models(cmd)).toEqual({models:[]});
-    expect(connections()).toBe(2);
-    setSystemTime(now + 62000);
-    const retry = rt.models(cmd);
-    expect(connections()).toBe(3);
-    ws.onerror!(new Event('error'));
-    expect(await retry).toEqual({models:[]});
+    const [first, second] = await Promise.all([rt.models(cmd),rt.models(cmd)]);
+    expect(first.models[0].voices).toContain(cmd.voice);
+    expect(second).toEqual(first);
+    expect(connections()).toBe(0);
+    expect(sent).toEqual([]);
     expect(events).toEqual([]);
-  } finally {
-    setSystemTime();
-    db.close();
-  }
-});
-
-test('catalog closes an unresponsive socket before the client timeout', async () => {
-  const {rt, cmd, ws, db} = fixture();
-  expect(await rt.models(cmd)).toEqual({models:[]});
-  expect(ws.readyState).toBe(3);
-  db.close();
+  } finally { db.close(); }
 });
 
 for (const action of ['legacy', 'cancel', 'played', 'disconnect', 'early']) {

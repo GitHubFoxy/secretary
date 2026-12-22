@@ -100,7 +100,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = null; });
 
   const streamAsr = createStreamAsr(async (command, timeout) => {
     const call = activeCall;
@@ -905,20 +905,11 @@
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
-  async function changeCallModel(model) {
-    const secretary = sessions.find(s => s.secretary);
-    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
-    const {id, harness, reasoning} = secretary;
-    const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
-    await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
-    // configure публикует sessions до reply.
-    if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
-  }
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
     realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
-    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
+    running:false, processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
     speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
@@ -998,7 +989,7 @@
 {:else if profileOpen}
   <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
-    onchangeModel={changeCallModel} callActive={voiceMode}
+    callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}

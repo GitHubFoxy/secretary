@@ -1,0 +1,139 @@
+import { expect, test } from 'bun:test';
+import { openDatabase, writeEvent } from './database';
+import { VoiceCalls } from './calls';
+import { Realtime } from './realtime';
+import { liveTestClock } from './test-fixtures/live-test-clock';
+import type { Providers } from './cascade';
+import type { LiveTasks } from './live-tasks';
+
+const packet = Buffer.alloc(1200,5).toString('base64');
+const tick = () => Bun.sleep(0);
+
+function setup(overrides:Partial<Providers>={}) {
+  const db = openDatabase(':memory:');
+  const calls = new VoiceCalls(db,()=>{});
+  const events:any[] = [], requests:any[] = [], spoken:string[] = [], packets:string[] = [];
+  let opened = 0, stopped = 0;
+  const owner = (e:object)=>{ events.push(e); };
+  const providers:Providers = {
+    catalog:()=>({asr:[{id:'asr',name:'ASR'}],tts:[{id:'tts',name:'TTS',voices:['a']}],llm:[{id:'llm',name:'LLM'}]}),
+    openAsr() {
+      opened++;
+      return {ready:Promise.resolve(),audio:p=>packets.push(p),finish:async()=>'Как дела?',stop(){stopped++;}};
+    },
+    async generateCloud(_,messages,_signal,delta) {
+      requests.push(messages);
+      delta('Всё '); delta('хорошо.');
+      return 'answer';
+    },
+    async speakCloud(_,voice,text,_signal,emit) { spoken.push(text); emit(packet); },
+    ...overrides,
+  };
+  const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),
+    model:{mode:'cascade' as const,asr:'asr',tts:'tts',llm:'llm'},voice:'a'};
+  const tasks = {list:()=>[{id:77}]} as unknown as LiveTasks;
+  const rt = new Realtime(calls,e=>writeEvent(db,1,e),{},()=>{throw new Error('unexpected native');},tasks,undefined,providers);
+  calls.start(cmd,owner);
+  const start = () => {
+    rt.start(cmd,owner);
+    return rt.stream(cmd,owner);
+  };
+  return {rt,cmd,calls,events,owner,spoken,requests,packets,start,counts:()=>[opened,stopped],
+    close(){rt.close(owner);calls.close(owner);db.close();}};
+}
+
+test('облачный звонок без сети при старте и отчётах, ответ только в карточке после воспроизведения', async()=>{
+  const f = setup();
+  try {
+    expect(()=>f.rt.start({...f.cmd,voice:'unknown'},f.owner)).toThrow();
+    expect(()=>f.rt.start({...f.cmd,model:{...f.cmd.model,llm:'local'}},f.owner)).toThrow();
+    const s = f.start();
+    expect(()=>f.rt.stream(f.cmd,()=>{})).toThrow();
+    expect(()=>f.start()).toThrow();
+    f.rt.progress(77,'idle');
+    expect(f.counts()).toEqual([0,0]);
+    expect(f.spoken).toEqual([]);
+    const id = crypto.randomUUID();
+    s.audio(packet); s.commit(id); s.commit(id);
+    await tick();
+    expect(f.packets).toEqual([packet]);
+    expect(f.counts()).toEqual([1,1]);
+    expect(f.spoken).toEqual(['Всё хорошо.']);
+    expect(f.events.at(-1)).toMatchObject({kind:'done',turnId:id});
+    s.played('wrong');
+    expect(f.calls.transcript(f.cmd).messages).toHaveLength(1);
+    s.played(id); s.played(id);
+    expect(f.calls.transcript(f.cmd).messages.map(m=>m.text)).toEqual(['Как дела?','Всё хорошо.']);
+    s.audio(packet); s.commit(crypto.randomUUID());
+    await tick();
+    expect(f.requests[1].slice(1).map((m:any)=>m.content)).toEqual(['Как дела?','Всё хорошо.','Как дела?']);
+  } finally {f.close();}
+});
+
+test('прерванная генерация и поздние события прежней модели не попадают в новый поток',async()=>{
+  const wait = Promise.withResolvers<void>();
+  let old:AbortSignal|undefined;
+  const f = setup({async generateCloud(_,messages,signal,delta){
+    old = signal; await wait.promise; delta('Поздний ответ'); return 'answer';
+  }});
+  try {
+    const s = f.start();
+    const id = crypto.randomUUID();
+    s.audio(packet); s.commit(id);
+    await tick();
+    s.cancel(0,id);
+    expect(old?.aborted).toBeTrue();
+    s.close();
+    const previous = {...f.cmd};
+    f.cmd.streamId = crypto.randomUUID();
+    f.start();
+    expect(()=>f.rt.stream(previous,f.owner)).toThrow();
+    wait.resolve(); await tick();
+    expect(f.spoken).toEqual([]);
+    expect(f.calls.transcript(f.cmd).messages).toHaveLength(1);
+  } finally { f.close(); }
+});
+
+test('потеря клиента закрывает распознавание до готовности, истечение таймера не перезапускает его',()=>{
+  const clock = liveTestClock();
+  const f = setup();
+  try {
+    f.start().audio(packet);
+    f.rt.close(f.owner);
+    f.cmd.streamId = crypto.randomUUID();
+    f.start().audio(packet);
+    clock.advance(5001);
+    expect(f.events.at(-1)).toMatchObject({kind:'error',closed:true});
+    clock.advance(60000);
+    expect(f.counts()).toEqual([2,2]);
+  } finally { clock.restore(); f.close(); }
+});
+
+test('предпрослушивание только по явной команде с доступным голосом',async()=>{
+  const f = setup();
+  try {
+    f.rt.catalog(f.cmd);
+    expect(f.spoken).toEqual([]);
+    await expect(f.rt.preview({id:1,tts:'tts',voice:'x'},f.owner)).rejects.toThrow();
+    expect(await f.rt.preview({id:1,tts:'tts',voice:'a'},f.owner)).toEqual({audio:packet});
+    expect(f.spoken).toHaveLength(1);
+    expect(f.counts()).toEqual([0,0]);
+  } finally { f.close(); }
+});
+
+test('смена модели в том же звонке не позволяет повторно принять реплику',async()=>{
+  const f = setup();
+  try {
+    const id = crypto.randomUUID();
+    const first = f.start();
+    first.audio(packet); first.commit(id); await tick();
+    first.played(id); first.close();
+    f.cmd.streamId = crypto.randomUUID();
+    const next = f.start();
+    next.audio(packet); next.commit(id); await tick();
+    expect(f.requests).toHaveLength(1);
+    expect(f.counts()).toEqual([2,2]);
+    next.audio(packet); next.commit(crypto.randomUUID()); await tick();
+    expect(f.requests[1]).toHaveLength(2);
+  } finally {f.close();}
+});

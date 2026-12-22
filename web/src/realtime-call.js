@@ -69,9 +69,17 @@ export function realtimeCall(api, context, update, fail) {
   function event({kind, audio, message, turnId:id}) {
     if (closed) return;
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
-    if (live && kind === 'task') return update({task:message});
+    if (kind === 'task') return update({task:message});
     if (live && kind === 'liveAudio') {
       try { play(audio); } catch { fail('Не удалось воспроизвести ответ'); }
+      return;
+    }
+    if (!live && kind === 'answer') {
+      output.stop();
+      pending = true;
+      finished = first = false;
+      turnId = id;
+      state();
       return;
     }
     if (!pending || (id !== undefined && id !== turnId)) return;
@@ -162,6 +170,6 @@ export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
   return {
     frame,
     get streaming() { return streaming; },
-    resetInput() { pause?.(false); preroll = []; vad = initialVoiceActivity(); },
+    resetInput() { streaming = false; pause?.(false); preroll = []; vad = initialVoiceActivity(); },
   };
 }

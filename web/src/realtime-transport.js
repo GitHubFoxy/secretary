@@ -1,4 +1,4 @@
-export function realtimeTransport(request, current) {
+export function realtimeTransport(request, current, onstop) {
   let stream;
 
   function send({call, streamId}, type, fields) {
@@ -9,6 +9,7 @@ export function realtimeTransport(request, current) {
     if (receive && stream?.receive !== receive) return;
     const old = stream;
     stream = undefined;
+    if (old) onstop?.();
     if (old?.started && current() === old.call) {
       return send(old, 'realtimeStop').catch(() => {});
     }
@@ -31,6 +32,8 @@ export function realtimeTransport(request, current) {
 
   return {
     matches,
+    catalog: () => request({type:'cascadeCatalog', id:1}, 8000),
+    preview: (tts, voice) => request({type:'cascadePreview', id:1, tts, voice}, 15000),
     async models() {
       const result = await request({type:'realtimeModels', id:1}, 8000);
       return result.models ?? [];
@@ -51,6 +54,7 @@ export function realtimeTransport(request, current) {
     },
     event(message) {
       if (matches(message)) {
+        if (message.kind === 'answer') stream.turnId = message.turnId;
         const {receive} = stream;
         if (message.kind === 'error' && message.closed) stream = undefined;
         receive(message);

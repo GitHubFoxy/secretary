@@ -1,3 +1,4 @@
+import { pcmBytes, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
 import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
@@ -8,7 +9,6 @@ import { SECRETARY_ID } from './session';
 
 type Send = (message: object) => void;
 type Call = {id:number; callId:string; streamId:string};
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
@@ -30,13 +30,6 @@ function serviceError(error: {code?:string; type?:string} | undefined, fallback:
   return error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded'
     ? 'Достигнут лимит голосовой модели. Повторной отправки не будет.'
     : fallback;
-}
-
-function pcmBytes(audio: string) {
-  if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
-  const bytes = Buffer.from(audio, 'base64');
-  if (bytes.length % 2 || bytes.toString('base64') !== audio) throw new Error('Ожидается PCM16 в base64');
-  return bytes;
 }
 
 function microphoneSpeech(data: Buffer) {
@@ -116,66 +109,51 @@ class LiveShutdown {
 
 export class Realtime {
   private config;
-  private active?: Stream;
-  private shutdown = new LiveShutdown(() => this.active?.resume());
+  private active?: Stream | Cascade;
+  private shutdown = new LiveShutdown(() => { if (this.active instanceof Stream) this.active.resume(); });
 
   get lastLiveUsageSeconds() { return this.shutdown.seconds; }
-  private availability?: {result:Promise<boolean>; expires:number};
+  private previews?:Preview;
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
-    private tasks?:LiveTasks, private chat?:LiveChat) {
+    private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers) {
+    if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
 
-  private async probe({url, key}: NonNullable<ReturnType<typeof configuration>>) {
-    const socket = this.connect(url, key);
-    const {promise, resolve} = Promise.withResolvers<boolean>();
-    const timer = setTimeout(() => resolve(false), 3000);
-    let requested = false;
-    try {
-      socket.onerror = socket.onclose = () => resolve(false);
-      socket.onopen = () => {
-        try {
-          socket.send(JSON.stringify(sessionUpdate(voices[0])));
-          requested = true;
-        } catch { resolve(false); }
-      };
-      socket.onmessage = ({data}) => {
-        try {
-          if (typeof data !== 'string' || data.length > 2_000_000) return resolve(false);
-          const {type} = JSON.parse(data);
-          if (type === 'session.updated') resolve(requested);
-          if (type === 'error') resolve(false);
-        } catch { resolve(false); }
-      };
-      return await promise;
-    } finally {
-      clearTimeout(timer);
-      socket.close();
-    }
+  catalog({id}:{id:number}) {
+    if (id !== SECRETARY_ID || !this.cloud) throw new Error('Облачный звонок недоступен');
+    return this.cloud.catalog();
+  }
+
+  preview({id,tts,voice}:{id:number;tts:string;voice:string},send:Send) {
+    if (id !== SECRETARY_ID || !this.previews || this.active) throw new Error('Прослушивание недоступно');
+    return this.previews.play(send,tts,voice);
   }
 
   async models({id}: {id:number}) {
     if (id !== SECRETARY_ID) throw new Error('Только для Secretary');
     if (!this.config) return {models:[]};
     if (this.config.live) return {models:this.tasks ? [{id:this.config.model,name:this.config.model,voices:['default']}] : []};
-    if (!this.availability || Date.now() >= this.availability.expires) {
-      const check = {result:this.probe(this.config).catch(() => false), expires:Infinity};
-      this.availability = check;
-      check.result.then(() => { check.expires = Date.now() + 30000; });
-    }
     const {model} = this.config;
-    return {models:await this.availability.result ? [{id:model, name:model, voices}] : []};
+    return {models:[{id:model, name:model, voices}]};
   }
 
-  start(cmd: Call & {model:string; voice:string}, send: Send) {
-    this.calls.requireActive(cmd, send);
+  start(cmd: Call & {model:string|Pipeline; voice:string}, send: Send) {
+    const call = this.calls.requireActive(cmd, send);
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
+    if (this.active) throw new Error('Realtime уже занят');
+    if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
+      if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
+      this.active = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
+        ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat);
+      send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
+      return;
+    }
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
-    if (this.active) throw new Error('Realtime уже занят');
     const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,shutdown:this.shutdown} : undefined);
     this.active = stream;
@@ -195,6 +173,7 @@ export class Realtime {
   }
 
   close(send: Send, keepCallId?: string) {
+    this.previews?.close(send);
     if (this.active?.send === send && this.active.callId !== keepCallId) this.active.close();
   }
 }
