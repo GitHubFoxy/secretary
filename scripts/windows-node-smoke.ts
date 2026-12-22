@@ -30,9 +30,10 @@ if (mode === '--probe') {
     nodes.receive(id, socket, JSON.stringify({
       type: 'hello', platform: 'win32', home, instance: crypto.randomUUID(), harnesses: [],
     }));
-    const folder = validFolder(home);
+    const folder = validFolder({folder:home, nodeId:id}, [{id,platform:'win32'}]);
     console.log({ label, ready, closed, folder });
-    if (!ready || closed || !folder) process.exitCode = 1;
+    const allowed = label === 'drive';
+    if (ready !== allowed || closed === allowed || folder !== allowed) process.exitCode = 1;
     nodes.disconnect(id, socket);
     db.close();
   }
