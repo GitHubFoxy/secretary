@@ -34,7 +34,7 @@ type Send = (event:object) => void;
 type ToolCall = {name:string;args:Record<string,unknown>};
 type Tools = {
   suggest(text:string): ToolCall | undefined;
-  execute(id:string,name:string,args:Record<string,unknown>): Promise<string>;
+  execute(id:string,name:string,args:Record<string,unknown>,valid?:()=>boolean): Promise<string>;
   schemas(): object[];
 };
 export type Decision =
@@ -93,6 +93,7 @@ export class LiveBridge {
     clearTimeout(this.quiet);
     this.stopWaiting();
     this.generation++;
+    this.busy = false;
     // Ordinary assignments remain confirmable during the same call's idle shutdown.
     if (this.closed || this.proposal?.tool || this.proposal?.preview) {
       clearTimeout(this.expiry);
@@ -321,6 +322,7 @@ export class LiveBridge {
       this.emit({type:'result',result:message,liveTranscript:true});
       return this.reply(p.id,'Владелец отказался. Действие не выполнялось.',message);
     }
+    const generation = this.generation;
     this.busy = true;
     try {
       if (this.chat && ['secretary','start','followup','cancel'].includes(action) && !this.chat.claim(p.id)) {
@@ -328,8 +330,9 @@ export class LiveBridge {
         return this.reply(p.id,'Повтор исключён. Проверь состояние через статус.');
       }
       if (action === 'tool') {
-        const message = await this.tools!.execute(p.id,name!,args!);
-        if (this.closed || this.seen.get(p.id) !== this.generation) return;
+        const valid = ()=>!this.closed && generation === this.generation;
+        const message = await this.tools!.execute(p.id,name!,args!,valid);
+        if (!valid()) return;
         this.sharedPrivateData = true;
         this.send({kind:'task',message});
         this.emit({type:'result',liveTranscript:true,result:message});
@@ -373,7 +376,9 @@ export class LiveBridge {
         return this.reply(p.id,message);
       }
       this.reply(p.id,'Нет подтверждения действия. Проверьте задачу в чате. Не повторяй автоматически.');
-    } finally { this.busy = false; }
+    } finally {
+      if (generation === this.generation) this.busy = false;
+    }
   }
 
   // No provider writes, speech targets or response creation from background work.

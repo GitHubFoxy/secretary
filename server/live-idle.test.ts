@@ -30,7 +30,7 @@ class Socket {
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
 }
 
-async function fixture(chat?:import('./live-chat').LiveChat) {
+async function fixture(chat?:import('./live-chat').LiveChat, tools?:ConstructorParameters<typeof Realtime>[7]) {
   const events:any[] = [], sockets:Socket[] = [], runs:string[] = [];
   const send = (e:object)=>events.push(e);
   const model = 'gpt-live-1';
@@ -45,7 +45,7 @@ async function fixture(chat?:import('./live-chat').LiveChat) {
   },{
     list:()=>chat ? [] : [{id:1,name:'task'}],
     run(action:string) { runs.push(action); return {task:1,status:'running'}; },
-  } as unknown as LiveTasks,chat);
+  } as unknown as LiveTasks,chat,undefined,tools);
   await rt.start(cmd,send);
   const stream = rt.stream(cmd,send);
   const speak = ()=>{ stream.audio(voice); stream.audio(voice); };
@@ -389,4 +389,19 @@ for (const split of [false,true]) test('Native передаёт диктовку
     expect(target.sent).toEqual(['Привет!']);
     expect(f.runs).toEqual([]);
   } finally { f.rt.close(f.send); target.close(); clock.restore(); }
+});
+
+test('повторный старт Native с теми же идентификаторами не принимает display старого потока',async()=>{
+  const displays:((value:string)=>void)[] = [];
+  const {rt,cmd,send,events} = await fixture(undefined,(_,display)=>{
+    displays.push(display);
+    return {} as import('./voice-tools').VoiceTools;
+  });
+  try {
+    rt.close(send);
+    await rt.start(cmd,send);
+    displays[0]('private');
+    displays[1]('current');
+    expect(events.filter(e=>e.kind==='toolResult').map(e=>e.value)).toEqual(['current']);
+  } finally { rt.close(send); }
 });

@@ -287,7 +287,7 @@ test('квитанция через Native только после решени�
   const message = 'Доставка не подтверждена. Повтори отправку.';
   result.resolve(message);
   await running;
-  expect(calls).toEqual([['check','receipt',{task:12}]]);
+  expect(calls).toEqual([['check','receipt',{task:12},expect.any(Function)]]);
   expect(events.at(-1)).toEqual({kind:'task',message});
   expect(turns.at(-1)).toEqual({type:'result',liveTranscript:true,result:message});
   expect(sent).toEqual([{type:'session.commentary.append',delegation_id:'check',content:message}]);
@@ -457,6 +457,56 @@ for (const name of ['send','read','stop','delivery','schedule_add']) test(name+'
     expect(events).toHaveLength(1);
     target.hidden = false;
     await decide(4);
-    expect(calls).toEqual([['request',name,params(4)]]);
+    expect(calls).toEqual([['request',name,params(4),expect.any(Function)]]);
   } finally { bridge.close(); db.close(); }
+});
+
+for (const end of ['pause','close'] as const) test('приватный результат не попадает на экран после '+end,async()=>{
+  const db = openDatabase(':memory:');
+  const chat = new LiveChat({list:()=>[]} as any,db);
+  const display:string[] = [], events:any[] = [];
+  const result = Promise.withResolvers<string>();
+  const tools = new VoiceTools(db,chat,{
+    schemas:()=>[{name:'list',description:'',inputSchema:{properties:{},required:[]}}],
+    execute:()=>result.promise,
+  },text=>display.push(text));
+  const bridge = new LiveBridge({list:()=>[]} as any,()=>{},e=>events.push(e),()=>{},chat,tools);
+  try {
+    bridge.offerRequest('old','Список специалистов');
+    const {token,tool} = events.at(-1);
+    const running = bridge.decide({token,action:'tool',...tool});
+    bridge[end]();
+    result.resolve('private');
+    await running;
+    expect(display).toEqual([]);
+  } finally { bridge.close(); db.close(); }
+});
+
+test('после паузы старое решение не блокирует новый инструмент и не снимает его блокировку',async()=>{
+  const events:any[] = [];
+  const old = Promise.withResolvers<string>(), current = Promise.withResolvers<string>();
+  const bridge = new LiveBridge({list:()=>[]} as any,()=>{},e=>events.push(e),()=>{},undefined,{
+    schemas:()=>[{name:'list'}],
+    suggest:()=>({name:'list',args:{}}),
+    execute:id=>id==='old' ? old.promise : current.promise,
+  });
+  const start = (id:string)=>{
+    bridge.offerRequest(id,'Список специалистов');
+    const proposal = events.at(-1);
+    expect(proposal.kind).toBe('proposal');
+    return bridge.decide({token:proposal.token,action:'tool',...proposal.tool});
+  };
+  try {
+    const first = start('old');
+    bridge.pause();
+    const second = start('current');
+    old.resolve('old');
+    await first;
+    bridge.offerRequest('during','Список специалистов');
+    expect(events.at(-1).kind).toBe('dismiss');
+    current.resolve('current');
+    await second;
+    bridge.offerRequest('after','Список специалистов');
+    expect(events.at(-1).kind).toBe('proposal');
+  } finally { bridge.close(); }
 });

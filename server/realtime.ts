@@ -147,20 +147,22 @@ export class Realtime {
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
+    let stream: Stream | Cascade;
     const tools = this.tools?.(send, value=>{
-      if (this.active?.streamId === cmd.streamId && this.active.callId === cmd.callId && this.active.send === send)
+      if (stream && this.active === stream)
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value});
     },cmd.callId);
     if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
       if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
-      this.active = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
+      stream = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
         ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat,tools);
+      this.active = stream;
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
     }
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
-    const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
+    stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);

@@ -78,7 +78,7 @@ export class VoiceTools {
     return (key ? 'Адресат №' : 'Последняя отправка в этом звонке, адресат №')+row.target+'. '+labels[row.status];
   }
 
-  async execute(id:string,name:string,args:Args) {
+  async execute(id:string,name:string,args:Args,valid:()=>boolean = ()=>true) {
     if (!id || !args || typeof args!=='object' || Array.isArray(args)) throw new Error('Проверьте параметры');
     const schema = this.schemas().find(t=>t.name===name)?.inputSchema;
     if (!schema || Object.keys(args).some(k=>!Object.hasOwn(schema.properties,k)) ||
@@ -120,7 +120,7 @@ export class VoiceTools {
       }
       mark('reported');
       // Keep returned notes, files, raw text and paths on the authenticated device.
-      this.display((JSON.stringify(result??{},null,2)).slice(0,16000));
+      if (valid()) this.display((JSON.stringify(result??{},null,2)).slice(0,16000));
       if (name==='stop') return 'Команда остановки принята. Фактическое завершение надо проверить.';
       return 'Получен ответ инструмента. Подробности на экране.';
     } catch {
