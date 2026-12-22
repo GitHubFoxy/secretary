@@ -1,4 +1,5 @@
 <script>
+  import { availableTools, fieldsFor, safeArgs, toolDecision, toolLabels } from '../live-tools.js';
   import { onMount, untrack } from 'svelte';
 
   let { proposal: source, ondecide } = $props();
@@ -12,17 +13,26 @@
     report: 'Обсудить последний отчёт',
     context: 'Передать недавний контекст чата',
   };
-  const threads = (proposal.threads ?? []).filter(item => item.id !== 1);
+  const tasks = proposal.tasks ?? [];
+  const targets = proposal.threads ?? [];
+  const threads = targets.filter(item => item.id !== 1);
   let thread = $state(1);
   let dialog;
-  let action = $state(!proposal.tasks.length && ['followup','cancel','status'].includes(proposal.action) ? '' : proposal.action);
-  let text = $state(proposal.text);
-  let task = $state(proposal.tasks.find(t => t.id === proposal.task)?.id);
-  const needsTask = value => ['followup', 'cancel', 'status'].includes(value);
+  const tools = availableTools(proposal.tools);
+  const suggested = !proposal.preview && tools.find(t => t.name === proposal.tool?.name);
+  const legacy = (proposal.preview || !proposal.tool) && Object.hasOwn(actions, proposal.action) && (tasks.length || !needsTask(proposal.action));
+  let action = $state(suggested ? 'tool:' + suggested.name : legacy ? proposal.action : '');
+  let values = $state(suggested ? safeArgs(proposal.tool.args, fieldsFor(suggested)) : {});
+  const tool = $derived(tools.find(t => action === 'tool:' + t.name));
+  const fields = $derived(tool ? fieldsFor(tool) : []);
+  const decision = $derived(toolDecision(tool, fields, values, targets));
+  let text = $state(proposal.tool && !proposal.preview ? '' : proposal.text ?? '');
+  let task = $state(tasks.find(t => t.id === proposal.task)?.id);
+  function needsTask(value) { return ['followup', 'cancel', 'status'].includes(value); }
   const needsText = $derived(['start', 'followup', 'secretary'].includes(action));
-  const valid = $derived(Object.hasOwn(actions, action) && (!needsText || text.trim()) &&
-    (action !== 'secretary' || proposal.threads.some(t => t.id === thread)) &&
-    (!needsTask(action) || proposal.tasks.some(t => t.id === task)));
+  const valid = $derived(tool ? !!decision : Object.hasOwn(actions, action) && (!needsText || text.trim()) &&
+    (action !== 'secretary' || targets.some(t => t.id === thread)) &&
+    (!needsTask(action) || tasks.some(t => t.id === task)));
 
   onMount(() => {
     dialog.showModal();
@@ -30,9 +40,11 @@
   });
 
   function confirmProposal() {
-    const decision = {action, task:needsTask(action) ? task : 0, text:text.trim()};
-    if (action === 'secretary') decision.thread = thread;
-    ondecide(proposal, decision);
+    if (!valid) return;
+    if (tool) return ondecide(proposal, decision);
+    const legacyDecision = {action, task:needsTask(action) ? task : 0, text:text.trim()};
+    if (action === 'secretary') legacyDecision.thread = thread;
+    ondecide(proposal, legacyDecision);
   }
 
   function reject() {
@@ -50,13 +62,62 @@
     <pre class="my-3 max-h-[45dvh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black p-3 text-xs">{proposal.preview}</pre>
   {:else}
   <label>Действие
-    <select bind:value={action}>
+    <select bind:value={action} onchange={() => values = {}}>
       <option disabled value="">Выберите действие</option>
       {#each Object.entries(actions) as [value, label]}
-        <option {value} disabled={needsTask(value) && !proposal.tasks.length}>{label}</option>
+        <option {value} disabled={needsTask(value) && !tasks.length}>{label}</option>
+      {/each}
+      {#each tools as item}
+        <option value={'tool:' + item.name}>{toolLabels[item.name]} · {item.name}</option>
       {/each}
     </select>
   </label>
+  {#if tool}
+    {#if !values}
+      <p>Параметры предложения скрыты. Заполните форму вручную.</p>
+      <button onclick={() => values = {}}>Очистить параметры</button>
+    {:else}
+      {#if tool.name === 'schedule_add'}<p>Заполните одно поле времени — повтор или однократный запуск.</p>{/if}
+      {#each fields as field (tool.name + ':' + field.key)}
+        {@const key = field.key}
+        <label>
+          {field.thread ? 'Тред' : field.label}{field.required ? ' *' : ''}
+          {#if field.thread}
+            <select bind:value={values[key]}>
+              <option disabled value={undefined}>Выберите тред</option>
+              {#each targets as target}
+                <option value={target.id}>#{target.id} · {target.name} {target.folder ?? ''} {target.node ?? ''}</option>
+              {/each}
+            </select>
+          {:else if field.enum || field.type === 'boolean'}
+            <select bind:value={values[key]}>
+              <option value={undefined}>Не задано</option>
+              {#each field.enum ?? [true, false] as option}
+                <option value={option}>{typeof option === 'boolean' ? option ? 'Да' : 'Нет' : option}</option>
+              {/each}
+            </select>
+          {:else if ['number','integer'].includes(field.type)}
+            <input type="number" step={field.type === 'integer' ? 1 : 'any'} bind:value={values[key]} />
+          {:else}
+            <textarea rows={['message','text','body','content'].includes(key) ? 3 : 1} bind:value={values[key]}></textarea>
+          {/if}
+        </label>
+      {/each}
+      {#if decision}
+        <p class="mt-3">Подтвердите вызов <strong>{tool.name}</strong></p>
+        <dl class="rounded-lg bg-black p-3 break-all">
+          {#each Object.entries(decision.args) as [key, value]}
+            <dt class="text-neutral-300">{key}</dt>
+            <dd class="whitespace-pre-wrap">{JSON.stringify(value)}</dd>
+          {:else}
+            <dd>Без параметров</dd>
+          {/each}
+        </dl>
+      {:else}
+        <p class="mt-2">Проверьте параметры и заполните обязательные поля (*).</p>
+      {/if}
+    {/if}
+  {:else}
   {#if action === 'secretary'}
     <label>Адресат
       <select bind:value={thread}>
@@ -70,7 +131,7 @@
     <label>Задача
       <select bind:value={task}>
         <option disabled value={undefined}>Выберите задачу</option>
-        {#each proposal.tasks as item}
+        {#each tasks as item}
           <option value={item.id}>#{item.id} · {item.name}</option>
         {/each}
       </select>
@@ -89,8 +150,9 @@
   </div>
   {#if needsText}
     <label>Поручение<textarea rows="3" maxlength="4000" bind:value={text}></textarea></label>
-  {:else}
+  {:else if action && !proposal.tool}
     <p class="mt-2 break-words text-neutral-300">{proposal.text}</p>
+  {/if}
   {/if}
   {/if}
   <div class="mt-4 flex gap-2">
@@ -102,7 +164,7 @@
 
 <style>
   label { display: grid; gap: .25rem; margin-top: .75rem; }
-  select, textarea { width: 100%; min-width: 0; background: #262626; padding: .6rem; }
-  select, textarea, button { min-height: 44px; border-radius: .6rem; }
+  input, select, textarea { width: 100%; min-width: 0; background: #262626; padding: .6rem; }
+  input, select, textarea, button { min-height: 44px; border-radius: .6rem; }
   button { flex: 1; }
 </style>
