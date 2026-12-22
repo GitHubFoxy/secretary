@@ -76,12 +76,12 @@ export function realtimeCall(api, context, update, fail) {
       return;
     }
     if (!live && kind === 'answer') {
-      output.stop();
+      if (!id || pending || input.streaming || output.playing) return false;
       pending = true;
       finished = first = false;
       turnId = id;
       state();
-      return;
+      return true;
     }
     if (!pending || (id !== undefined && id !== turnId)) return;
     if (kind === 'audio') {

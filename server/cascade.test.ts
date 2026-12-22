@@ -159,3 +159,18 @@ test('Cascade читает только явно запрошенный отчё
     expect(f.spoken).toEqual(['Файл сохранён.']);
   } finally {f.close();}
 });
+
+test('редкие пакеты не удерживают ASR открытым без commit дольше 65 секунд',async()=>{
+  const f = setup();
+  const clock = liveTestClock();
+  try {
+    const s = f.start();
+    s.audio(packet);
+    await Promise.resolve();
+    for(let i=0;i<16;i++) { clock.advance(4000); s.audio(packet); }
+    expect(f.counts()).toEqual([1,0]);
+    clock.advance(1000);
+    expect(f.counts()).toEqual([1,1]);
+    expect(f.events.at(-1)).toMatchObject({kind:'error',closed:true});
+  } finally { clock.restore(); f.close(); }
+});

@@ -54,10 +54,10 @@ export function realtimeTransport(request, current, onstop) {
     },
     event(message) {
       if (matches(message)) {
-        if (message.kind === 'answer') stream.turnId = message.turnId;
-        const {receive} = stream;
+        const active = stream;
         if (message.kind === 'error' && message.closed) stream = undefined;
-        receive(message);
+        const accepted = active.receive(message);
+        if (message.kind === 'answer' && accepted === true) active.turnId = message.turnId;
       }
     },
     audio: audio => transmit('realtimeAudio', {audio}),

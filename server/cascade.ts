@@ -74,6 +74,7 @@ export class Cascade {
   private buffer:string[] = [];
   private opening = false;
   private bytes = 0;
+  private inputDeadline?:ReturnType<typeof setTimeout>;
   private idle?:ReturnType<typeof setTimeout>;
   private response?:Response;
   private recent:Message[] = [];
@@ -105,6 +106,7 @@ export class Cascade {
 
   private resetInput() {
     clearTimeout(this.idle);
+    clearTimeout(this.inputDeadline);
     const input = this.input;
     this.input = undefined;
     this.buffer = [];
@@ -126,6 +128,7 @@ export class Cascade {
     if (!this.input) {
       this.cancelResponse();
       const input = this.input = this.providers.openAsr(this.model.asr);
+      this.inputDeadline = setTimeout(()=>this.fail(),65000);
       this.opening = true;
       input.ready.then(()=>{
         if (this.input !== input) return;
@@ -159,6 +162,7 @@ export class Cascade {
     const input = this.input;
     if (!input || this.response) throw new Error('Нет новой реплики');
     clearTimeout(this.idle);
+    clearTimeout(this.inputDeadline);
     this.ids.add(id);
     const response = this.begin(id);
     this.answer(input,response).catch(()=>{ if (this.response === response) this.fail(); });
