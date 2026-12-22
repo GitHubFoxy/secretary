@@ -305,9 +305,10 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0) {
   const messages: (ChatMessage & {cursor: number})[] = [];
   for (const message of messagesBefore(db, sessionId, before, view)) {
+    if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
   }
@@ -334,8 +335,8 @@ export function chatTranscript(db: Database, sessionId: number) {
   return `Это продолжение чата, который до тебя вёл другой агент. Его последние сообщения:\n<history>\n${lines.reverse().join('\n\n')}\n</history>\n\n`;
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number) {
-  return recentMessages(db, sessionId, limit, 'transcript').map(({cursor, ...message}) => message);
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
+  return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
 }
 
 export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {
