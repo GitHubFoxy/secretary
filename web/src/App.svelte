@@ -255,6 +255,7 @@
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
   function lockHost() {
+    replies.resetHost();
     hostChanged = true;
     pendingNodes = undefined;
     connection.disconnect();
@@ -347,6 +348,7 @@
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
   const replies = createReplyNotifications({
+    hosted: !cacheChat,
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
     open: cursor => {

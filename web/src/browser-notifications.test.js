@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from 'bun:test';
-import { shouldNotify, createReplyNotifications, setNotificationsEnabled } from './browser-notifications.js';
+import { notificationsEnabled, shouldNotify, createReplyNotifications, setNotificationsEnabled } from './browser-notifications.js';
 test('уведомление только для непустого ответа в скрытой вкладке с разрешением', () => {
   const state = {enabled:true, permission:'granted', text:'Ответ', visibility:'hidden', native:false};
   expect(shouldNotify(state)).toBe(true);
@@ -11,8 +11,8 @@ const hello = (replyCursor, replyHost = 'A') => ({type:'hello', replyHost, reply
 const live = cursor => ({type:'secretary_reply', cursor, text:'Ответ ' + cursor});
 const page = (through, cursors, hasMore = false) => ({through, items:cursors.map(live), hasMore});
 let records, storage, shown, commands, opened, clients, timers, restore, reply;
-function client(native = false) {
-  const c = createReplyNotifications({native, open:id => opened.push(id), request:async command => {
+function client({native = false, hosted = false} = {}) {
+  const c = createReplyNotifications({native, hosted, open:id => opened.push(id), request:async command => {
     commands.push(command);
     if (command.type === 'replies') return reply(command.after);
   }});
@@ -172,7 +172,7 @@ test('смена Host и destroy отменяют старую страницу 
 });
 
 test('WebView только подтверждает прочтение даже без разрешения', async () => {
-  const c = client(true);
+  const c = client({native:true});
   Notification.permission = 'denied';
   c.receive(hello(1));
   c.receive(hello(3));
@@ -463,7 +463,7 @@ test('таймаут чтения повторяет тот же запрос и
 });
 
 test('видимость сразу после повторного hello не дублирует replySeen', async () => {
-  const c = client(true);
+  const c = client({native:true});
   for (let i=0; i<2; i++) {
     c.receive({...hello(7), readSync:true});
     await c.seen(7, 3);
@@ -548,4 +548,85 @@ test('новая граница другой вкладки не мешает у
   for (const cursor of [11,12,12,13]) c.receive(live(cursor));
   await tick();
   expect(shown.map(x=>x.body)).toEqual(['Ответ 12']);
+});
+
+test('общий адрес не наследует включение обычного Host и ждёт подтверждённый hello', async () => {
+  const c = client({hosted:true});
+  expect(notificationsEnabled()).toBe(true);
+  expect(notificationsEnabled(null)).toBe(false);
+  let prompts = 0;
+  Notification.requestPermission = () => { prompts++; return 'granted'; };
+  await setNotificationsEnabled(true, null);
+  expect(prompts).toBe(0);
+  document.visibilityState = 'hidden';
+  c.receive({type:'hello'});
+  c.receive(live(1));
+  c.receive(hello(1));
+  c.receive(live(2));
+  await tick();
+  expect(shown).toEqual([]);
+  expect(notificationsEnabled('A')).toBe(false);
+  expect(notificationsEnabled()).toBe(true);
+});
+
+test('выбор и отмена уведомлений независимы для двух Host на одном адресе', async () => {
+  const a = client({hosted:true}), b = client({hosted:true});
+  a.receive(hello(0));
+  b.receive(hello(0, 'B'));
+  await setNotificationsEnabled(true, 'A');
+  expect(notificationsEnabled('B')).toBe(false);
+  b.receive(live(1));
+  await tick();
+  expect(shown).toEqual([]);
+  await setNotificationsEnabled(true, 'B');
+  a.receive(live(2));
+  b.receive(live(3));
+  await setNotificationsEnabled(false, 'A');
+  await tick();
+  expect(notificationsEnabled('A')).toBe(false);
+  expect(notificationsEnabled('B')).toBe(true);
+  expect(notificationsEnabled()).toBe(true);
+  expect(shown.map(n => n.body)).toEqual(['Ответ 3']);
+  b.disconnect();
+  b.receive(hello(0));
+  expect(shown[0].closed).toBe(true);
+  b.receive(live(4));
+  await tick();
+  expect(shown).toHaveLength(1);
+});
+
+test('отклонённый hello снимает карточки и забывает отложенный клик до возврата на Host', async () => {
+  const c = client({hosted:true});
+  await setNotificationsEnabled(true, 'A');
+  c.receive(hello(0));
+  c.receive(live(1));
+  c.receive(live(2));
+  await tick();
+  c.disconnect();
+  expect(shown[1].closed).toBeFalsy();
+  shown[0].onclick();
+  c.resetHost();
+  expect(shown[1].closed).toBe(true);
+  shown[1].onclick();
+  c.receive(hello(2));
+  await tick();
+  expect(opened).toEqual([]);
+  expect(commands).toEqual([]);
+});
+
+test('ответ на запрос разрешения после смены Host относится только к исходному Host', async () => {
+  const c = client({hosted:true});
+  c.receive(hello(1));
+  let grant;
+  Notification.requestPermission = () => new Promise(resolve => { grant = resolve; });
+  const enable = setNotificationsEnabled(true, 'A');
+  c.receive(hello(1, 'B'));
+  await setNotificationsEnabled(false, 'B');
+  grant('granted');
+  await enable;
+  expect(notificationsEnabled('A')).toBe(true);
+  expect(notificationsEnabled('B')).toBe(false);
+  c.receive(live(2));
+  await tick();
+  expect(shown).toEqual([]);
 });

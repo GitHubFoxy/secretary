@@ -1,14 +1,23 @@
 const key = 'browser-notifications';
 const settings = new EventTarget();
-const epochKey = key + ':epoch';
-export function notificationsEnabled() {
-  try { return localStorage.getItem(key) === 'true' && globalThis.Notification?.permission === 'granted'; }
+// undefined is a standalone installation. Hosted needs a confirmed Host first.
+function preferenceKey(host) {
+  return host === undefined ? key : host ? key + ':host:' + host : null;
+}
+
+export function notificationsEnabled(host) {
+  const preference = preferenceKey(host);
+  if (!preference) return false;
+  try { return localStorage.getItem(preference) === 'true' && globalThis.Notification?.permission === 'granted'; }
   catch { return false; }
 }
-export async function setNotificationsEnabled(enabled) {
+export async function setNotificationsEnabled(enabled, host) {
+  const preference = preferenceKey(host);
+  if (!preference) return '';
+  const epochKey = preference + ':epoch';
   try {
     if (!enabled) {
-      localStorage.removeItem(key);
+      localStorage.removeItem(preference);
       localStorage.setItem(epochKey, crypto.randomUUID());
       return '';
     }
@@ -17,8 +26,8 @@ export async function setNotificationsEnabled(enabled) {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'Разрешите уведомления в настройках браузера' : '';
     if (before === localStorage.getItem(epochKey)) {
-      localStorage.setItem(key, 'true');
-      settings.dispatchEvent(new Event('enabled'));
+      localStorage.setItem(preference, 'true');
+      settings.dispatchEvent(new CustomEvent('enabled', {detail:preference}));
     }
     return '';
   } catch { return 'Уведомления недоступны в этом браузере'; }
@@ -59,14 +68,16 @@ function updateReplies(name, commit) {
   });
 }
 
-export function createReplyNotifications({request, open, native}) {
+export function createReplyNotifications({request, open, native, hosted = false}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
   let lastHost, pendingClick, saveBaseline;
   // Event cursors are unique within one Host database, including across threads.
   const unconfirmed = new Map();
-  const enabled = () => {
+  const scope = host => hosted ? host || null : undefined;
+  const enabled = event => {
+    if (event.detail !== preferenceKey(scope(lastHost))) return;
     try { saveBaseline?.(); } catch { /* Storage may be unavailable. */ }
   };
   settings.addEventListener('enabled', enabled);
@@ -107,7 +118,7 @@ export function createReplyNotifications({request, open, native}) {
 
   function disconnect() {
     // Resume an active subscription only. If disabled before disconnect, skip the offline backlog.
-    if (current && !notificationsEnabled()) saveBaseline = undefined;
+    if (current && !notificationsEnabled(scope(current.host))) saveBaseline = undefined;
     if (current) for (const timer of current.retries.values()) clearTimeout(timer);
     current = null;
     for (const [timer, resolve] of timers) {
@@ -136,7 +147,7 @@ export function createReplyNotifications({request, open, native}) {
     const click = pendingClick;
     pendingClick = null;
     if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
-    if (native) return;
+    if (native || (hosted && !host)) return;
     if (!host) {
       session.live = ({text}) => {
         if (typeof text === 'string' && shouldNotify({enabled:notificationsEnabled(),
@@ -148,11 +159,12 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     let latest = maximum;
-    const name = key + ':' + host;
+    const preference = preferenceKey(scope(host));
+    const name = hosted ? preference : key + ':' + host;
 
     function epoch() {
       try {
-        if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
+        if (notificationsEnabled(scope(host))) return localStorage.getItem(preference + ':epoch') ?? '';
         return null;
       } catch { return null; }
     }
@@ -163,7 +175,7 @@ export function createReplyNotifications({request, open, native}) {
       return updateReplies(name, (state, store) => {
         if ((!persistOnDisconnect && current !== session) || epoch() !== version) return;
         // Migrate the previous cursor on first use only.
-        if (state === undefined) {
+        if (!hosted && state === undefined) {
           try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
         }
         if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
@@ -339,13 +351,18 @@ export function createReplyNotifications({request, open, native}) {
     await transmit(current, command);
   }
 
-  function destroy() {
-    settings.removeEventListener('enabled', enabled);
-    destroyed = true;
-    saveBaseline = undefined;
+  function resetHost() {
     disconnect();
+    lastHost = pendingClick = saveBaseline = undefined;
+    unconfirmed.clear();
     closeCards();
   }
 
-  return {receive, seen, disconnect, destroy};
+  function destroy() {
+    settings.removeEventListener('enabled', enabled);
+    destroyed = true;
+    resetHost();
+  }
+
+  return {receive, seen, disconnect, resetHost, destroy};
 }

@@ -42,11 +42,18 @@
     secretary: { title: 'Secretary Agent', hint: 'Как Secretary Agent общается с тобой и что о тебе помнит.' },
     specialist: { title: 'Specialists', hint: 'Общие инструкции для всех Specialists. Workers их не получают.' },
   };
-  let browserNotifications = $state(notificationsEnabled());
+  let browserNotifications = $state(false);
   let notificationStatus = $state('');
+  $effect(() => {
+    browserNotifications = notificationsEnabled(routeHost);
+    notificationStatus = '';
+  });
   async function toggleNotifications(event) {
-    notificationStatus = await setNotificationsEnabled(event.target.checked);
-    browserNotifications = notificationsEnabled();
+    const host = routeHost;
+    const status = await setNotificationsEnabled(event.target.checked, host);
+    if (host !== routeHost) return;
+    notificationStatus = status;
+    browserNotifications = notificationsEnabled(host);
     event.target.checked = browserNotifications;
   }
   let screen = $state('main');
@@ -198,7 +205,7 @@
             </button>
             <button type="button" class="w-full cursor-pointer px-3.5 py-3 text-left text-red-400 hover:bg-red-950/30" onclick={onresetHost}>Сбросить адрес Host</button>
             {:else}
-            <label class="flex items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">Уведомления в браузере <input type="checkbox" checked={browserNotifications} onchange={toggleNotifications} /></label>
+            <label class="flex items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">Уведомления в браузере <input type="checkbox" disabled={routeHost === null} checked={browserNotifications} onchange={toggleNotifications} /></label>
             {/if}
           </div>
           {#if notificationStatus}<p role="alert" class="text-sm text-red-400">{notificationStatus}</p>{/if}
