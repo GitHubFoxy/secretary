@@ -991,7 +991,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   await Bun.sleep(0);
   expect(calls).toHaveLength(4);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
-  expect(delivered).toEqual([]);
+  expect(delivered).toMatchObject([{text:`Специалист #${mac.id} — принято сервером.`}]);
 });
 
 for (const mode of [false,true]) test('делегирование с NO_REPLY оставляет один ответ в истории, режим reply_to_user='+mode, async()=>{
