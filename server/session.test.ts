@@ -124,7 +124,7 @@ test('sendQueued не делает старый отчёт последним н
   calls[0].end(false);
   await tick();
   calls[1].start();
-  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
+  expect(secretary.queue.list().map(item => item.text)).toEqual(['A']);
   expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
   calls[1].answer('ok');
   await tick();
@@ -2429,4 +2429,26 @@ test('синхронизация проверяет поздний ответ з
   expect(page.messages.some(m => m.kind === 'call')).toBe(false);
   expect(page.refreshedCalls).toEqual([{callId:cmd.callId,durationMs:6000,hasTurns:true}]);
   expect(chatPage(db,2,undefined,[cmd.callId]).refreshedCalls).toBeUndefined();
+});
+
+test('очередь и отмена различают старый отчёт и тот же текст Owner', () => {
+  const { sessions, published } = setup();
+  const queue = sessions.get(1).queue;
+  const text = '[report #7 codex /tmp/demo folder] первая\nвторая';
+  const report = { id:7, harness:'codex', folder:'/tmp/demo folder' };
+  const expected = { report, text:'первая\nвторая' };
+  const legacy = queue.add(text, [], false);
+  const owner = queue.add(text, [], false, false, undefined, [], {clientMessageId:crypto.randomUUID()});
+  const [a, b] = queue.list();
+  expect(a).toMatchObject(expected);
+  expect(b.text).toBe(text);
+  expect(b.report).toBeUndefined();
+  expect(legacy.text).toBe(text);
+  expect(chatMessage({type:'user', message:{content:text}})).toMatchObject({kind:'report', ...expected});
+  queue.cancel(legacy.id, []);
+  queue.cancel(owner.id, []);
+  const [first, second] = published.filter(e => e.type === 'cancelled').map(e => chatMessage(e));
+  expect(first).toMatchObject({kind:'cancelled', byOwner:true, ...expected});
+  expect(second).toEqual({kind:'cancelled', byOwner:true, text, images:[], clientMessageId:owner.clientMessageId});
+  expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
 });

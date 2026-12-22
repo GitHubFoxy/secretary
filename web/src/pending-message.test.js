@@ -38,7 +38,7 @@ test('обычное ожидающее сообщение можно отпра
 test('отчёт остаётся в чате, одинаковые сообщения сохраняют порядок Host и отдельные ID', () => {
   const {reports, waiting} = splitQueue([
     {id:8, text:'Повтор', urgent:true},
-    {id:2, text:'[report #4 codex /tmp/demo] Готово'},
+    {id:2, report:{id:4, harness:'codex', folder:'/tmp/demo'}, text:'Готово'},
     {id:5, text:'Повтор', files:[{name:'план.pdf'}]},
   ], 'running');
   expect(reports).toMatchObject([{kind:'report', text:'Готово', report:{id:4}}]);
@@ -60,7 +60,7 @@ test('после сбоя панель отличает неудачную от�
 test('после сбоя запуска срочная задача и отчёт допускают повтор по исходному ID', () => {
   const {waiting, reports} = splitQueue([
     {id: 4, urgent:true, text:'Проверить'},
-    {id: 5, urgent:true, text:'[report #8 codex /tmp/demo] Готово'}
+    {id: 5, urgent:true, report:{id:8, harness:'codex', folder:'/tmp/demo'}, text:'Готово'}
   ], 'interrupted');
   expect(waiting[0]).toMatchObject({id:4, sendNow:true, caption:'Отправка приостановлена'});
   expect(reports[0].queueId).toBe(5);

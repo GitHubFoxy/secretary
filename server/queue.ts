@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { chatReport } from './chat';
 import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -37,7 +38,7 @@ export class MessageQueue {
 
   list() {
     return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delivering, ...item }) =>
-      ({...item, delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
+      ({...item, ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
   retrying(batch: Message[]) {
