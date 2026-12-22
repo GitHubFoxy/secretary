@@ -134,10 +134,13 @@ async function check(sheet, width, scenario) {
   }
   if (scenario) {
     const dialog = page.getByRole('dialog', {name:'Подтверждение действия'});
-    if (['delivery','direct','schedule'].includes(scenario)) {
-      const tool = scenario === 'schedule' ? {name:'schedule_add',args:{message:'Secretary',cron:'0 9 * * *'}}
+    if (['delivery','direct','schedule','android'].includes(scenario)) {
+      const tool = scenario === 'android' ? {name:'android_action',args:{action:'scroll_down',target:'youtube'}}
+        : scenario === 'schedule' ? {name:'schedule_add',args:{message:'Secretary',cron:'0 9 * * *'}}
         : scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Тест'}};
-      const inputSchema = tool.name === 'schedule_add'
+      const inputSchema = scenario === 'android'
+        ? {properties:{action:{type:'string',enum:['scroll_down']},target:{type:'string',enum:['youtube']}},required:['action','target']}
+        : tool.name === 'schedule_add'
         ? {properties:{session_id:{type:'number'},message:{type:'string'},cron:{type:'string'}},required:['message']}
         : tool.name === 'send'
         ? {properties:{id:{type:'number'},message:{type:'string'}},required:['id','message']}
@@ -146,7 +149,10 @@ async function check(sheet, width, scenario) {
         threads:[{id:1},{id:2,name:'Тестовый специалист'},{id:3,live:true}]});
       await dialog.waitFor();
       const recipient = dialog.getByRole('combobox',{name:/^Тред/});
-      assert.equal(await recipient.locator('option').count(),2);
+      if (scenario === 'android') {
+        await dialog.getByText('youtube',{exact:true}).waitFor();
+        assert.equal(await dialog.getByRole('combobox').count(),0);
+      } else assert.equal(await recipient.locator('option').count(),2);
       if (scenario === 'schedule') {
         await recipient.selectOption({index:1});
         tool.args.session_id = 2;
@@ -158,6 +164,11 @@ async function check(sheet, width, scenario) {
       assert.equal(messages.length,1);
       const {requestId,...decision} = messages[0];
       assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'exact',action:'tool',...tool});
+      if (scenario === 'android') {
+        const message = 'Результат действия на Android неизвестен. Повторять не буду.';
+        send({...stream,kind:'task',message});
+        await visible(message);
+      }
       assert.deepEqual(errors,[]);
       await page.close();
       return;
@@ -331,7 +342,7 @@ async function check(sheet, width, scenario) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
-  for (const scenario of ['direct','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
+  for (const scenario of ['android','direct','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
