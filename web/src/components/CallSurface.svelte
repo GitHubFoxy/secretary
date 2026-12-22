@@ -115,7 +115,12 @@
       <div class="details">{@render details()}</div>
       {@render controls()}
     </div>
-    <button class="exit" inert={!full} onclick={() => onclose()}>Выйти из звонка</button>
+    <button type="button" class="exit" inert={!full} onclick={() => onclose()}>
+      <svg aria-hidden="true" viewBox="0 0 24 24">
+        <path d="M2 11.6C6.5 6.8 17.5 6.8 22 11.6c.6.7.7 1.5.3 2.2l-1.6 2.4c-.4.6-1.1.8-1.8.5l-3.1-1.4c-.6-.3-.9-.8-.9-1.4v-1.8a16 16 0 0 0-5.8 0v1.8c0 .6-.3 1.1-.9 1.4l-3.1 1.4c-.7.3-1.4.1-1.8-.5l-1.6-2.4c-.4-.7-.3-1.5.3-2.2Z"/>
+      </svg>
+      Завершить звонок
+    </button>
   </div>
 </section>
 
@@ -129,6 +134,8 @@
     user-select: none;
     --t: max(12px, env(safe-area-inset-top));
     --b: max(12px, env(safe-area-inset-bottom));
+    --exit-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    --exit-height: 52px;
     --height: min(100% - var(--b), max(276px, 215px + var(--footer)));
     --motion: 580ms cubic-bezier(.33,0,.12,1);
     --size: min(80vw, 332px, 46dvh);
@@ -185,12 +192,20 @@
   .full .camera { top: calc(var(--t) + 52px); right: 20px; width: 90px; }
   section:has(.camera > :global(*)) { --size: min(65vw, 260px, 34dvh); }
   .footer {
-    inset-inline: 6px; bottom: calc(15px + (51px + var(--b)) * var(--p));
+    inset-inline: 6px; bottom: calc(15px + (var(--exit-height) + var(--exit-bottom)) * var(--p));
     display: flex; flex-direction: column; align-items: center; gap: 6px;
   }
   .details { text-align: center; font-size: 14px; color: #ccc; overflow-wrap: anywhere; max-width: 100%; }
-  .exit { left: 50%; transform: translateX(-50%); bottom: 0; opacity: 0; white-space: nowrap; color: #ccc; font-size: 14px; }
-  .full .exit { bottom: var(--b); opacity: 1; }
+  .exit {
+    left: 50%; transform: translateX(-50%); bottom: 0; opacity: 0;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    width: min(264px, 100% - 32px); height: var(--exit-height); border-radius: 999px;
+    background: #f5f5f5; color: #141414; font-size: 16px; font-weight: 600;
+  }
+  .exit svg { fill: currentColor; stroke: none; flex: none; width: 24px; height: 24px; }
+  .exit:focus-visible { outline: 2px solid #141414; outline-offset: -5px; }
+  .exit:active { background: #ccc; transition: none; }
+  .full .exit { bottom: var(--exit-bottom); opacity: 1; }
   .full .menu { opacity: 1; transition-delay: .28s; }
   .ball :is(header, .footer, .camera) { opacity: 0; visibility: hidden; transition-duration: .13s; }
   .dragging :is(.surface, .face, .footer, .name, .hint), .dragging .surface::before { transition: none; }

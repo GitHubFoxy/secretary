@@ -2837,3 +2837,21 @@ test('ошибка отметки прочтения не подтверждае
   expect(sessions.replySeen(cursor)).toBe(true);
   expect(unreadCounts(db).counts).toEqual({});
 });
+
+for (const reason of ['offline', 'missing harness']) test('Node сразу показывает отменяемую очередь: '+reason, async () => {
+  const {create, node, sessions, published, calls} = machines();
+  const thread = await create({nodeId:node.id});
+  if (reason === 'offline') node.online = false;
+  else node.harnesses = [];
+  const clientMessageId = crypto.randomUUID();
+  thread.send('не запускать', [], false, false, undefined, [], clientMessageId);
+  const snapshot = () => published.findLast(e => e.type === 'queue')?.items;
+  expect(snapshot()).toMatchObject([{text:'не запускать', clientMessageId, delivering:false}]);
+  thread.cancelQueued(snapshot()[0].id);
+  expect(snapshot()).toEqual([]);
+  node.online = true;
+  node.harnesses = ['claude'];
+  sessions.resumePending();
+  expect(calls).toHaveLength(0);
+  expect(history(thread)).toEqual(['cancelled не запускать']);
+});

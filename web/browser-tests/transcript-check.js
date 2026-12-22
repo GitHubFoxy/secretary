@@ -93,7 +93,7 @@ try {
     await within(first.promise);
     await socket.close();
     await within(second.promise);
-    await button(/^Выйти из звонка$/).click();
+    await button(/^Завершить звонок$/).click();
     await within(ended.promise);
     assert.equal(starts.length, 2);
     assert.notEqual(starts[0], starts[1]);

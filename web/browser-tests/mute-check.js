@@ -82,7 +82,7 @@ try {
     } else {
       if (scenario === 'duringASR') await socket.close();
       await page.getByRole('button',{name:'Включить микрофон',exact:true,disabled:false}).waitFor();
-      await click('Выйти из звонка');
+      await click('Завершить звонок');
       const retry = page.getByRole('button',{name:'Повторить',exact:true});
       if (scenario === 'lostAck') {
         await page.getByText(/Доставка фразы/).waitFor({state:'hidden'});
