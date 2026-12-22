@@ -1,3 +1,4 @@
+import { MemoryEvents } from './memory-events';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -34,6 +35,7 @@ type ActiveTurn = {
   items: Message[];
   startedAt: number;
   skillToken?: string;
+  memoryEvents?: MemoryEvents;
   interrupt: AbortController;
   stop: AbortController;
   delivery: 'waiting' | 'dispatched' | 'accepted';
@@ -102,6 +104,12 @@ export class Session {
   }
 
   get busy() { return !!this.turn; }
+
+  searchMemory(query: string) {
+    const results = this.facts.search(this.id, query);
+    this.turn?.memoryEvents?.retrieved(results);
+    return results;
+  }
 
   currentSkill() {
     const item = this.acceptedItem;
@@ -483,12 +491,14 @@ export class Session {
     const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
     const delivery = clientMessageIds.length ? { clientMessageIds } : {};
     let failure: string | undefined;
+    const memoryEvents = turn.memoryEvents = new MemoryEvents();
     try {
       // Several urgent messages go as one turn but stay separate in history.
       const skill = this.id === SECRETARY_ID && items.length === 1 && items[0].ownerInput
         ? this.facts.skills.run(items[0].text, undefined, turn.startedAt) : null;
       const procedure = skill ? `Правило владельца для этой сводки: ${skill.instruction} Контроль Host ${JSON.stringify(skill.control)}\n\n` : '';
       const memory = compact ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      memoryEvents.input = procedure + memory;
       let history = '';
       if (!skill && !compact && !this.row.harness_session_id) history = chatTranscript(this.db, this.id);
       if (!skill && !compact && this.id === SECRETARY_ID && this.row.harness_session_id) {
@@ -537,9 +547,8 @@ export class Session {
         },
         onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),
         onEvent: event => {
-          // Some CLI protocols echo the complete input, including in nested raw events.
-          if (procedure || memory) event = JSON.parse(JSON.stringify(event, (_, value) =>
-            typeof value === 'string' ? value.replaceAll(procedure + memory, '') : value));
+          event = memoryEvents.filter(event);
+          if (!event) return;
           if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
           const codexEnd = event.method === 'turn/completed';
@@ -589,10 +598,11 @@ export class Session {
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
-        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery), message: String(error) };
-        if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
+        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
+          message: memoryEvents.privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
+        if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
-          turn.errorReport = `Ход упал: ${friendlyErrorMessage(failure)}`;
+          turn.errorReport = `Ход упал: ${friendlyErrorMessage(memoryEvents.privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
         } else this.emit(event);

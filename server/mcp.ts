@@ -95,7 +95,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
       async ({sessions, callerId}: ToolContext, args: any) => {
         if (typeof args.query !== 'string') throw new Error('Укажите query');
-        return sessions.facts.search(callerId, args.query);
+        return sessions.get(callerId).searchMemory(args.query);
       },
     ],
     ['recall', 'Найти сообщения в истории своей Session.', { query: { type: 'string' } }, ['query'],

@@ -11,11 +11,12 @@ import { VoiceCalls } from './calls';
 import { Speech } from './speech';
 import { Sessions } from './sessions';
 
-type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
+type Call = { fail(error: Error): void; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
 function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = []) {
   const calls: Call[] = [];
-  const turn: Turn = (options, text) => new Promise(resolve => calls.push({
+  const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
+    fail: reject,
     text, options,
     start() { options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
@@ -1014,4 +1015,44 @@ test('только разные сообщения владельца обуча
   expect((await p.callTool(1,'auto_skill')).isError).toBe(true);
   voice.answer('ок');
   await flush();
+});
+
+for (const path of ['codex', 'claude', 'acp', 'anonymous-acp', 'exception']) test('проектная память не попадает в события и read(raw): ' + path, async () => {
+  const events: unknown[] = [];
+  const { sessions, db, server, calls, callTool } = setup(undefined, undefined, undefined, event => events.push(event));
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', parentId:1, harness:'claude', model:'opus', reasoning:null});
+  const id = target.id;
+  const { Memory } = await import('./memory');
+  const marker = 'PROJECT_PRIVATE_123';
+  sessions.facts.save({id, scope:sessions.facts.view(id).scope, key:'поставка', value:marker, version:0}, new Memory('/nonexistent'));
+  target.send(path === 'exception' ? 'поставка' : 'вопрос');
+  const turn = calls[0];
+  turn.start();
+  if (path === 'exception') {
+    expect(turn.text).toContain(marker);
+    turn.fail(new Error('CLI: ' + turn.text));
+  } else {
+    const { data } = await callTool(id, 'memory_search', { query:'поставка' });
+    expect(data[0].value).toBe(marker);
+    const content = [{type:'text', text:JSON.stringify(data)}];
+    const emit = turn.options.onEvent;
+    if (path === 'codex') {
+      emit({method:'item/completed', params:{item:{type:'mcpToolCall', server:'secretary', tool:'memory_search', result:{content, structuredContent:data}}}});
+    } else if (path === 'claude') {
+      emit({type:'assistant', message:{content:[{type:'tool_use', name:'mcp__secretary__memory_search', id:'tool1'}]}});
+      emit({type:'user', message:{content:[{type:'tool_result', tool_use_id:'tool1', content}]}, tool_use_result:data});
+    } else {
+      if (path === 'acp') emit({method:'session/update',params:{update:{sessionUpdate:'tool_call',toolCallId:'tool1',title:'memory_search'}}});
+      emit({method:'session/update',params:{update:{sessionUpdate:'tool_call_update', toolCallId:'tool1', rawOutput:data, content}}});
+    }
+    turn.answer('Проверено');
+  }
+  await Bun.sleep(0);
+  const raw = await callTool(1,'read',{id,raw:true,limit:100});
+  expect(raw.isError).toBe(false);
+  expect(JSON.stringify(raw.data)).toContain(path === 'exception' ? 'error' : 'Проверено');
+  expect(JSON.stringify(raw.data)).not.toContain(marker);
+  expect(JSON.stringify(events)).not.toContain(marker);
+  expect(db.query('SELECT count(*) FROM events WHERE instr(json, ?) > 0').values(marker)).toEqual([[0]]);
 });
