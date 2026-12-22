@@ -224,3 +224,14 @@ z | готово | 2026-03-01T00:00Z | 2026-03-01T00:00Z`;
     .toEqual({ids:['z','Z','a'], count:3, separate:[]});
   db.close();
 });
+
+test('после сводки несвязанная просьба не получает предыдущий список и ответ', () => {
+  const db = new Database(':memory:');
+  const skills = new AutoSkills(db);
+  skills.decide('enable', 0, 0);
+  for (const text of ['Исправь ошибки в письме', 'Считай расходы', 'Проверяй только готовые письма']) {
+    complete(skills, request);
+    expect(skills.begin({requestId:crypto.randomUUID(), text})).toBeUndefined();
+  }
+  db.close();
+});

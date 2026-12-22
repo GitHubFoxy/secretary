@@ -27,16 +27,21 @@ function words(text: string) {
   return text.toLowerCase().replaceAll('ё','е').match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
+const required = ['только готовые', 'по дате завершения'];
+
 export function correction(text: string) {
-  return [...text].length <= 300 && /^\p{L}[\p{L} ,.!?;:—–-]*$/u.test(text) &&
-    ['исправь','считай','учитывай','проверяй'].includes(words(text)[0]);
+  if ([...text].length > 300 || !/^\p{L}[\p{L} ,.!?;:—–-]*$/u.test(text)) return false;
+  const [verb, ...rest] = words(text);
+  const body = ' ' + rest.join(' ') + ' ';
+  return ['исправь','считай','учитывай','проверяй'].includes(verb) &&
+    required.every(phrase => body.includes(' ' + phrase + ' '));
 }
 
 // Verify the model's choices. Never infer a missing field from the user's text.
 function matches(text: string, auto: Declaration) {
   if (!correction(text)) return false;
   const remaining = [
-    'только готовые', 'по дате завершения',
+    ...required,
     auto.missing === 'ask' ? 'без даты уточняй' : 'без даты отдельно',
     auto.order === 'by_id' ? 'по номеру' : 'по времени завершения',
     auto.check === 'count' ? 'проверь количество' : 'сверь номера и количество',
