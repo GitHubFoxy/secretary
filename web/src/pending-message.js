@@ -3,12 +3,12 @@ export function splitQueue(items, status, failedIds = new Set()) {
   const reports = [], waiting = [];
   for (const item of items) {
     const retry = status === 'interrupted' && !item.delivering;
-    const sendNow = !item.retrying && shouldShowSendNow({...item, sessionStatus:status});
+    const sendNow = shouldShowSendNow({...item, sessionStatus:status});
     const caption = pendingCaption(item, status, retry, failedIds);
     const key = 'pending:' + item.id;
     if (item.report) {
       reports.push({
-        key, kind:'report', text:item.text, report:item.report,
+        key, kind:'report', text:item.reportText ?? item.text, report:item.report,
         queueId:item.id, sendNow, caption:item.mode ? caption : null,
       });
       continue;
@@ -42,9 +42,9 @@ export function queuedCaption(urgent, delivering = false) {
 }
 
 // Срочные и уже отправляемые не дублируем: они и так идут следующими.
-export function shouldShowSendNow({ mode, urgent, delivering, sessionStatus } = {}) {
-  if (mode === 'steer' || mode === 'interrupt') return false;
-  return (!urgent || sessionStatus === 'interrupted') && !delivering;
+export function shouldShowSendNow({ mode, urgent, delivering, retrying, sessionStatus } = {}) {
+  if (delivering || retrying) return false;
+  return sessionStatus === 'interrupted' || (!mode && !urgent);
 }
 
 // Общий индикатор «Пишет ответ…/Думает…» не дублируем рядом с ожидающим сообщением:
