@@ -63,7 +63,10 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-codex.ts" "$@"
     send!({ type: 'ready' });
     send!({ type: 'ping' });
     const start = { type: 'start', turnId: 'a', sessionId: 1, harness: 'codex', text: 'LONG', mcp: false,
-      options: { folder: '~', model: 'm', reasoning: null, resumeId: null } };
+      options: { folder: home, model: 'm', reasoning: null, resumeId: null } };
+    send!({ ...start, turnId: 'invalid', options: { ...start.options, folder: 'C:\\work' } });
+    await until(() => frames.some(f => f.turnId === 'invalid'));
+    expect(frames.find(f => f.turnId === 'invalid')).toMatchObject({ type: 'finish', ok: false, error: 'Неверный путь на Node' });
     send!(start);
     send!(start);
     await until(() => frames.some(f => f.type === 'accepted'));

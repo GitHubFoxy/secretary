@@ -112,8 +112,8 @@
       <div class="max-h-[15dvh] overflow-auto break-all text-sm text-neutral-300" aria-live="polite">
         {revoked ? 'Машина недоступна' : machineLabel(thread.nodeId, nodes, connected)}
         <code class="block">{thread.folder.trim() || 'Укажите папку'}</code>
-        {#if thread.folder.trim() && !validFolder(thread.folder)}
-          <span class="text-amber-300">Введите абсолютный путь от /</span>
+        {#if thread.folder.trim() && !validFolder(thread, nodes)}
+          <span class="text-amber-300">Введите абсолютный путь на выбранной машине</span>
         {/if}
       </div>
       <button type="button" class="btn w-full rounded-xl" disabled={!ready} onclick={() => ready && oncreate({ ...thread, name, folder: thread.folder.trim() })}>Создать тред</button>

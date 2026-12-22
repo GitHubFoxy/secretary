@@ -1,3 +1,4 @@
+import { validNodeFolder } from './node-folder.js';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
@@ -205,8 +206,8 @@ export class Sessions {
       using reservation = parent ? this.reserveChild(parent.id) : null;
       await this.check(settings, nodeId);
       if (parent) this.get(parent.id).requireAccess();
-      if (nodeId !== null) this.requireNode(nodeId);
-      if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
+      const platform = nodeId === null ? process.platform : this.requireNode(nodeId).platform;
+      if (!validNodeFolder(settings.folder, platform)) throw new Error('Нужен абсолютный путь на выбранной машине');
       folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -266,7 +267,7 @@ export class Sessions {
     if (node_id === null) return this.options.turns[harness];
     const nodes = this.options.nodes;
     const node = nodes?.list().find(n => n.id === node_id);
-    if (!nodes || !node?.online || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
+    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
     return (options, text, images) => {
       const run = nodes.turn(node_id, row.id, harness);
       // The remote process may start even if the first acknowledgement never arrives.

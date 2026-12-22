@@ -1,3 +1,4 @@
+import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
 import { isHarness } from './harnesses';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
@@ -121,7 +122,7 @@ export class Nodes {
       if (raw.length>2_000_000) return this.close(link);
       const msg=JSON.parse(String(raw));
       if (!link.ready) {
-        if (msg.type!=='hello' || !clean(msg.platform,64) || !clean(msg.home,4096) || !msg.home.startsWith('/') ||
+        if (msg.type!=='hello' || !clean(msg.platform,64) || !clean(msg.home,4096) || !validNodeFolder(msg.home,msg.platform) ||
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         link.ready=true;
@@ -177,8 +178,9 @@ export class Nodes {
   turn(nodeId:string,sessionId:number,harness:string):Turn {
     return (o,text,images)=>new Promise<boolean>((resolve,reject)=>{
       const link=this.links.get(nodeId);
-      if (!link?.ready || !this.list().find(n=>n.id===nodeId)?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if (images.length || o.secretary) throw new Error('Недопустимый удалённый ход');
+      const node=this.list().find(n=>n.id===nodeId);
+      if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
+      if (images.length || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const turnId=crypto.randomUUID();
       const {folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt}=o;

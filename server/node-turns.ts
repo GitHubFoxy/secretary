@@ -1,3 +1,4 @@
+import { validNodeFolder } from './node-folder.js';
 import { adapters } from './adapters';
 import { hostPath, secretaryFolder } from './config';
 import type { Harness } from './harnesses';
@@ -32,6 +33,7 @@ export function nodeTurns(harnesses: Harness[], claim: (id: string) => boolean, 
       try {
         if (!harnesses.includes(harness)) throw new Error('Harness недоступен на Node');
         const { folder, model, reasoning, resumeId, compact, mcpRole, systemPrompt } = options;
+        if (!validNodeFolder(folder, process.platform)) throw new Error('Неверный путь на Node');
         if (frame.mcp === true && mcpRole !== 'worker') {
           proxy = nodeProxy(turnId, send);
           active.get(turnId)!.proxy = proxy;
