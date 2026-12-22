@@ -1,17 +1,13 @@
-import { reportPattern } from '../../server/report.js';
-
 // Host queues incoming worker reports alongside outgoing messages.
 export function splitQueue(items, status, failedIds = new Set()) {
   const reports = [], waiting = [];
   for (const item of items) {
     const retry = status === 'interrupted' && !item.delivering;
     const sendNow = !item.retrying && shouldShowSendNow({...item, sessionStatus:status});
-    const report = reportPattern.exec(item.text);
     const key = 'pending:' + item.id;
-    if (report) {
+    if (item.report) {
       reports.push({
-        key, kind:'report', text:report[4],
-        report:{id:Number(report[1]), harness:report[2], folder:report[3]},
+        key, kind:'report', text:item.text, report:item.report,
         queueId:sendNow ? item.id : null,
       });
       continue;

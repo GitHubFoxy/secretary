@@ -124,7 +124,7 @@ test('sendQueued не делает старый отчёт последним н
   calls[0].end(false);
   await tick();
   calls[1].start();
-  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
+  expect(secretary.queue.list().map(item => item.text)).toEqual(['A']);
   expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
   calls[1].answer('ok');
   await tick();
@@ -2101,6 +2101,90 @@ test('новая работа и расписание не обходят лим
   expect(calls[2].text).toBe('первая');
 });
 
+test('после перезапуска ручной повтор соседа не возобновляет исчерпанное срочное сообщение', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход');
+  first.calls[0].start();
+  worker.send('срочное', undefined, true);
+  worker.send('сосед');
+  first.calls[0].end(false); await tick();
+  const [urgent, neighbor] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [urgent.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const restored = next.sessions.get(worker.id);
+  restored.sendQueued(neighbor.id);
+  expect(next.calls[0].text).toBe('сосед');
+  next.calls[0].start(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  expect(restored.queue.list().map(item => item.id)).toEqual([urgent.id]);
+});
+
+test.each(['таймер', 'перезапуск'])('автоповтор срочной группы выбирает только второе сообщение (%s)', async source => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход'); first.calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  first.calls[0].end(false); await tick();
+  const [a, b] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [a.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
+
+  const run = source === 'перезапуск' ? setup(Database.deserialize(first.db.serialize())) : first;
+  if (run === first) await Bun.sleep(2200);
+  else {
+    worker.stop();
+    run.sessions.resumePending();
+  }
+  const active = run.sessions.get(worker.id);
+  const retries = run.calls.slice(run === first ? 2 : 0);
+  expect(retries.map(call => call.text)).toEqual(['второе']);
+  retries[0].start(); retries[0].answer('готово'); await tick();
+  run.sessions.resumePending();
+  expect(active.queue.list().map(item => item.id)).toEqual([a.id]);
+  expect(run.calls.at(-1)).toBe(retries[0]);
+  active.sendQueued(a.id);
+  expect(run.calls.at(-1)!.text).toBe('первое');
+  active.stop();
+});
+
+test.each(['постоянный отказ', 'старое сообщение без счётчика'])('сосед остаётся в очереди после автоповтора и рестарта (%s)', async reason => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('отказ', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.send('повтор', undefined, true);
+  calls[2].fail(new Error('CLI_MISSING')); await tick();
+  if (reason === 'старое сообщение без счётчика') {
+    db.run('UPDATE pending_messages SET launch_failures=NULL WHERE id=?', [worker.queue.list()[0].id]);
+  }
+  const next = setup(Database.deserialize(db.serialize()));
+  worker.stop();
+  next.sessions.resumePending();
+  expect(next.calls.map(call => call.text)).toEqual(['повтор']);
+  next.calls[0].options.onDispatching();
+  const crash = setup(Database.deserialize(next.db.serialize()));
+  crash.sessions.resumePending();
+  expect(crash.calls).toHaveLength(0);
+  expect(history(crash.sessions.get(worker.id))).toContain('delivery_uncertain повтор');
+  next.calls[0].options.onAccepted(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  const again = setup(next.db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+  const restored = again.sessions.get(worker.id);
+  restored.sendQueued(restored.queue.list()[0].id);
+  expect(again.calls.map(call => call.text)).toEqual(['отказ']);
+});
+
 test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
   const {create, calls, db} = setup();
   const worker = await create();
@@ -2111,8 +2195,7 @@ test('срочная группа сохраняет отдельный бюдж
   const [a,b] = worker.queue.list();
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
   calls[1].fail(new Error('CLI_MISSING')); await tick();
-  expect(worker.queue.launchFailures(a)).toBe(3);
-  expect(worker.queue.launchFailures(b)).toBe(1);
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
   worker.sendQueued(b.id);
   expect(calls[2].text).toBe('второе');
   worker.stop();
@@ -2432,4 +2515,26 @@ test('синхронизация проверяет поздний ответ з
   expect(page.messages.some(m => m.kind === 'call')).toBe(false);
   expect(page.refreshedCalls).toEqual([{callId:cmd.callId,durationMs:6000,hasTurns:true}]);
   expect(chatPage(db,2,undefined,[cmd.callId]).refreshedCalls).toBeUndefined();
+});
+
+test('очередь и отмена различают старый отчёт и тот же текст Owner', () => {
+  const { sessions, published } = setup();
+  const queue = sessions.get(1).queue;
+  const text = '[report #7 codex /tmp/demo folder] первая\nвторая';
+  const report = { id:7, harness:'codex', folder:'/tmp/demo folder' };
+  const expected = { report, text:'первая\nвторая' };
+  const legacy = queue.add(text, [], false);
+  const owner = queue.add(text, [], false, false, undefined, [], {clientMessageId:crypto.randomUUID()});
+  const [a, b] = queue.list();
+  expect(a).toMatchObject(expected);
+  expect(b.text).toBe(text);
+  expect(b.report).toBeUndefined();
+  expect(legacy.text).toBe(text);
+  expect(chatMessage({type:'user', message:{content:text}})).toMatchObject({kind:'report', ...expected});
+  queue.cancel(legacy.id, []);
+  queue.cancel(owner.id, []);
+  const [first, second] = published.filter(e => e.type === 'cancelled').map(e => chatMessage(e));
+  expect(first).toMatchObject({kind:'cancelled', byOwner:true, ...expected});
+  expect(second).toEqual({kind:'cancelled', byOwner:true, text, images:[], clientMessageId:owner.clientMessageId});
+  expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
 });

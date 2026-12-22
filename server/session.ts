@@ -11,7 +11,7 @@ import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
-import { MessageQueue, type Message } from './queue';
+import { MessageQueue, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
@@ -46,8 +46,6 @@ type ActiveTurn = {
   reply?: { cursor: number; seen: boolean };
   limit?: { resetsAt?: number };
 };
-
-const retryDelays = [2000, 10000];
 
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
@@ -95,11 +93,8 @@ export class Session {
     private nodeAvailable: () => boolean = () => true,
     private cancelled: () => boolean = () => false,
   ) {
-    // A legacy interrupted queue has no receipt proving why launch stopped.
-    if (row.node_id === null && row.status === 'interrupted') {
-      db.query('UPDATE pending_messages SET launch_failures = -2 WHERE session_id = ? AND launch_failures IS NULL').run(row.id);
-    }
-    this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor));
+    this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
+      row.node_id === null && row.status === 'interrupted');
   }
 
   get callSource() {
@@ -356,11 +351,11 @@ export class Session {
     })();
   }
 
-  // Only startup is passive. A new request, a schedule or an explicit retry can restart the queue.
-  launchFailed(): boolean {
-    if (!this.queue.length || this.info.status !== 'interrupted') return false;
+  private recoveryMode(): Selection {
+    if (this.info.status !== 'interrupted') return 'next';
     using events = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
     // A single legacy failure can be /compact with unrelated work queued.
+    let fallback: Selection = 'next';
     let failures = 0;
     let interrupted = false;
     let error = false;
@@ -368,34 +363,32 @@ export class Session {
       const event = JSON.parse(row.json);
       if (event.type === 'status') {
         if (!interrupted) {
-          if (event.status !== 'interrupted') return false;
+          if (event.status !== 'interrupted') return fallback;
           // A later enqueue committed before running is itself a request to resume.
           if (event.launchFailed !== undefined) {
-            return event.launchFailed && (event.newestPendingId === undefined || this.queue.newestId <= event.newestPendingId);
+            if (!event.launchFailed || (event.newestPendingId !== undefined && this.queue.newestId > event.newestPendingId)) return 'next';
+            return 'retry';
           }
+          // Only an interrupted entry without launchFailed needs the legacy restart policy.
+          fallback = 'resume';
           interrupted = true;
         } else {
-          if (event.status !== 'running' || !error) return false;
-          if (++failures === 2) return true;
+          if (event.status !== 'running' || !error) return fallback;
+          if (++failures === 2) return 'retry';
           interrupted = false;
           error = false;
         }
       } else if (event.type === 'user' || event.type === 'delivery_uncertain' || event.type === 'cancelled' ||
-                 (event.type === 'system' && (event.message || event.text))) return false;
+                 (event.type === 'system' && (event.message || event.text))) return fallback;
       else if (interrupted && event.type === 'error') error = true;
     }
-    return false;
+    return fallback;
   }
 
   resumePending(automatic = false) {
     if (this.turn || this.deleted || this.stopped || this.retry || !this.queue.length) return;
     if (automatic && (this.info.orphaned_worker || this.revoked)) return;
-    if (automatic && this.row.node_id === null) {
-      const failures = this.queue.peek().map(item => this.queue.launchFailures(item));
-      // A newer enqueue or the legacy delivery journal can independently authorize a restart.
-      if (this.launchFailed() && !failures.every(count => count !== null && count > 0 && count <= retryDelays.length)) return;
-    }
-    void this.next(true);
+    void this.next(automatic && this.row.node_id === null ? this.recoveryMode() : 'resume');
   }
 
   get pendingReply() { return this.turn?.reply; }
@@ -428,17 +421,10 @@ export class Session {
     else apply();
   }
 
-  private async next(resuming = false) {
+  private async next(mode: Selection = 'next') {
     this.cancelRetry();
-    const batch = this.queue.peek();
-    if (!batch.length) return;
-    // A schedule, a new message or completion of a different turn cannot renew a spent budget.
-    const eligible = batch.filter(item => {
-      const failures = this.queue.launchFailures(item) ?? 0;
-      return failures !== -2 && failures <= retryDelays.length && (failures >= 0 || !item.urgent || resuming);
-    });
-    // Never combine a one-shot recovery instruction with a new owner turn.
-    const items = eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);
+    if (!this.queue.length) return;
+    const items = this.queue.select(mode);
     if (!items.length) {
       if (this.info.status !== 'interrupted') this.setStatus('interrupted');
       return;
@@ -589,16 +575,14 @@ export class Session {
     if (!this.stopped && !turn.stop.signal.aborted && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     const launchFailed = turn.items.some(item => this.queue.has(item));
     if (launchFailed && !this.stopped && this.row.node_id === null) {
-      const transient = !turn.limit && !!failure && /^(?:CLI_MISSING|SPAWN_FAILED)|\b(?:EAGAIN|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EMFILE|ENFILE)\b/i.test(failure);
-      const failures = this.queue.recordFailure(turn.items, transient);
-      const delay = retryDelays[failures - 1];
-      if (transient && delay) {
+      const retry = this.queue.recordFailure(turn.items, turn.limit ? undefined : failure);
+      if (retry) {
         this.retry = setTimeout(() => {
           this.cancelRetry();
           this.resumePending(true);
-        }, delay);
+        }, retry.delay);
         this.retry.unref();
-        this.queue.retrying(turn.items.filter(item => (this.queue.launchFailures(item) ?? 0) <= retryDelays.length));
+        this.queue.retrying(retry.items);
       }
     }
     if (launchFailed && !this.retry) this.queue.retrying([]);

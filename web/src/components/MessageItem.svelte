@@ -119,6 +119,7 @@
     {@const voice = parseVoice(m.text)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
+      {#if m.report}<span class="text-xs text-neutral-500">Отчёт #{m.report.id}</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}
         {@const video = videoText(m.text)}

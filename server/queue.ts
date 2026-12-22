@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite';
+import { chatReport } from './chat';
 import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -7,6 +8,16 @@ export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; 
 export type Message = { retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
+export type Selection = 'next' | 'resume' | 'retry';
+
+const retryDelays = [2000, 10000];
+const legacyInterrupted = -2;
+const permanentFailure = -1;
+
+function retryDelay(failures: number | null) {
+  return failures !== null && failures > 0 ? retryDelays[failures - 1] : undefined;
+}
+
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
 // A message waits here, may go in flight to a harness, and leaves exactly once: as a `user` event when the harness
 // accepted it, as `cancelled` when the harness never saw it, or as `delivery_uncertain` when it may have.
@@ -14,7 +25,11 @@ export type Unsent = 'cancelled' | 'delivery_uncertain';
 export class MessageQueue {
   private items: Message[];
 
-  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void) {
+  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
+    // A legacy interrupted queue has no receipt proving why launch stopped.
+    if (interruptedOnHost) {
+      db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
+    }
     const rows = db.query(`
       SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, r.id AS clientMessageId
       FROM pending_messages p LEFT JOIN message_receipts r ON r.session_id = p.session_id AND r.pending_id = p.id
@@ -37,7 +52,7 @@ export class MessageQueue {
 
   list() {
     return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delivering, ...item }) =>
-      ({...item, delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
+      ({...item, ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
   retrying(batch: Message[]) {
@@ -63,20 +78,39 @@ export class MessageQueue {
     if (changed) this.publishQueue();
   }
 
-  launchFailures(item: Message) {
+  private launchFailures(item: Message) {
     const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
     return row.launch_failures;
   }
 
-  recordFailure(batch: Message[], transient: boolean) {
+  select(mode: Selection) {
+    const batch = this.peek();
+    // A schedule, a new message or completion of a different turn cannot renew a spent budget.
+    const eligible = batch.filter(item => {
+      const failures = this.launchFailures(item) ?? 0;
+      if (mode === 'retry' || failures > 0) return retryDelay(failures) !== undefined;
+      if (failures === legacyInterrupted) return false;
+      return failures === 0 || !item.urgent || mode === 'resume';
+    });
+    // Never combine a one-shot recovery instruction with a new owner turn.
+    return eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);
+  }
+
+  recordFailure(batch: Message[], failure?: string) {
+    const transient = !!failure && /^(?:CLI_MISSING|SPAWN_FAILED)|\b(?:EAGAIN|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EMFILE|ENFILE)\b/i.test(failure);
     return this.db.transaction(() => {
-      let next = Infinity;
+      const items: Message[] = [];
+      let delay = Infinity;
       for (const item of batch) {
-        const attempts = Math.max(0, this.launchFailures(item) ?? 0) + 1;
-        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
-        next = Math.min(next, attempts);
+        const attempts = transient ? Math.max(0, this.launchFailures(item) ?? 0) + 1 : permanentFailure;
+        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(attempts, item.id);
+        const next = retryDelay(attempts);
+        if (next !== undefined) {
+          items.push(item);
+          delay = Math.min(delay, next);
+        }
       }
-      return next;
+      return items.length ? { items, delay } : undefined;
     })();
   }
 
