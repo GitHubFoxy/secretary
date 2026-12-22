@@ -1,4 +1,4 @@
-import { decodePcm } from './cloud-pcm';
+import { asrLimitMs, decodePcm } from './cloud-pcm';
 
 export function openDeepgram(key: string) {
   const query = new URLSearchParams({
@@ -36,7 +36,7 @@ export function openDeepgram(key: string) {
     if (closed) return;
     configured = true;
     clearTimeout(timer);
-    timer = setTimeout(stop, 60000);
+    timer = setTimeout(stop, asrLimitMs);
     ready.resolve();
   };
   ws.onmessage = ({data}) => {

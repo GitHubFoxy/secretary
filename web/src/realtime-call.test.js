@@ -256,3 +256,16 @@ test('запоздалый ответ подтверждения не вытес
   m.sources[0].onended();
   expect(m.played).toEqual([turnId]);
 });
+
+test('Cascade учитывает начало записи и паузы до лимита ASR в минуту', () => {
+  const m = mock({mode:'cascade'});
+  m.feed(silence, 55);
+  for (let i=0;i<60;i++) {
+    m.feed(speech, 30);
+    m.feed(silence, 10);
+    if (m.commits) break;
+  }
+  expect(m.commits).toBe(1);
+  expect(m.sent.length * 25).toBeLessThan(60000);
+  m.call.stop();
+});

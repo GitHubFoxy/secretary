@@ -1,3 +1,4 @@
+import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
 import { LiveBridge, spokenReport, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
@@ -74,6 +75,7 @@ export class Cascade {
   private buffer:string[] = [];
   private opening = false;
   private bytes = 0;
+  private discardUntilCommit = false;
   private inputDeadline?:ReturnType<typeof setTimeout>;
   private idle?:ReturnType<typeof setTimeout>;
   private response?:Response;
@@ -124,11 +126,18 @@ export class Cascade {
     } catch { this.fail(); }
   }
 
+  private tooLong() {
+    this.resetInput();
+    this.discardUntilCommit = true;
+    this.event({kind:'task',message:'Реплика слишком длинная. Повторите её по частям.'});
+  }
+
   private capture(data:string,size:number) {
+    if (this.discardUntilCommit) return;
     if (!this.input) {
       this.cancelResponse();
       const input = this.input = this.providers.openAsr(this.model.asr);
-      this.inputDeadline = setTimeout(()=>this.fail(),65000);
+      this.inputDeadline = setTimeout(()=>this.tooLong(),asrLimitMs);
       this.opening = true;
       input.ready.then(()=>{
         if (this.input !== input) return;
@@ -138,7 +147,8 @@ export class Cascade {
       }).catch(()=>{ if (this.input === input) this.fail(); });
     }
     this.bytes += size;
-    if (this.bytes > 65*48000 || (this.opening && this.bytes > 3*48000)) return this.fail();
+    if (this.bytes > asrLimitBytes) return this.tooLong();
+    if (this.opening && this.bytes > 3*48000) return this.fail();
     clearTimeout(this.idle);
     this.idle = setTimeout(()=>this.fail(),5000);
     if (this.opening) this.buffer.push(data);
@@ -157,6 +167,12 @@ export class Cascade {
       throw new Error('Некорректный turnId');
     if (this.ids.has(id)) {
       if (!this.response) this.resetInput();
+      return;
+    }
+    if (this.discardUntilCommit) {
+      this.discardUntilCommit = false;
+      this.ids.add(id);
+      this.event({kind:'done',turnId:id});
       return;
     }
     const input = this.input;

@@ -1,4 +1,4 @@
-import { decodePcm } from './cloud-pcm';
+import { asrLimitMs, decodePcm } from './cloud-pcm';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { secretaryFolder } from './config';
@@ -58,7 +58,7 @@ export function openInworld() {
     if (closed) return;
     configured = true;
     clearTimeout(timer);
-    timer = setTimeout(stop, 60000);
+    timer = setTimeout(stop, asrLimitMs);
     ready.resolve();
   };
   ws.onmessage = ({data}) => {

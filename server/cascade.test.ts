@@ -197,17 +197,30 @@ test('Cascade читает только явно запрошенный отчё
   } finally {f.close();}
 });
 
-test('редкие пакеты не удерживают ASR открытым без commit дольше 65 секунд',async()=>{
+for (const limit of ['время', 'объём']) test('лимит ASR отклоняет только длинную реплику, ' + limit,async()=>{
   const f = setup();
   const clock = liveTestClock();
   try {
     const s = f.start();
     s.audio(packet);
     await Promise.resolve();
-    for(let i=0;i<16;i++) { clock.advance(4000); s.audio(packet); }
-    expect(f.counts()).toEqual([1,0]);
-    clock.advance(1000);
+    if (limit === 'время') {
+      for(let i=0;i<14;i++) { clock.advance(4000); s.audio(packet); }
+      clock.advance(4000);
+    } else {
+      const second = Buffer.alloc(48000).toString('base64');
+      for(let i=0;i<60;i++) s.audio(second);
+      expect(f.packets).toHaveLength(60);
+    }
     expect(f.counts()).toEqual([1,1]);
-    expect(f.events.at(-1)).toMatchObject({kind:'error',closed:true});
-  } finally { clock.restore(); f.close(); }
+    s.audio(packet);
+    const id = crypto.randomUUID();
+    s.commit(id);
+    expect(f.events.at(-1)).toMatchObject({kind:'done',turnId:id});
+    expect(f.counts()).toEqual([1,1]);
+    expect(f.requests).toEqual([]);
+    clock.restore();
+    s.audio(packet); s.commit(crypto.randomUUID()); await tick();
+    expect(f.spoken).toEqual(['Всё хорошо.']);
+  } finally {clock.restore(); f.close();}
 });

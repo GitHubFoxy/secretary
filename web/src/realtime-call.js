@@ -12,6 +12,7 @@ function encode(samples) {
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
   let turnId, finished;
+  let cascade = false;
   let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
   const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
@@ -98,6 +99,7 @@ export function realtimeCall(api, context, update, fail) {
   }
 
   const input = voiceInput(api, {
+    cascade:()=>cascade,
     onLevel:rms => update({rms}),
     speaking:() => output.playing || context.currentTime < echoUntil,
     pause:output.pause, begin:cancel,
@@ -115,6 +117,7 @@ export function realtimeCall(api, context, update, fail) {
   return {
     focus:output.focus,
     start(model, voice) {
+      cascade = model?.mode === 'cascade';
       live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
       return api.start(model, voice, event);
     },
@@ -148,7 +151,8 @@ export function realtimeCall(api, context, update, fail) {
   };
 }
 
-export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
+export function voiceInput(api, {cascade, onLevel, speaking, pause, begin, commit}) {
+  let captured = 0;
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
@@ -162,10 +166,14 @@ export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
       if (!vad.interrupt && !vad.accepted) return;
       begin(echo, preroll.length * VAD.window);
       streaming = true;
+      captured = preroll.length - 1;
       for (const chunk of preroll) api.audio(encode(chunk));
       preroll = [];
     } else api.audio(encode(samples));
-    if (vad.silence < VAD.silence && vad.speech < 60000) return;
+    // Include preroll and pauses, leaving two seconds for transport before ASR expires.
+    captured++;
+    const limit = cascade?.() ? captured * VAD.window >= 58000 : vad.speech >= 60000;
+    if (vad.silence < VAD.silence && !limit) return;
     streaming = false;
     vad = initialVoiceActivity();
     commit(lastVoice);
