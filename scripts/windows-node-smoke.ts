@@ -44,8 +44,8 @@ if (mode === '--probe') {
 
   try {
     await checkStop(home);
-  } catch {
-    console.error('Ошибка проверки остановки CLI');
+  } catch (error) {
+    console.error('Ошибка проверки остановки CLI',error);
     process.exitCode = 1;
   }
 
@@ -84,7 +84,7 @@ if (mode === '--probe') {
       for (let i = 0; i < 50 && !hello && agent.exitCode === null; i++) await Bun.sleep(100);
       const machine = nodes.list()[0];
       const ready = machine?.online && machine.platform === 'win32' && machine.home === home;
-      console.log({ hello, ready });
+      console.log({ hello, ready, platform: machine?.platform });
       if (!ready) process.exitCode = 1;
     } finally {
       if (agent.exitCode === null) agent.kill();
@@ -101,6 +101,7 @@ async function checkStop(home: string) {
   const stop = new AbortController();
   const tool = "setInterval(()=>require('fs').appendFileSync('beat','.'),100);setTimeout(()=>process.exit(),10000)";
   const parent = `Bun.spawn([process.execPath,'-e',${JSON.stringify(tool)}],{stdio:['ignore','ignore','ignore']});setTimeout(()=>process.exit(),12000)`;
+  console.log({bunFound:!!Bun.which(process.execPath,{cwd:home}), absoluteDrive:home[1] === ':'});
   const run = spawnHarness([process.execPath, '-e', parent], home, {
     stop: stop.signal, interrupt: new AbortController().signal,
   });
