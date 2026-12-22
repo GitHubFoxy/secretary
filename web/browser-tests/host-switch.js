@@ -85,11 +85,12 @@ try {
   await owner.fill('ALFA');
   active = 'B';
   await page.route('**/settings/owner', route => route.request().headers()['x-secretary-host'] !== active
-    ? route.fulfill({status:409, body:'Подключён другой Host'}) : route.fulfill({json:{name:'ALFA'}}));
+    ? route.fulfill({status:409, headers:{'X-Secretary-Host-Mismatch':'1'}, body:'Подключён другой Host'}) : route.fulfill({json:{name:'ALFA'}}));
   const put = page.waitForRequest(r => r.url().endsWith('/settings/owner') && r.method() === 'PUT');
   await owner.press('Enter');
   assert.equal((await put).headers()['x-secretary-host'], 'A');
   await page.getByText(/Не удалось сохранить.*Подключён другой Host/).waitFor();
+  await page.getByRole("dialog",{name:"Подключён другой Host"}).waitFor({timeout:2000});
   console.log('Host switch protected');
   if (process.env.TEST_HOSTED) {
     await page.evaluate(() => {

@@ -318,7 +318,7 @@ function handleRequest(request: Request, server: any) {
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
     const expectedHost = request.headers.get('X-Secretary-Host');
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
-      return new Response('Подключён другой Host', {status:409});
+      return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);

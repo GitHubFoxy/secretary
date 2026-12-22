@@ -77,3 +77,18 @@ test('ошибка загрузки отличается от пустого с�
   await apps.refresh();
   expect(current()).toEqual({ items: [], error: false });
 });
+test('сбой сети сохраняет каталог, отказ в доступе очищает его', async () => {
+  let status = 200;
+  const { apps, current } = observe(() => Response.json([pinned], { status }));
+  await apps.refresh();
+  status = 503;
+  await apps.refresh();
+  expect(current().items).toEqual([pinned]);
+  for (const code of [401, 403, 409]) {
+    status = 200;
+    await apps.refresh();
+    status = code;
+    await apps.refresh();
+    expect(current()).toEqual({ items: [], error: true });
+  }
+});

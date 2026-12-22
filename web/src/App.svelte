@@ -254,12 +254,18 @@
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
+  function lockHost() {
+    hostChanged = true;
+    pendingNodes = undefined;
+    connection.disconnect();
+  }
   async function hostFetch(url, options = {}) {
     if (!connected) throw new Error('Нет подключения к Host');
     const originalHost = historyHost;
     const headers = new Headers(options.headers);
     if (historyHost) headers.set('X-Secretary-Host', historyHost);
     const response = await fetch(url, {...options, headers});
+    if (response.status === 409 && response.headers.has('X-Secretary-Host-Mismatch') && originalHost === historyHost) lockHost();
     if (historyHost !== originalHost) throw new Error('Подключён другой Host');
     return response;
   }
@@ -516,8 +522,7 @@
       if (historyHost !== undefined && historyHost !== msg.replyHost &&
           (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
            voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || notesOpen || profileOpen)) {
-        hostChanged = true;
-        connection.disconnect();
+        lockHost();
         return;
       }
       hostChanged = false;
