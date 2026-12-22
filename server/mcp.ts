@@ -403,14 +403,14 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
           const result = await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {});
           if (record && msg.params.name === 'send') {
             const {id, status} = result as {id:number; status:string};
-            record(id, sessions.list().find(s => s.id === id)?.name ?? null, status === 'queued' ? 'queued' : 'accepted');
+            record(id, status === 'queued' ? 'queued' : 'accepted');
           }
           return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
         catch (error) {
           if (record && msg.params?.name === 'send') {
             const id = msg.params.arguments?.id;
-            record(Number.isSafeInteger(id) && id > 0 ? id : 0, null, 'error');
+            record(Number.isSafeInteger(id) && id > 0 ? id : 0, 'error');
           }
           const text = nodeId === null ? String(error)
             : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';

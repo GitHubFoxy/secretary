@@ -982,7 +982,7 @@ for (const mode of [false,true]) test('делегирование с NO_REPLY о
   }
   const visible = () => chatPage(db,1).messages.filter(m=>m.kind==='agent' && !m.progress);
   const messages = visible();
-  expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Планировщик #'+target.id+' — в очереди.'));
+  expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Специалист #'+target.id+' — в очереди.'));
   expect(visible()).toEqual(messages);
   expect(messages.map(m=>m.cursor)).toEqual(delivered.map(m=>m.cursor));
   expect(new Set(messages.map(m=>m.cursor)).size).toBe(2);
@@ -1014,14 +1014,49 @@ test('делегирование показывает принятие серв�
   const main = sessions.get(1);
   main.send('сделай');
   calls[0].start();
-  const target = await callTool(1,'send',{name:'Тест',folder:'/tmp',message:'секретный текст'});
+  const target = await callTool(1,'send',{name:'Код доступа 123456',folder:'/tmp',message:'секретный текст'});
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered[0]?.text).toBe('Тест #'+target.data.id+' — принято сервером.');
+  expect(delivered[0]?.text).toBe('Специалист #'+target.data.id+' — принято сервером.');
   main.send('отправь ещё');
   calls[2].start();
   expect((await callTool(1,'send',{id:999,message:'секретный текст'})).isError).toBe(true);
   calls[2].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Тест #'+target.data.id+' — принято сервером.', 'Специалист #999 — ошибка отправки.']);
+  expect(delivered.map(m=>m.text)).toEqual(['Специалист #'+target.data.id+' — принято сервером.', 'Специалист #999 — ошибка отправки.']);
+});
+
+test('одно подтверждение сохраняет разные исходы для одного адресата и число отказов без id', async () => {
+  const { sessions, server, calls, callTool, delivered } = setup();
+  servers.push(server);
+  sessions.get(1).send('серия');
+  calls[0].start();
+  const { data: { id } } = await callTool(1, 'send', { name: 'Код доступа 123456', folder: '/tmp', message: 'первое' });
+  for (const args of [{ id }, {}, {}]) {
+    expect((await callTool(1, 'send', { ...args, message: '' })).isError).toBe(true);
+  }
+  calls[0].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered.map(m => m.text)).toEqual([
+    `Специалист #${id} — принято сервером. Специалист #${id} — ошибка отправки. Делегирование — ошибка отправки (×2).`,
+  ]);
+});
+
+for (const mode of [false, true]) test('сбой и промежуточный NO_REPLY не дают квитанцию, reply_to_user=' + mode, async () => {
+  const { sessions, server, calls, callTool, delivered } = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  for (const scenario of ['commentary', 'failed', 'abort']) {
+    sessions.get(1).send('тест');
+    const turn = calls.at(-1)!;
+    turn.start();
+    expect((await callTool(1, 'send', { name: scenario, folder: '/tmp', message: 'тест' })).isError).toBe(false);
+    const phase = scenario === 'commentary' ? 'commentary' : 'final_answer';
+    turn.options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', phase, text:'NO_REPLY'}}});
+    const status = scenario === 'failed' ? 'failed' : 'completed';
+    turn.options.onEvent({method:'turn/completed', params:{turn:{status}}});
+    turn.end(scenario !== 'abort');
+    await Bun.sleep(0);
+    expect(delivered).toEqual([]);
+  }
 });

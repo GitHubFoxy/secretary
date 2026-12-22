@@ -30,7 +30,9 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
-  delegations?: Map<number,string>;
+  delegations?: Map<string, number>;
+  noReply?: boolean;
+  terminalFailure?: boolean;
   answered?: boolean;
   items: Message[];
   interrupt: AbortController;
@@ -162,12 +164,13 @@ export class Session {
     const turn = this.turn;
     if (this.id !== SECRETARY_ID || turn?.delivery !== 'accepted' ||
         !turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return;
-    return (id: number, name: string | null, status: 'queued' | 'accepted' | 'error') => {
+    return (id: number, status: 'queued' | 'accepted' | 'error') => {
       if (this.turn !== turn || turn.stop.signal.aborted || turn.interrupt.signal.aborted) return;
-      const label = name && /^[\p{L}\p{N} _-]{1,48}$/u.test(name) ? name : 'Специалист';
-      const target = id ? label + ' #' + id : 'Делегирование';
+      const target = id ? 'Специалист #' + id : 'Делегирование';
       const state = status === 'error' ? 'ошибка отправки' : status === 'queued' ? 'в очереди' : 'принято сервером';
-      (turn.delegations ??= new Map()).set(id, target + ' — ' + state + '.');
+      const counts = turn.delegations ??= new Map();
+      const label = target + ' — ' + state;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
     };
   }
 
@@ -542,6 +545,8 @@ export class Session {
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (failed || answer?.error) turn.terminalFailure = true;
+          if (answer) turn.noReply = answer.noReply;
           if (!internal && answer?.final) turn.answered = true;
           if (answer && turn.replies) {
             turn.answer = answer.final;
@@ -589,9 +594,11 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
-    if (turn.delegations?.size && !turn.answered && !turn.replies?.sent.size &&
+    if (completed && turn.noReply && !turn.terminalFailure && turn.delegations?.size && !turn.answered && !turn.replies?.sent.size &&
         !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
-      try { this.commitOwnerReply(turn, [...turn.delegations.values()].join(' ')); }
+      const summary = [...turn.delegations].map(([label, count]) =>
+        count === 1 ? label + '.' : label + ' (×' + count + ').');
+      try { this.commitOwnerReply(turn, summary.join(' ')); }
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
     }
     this.finish(turn, completed, failure);
