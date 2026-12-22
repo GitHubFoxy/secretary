@@ -102,10 +102,10 @@ async function check(sheet, width, scenario) {
   const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
-  await call.getByRole('button',{name:'Native GPT-Live',exact:true}).click();
+  await call.getByRole('button',{name:'Native',exact:true}).click();
   await mic.waitFor().catch(async error => { console.error(await call.innerText()); throw error; });
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
-  const picker = call.getByRole('combobox', {name:'Native'});
+  const picker = call.getByRole('combobox', {name:'Модель Native',exact:true});
   const {callId,streamId} = await started.promise;
   const stream = {type:'realtime',callId,streamId};
   if (scenario === 'hangup') {

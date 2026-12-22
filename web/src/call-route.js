@@ -5,26 +5,32 @@ export const nativeOnly = import.meta.env?.MODE === 'native-alpha';
 const nativeRoute = {id:'openai/gpt-live-1', voice:'default'};
 const key = 'secretary.call.route.v1';
 
+function parseRoute(value) {
+  const {id, voice} = value ?? {};
+  if (typeof voice !== 'string' || !voice) return;
+  if (typeof id === 'string' && id) return {id, voice};
+  if (id?.mode === 'cascade' && [id.asr,id.llm,id.tts].every(v => typeof v === 'string' && v))
+    return {id:{mode:'cascade', asr:id.asr, llm:id.llm, tts:id.tts}, voice};
+}
+
 export function savedRoute() {
   if (nativeOnly) return {...nativeRoute};
   try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return {id:'', voice:''};
-    const route = JSON.parse(raw);
-    const {id, voice} = route ?? {};
-    if (typeof voice === 'string' && voice) {
-      if (typeof id === 'string' && id) return {id, voice};
-      if (id?.mode === 'cascade' && [id.asr,id.llm,id.tts].every(v => typeof v === 'string' && v))
-        return {id:{mode:'cascade', asr:id.asr, llm:id.llm, tts:id.tts}, voice};
+    const stored = JSON.parse(localStorage.getItem(key));
+    const route = parseRoute(stored);
+    if (route) {
+      const other = parseRoute(stored.other);
+      if (other && typeof other.id !== typeof route.id) route.other = other;
+      return route;
     }
   } catch { /* Storage may be disabled in a WebView. */ }
   return {id:'', voice:''};
 }
 
-export function saveRoute(id, voice) {
-  if (nativeOnly) return id === nativeRoute.id && voice === nativeRoute.voice;
+export function saveRoute(route) {
+  if (nativeOnly) return route.id === nativeRoute.id && route.voice === nativeRoute.voice;
   try {
-    if (id) localStorage.setItem(key, JSON.stringify({id, voice}));
+    if (route.id) localStorage.setItem(key, JSON.stringify(route));
     else localStorage.removeItem(key);
     return true;
   } catch { return false; }
