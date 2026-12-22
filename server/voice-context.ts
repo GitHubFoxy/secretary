@@ -45,7 +45,7 @@ export class VoiceContext {
     );
     for (const row of rows.iterate(SECRETARY_ID)) {
       const event = JSON.parse(row.json);
-      if (event.liveTranscript === true) continue;
+      if (event.liveTranscript === true || event.summaryPilot) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;
       yield {event, message:chatMessage(event)};

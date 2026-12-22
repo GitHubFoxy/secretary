@@ -1,3 +1,4 @@
+import { proposalTool } from './summary-proposal';
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, mcpPort, secretaryFolder, previewUrl } from './config';
@@ -83,15 +84,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     ['skill_propose', 'Предложить владельцу создать или изменить skill.', { name: { type: 'string' }, content: { type: 'string' }, reason: { type: 'string' } }, ['name', 'content', 'reason'],
       async ({ callerId, skills }: ToolContext, args: any) => {
+        if (Object.hasOwn(args,'auto')) throw new Error('Автопредложение вне хода поправки');
         return skills.propose(callerId, args.name, args.content, args.reason);
       },
     ],
-    ...(isSecretary ? [[
-      'auto_skill', 'Проверить и получить утверждённую процедуру для текущей реплики.', {}, [],
-      async ({sessions, callerId}: ToolContext) => {
-        return sessions.get(callerId).currentSkill();
-      },
-    ]] : []),
     ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
       async ({sessions, callerId}: ToolContext, args: any) => {
         if (typeof args.query !== 'string') throw new Error('Укажите query');
@@ -331,7 +327,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { url: issueUrl(args.title.trim(), args.body.trim(), sessions.get(callerId).info) };
       },
     ]] : []),
-  ].filter(([name]) => (!voice || name === 'call_task' || name === 'memory_search' || name === 'auto_skill') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
+  ].filter(([name]) => (!voice || name === 'call_task' || name === 'memory_search') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
 }
 
 function schemas(tools: ReturnType<typeof toolDefinitions>) {
@@ -395,6 +391,7 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
 
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
+      const accepted = isSecretary && secretary.inPilot && secretary.acceptedItem;
       const msg = await req.json();
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
@@ -405,14 +402,19 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const nodes = sessions.nodes;
       const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
         : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId)
-        .filter(tool => !isSecretary || !secretary.skillToken || ['memory_search','auto_skill','reply_to_user'].includes(String(tool.name)));
-      if (msg.method === 'tools/list') return ok({ tools: schemas(tools) });
+      const pilot = isSecretary && secretary.inPilot;
+      const tools = changed || pilot ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId);
+      if (msg.method === 'tools/list') return ok({ tools: pilot && secretary.canProposeAuto ? [proposalTool] : schemas(tools) });
       if (msg.method === 'tools/call') {
         try {
           if (changed)
             throw new Error('Голосовой ход изменился');
-          if (restricted && !source && ['auto_skill','memory_search'].includes(msg.params.name))
+          if (pilot) {
+            if (!accepted || accepted !== secretary.acceptedItem || msg.params.name !== 'skill_propose') throw new Error('Неизвестный инструмент');
+            const result = secretary.proposeAuto(msg.params.arguments);
+            return ok({content:[{type:'text', text:JSON.stringify(result)}]});
+          }
+          if (restricted && !source && msg.params.name === 'memory_search')
             throw new Error('Нет активной реплики звонка');
           return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {})) }] });
         }
