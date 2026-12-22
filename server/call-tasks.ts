@@ -24,10 +24,14 @@ export class CallTasks {
 
   constructor(private sessions: Sessions, private insert: (settings: NewSession) => Session) {}
 
+  private pending(task: Task) {
+    return task.session.queue.list().find(item => item.clientMessageId === task.revision);
+  }
+
   private status(task: Task) {
     const {id:taskId, status} = task.session.info;
     if (task.cancelled) return {taskId, status:status === 'running' ? 'cancelling' : 'cancelled'};
-    const pending = task.session.queue.list().find(item => item.clientMessageId === task.revision);
+    const pending = this.pending(task);
     if (pending) return {taskId, status:status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
     const input = task.session.events().findLast(event => event.clientMessageId === task.revision);
     if (input?.type === 'cancelled' || input?.type === 'delivery_uncertain') return {taskId, status:input.type};
@@ -120,7 +124,9 @@ export class CallTasks {
     }
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
-    if (!task.cancelled && !task.report && visibleAnswer(answer)) {
+    // A failed launch leaves the same revision available for retry. Discard its
+    // provisional outbox entry so recovery cannot deliver it as a final answer.
+    if (!task.cancelled && !task.report && !this.pending(task) && visibleAnswer(answer)) {
       const message = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), commit);
       task.report = {message, outcome:taskOutcome(answer)};
     } else commit?.();
