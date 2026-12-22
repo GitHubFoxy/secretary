@@ -955,3 +955,40 @@ test('после успешной отправки финал восстанав
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
 });
+
+for (const mode of [false, true]) test('MCP ping возвращает один отчёт от отдельной Node без подписки на личный чат, reply_to_user=' + mode, async () => {
+  const node = {id:'mac', name:'MacBook Air', home:'/Users/test', platform:'darwin', harnesses:['codex'], online:true};
+  const {server, sessions, calls, callTool, delivered} = setup(undefined, undefined, undefined, undefined, [node]);
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const mac = await sessions.create({folder:'/Users/test', nodeId:node.id, harness:'codex', model:'test', reasoning:null});
+  const main = sessions.get(1);
+  main.send('проверка');
+  calls[0].start();
+  const reply = await callTool(1, 'send', {id:mac.id, message:'ping'});
+  expect(reply.data).toEqual({id:mac.id, status:'running'});
+  expect(calls[1].text).toBe('ping');
+  calls[1].start();
+  calls[1].options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', phase:'final_answer', text:'pong'}}});
+  calls[1].options.onEvent({method:'turn/completed', params:{turn:{status:'completed'}}});
+  calls[1].end(true);
+  await Bun.sleep(0);
+  expect(main.queue.list()).toMatchObject([{report:{id:mac.id}, reportText:'pong'}]);
+  node.online = false;
+  node.online = true;
+  sessions.resumePending(node.id);
+  calls[0].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(calls[2].text).toContain(`[report #${mac.id} codex /Users/test] pong`);
+  calls[2].start();
+  calls[2].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(mac.info.parent_id).toBeNull();
+  mac.send('личный вопрос');
+  calls[3].start();
+  calls[3].answer('личный ответ');
+  await Bun.sleep(0);
+  expect(calls).toHaveLength(4);
+  expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
+  expect(delivered).toEqual([]);
+});

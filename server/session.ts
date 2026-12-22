@@ -71,11 +71,18 @@ export class Session {
     })();
   }
 
+  private reportRecipient(turn: ActiveTurn) {
+    if (this.row.parent_id) return this.row.parent_id;
+    if (turn.items.length && turn.items.every(item => item.delegated) && isSpecialist(this.row) && !isInternal(this.row))
+      return SECRETARY_ID;
+  }
+
   private saveReport(turn: ActiveTurn, answer: string) {
-    if (!visibleAnswer(answer) || !this.row.parent_id || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
+    const recipient = this.reportRecipient(turn);
+    if (!visibleAnswer(answer) || !recipient || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
       return this.reports.discard(turn.reportId);
     }
-    turn.reportId = this.reports.replace(turn.reportId, this, answer);
+    turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
   }
 
   readonly queue: MessageQueue;
@@ -85,7 +92,7 @@ export class Session {
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
-  onUsageLimit?: (limit: { resetsAt?: number }, source?: string) => void;
+  onUsageLimit?: (limit: { resetsAt?: number }, source?: string, recipient?: number) => void;
 
   constructor(
     private db: Database,
@@ -213,7 +220,7 @@ export class Session {
 
   // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, delegated = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -224,7 +231,7 @@ export class Session {
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : [])])).digest('hex');
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : [])])).digest('hex');
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
@@ -236,7 +243,7 @@ export class Session {
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     this.queue.add(text, images, urgent, voice, speechTarget, files, {
-      plainMessage: true, clientMessageId, callId,
+      delegated, plainMessage: true, clientMessageId, callId,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
@@ -352,7 +359,11 @@ export class Session {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
       const accepted = this.db.query('DELETE FROM active_turns WHERE session_id = ?').run(this.id).changes;
-      if (accepted && hadHarnessSession && this.row.node_id === null) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true });
+      if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
+      // The checkpoint and accepted user events commit together. Never infer delegation from text.
+      const last = this.db.query(`SELECT json_extract(json, '$.delegated') AS delegated FROM events
+        WHERE session_id = ? AND json_extract(json, '$.type') = 'user' ORDER BY rowid DESC LIMIT 1`).get(this.id) as {delegated: number} | null;
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, delegated: last?.delegated === 1 });
     })();
   }
 
@@ -529,7 +540,7 @@ export class Session {
             turn.answer = answer.final;
             codexFinal = answer.codexFinal;
           } else if (!internal && !compact && (answer || terminal)) {
-            turn.answer = this.row.parent_id ? final : answer?.text ?? turn.answer;
+            turn.answer = this.reportRecipient(turn) ? final : answer?.text ?? turn.answer;
             if (answer || failed) {
               turn.reply?.receipt?.resolve(false);
               const visible = this.id === SECRETARY_ID || (!this.callTask && !isInternal(this.row));
@@ -618,7 +629,7 @@ export class Session {
     }
     if (launchFailed && !this.retry) this.queue.retrying([]);
     const errorReport = !this.retry && !this.stopped && turn.errorReport;
-    if (!turn.reportId && this.row.parent_id && (errorReport || (completed && turn.items.length && turn.answer))) {
+    if (!turn.reportId && this.reportRecipient(turn) && (errorReport || (completed && turn.items.length && turn.answer))) {
       this.db.transaction(() => {
         this.clearCheckpoint();
         this.saveReport(turn, errorReport || turn.answer);
@@ -628,7 +639,7 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.(turn.limit, turn.items[0]?.clientMessageId); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.(turn.limit, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.

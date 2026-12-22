@@ -2884,3 +2884,66 @@ for (const reason of ['offline', 'missing harness']) test('Node сразу по�
   expect(calls).toHaveLength(0);
   expect(history(thread)).toEqual(['cancelled не запускать']);
 });
+
+test('обратный маршрут переживает рестарт очереди и отчёта, но не переносится на личное сообщение', async () => {
+  const {db, sessions, node, create} = machines();
+  const mac = await create({nodeId:node.id});
+  node.online = false;
+  sessions.sendToSpecialist(mac.id, 'ping', {delegated:true});
+  const online = machines(db);
+  online.sessions.resumePending();
+  const [ping] = online.calls;
+  expect(ping.text).toBe('ping');
+  ping.start();
+  ping.options.onEvent({type:'result', result:'pong'});
+  expect(db.query('SELECT child_id, parent_id FROM pending_reports').values()).toEqual([[mac.id,1]]);
+  const next = machines(db);
+  expect(next.sessions.get(1).queue.list()).toMatchObject([{reportText:'pong'}]);
+  expect(db.query('SELECT * FROM pending_reports').all()).toEqual([]);
+  const last = machines(db);
+  last.sessions.resumePending();
+  last.sessions.resumePending(node.id);
+  expect(last.calls).toHaveLength(1);
+  last.calls[0].start();
+  last.calls[0].answer('NO_REPLY');
+  await tick();
+  expect(last.sessions.chatHistory(1, 20).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
+  expect(last.sessions.get(mac.id).info.parent_id).toBeNull();
+});
+
+test('срочное поручение не объединяется с личным сообщением, даже если у них одинаковый текст', async () => {
+  const {sessions, node, create, calls} = machines();
+  const mac = await create({nodeId:node.id});
+  node.online = false;
+  mac.send('позже');
+  sessions.sendToSpecialist(mac.id, 'ping', {delegated:true, immediate:true});
+  mac.send('ping', [], true);
+  node.online = true;
+  sessions.resumePending(node.id);
+  expect(calls[0].text).toBe('ping');
+  calls[0].start();
+  calls[0].answer('pong');
+  await tick();
+  expect(calls[1].text).toBe('ping');
+  expect(calls[2].text).toContain('] pong');
+  calls[1].start();
+  calls[1].answer('личное');
+  calls[2].start();
+  calls[2].answer('NO_REPLY');
+  await tick();
+  expect(sessions.get(1).queue.length).toBe(0);
+  expect(calls.map(c => c.text)).toHaveLength(4);
+});
+
+test('после восстановления активного локального поручения отчёт возвращается Secretary', async () => {
+  const {db, sessions, create, calls} = setup();
+  const child = await create();
+  sessions.sendToSpecialist(child.id, 'ping', {delegated:true});
+  calls[0].start();
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('pong');
+  await tick();
+  expect(restored.calls[1].text).toContain('] pong');
+});
