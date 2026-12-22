@@ -35,10 +35,10 @@ export class CreationReceipts {
     return !!this.db.query('SELECT 1 FROM mcp_creations WHERE id = ?').get(key);
   }
 
-  reserve(caller: number, key: string, args: Record<string, unknown>, settings: object) {
+  reserve(caller: number, key: string, args: Record<string, unknown>) {
     const db = this.db;
     const fields = Object.keys(args).sort().map(key => [key, args[key]]);
-    const intent = createHash('sha256').update(JSON.stringify([fields, settings])).digest('hex');
+    const intent = createHash('sha256').update(JSON.stringify(fields)).digest('hex');
     return db.transaction(() => {
       const saved = db.query<CreationRow, [string]>(`
         SELECT c.caller_id, c.intent, c.child_id, r.pending_id AS queue_id

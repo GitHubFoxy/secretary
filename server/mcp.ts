@@ -179,20 +179,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           ? args.folder.trim()
           : (isSecretary ? '' : caller.folder);
         if (!folder) throw new Error('Укажите folder для нового Specialist');
-        const base = (isSecretary && specialistModel(root)) || caller;
-        const harness = typeof args.harness === 'string' && args.harness.trim() ? args.harness.trim() : base.harness;
-        const sameHarness = harness === base.harness;
-        const model = typeof args.model === 'string' && args.model.trim()
-          ? args.model.trim()
-          : (sameHarness ? base.model : '');
-        if (!model) throw new Error('При смене harness укажите model из list');
-        const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
-          ? args.reasoning.trim()
-          : (sameHarness && model === base.model ? base.reasoning : null);
         using reservation = sessions.reserveChild(callerId);
-        const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
         if (clientMessageId) checkCreator(sessions, callerId, nodeId);
-        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args, settings) : undefined;
+        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args) : undefined;
         if (creation?.replay) {
           const { id, queueId } = creation;
           const child = checkChild(sessions, callerId, id, destination);
@@ -205,6 +194,17 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         let phase: 'prepare' | 'create' | 'send' = 'prepare';
         let child;
         try {
+          const base = (isSecretary && specialistModel(root)) || caller;
+          const harness = typeof args.harness === 'string' && args.harness.trim() ? args.harness.trim() : base.harness;
+          const sameHarness = harness === base.harness;
+          const model = typeof args.model === 'string' && args.model.trim()
+            ? args.model.trim()
+            : (sameHarness ? base.model : '');
+          if (!model) throw new Error('При смене harness укажите model из list');
+          const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
+            ? args.reasoning.trim()
+            : (sameHarness && model === base.model ? base.reasoning : null);
+          const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
           if (args.worktree === true) {
             await sessions.check(settings);
             worktree = await createWorktree(folder);

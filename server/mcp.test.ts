@@ -1050,11 +1050,12 @@ test('создание резервирует UUID до await, повтор не
   expect(sessions.list()).toHaveLength(2);
 });
 
-test('потеря ACK после enqueue: квитанция доступна после открытия базы заново', async () => {
+test('потеря ACK после enqueue: квитанция доступна после перезапуска и смены модели по умолчанию', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mcp-create-'));
   const open = () => setup(root, undefined, undefined, undefined, [], join(root, 'state.db'));
   const request = creationRequest();
   try {
+    setSpecialistModel(root, { harness: 'claude', model: 'opus', reasoning: null });
     const first = open();
     const create = first.sessions.create.bind(first.sessions);
     first.sessions.create = async settings => {
@@ -1073,6 +1074,7 @@ test('потеря ACK после enqueue: квитанция доступна �
     first.server.stop(true);
     first.db.close();
 
+    setSpecialistModel(root, { harness: 'codex', model: 'gpt', reasoning: 'high' });
     const next = open();
     try {
       expect((await next.callTool(1, 'send', request)).data).toMatchObject({ id, queueId, delivery: 'accepted' });
