@@ -211,8 +211,8 @@ export class MessageQueue {
     this.db.transaction(() => { for (const item of batch) this.db.query('UPDATE pending_messages SET in_flight = 1 WHERE id = ?').run(item.id); })();
   }
 
-  accept(batch: Message[], commit: () => void) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', delegated: item.delegated || undefined, callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
+  accept(batch: Message[], commit: () => void, summaryPilot = false) {
+    this.resolve(batch, item => ({ ...(summaryPilot && {summaryPilot:true}), type: item.system ? 'system' : 'user', delegated: item.delegated || undefined, callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {

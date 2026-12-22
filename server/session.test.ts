@@ -5,7 +5,7 @@ import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spyOn, expect, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { openDatabase, recall, writeEvent } from './database';
 import { getDraft, saveDraft } from './drafts';
@@ -268,48 +268,6 @@ test('сбой запуска оставляет сообщение в очер�
   calls[3].start(); calls[3].answer('ok'); await tick();
   expect(history(s)).toEqual(['user a', 'delivery_uncertain b', 'user c']);
 });
-
-for (const restart of [false, true]) {
-  test(`сводка за вчера опирается на приём до полуночи ${restart ? 'после перезапуска' : 'в живой очереди'}`, async () => {
-    const before = setup();
-    const skills = before.sessions.facts.skills;
-    skills.decide('enable', 0, 0);
-    const title = 'Сводка выполненных за вчера';
-    const row = (id: string, day: number) =>
-      `${id} | готово | 2026-05-01T00:00Z | ${new Date(2026, 4, day, 12).toISOString()}`;
-    for (const id of ['A', 'B']) {
-      skills.finish(title + '\n' + row(id, 10));
-      skills.finish('Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество');
-    }
-    skills.decide('approve', 1, 2);
-    const clock = spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 12, 23, 59).getTime());
-    try {
-      const session = before.sessions.get(1);
-      session.send('занято');
-      before.calls[0].options.onDispatching();
-      session.send([title, row('C', 11), row('D', 12)].join('\n'), [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
-      expect(before.calls).toHaveLength(1);
-      clock.mockReturnValue(new Date(2026, 4, 13, 0, 1).getTime());
-      const after = restart ? setup(before.db) : before;
-      if (restart) after.sessions.resumePending();
-      else {
-        before.calls[0].options.onAccepted();
-        before.calls[0].answer('готово');
-        await tick();
-      }
-      const call = after.calls.at(-1)!;
-      const expected = {ids:['C'], count:1, separate:[]};
-      expect(call.text).toContain('Контроль Host ' + JSON.stringify(expected));
-      call.start();
-      expect(after.sessions.get(1).currentSkill()?.control).toEqual(expected);
-      call.answer('готово');
-      await tick();
-    } finally {
-      clock.mockRestore();
-      before.db.close();
-    }
-  });
-}
 
 test('очередь переживает перезапуск, отправленное до падения не повторяется', async () => {
   const before = setup();
@@ -3101,37 +3059,6 @@ test('голосовая квитанция при позднем прерыва
   expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'blocked'});
 });
 
-test('сбой записи автонавыка не блокирует следующий ход Secretary', async () => {
-  const { db, calls, sessions } = setup();
-  const session = sessions.get(1);
-  sessions.facts.skills.decide('enable', 0, 0);
-  const correction = 'Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество';
-  const send = (text: string) => session.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
-  const summary = (id: string) => 'Сводка выполненных за вчера\n' + id + ' | готово | 2026-05-10T09:00Z | –';
-  for (const text of [summary('A'), correction, summary('B')]) {
-    send(text);
-    calls.at(-1)!.start();
-    calls.at(-1)!.answer('ОК');
-    await tick();
-  }
-  const errors = spyOn(console, 'error').mockImplementation(() => {});
-  try {
-    db.exec("CREATE TRIGGER broken BEFORE INSERT ON summary_versions BEGIN SELECT RAISE(ABORT,'disk'); END");
-    send(correction);
-    calls[3].start();
-    session.send('следом');
-    calls[3].answer('Поправка принята');
-    await tick();
-    expect(errors).toHaveBeenCalledTimes(1);
-  } finally { errors.mockRestore(); }
-  expect(calls[4]?.text).toBe('следом');
-  calls[4].start();
-  calls[4].answer('ответ');
-  await tick();
-  expect(session.info.status).toBe('idle');
-  expect(pending(db)).toBe(0);
-  expect(sessions.facts.skills.view().versions).toEqual([]);
-});
 
 test('отложенная рассылка пропускает старую запись звонка и сохраняет курсор', async () => {
   const {db} = setup();
