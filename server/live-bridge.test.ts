@@ -72,10 +72,11 @@ test('изменения статуса не запускают ответ мо�
 
 test('подтверждение статуса не передаёт технические данные и секреты', async () => {
   const sent:any[] = [], events:any[] = [];
+  let status = 'completed';
   let result = 'token=synthetic';
   const tasks = {
     list:()=>[{id:43,name:'Задача'}],
-    run:()=>({task:43,status:'completed',progress:'internal',error:'private',result}),
+    run:()=>({task:43,status,progress:'internal',error:'private',result}),
   } as unknown as LiveTasks;
   const bridge = new LiveBridge(tasks,e=>sent.push(e),e=>events.push(e),()=>{});
   async function ask(id:string) {
@@ -91,6 +92,10 @@ test('подтверждение статуса не передаёт техни
   expect(await ask('s1')).toEqual({task:43,status:'completed',withheld:true});
   result = 'ответ '.repeat(500);
   expect(await ask('s2')).toEqual({task:43,status:'completed',result:result.slice(0,2000),truncated:true});
+  for (status of ['blocked','failed']) expect(await ask(status)).toEqual({task:43,status});
+  result = 'Готово';
+  for (status of ['reported','succeeded'])
+    expect(await ask(status)).toEqual({task:43,status,result,truncated:false});
   bridge.close();
 });
 
@@ -245,5 +250,78 @@ test('память и инструменты запрашиваются чере
     expect(messages.at(-1)).toEqual([text,text,1]);
     expect(JSON.parse(sent.at(-1).content)).toEqual({action:'secretary',data:'Принято'});
   }
+  bridge.close();
+});
+
+function toolFixture() {
+  const events:any[] = [], sent:any[] = [], turns:any[] = [], calls:any[] = [];
+  const result = Promise.withResolvers<string>();
+  const tools = {
+    schemas:()=>[{name:'receipt'}],
+    suggest:(text:string)=>text==='Ты отправил?' ? {name:'receipt',args:{}} : undefined,
+    execute:async (...args:any[])=>{ calls.push(args); return result.promise; },
+  };
+  const chat = {threads:()=>[],claim:()=>true,read:()=> 'История'};
+  const bridge = new LiveBridge({list:()=>[]} as any,e=>sent.push(e),e=>events.push(e),e=>turns.push(e),chat as any,tools);
+  return {bridge,events,sent,turns,calls,result};
+}
+
+test('квитанция через Native только после решения владельца, ответ — обычный текст', async () => {
+  const {bridge,events,sent,turns,calls,result} = toolFixture();
+  bridge.receive({type:'session.input_transcript.delta',delta:'Ты отправил?'});
+  bridge.receive({type:'session.delegation.created',delegation:{id:'check',target:'client'}});
+  const proposal = events[0];
+  expect(proposal).toMatchObject({action:'tool',tools:[{name:'receipt'}],tool:{name:'receipt',args:{}}});
+  bridge.receive({type:'session.output_audio.delta',delta:'premature'});
+  expect(events).toHaveLength(1);
+  expect([calls,sent]).toEqual([[],[]]);
+  const decision = {token:proposal.token,action:'tool' as const,name:'receipt',args:{task:12}};
+  await expect(bridge.decide({...decision,args:[] as any})).rejects.toThrow();
+  const running = bridge.decide(decision);
+  await expect(bridge.decide(decision)).rejects.toThrow();
+  expect(sent).toEqual([]);
+  const message = 'Доставка не подтверждена. Повтори отправку.';
+  result.resolve(message);
+  await running;
+  expect(calls).toEqual([['check','receipt',{task:12}]]);
+  expect(events.at(-1)).toEqual({kind:'task',message});
+  expect(turns.at(-1)).toEqual({type:'result',liveTranscript:true,result:message});
+  expect(sent).toEqual([{type:'session.commentary.append',delegation_id:'check',content:message}]);
+  bridge.close();
+});
+
+test('нельзя заменить подтверждение истории инструментом',async()=>{
+  const {bridge,events,calls} = toolFixture();
+  bridge.offerRequest('context','История');
+  await bridge.decide(events[0]);
+  const preview = events.at(-1);
+  expect(preview.preview).toContain('История');
+  await expect(bridge.decide({token:preview.token,action:'tool',name:'receipt',args:{}})).rejects.toThrow();
+  expect(calls).toEqual([]);
+  bridge.close();
+});
+
+for (const end of ['pause','close'] as const) test('поздний результат инструмента после '+end,async()=>{
+  const {bridge,events,sent,turns,result} = toolFixture();
+  bridge.offerRequest('check','Ты отправил?');
+  const running = bridge.decide({token:events[0].token,action:'tool',name:'receipt',args:{}});
+  bridge[end]();
+  result.resolve('Поздний ответ');
+  await running;
+  expect([sent,turns]).toEqual([[],[]]);
+  expect(events.map(e=>e.kind)).toEqual(['proposal','dismiss']);
+  bridge.close();
+});
+
+test('после паузы старое решение недействительно и не блокирует новый запрос',async()=>{
+  const {bridge,events,calls} = toolFixture();
+  bridge.offerRequest('old','Ты отправил?');
+  const {token} = events[0];
+  bridge.pause();
+  expect(events.at(-1)).toEqual({kind:'dismiss',token});
+  bridge.offerRequest('new','Ты отправил?');
+  await expect(bridge.decide({token,action:'tool',name:'receipt',args:{}})).rejects.toThrow();
+  expect(events.at(-1).kind).toBe('proposal');
+  expect(calls).toEqual([]);
   bridge.close();
 });
