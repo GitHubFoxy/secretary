@@ -31,6 +31,10 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
+  delegations?: Map<string, number>;
+  noReply?: boolean;
+  terminalFailure?: boolean;
+  answered?: boolean;
   items: Message[];
   voice: boolean;
   interrupt: AbortController;
@@ -145,19 +149,40 @@ export class Session {
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (turn.replies.sent.has(text)) return { delivered: true };
+    turn.replies.pending = text;
+    this.commitOwnerReply(turn, text);
+    return { delivered: true };
+  }
+
+  private commitOwnerReply(turn: ActiveTurn, text: string) {
     const { voice } = turn;
     const event = { type: 'owner_reply', text, ...(voice && {voice}) };
-    turn.replies.pending = text;
     const cursor = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       if (!voice) this.db.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
       return cursor;
     })();
-    turn.replies.pending = undefined;
-    turn.replies.sent.add(text);
+    if (turn.replies) {
+      turn.replies.pending = undefined;
+      turn.replies.sent.add(text);
+    }
     this.publish(event, cursor);
     if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
-    return { delivered: true };
+  }
+
+  // Bind the MCP result to the accepted owner turn before awaiting the request body.
+  delegationRecorder() {
+    const turn = this.turn;
+    if (this.id !== SECRETARY_ID || turn?.delivery !== 'accepted' ||
+        !turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return;
+    return (id: number, status: 'queued' | 'accepted' | 'error') => {
+      if (this.turn !== turn || turn.stop.signal.aborted || turn.interrupt.signal.aborted) return;
+      const target = id ? 'Специалист #' + id : 'Делегирование';
+      const state = status === 'error' ? 'ошибка отправки' : status === 'queued' ? 'в очереди' : 'принято сервером';
+      const counts = turn.delegations ??= new Map();
+      const label = target + ' — ' + state;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    };
   }
 
   get context() { return this.turn?.context ?? this.turnContext(this.info); }
@@ -536,6 +561,9 @@ export class Session {
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (failed || answer?.error) turn.terminalFailure = true;
+          if (answer) turn.noReply = answer.noReply;
+          if (!internal && answer?.final) turn.answered = true;
           if (answer && turn.replies) {
             turn.answer = answer.final;
             codexFinal = answer.codexFinal;
@@ -598,6 +626,13 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
+    if (completed && turn.noReply && !turn.terminalFailure && turn.delegations?.size && !turn.answered && !turn.replies?.sent.size &&
+        !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
+      const summary = [...turn.delegations].map(([label, count]) =>
+        count === 1 ? label + '.' : label + ' (×' + count + ').');
+      try { this.commitOwnerReply(turn, summary.join(' ')); }
+      catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
+    }
     try {
       this.finish(turn, completed, failure);
     } finally {
