@@ -8,7 +8,7 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
+  | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
@@ -251,6 +251,10 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   return null;
 }
 
+export function hasCallTurns(db: Database, sessionId: number, callId: string) {
+  return !!db.query("SELECT 1 FROM call_turns WHERE session_id = ? AND call_id = ? AND trim(text, char(9,10,13,32)) <> '' LIMIT 1").get(sessionId, callId);
+}
+
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
@@ -263,7 +267,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       if (view !== 'chat' && event.liveTranscript) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
-        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};
+        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, event.callId), ...(call.interrupted && {interrupted:true}), cursor};
         continue;
       }
       const message = chatMessage(event, row.time, sessionId);

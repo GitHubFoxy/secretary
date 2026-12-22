@@ -3,7 +3,11 @@ export function mergeHistory(current, page, lastCursor) {
   const retained = overlap ? current : current.filter(message => message.cursor > (page.at(-1)?.cursor ?? 0));
   const byCursor = new Map();
   for (const message of [...retained, ...page]) {
-    byCursor.set(message.cursor ?? message, message);
+    const previous = byCursor.get(message.cursor);
+    // A reply committed while the page was loading cannot become empty again.
+    if (message.kind === 'call' && previous?.hasTurns && !message.hasTurns) {
+      byCursor.set(message.cursor, {...message, hasTurns:true, revision:previous.revision});
+    } else byCursor.set(message.cursor ?? message, message);
   }
   const messages = [...byCursor.values()];
   messages.sort((a, b) => a.cursor - b.cursor);
@@ -46,7 +50,9 @@ export function receiveMessage(history, message) {
 
 export function uniqueMessages(history) {
   const ids = new Set();
-  return history.filter(({clientMessageId}) => {
+  // Keep the cursor in history so a late callChanged can reveal this card in place.
+  return history.filter(({clientMessageId, kind, hasTurns, durationMs, interrupted}) => {
+    if (kind === 'call' && hasTurns === false && (durationMs != null || interrupted)) return false;
     if (!clientMessageId) return true;
     if (ids.has(clientMessageId)) return false;
     ids.add(clientMessageId);

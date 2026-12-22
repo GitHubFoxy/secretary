@@ -124,3 +124,11 @@ test('завершение звонка обновляет строку на м�
   expect(receiveMessage(updated, end)).toEqual([end, ...messages(3), other]);
   expect(mergeHistory(updated, [end, ...messages(3), other], 4).messages).toEqual(updated);
 });
+
+test('устаревшая страница не скрывает уже полученную позднюю реплику', () => {
+  const empty = {kind:'call', cursor:8, callId:'late', durationMs:0, hasTurns:false};
+  const real = {...empty, hasTurns:true, revision:1};
+  const after = mergeHistory([real], [empty], 8);
+  expect(uniqueMessages(after.messages)).toEqual([real]);
+  expect(uniqueMessages(mergeHistory([empty], [real], 8).messages)).toEqual([real]);
+});

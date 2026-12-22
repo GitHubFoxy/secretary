@@ -17,10 +17,10 @@
   }
 </script>
 
-<button type="button" class="mx-auto flex max-w-full items-center gap-2 rounded-full border border-neutral-800 bg-neutral-900 px-4 py-3 text-sm text-neutral-200 hover:bg-neutral-800" onclick={show}>
+<button type="button" disabled={call.hasTurns === false} class="mx-auto flex max-w-full items-center gap-2 rounded-full border border-neutral-800 bg-neutral-900 px-4 py-3 text-sm text-neutral-200 hover:bg-neutral-800" onclick={show}>
   <span class="text-emerald-400"><Icon name="phone" /></span>
   <span class="tabular-nums">Голосовой звонок · {call.interrupted ? 'прерван' : call.durationMs == null ? 'идёт' : duration}</span>
-  <span class="-rotate-90 text-neutral-400"><Icon name="chevron" /></span>
+  {#if call.hasTurns !== false}<span class="-rotate-90 text-neutral-400"><Icon name="chevron" /></span>{/if}
 </button>
 <Modal {open} title="Расшифровка звонка" onrefresh={show} onclose={() => open = false}>
   {#await transcript}

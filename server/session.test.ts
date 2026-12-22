@@ -1367,7 +1367,7 @@ test('звонки разделены по ходу, поздние ответы
   ]);
   expect(restored.transcript(b).messages).toEqual([{role:'user',text:'второй'}, {role:'assistant',text:'два'}]);
   expect(chatPage(db,1).messages.map(m => m.kind === 'call' ? m : m.text))
-    .toEqual(['до звонка', live[1], live[3], 'старый ответ', 'отдельно', 'три']);
+    .toEqual(['до звонка', {...live[1],hasTurns:true}, live[3], 'старый ответ', 'отдельно', 'три']);
   expect(sessions.chatHistory(1, 20)).toContainEqual({kind:'agent', text:'один'});
   expect(chatTranscript(db,1)).toContain('Агент: один');
 });
@@ -2397,4 +2397,19 @@ test.each(['child', 'parent'])('видимость треда не влияет 
   const next = setup(db);
   next.sessions.resumePending();
   expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
+});
+
+test('завершённый звонок без речи сохраняет место для поздней реплики', () => {
+  const {db,sessions} = setup();
+  const live: any[] = [];
+  const voice = new VoiceCalls(db, (event:any) => live.push(event.message));
+  const cmd = {id:1,callId:crypto.randomUUID()};
+  const socket = () => {};
+  voice.start(cmd, socket);
+  voice.end({...cmd,durationMs:12000}, socket);
+  expect(live[1]).toMatchObject({hasTurns:false});
+  expect(chatPage(db,1).messages).toEqual([live[1]]);
+  sessions.get(1).emit({type:'result',result:'поздний ответ',callId:cmd.callId});
+  expect(chatPage(db,1).messages).toEqual([{...live[1],hasTurns:true}]);
+  expect(voice.transcript(cmd).messages).toEqual([{role:'assistant',text:'поздний ответ'}]);
 });

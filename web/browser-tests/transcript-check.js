@@ -30,7 +30,7 @@ try {
           if (queried.length === 2) return publish({type:'reply',requestId,messages:[{role:'user',text:'Вопрос first'}]});
           return publish({type:'reply', requestId, messages:[{role:'user',text:'Вопрос ' + callId}, {role:'assistant',text:'Ответ ' + callId}]});
         }
-        publish({type:'reply', requestId, messages:[calls[0], {kind:'user',cursor:2,text:'Обычное сообщение'},calls[1]], queue:[], apps:[], notes:[], text:'', draft:''});
+        publish({type:'reply', requestId, messages:[calls[0], {kind:'user',cursor:2,text:'Обычное сообщение'},calls[1],{kind:'call', cursor:4, callId:'late', durationMs:6000, hasTurns:false}, {kind:'call',cursor:5,callId:'aborted',interrupted:true,durationMs:null,hasTurns:false}], queue:[], apps:[], notes:[], text:'', draft:''});
       });
       publish({type:'hello'});
       publish({type:'sessions',sessions:[{id:1,secretary:true,harness:'opencode',status:'idle'}]});
@@ -59,6 +59,18 @@ try {
     await page.getByText('Обычное сообщение').waitFor();
     assert.deepEqual(queried,['first','first','first','second']);
     assert.equal(await button(/Голосовой звонок/).count(),2);
+    const active = {kind:'call',cursor:6,callId:'active',durationMs:null,hasTurns:false};
+    publish({type:'message',sessionId:1,message:active});
+    const ongoing = button(/Голосовой звонок · идёт/);
+    await ongoing.waitFor();
+    assert.ok(await ongoing.isDisabled());
+    publish({type:'message',sessionId:1,message:{...active,durationMs:0}});
+    await ongoing.waitFor({state:'hidden'});
+    publish({type:'callChanged',sessionId:1,callId:'late'});
+    await button('Голосовой звонок · 0:06').click();
+    await modal.getByText('Ответ late').waitFor();
+    await modal.getByRole('button',{name:'Закрыть'}).click();
+    assert.equal(await button(/Голосовой звонок/).count(),3);
     await button('Позвонить').click();
     const within = promise => Promise.race([promise, page.waitForTimeout(5000).then(() => assert.fail('Нет события звонка'))]);
     await within(first.promise);
