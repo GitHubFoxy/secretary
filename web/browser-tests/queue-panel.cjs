@@ -108,6 +108,12 @@ async function scenario(browser, width) {
   try {
     // Воспроизводим запоздалый scroll после уничтожения списка предыдущего чата.
     await page.addInitScript(() => {
+      window.WebSocket = class extends WebSocket {
+        constructor(...args) {
+          super(...args);
+          window.chatSocket = this;
+        }
+      };
       const add = Element.prototype.addEventListener;
       const listeners = new WeakMap();
       Element.prototype.addEventListener = function(type, listener, options) {
@@ -280,7 +286,7 @@ async function scenario(browser, width) {
     assert.equal(await send(rows.nth(1)).count(), 0);
     await rows.nth(2).getByText('Ждёт прерывания хода').waitFor();
     assert.equal(await send(rows.first()).count(), 0);
-    assert.equal(await send(rows.last()).count(), 0);
+    assert.equal(await send(rows).count(), 0);
     await shot('modes');
     queue({ ...steer, delivering: true }, follow, interrupt);
     await rows.first().getByText('Передаётся…').waitFor();
@@ -288,6 +294,43 @@ async function scenario(browser, width) {
     await rows.first().getByText('Ждёт окончания хода').waitFor();
     assert.equal(await rows.filter({ hasText: steer.text }).count(), 1);
     assert.equal(await history.filter({ hasText: steer.text }).count(), 1);
+    stage = 'Ручное восстановление после исчерпания попыток';
+    const stopped = { type: 'sessions', sessions: sessions.map(s => ({ ...s, status: 'interrupted' })) };
+    const recovery = { ...pendingReport(84, 'Итог проверки'), mode: 'steer', delivering: false };
+    const recoveryCard = history.filter({ hasText: recovery.reportText });
+    const retryButtons = rows.getByRole('button', { name: 'Повторить отправку' });
+    queue({ ...recovery, retrying: true }, { ...follow, delivering: true }, { ...interrupt, retrying: true });
+    emit(stopped);
+    await recoveryCard.getByText('Автоматический повтор…').waitFor();
+    await rows.last().getByText('Автоматический повтор…').waitFor();
+    assert.equal(await send(recoveryCard).count(), 0);
+    assert.equal(await retryButtons.count(), 0);
+    const nextSteer = { ...steer, id: 85 };
+    queue(recovery, nextSteer, follow, interrupt);
+    await retryButtons.nth(2).waitFor();
+    await send(recoveryCard).waitFor();
+
+    stage = 'Ход возобновился до перерисовки кнопок';
+    await page.evaluate(sessions => {
+      window.chatSocket.onmessage({ data: JSON.stringify({ type: 'sessions', sessions }) });
+      for (const button of document.querySelectorAll('button')) {
+        if (['Повторить отправку', 'Отправить сейчас'].includes(button.textContent.trim())) button.click();
+      }
+    }, sessions);
+    await recoveryCard.getByText('Ждёт ближайшего шага').waitFor();
+    assert.equal(await send(recoveryCard).count(), 0);
+    assert.equal(await retryButtons.count(), 0);
+    assert.equal(await send(rows).count(), 0);
+    emit(stopped);
+    for (const [button, item] of [[send(recoveryCard), recovery], [retryButtons.nth(0), nextSteer],
+      [retryButtons.nth(1), follow], [retryButtons.nth(2), interrupt]]) {
+      const [[cmd]] = await Promise.all([
+        once(commands, 'send', { signal: AbortSignal.timeout(5000) }),
+        press(button),
+      ]);
+      assert.deepEqual([cmd.type, cmd.id, cmd.messageId], ['sendQueued', 1, item.id]);
+    }
+    assert.deepEqual(sent.map(cmd => cmd.messageId), [second.id, incoming.id, recovery.id, nextSteer.id, follow.id, interrupt.id]);
     assert.deepEqual(errors, []);
     console.log(width, 'OK');
   } catch (error) {

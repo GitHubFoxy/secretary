@@ -13,7 +13,7 @@
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker, prepareUpdate, takeUpdate, switchDocument } from './updates.js';
   import QueuePanel from './components/QueuePanel.svelte';
-  import { splitQueue, shouldShowActivity } from './pending-message.js';
+  import { splitQueue, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import { machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
@@ -350,7 +350,13 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
-  const sendQueued = id => command({type:'sendQueued', id:selected, messageId:id});
+  function sendQueued(id) {
+    // Статус мог измениться до перерисовки кнопки.
+    const item = queue.find(item => item.id === id);
+    const sessionStatus = sessions.find(session => session.id === selected)?.status;
+    if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
+    return command({type:'sendQueued', id:selected, messageId:id});
+  }
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   // Между страницами звонок может завершиться или получить первую реплику.
   let callsDuringRead;
