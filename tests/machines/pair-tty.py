@@ -38,7 +38,8 @@ def check(keys, expected):
                     assert child.wait(timeout=5) == 1
                     while select.select([master], [], [], 0)[0]:
                         output += os.read(master, 4096)
-                    assert b'123456' not in output and expected.encode() in output
+                    assert b'123456' not in output and b'123457' not in output
+                    assert expected.encode() in output
                     assert termios.tcgetattr(slave) == initial, 'terminal settings not restored'
                 finally:
                     if child.poll() is None:

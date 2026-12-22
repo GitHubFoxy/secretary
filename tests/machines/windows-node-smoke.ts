@@ -12,6 +12,7 @@ if (mode === '--probe') {
   // Synthetic frames only. Keep platform fixed to isolate path handling.
   for (const [label, home] of [
     ['control', '/demo'], ['drive', 'C:\\Users\\Demo'], ['UNC', '\\\\demo\\share'],
+    ['trailing dot', 'C:/demo.'], ['trailing space', 'C:/demo '], ['directory space', 'C:/demo /work'],
   ]) {
     const db = new Database(':memory:');
     const nodes = new Nodes(db, () => {});

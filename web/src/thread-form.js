@@ -21,7 +21,7 @@ export function selectDraft(drafts, session, nodes, nodeId = session.node_id ?? 
 
 export function validFolder({ folder, nodeId }, nodes) {
   const platform = nodeId === null ? 'linux' : nodes.find(n => n.id === nodeId)?.platform;
-  return validNodeFolder(folder.trim(), platform);
+  return validNodeFolder(platform === 'win32' ? folder : folder.trim(), platform);
 }
 
 export function canCreate(draft, nodes) {
