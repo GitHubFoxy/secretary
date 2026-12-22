@@ -41,12 +41,17 @@ for line in sys.stdin:
         if Path.cwd().name == "specialist":
             with (Path.home() / "received").open("a") as log:
                 print(text, file=log)
+            if text == "PRIVATE-TASK-fast1":
+                while not (Path.home() / "release").exists():
+                    time.sleep(0.02)
         elif not text.startswith("[report"):
             message("commentary", "Промежуточный комментарий")
             if text == "fast1":
                 while (Path.home() / "hold").exists():
                     time.sleep(0.02)
             call("send", id=42, message="PRIVATE-TASK-" + text)
+            if text == "fast3":
+                (Path.home() / "release").touch()
             if text == "normal":
                 if experimental:
                     call("reply_to_user", text="Обычный ответ")

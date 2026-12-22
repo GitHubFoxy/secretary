@@ -104,10 +104,8 @@ async function run(browser, mode) {
         assert.equal(visible.length, texts.length);
         for (const [i, { text }] of agents.entries()) {
           if (texts[i] === 'normal') assert.equal(text, 'Обычный ответ');
-          else {
-            assert.match(text, /#42(?!\d)/);
-            assert.match(text, /в очереди|принято/iu);
-          }
+          else if (['fast2','fast3'].includes(texts[i])) assert.equal(text, 'Специалист #42 — в очереди.');
+          else assert.equal(text, 'Специалист #42 — принято сервером.');
           assert.doesNotMatch(text, /PRIVATE-TASK/);
           assert.ok(visible[i].includes(text));
         }
