@@ -42,8 +42,9 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, running(id) {
-    emit({type:'sessions',sessions:sessions.map(s=>s.id===id?{...s,status:'running'}:s)});
+  return {commands, running(id, count = 1) {
+    const workers = Array.from({length:count-1}, (_,i) => ({id:10+i, parent_id:id, name:'Worker '+i, harness:'codex', status:'running'}));
+    emit({type:'sessions',sessions:[...sessions.map(s=>s.id===id?{...s,status:'running'}:s), ...workers]});
   }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
     emit({type:'nodes', nodes:[], revoked:[{id:laptop.id, name:laptop.name}]});
   }};
@@ -185,17 +186,22 @@ test('Машина в шапке открывает полный путь без
       await shot('details');
       await activate(dialog.getByRole('button',{name:'Закрыть'}));
       await dialog.waitFor({state:'hidden'});
-      if (session.node_id) {
-        host.running(session.id);
-        const running = header.getByText('Работает',{exact:true});
-        await running.waitFor();
-        const counter = header.getByRole('button',{name:'1 working...'});
+      const running = header.getByText(session.node_id ? 'Работает' : 'Работаю…',{exact:true});
+      for (const n of [1,7,11]) {
+        host.running(session.id, n);
+        const counter = header.getByRole('button',{name:n === 1 ? '1 агент' : n + ' агентов',exact:true});
         await counter.waitFor();
+        await running.waitFor();
+        assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
+        if (session.node_id) assert((await header.getByText(/MacBook Air/).boundingBox()).width > 20);
         const work = await running.boundingBox();
-        assert(work.x+work.width <= (await counter.boundingBox()).x);
-        assert((await counter.boundingBox()).x+(await counter.boundingBox()).width <= (await button.boundingBox()).x);
+        const count = await counter.boundingBox();
+        assert(work.x + work.width <= count.x || work.y + work.height <= count.y);
+        assert(count.x + count.width <= (await button.boundingBox()).x, JSON.stringify({width,n,work,count,machine:await button.boundingBox()}));
         assert((await header.boundingBox()).height <= 60);
-        await shot('running');
+        await shot(n === 1 ? 'running' : 'running-' + n);
+      }
+      if (session.node_id) {
         host.offline();
         await running.waitFor({state:'hidden'});
         await header.getByText('MacBook Air · Не в сети').waitFor();

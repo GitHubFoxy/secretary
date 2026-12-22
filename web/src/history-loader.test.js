@@ -1,0 +1,103 @@
+import { expect, test } from 'bun:test';
+import { createHistoryLoader } from './history-loader.js';
+
+const rows = (...cursors) => cursors.map(cursor => ({cursor}));
+
+function setup(messages = [], target = null) {
+  const view = {id:'a', messages, requests:[]};
+  const loader = createHistoryLoader({
+    selected: () => view.id,
+    history: () => view.messages,
+    target: () => target,
+    position: messages.length > 0,
+    request(query) {
+      const pending = Promise.withResolvers();
+      view.requests.push({query, ...pending});
+      return pending.promise;
+    },
+    setQueue: queue => { view.queue = queue; },
+    loading: mode => { view.loading = mode; },
+    commit: result => Object.assign(view, result),
+  });
+  return {view, loader, requests:view.requests};
+}
+
+test('поздняя вторая страница не меняет историю и очередь другой Session', async () => {
+  const {loader, view, requests} = setup();
+  const old = loader.open();
+  requests[0].resolve({messages:rows(8), hasMore:true, queue:['a']});
+  await requests[0].promise;
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:8});
+  view.id = 'b';
+  const next = loader.open();
+  requests[2].resolve({messages:rows(1), queue:['b']});
+  await next;
+  requests[1].resolve({messages:rows(7), queue:['late']});
+  await old;
+  expect(view.messages).toEqual(rows(1));
+  expect(view.queue).toEqual(['b']);
+});
+
+test('переподключение вытесняет догрузку той же Session и сохраняет живые сообщения', async () => {
+  const {loader, view, requests} = setup(rows(3));
+  const old = loader.older();
+  const sync = loader.sync();
+  requests[0].resolve({messages:rows(2), queue:['late']});
+  await old;
+  expect(view.loading).toBe('sync');
+  expect(view.queue).toBeUndefined();
+  view.messages.push({cursor:5});
+  requests[1].resolve({messages:rows(3, 4), queue:[]});
+  await sync;
+  expect(view.messages).toEqual(rows(3, 4, 5));
+  expect(view.loading).toBeNull();
+});
+
+test('при восстановлении позиции обновляет звонки с первой страницы и заполняет разрыв', async () => {
+  const call = {kind:'call', cursor:1, callId:'a', hasTurns:false, durationMs:10};
+  const active = {...call, cursor:2, callId:'b', hasTurns:true, durationMs:null};
+  const done = {...call, cursor:3, callId:'c', hasTurns:true};
+  const {loader, view, requests} = setup([call, active, done, ...rows(4)]);
+  view.messages.push({cursor:7});
+  const sync = loader.sync();
+  expect(requests[0].query.refreshCalls).toEqual(['a', 'b']);
+  requests[0].resolve({messages:rows(6), hasMore:true, refreshedCalls:[{callId:'a', hasTurns:true}, {callId:'b', durationMs:12}]});
+  await requests[0].promise;
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:6});
+  requests[1].resolve({messages:rows(3, 4, 5), queue:['latest'], hasMore:false});
+  await sync;
+  expect(view.messages).toEqual([{...call, hasTurns:true}, {...active, durationMs:12}, done, ...rows(4, 5, 6, 7)]);
+  expect(view.queue).toEqual(['latest']);
+  expect(view.replace).toBe(false);
+  expect(view.hasMore).toBeUndefined();
+});
+
+test('переход к ответу и догрузка используют самый ранний курсор без дублей', async () => {
+  const {loader, view, requests} = setup([], 3);
+  const open = loader.open();
+  for (const [index, cursor] of [5, 4, 3].entries()) {
+    requests[index].resolve({messages:rows(cursor), hasMore:true});
+    await requests[index].promise;
+  }
+  await open;
+  expect(view.missing).toBe(false);
+  const older = loader.older();
+  expect(requests.map(r => r.query.before)).toEqual([undefined, 5, 4, 3]);
+  requests[3].resolve({messages:rows(2, 3), hasMore:false});
+  await older;
+  expect(view.messages).toEqual(rows(2, 3, 4, 5));
+  expect(view.hasMore).toBe(false);
+});
+
+test('после ошибки повторяет запрос, при разрыве ждёт переподключения', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].reject(new Error('timeout'));
+  await open;
+  expect(view.loading).toBe('open');
+  await Bun.sleep(900);
+  expect(requests[1].query).toEqual(requests[0].query);
+  requests[1].reject({disconnected:true});
+  await requests[1].promise.catch(() => {});
+  expect(view.loading).toBeNull();
+});
