@@ -1,3 +1,4 @@
+import { CreationReceipts } from './mcp-creation';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
@@ -36,6 +37,7 @@ export class SessionCreationRejected extends Error {}
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => this.insert(settings));
   readonly schedules: Schedules;
+  readonly creations: CreationReceipts;
   private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
   private all = new Map<number, Session>();
@@ -71,6 +73,7 @@ export class Sessions {
   }
 
   constructor(private db: Database, private options: Options) {
+    this.creations = new CreationReceipts(db);
     this.schedules = new Schedules(db, this);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
     if (options.nodes) options.nodes.onRevoke = id => {

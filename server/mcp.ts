@@ -7,7 +7,7 @@ import { modelDetails } from './models';
 import { deliveryGuide, specialistModel } from './persona';
 import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
 import { SessionCreationRejected, type Sessions } from './sessions';
-import { checkChild, checkCreator, reserveCreation } from './mcp-creation';
+import { checkChild, checkCreator } from './mcp-creation';
 import { createWorktree } from './worktree';
 import type { Sudo } from './sudo';
 import type { Secrets } from './secrets';
@@ -154,7 +154,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
-          if (clientMessageId && sessions['db'].query('SELECT 1 FROM mcp_creations WHERE id = ?').get(clientMessageId)) {
+          if (clientMessageId && sessions.creations.has(clientMessageId)) {
             throw new Error('clientMessageId уже использован для создания');
           }
           if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { mode, immediate, clientMessageId });
@@ -192,7 +192,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         using reservation = sessions.reserveChild(callerId);
         const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
         if (clientMessageId) checkCreator(sessions, callerId, nodeId);
-        const creation = clientMessageId ? reserveCreation(sessions['db'], callerId, clientMessageId, args, settings) : undefined;
+        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args, settings) : undefined;
         if (creation?.replay) {
           const { id, queueId } = creation;
           const child = checkChild(sessions, callerId, id, destination);
