@@ -144,7 +144,7 @@ export class VoiceTools {
         const status = (result as {status?:string})?.status;
         const outcome = status==='verified' ? 'succeeded' : status==='blocked' ? 'blocked' : 'uncertain';
         mark(outcome);
-        this.display(JSON.stringify({action:args.action,target:args.target,result},null,2));
+        if (valid()) this.display(JSON.stringify({action:args.action,target:args.target,result},null,2));
         if (outcome==='succeeded') return labels.succeeded;
         return outcome==='blocked' ? 'Действие на Android заблокировано.' : 'Результат действия на Android неизвестен. Повторять не буду.';
       }

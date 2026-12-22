@@ -157,3 +157,22 @@ test('без подтверждённого результата повтор и
     expect(foreign).toEqual([]);
   } finally {db.close();}
 });
+
+test('поздняя квитанция Android сохраняется без показа в новом звонке', async()=>{
+  const {db,sessions,android,foreign,other} = fixture();
+  try {
+    const display:string[] = [];
+    const tools = new VoiceTools(db,new LiveChat(sessions,db),
+      createDispatcher(sessions,{android,device:other}), text=>display.push(text));
+    let active = true;
+    const pending = tools.execute(crypto.randomUUID(),'android_action',
+      {target:'telegram',action:'open'},()=>active);
+    await Bun.sleep(0);
+    expect(foreign).toHaveLength(1);
+    active = false;
+    android.reply(other,(foreign[0] as {id:string}).id,'verified');
+    await pending;
+    expect(db.query('SELECT status FROM voice_operations').get()).toEqual({status:'succeeded'});
+    expect(display).toEqual([]);
+  } finally {db.close();}
+});
