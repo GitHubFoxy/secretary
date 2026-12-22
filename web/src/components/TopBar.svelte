@@ -12,30 +12,24 @@
   <div class="min-w-0 flex-1 px-1 text-[11px] min-[380px]:text-xs">
     <div class="flex items-center gap-2">
       <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
-      {#if secretary}
+      {#if !machine}
         <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
           title={reconnecting ? 'Переподключение…' : undefined}
           class="flex shrink-0 items-center gap-1 whitespace-nowrap {connected ? 'text-neutral-400' : 'text-amber-400'}">
           <span aria-hidden="true" class="signal size-1.5 rounded-full {connected ? 'bg-green-500' : 'bg-amber-400'}"></span>
-          {connected ? 'На связи' : 'Нет связи'}
+          {#if !connected}Нет связи
+          {:else if secretary}На связи
+          {:else}{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}{/if}
         </span>
-      {:else if machine && ready && status === 'running'}
+      {:else if ready && status === 'running'}
         <span class="shrink-0">Работает</span>
       {/if}
     </div>
-    {#if !secretary || (working > 0 && onworking)}
+    {#if machine || (working > 0 && onworking)}
       <div class="flex items-center gap-1 whitespace-nowrap">
-        {#if !secretary}
-          <div role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex min-w-0 items-center gap-1">
-            {#if machine}
-              <span class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
-            {:else if connected}
-              <span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>
-              <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
-            {:else}
-              <span class="truncate text-amber-400">{reconnecting ? 'Нет связи · Переподключение…' : 'Нет связи'}</span>
-            {/if}
-          </div>
+        {#if machine}
+          <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
+            class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
         {/if}
         {#if working > 0 && onworking}
           <button class="flex h-6 shrink-0 items-center gap-0.5 text-neutral-300 hover:text-white" aria-haspopup="dialog" onclick={onworking}>

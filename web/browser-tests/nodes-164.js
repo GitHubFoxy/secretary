@@ -186,20 +186,22 @@ test('Машина в шапке открывает полный путь без
       await shot('details');
       await activate(dialog.getByRole('button',{name:'Закрыть'}));
       await dialog.waitFor({state:'hidden'});
+      const running = header.getByText(session.node_id ? 'Работает' : 'Работаю…',{exact:true});
+      for (const n of [1,7,11]) {
+        host.running(session.id, n);
+        const counter = header.getByRole('button',{name:n === 1 ? '1 агент' : n + ' агентов',exact:true});
+        await counter.waitFor();
+        await running.waitFor();
+        assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
+        if (session.node_id) assert((await header.getByText(/MacBook Air/).boundingBox()).width > 20);
+        const work = await running.boundingBox();
+        const count = await counter.boundingBox();
+        assert(work.x + work.width <= count.x || work.y + work.height <= count.y);
+        assert(count.x + count.width <= (await button.boundingBox()).x, JSON.stringify({width,n,work,count,machine:await button.boundingBox()}));
+        assert((await header.boundingBox()).height <= 60);
+        await shot(n === 1 ? 'running' : 'running-' + n);
+      }
       if (session.node_id) {
-        const running = header.getByText('Работает',{exact:true});
-        for (const n of [1,7,11]) {
-          host.running(session.id, n);
-          const counter = header.getByRole('button',{name:n === 1 ? '1 агент' : n + ' агентов',exact:true});
-          await counter.waitFor();
-          await running.waitFor();
-          const work = await running.boundingBox();
-          const count = await counter.boundingBox();
-          assert(work.x + work.width <= count.x || work.y + work.height <= count.y);
-          assert(count.x + count.width <= (await button.boundingBox()).x, JSON.stringify({width,n,work,count,machine:await button.boundingBox()}));
-          assert((await header.boundingBox()).height <= 60);
-          await shot(n === 1 ? 'running' : 'running-' + n);
-        }
         host.offline();
         await running.waitFor({state:'hidden'});
         await header.getByText('MacBook Air · Не в сети').waitFor();
