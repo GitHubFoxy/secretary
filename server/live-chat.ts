@@ -13,9 +13,11 @@ export class LiveChat {
     this.history = new VoiceContext(db);
   }
 
-  threads() {
-    return this.sessions.list().filter(row=>row.secretary || (!row.internal && !row.hidden && isSpecialist(row)))
-      .map(row=>({id:row.id,name:row.secretary?'Secretary':row.name || 'Специалист №'+row.id,
+  threads(tasks: {id:number;name:string}[] = []) {
+    const live = new Map(tasks.map(t=>[t.id,t.name]));
+    return this.sessions.list().filter(row=>row.secretary || (!row.hidden && isSpecialist(row) &&
+      (!row.internal || (live.has(row.id) && !row.node_id))))
+      .map(row=>({id:row.id,live:live.has(row.id),name:row.secretary?'Secretary':live.get(row.id) || row.name || 'Специалист №'+row.id,
         folder:row.folder, node:'node_id' in row ? row.node_id : null}));
   }
 
@@ -48,8 +50,8 @@ export class LiveChat {
     return 'Запрос принят в чат №'+thread+'. О выполнении пока данных нет.';
   }
 
-  read(action:'context'|'report') {
-    const data = action === 'report' ? this.history.publicReport(this.sessions.get(SECRETARY_ID).queue.list()) : this.history.publicContext();
+  read(action:'context'|'report', details = false) {
+    const data = action === 'report' ? this.history.publicReport(this.sessions.get(SECRETARY_ID).queue.list()) : this.history.publicContext(details);
     return data || (action === 'report' ? 'Нет доступного отчёта.' : 'Нет доступной истории.');
   }
 }
