@@ -20,6 +20,10 @@ function pending(id, text, urgent = false) {
   return { id, text, urgent, images: [], files: [], voice: false };
 }
 
+function pendingReport(id, text) {
+  return { ...pending(id, '[report #2 codex /tmp] ' + text), reportText: text, report: specialist, delivering: false };
+}
+
 async function scenario(browser, width) {
   const touch = width < 600;
   const page = await browser.newPage({
@@ -34,7 +38,7 @@ async function scenario(browser, width) {
   const press = button => touch ? button.tap() : button.click();
   const first = pending(31, 'Проверь план ' + 'и уточни сроки '.repeat(70) + 'x'.repeat(100) + ' конец задания');
   const second = pending(79, 'Сверь итоговую сумму');
-  const report = pending(52, '[report #2 codex /tmp] Проверка завершена');
+  const report = pendingReport(52, 'Проверка завершена');
   const urgent = pending(91, 'Срочное поручение', true);
   const other = pending(98, 'Задача специалиста');
   const main = {
@@ -165,7 +169,7 @@ async function scenario(browser, width) {
     await page.evaluate(() => window.lateScroll());
     await check(urgent, other);
     await shot('specialist');
-    const incoming = pending(73, '[report #2 codex /tmp] Повторный отчёт');
+    const incoming = pendingReport(73, 'Повторный отчёт');
     stage = 'Возврат в основной чат';
     await page.goBack();
     await rows.filter({ hasText: second.text }).waitFor();
@@ -238,10 +242,17 @@ async function scenario(browser, width) {
     await send(incomingCard).waitFor({state:"visible"});
     emit({type:"sessions", sessions});
     await send(incomingCard).waitFor({ state: 'detached' });
-    queue({ ...pending(74, '[report #2 codex /tmp] Отчёт в доставке'), delivering: true });
+    const flight = pendingReport(74, '[report #9 codex /nested] Отчёт в доставке');
+    queue({ ...flight, delivering: true });
     const inFlight = history.filter({ hasText: 'Отчёт в доставке' });
     await inFlight.waitFor();
     assert.equal(await send(inFlight).count(), 0);
+    assert.ok((await inFlight.innerText()).includes(flight.reportText));
+    message({ kind: 'cancelled', queueId: flight.id, report: specialist, text: flight.text,
+      reportText: flight.reportText, images: [] });
+    await history.filter({ hasText: 'Отправка отменена' }).waitFor();
+    assert.equal(await inFlight.count(), 1);
+    assert.ok(!(await inFlight.innerText()).includes('[report #2 codex /tmp]'));
     queue();
     message({ kind: 'report', report: specialist, text: 'Повторный отчёт' });
     await history.filter({ hasText: 'Повторный отчёт' }).waitFor();

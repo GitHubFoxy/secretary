@@ -116,12 +116,14 @@
       {/if}
     </div>
   {:else if m.kind === 'user' || m.kind === 'cancelled' || m.kind === 'uncertain' || m.kind === 'preparing'}
-    {@const voice = parseVoice(m.text)}
+    {@const body = m.reportText ?? m.text}
+    {@const voice = parseVoice(body)}
     {@const videoFile = m.images.find(image => image.file && isVideo(image.type))}
     <div class="flex flex-col items-end gap-1">
+      {#if m.report}<span class="text-xs text-neutral-500">Отчёт #{m.report.id}</span>{/if}
       {#if m.images.some(image => image.video?.note)}
         {@const frame = m.images.find(image => image.video?.note)}
-        {@const video = videoText(m.text)}
+        {@const video = videoText(body)}
         {@const original = m.images.find(image => image.file && image.id === frame.originalId) || videoFile}
         {@const src = original ? fileUrl(original) : frame.url}
         {#if src}
@@ -164,9 +166,9 @@
             <span class="block whitespace-pre-wrap">{voice.text}</span>
             <span class="mt-1 flex items-center gap-1 text-xs tabular-nums text-neutral-400"><Icon name="microphone" class="size-3.5" />{voice.duration}</span>
           {:else if m.images.some(image => image.video)}
-            {@const video = videoText(m.text)}<span class="whitespace-pre-wrap">{video.text}</span>{#if video.transcript}<span class="mt-1 flex gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
+            {@const video = videoText(body)}<span class="whitespace-pre-wrap">{video.text}</span>{#if video.transcript}<span class="mt-1 flex gap-1.5 text-sm text-neutral-400"><Icon name="microphone" class="mt-0.5 size-3.5 shrink-0" />{video.transcript}</span>{/if}
           {:else}
-            <span class="whitespace-pre-wrap">{m.text}</span>
+            <span class="whitespace-pre-wrap">{body}</span>
           {/if}
         </div>
       {/if}

@@ -112,25 +112,30 @@ for (const completed of [true, false]) {
 }
 
 test('sendQueued не делает старый отчёт последним ни до, ни после его доставки', async () => {
-  const {db, calls, sessions} = setup();
+  const {db, calls, sessions, create} = setup();
   const secretary = sessions.get(1);
   const voice = new VoiceContext(db);
-  const agent = {id:3, harness:'claude', folder:'/private'};
+  const child = await create({parentId:1});
   secretary.send('ход');
   calls[0].start();
-  secretary.send(reportText(agent, 'A'));
-  secretary.send(reportText(agent, 'B'));
+  for (const answer of ['A', 'B']) {
+    child.send('задача');
+    const call = calls.at(-1)!;
+    call.start();
+    call.answer(answer);
+    await tick();
+  }
   secretary.sendQueued(secretary.queue.list()[1].id);
   calls[0].end(false);
   await tick();
-  calls[1].start();
-  expect(secretary.queue.list().map(item => item.text)).toEqual([reportText(agent, 'A')]);
-  expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
-  calls[1].answer('ok');
+  calls[3].start();
+  expect(secretary.queue.list()).toMatchObject([{text:reportText(child.info, 'A'), reportText:'A'}]);
+  expect(voice.publicReport(secretary.queue.list())).toBe(`Отчёт #${child.id}: B`);
+  calls[3].answer('ok');
   await tick();
-  calls[2].start();
-  expect(voice.latestReport()).toBe('Отчёт #3: B');
-  calls[2].answer('ok');
+  calls[4].start();
+  expect(voice.latestReport()).toBe(`Отчёт #${child.id}: B`);
+  calls[4].answer('ok');
   await tick();
 });
 
@@ -478,6 +483,9 @@ test('лимит создаёт событие, отчёт родителю и �
   const at = Math.floor(reset / 1000) * 1000;
   expect(child.events().filter(e => e.type === 'usage_limit')).toEqual([{type:'usage_limit', resetsAt:at}]);
   expect(calls[1].text).toContain(`[report #${child.id} codex /tmp] Упёрся в лимит подписки`);
+  expect(sessions.get(1).queue.list()[0].report?.id).toBe(child.id);
+  calls[1].start();
+  expect(chatPage(db, 1).messages.at(-1)).toMatchObject({kind:'report', report:{id:child.id}});
   const restored = new Sessions(db, {turns:{claude: async () => true, codex: async () => true}, checkModel:async () => {}, onEvent() {}, onChange() {}});
   restored.load('/home/u/.secretary');
   const schedules = restored.schedules.list([child.id]);
@@ -2654,3 +2662,81 @@ test('миграция сохраняет квитанции Android и не п�
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+test('очередь и отмена различают старый отчёт и тот же текст Owner', () => {
+  const { sessions, published } = setup();
+  const queue = sessions.get(1).queue;
+  const text = '[report #7 codex /tmp/demo folder] первая\nвторая';
+  const report = { id:7, harness:'codex', folder:'/tmp/demo folder' };
+  const expected = { report, text, reportText:'первая\nвторая' };
+  const legacy = queue.add(text, [], false);
+  const owner = queue.add(text, [], false, false, undefined, [], {clientMessageId:crypto.randomUUID()});
+  const [a, b] = queue.list();
+  expect(a).toMatchObject(expected);
+  expect(b.text).toBe(text);
+  expect(b.report).toBeUndefined();
+  expect(legacy.text).toBe(text);
+  expect(chatMessage({type:'user', message:{content:text}})).toMatchObject({kind:'report', report, text:expected.reportText});
+  queue.cancel(legacy.id, []);
+  queue.cancel(owner.id, []);
+  const [first, second] = published.filter(e => e.type === 'cancelled').map(e => chatMessage(e));
+  expect(first).toMatchObject({kind:'cancelled', byOwner:true, queueId:legacy.id, ...expected});
+  expect(second).toEqual({kind:'cancelled', byOwner:true, text, images:[], clientMessageId:owner.clientMessageId});
+  expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
+});
+
+test('старый клиент получает заголовок, новый — тело без потери вложенного отчёта', () => {
+  const { sessions, db } = setup();
+  const queue = sessions.get(1).queue;
+  const report = {id:7, harness:'codex', folder:'/tmp'};
+  for (const answer of ['[report #8 codex /nested] ответ', '']) {
+    const text = reportText(report, answer);
+    const item = queue.add(text, [], false);
+    const [queued] = queue.list();
+    expect(queued).toMatchObject({text, report, reportText:answer});
+    if (answer) expect(new VoiceContext(db).latestReport([queued])).toBe('Отчёт #7: ' + answer);
+    for (const type of ['cancelled', 'delivery_uncertain']) {
+      const message = chatMessage({type, queueId:item.id, text});
+      expect(message).toMatchObject({text, report, reportText:answer, queueId:item.id});
+      expect(chatMessage({type:'user', message:{content:message?.text}})).toEqual({kind:'report', report, text:answer});
+    }
+    queue.cancel(item.id, []);
+  }
+  for (const text of ['', null, undefined]) {
+    expect(chatMessage({type:'cancelled', text})).toBeNull();
+    expect(chatMessage({type:'user', message:{content:text}})).toBeNull();
+  }
+});
+
+for (const kind of ['user', 'cancelled', 'uncertain']) {
+  test(`текст Owner без clientMessageId остаётся обычным после перезапуска: ${kind}`, () => {
+    const {db, sessions} = setup();
+    const text = '[report #7 codex /tmp] ответ';
+    const voice = new VoiceContext(db);
+    const original = sessions.get(1);
+    original.send(text);
+    const restored = setup(db);
+    const session = restored.sessions.get(1);
+    for (const queue of [original.queue.list(), session.queue.list()]) {
+      expect(queue).toMatchObject([{text}]);
+      expect(queue[0].clientMessageId).toBeUndefined();
+      expect(queue[0].report).toBeUndefined();
+      expect(voice.latestReport(queue)).toBe('');
+    }
+    restored.sessions.resumePending();
+    const [call] = restored.calls;
+    expect(call.text).toBe(text);
+    if (kind === 'cancelled') session.interrupt();
+    if (kind === 'user') call.start();
+    if (kind === 'uncertain') {
+      call.options.onDispatching();
+      setup(db);
+    }
+    const message = chatPage(db, 1).messages.at(-1);
+    expect(message).toMatchObject({kind, text});
+    expect(message).not.toHaveProperty('report');
+    expect(message).not.toHaveProperty('clientMessageId');
+    expect(voice.latestReport()).toBe('');
+    if (kind === 'user') expect(voice.context()).toContain('Владелец: ' + text);
+  });
+}

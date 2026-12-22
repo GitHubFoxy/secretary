@@ -595,6 +595,8 @@
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
       }
       history = receiveMessage(history, m);
+      // Отмена приходит раньше обновлённой очереди.
+      if (m.report && m.queueId != null) setQueue(queue.filter(item => item.id !== m.queueId));
     }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
