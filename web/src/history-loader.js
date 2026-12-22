@@ -1,0 +1,83 @@
+import { mergeHistory } from './history.js';
+import { mergeOlder, needsInitialTopup, retryDelay } from './history-prefetch.js';
+
+export function createHistoryLoader({selected, history, target, request, setQueue, loading, commit, position}) {
+  let resumeCursor = position ? history().at(-1)?.cursor : undefined;
+  let generation = 0, timer;
+
+  function reset(position) {
+    generation++;
+    clearTimeout(timer);
+    resumeCursor = position ? history().at(-1)?.cursor : undefined;
+    loading(null);
+  }
+
+  async function load(mode, attempt = 0) {
+    clearTimeout(timer);
+    const token = ++generation;
+    const id = selected();
+    const current = () => token === generation && selected() === id;
+    const read = options => request({type:'read', id, ...options}, 15000);
+    loading(mode);
+    try {
+      if (mode === 'older') {
+        const page = await read({before:history()[0]?.cursor});
+        if (!current()) return;
+        setQueue(page.queue);
+        commit({messages:mergeOlder(history(), page.messages), hasMore:page.hasMore});
+      } else if (mode === 'sync' && history().length) {
+        const lastCursor = resumeCursor ?? history().at(-1)?.cursor;
+        const refreshCalls = history().filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
+        const first = await read({refreshCalls:refreshCalls.length ? refreshCalls : undefined});
+        if (!current()) return;
+        // При восстановлении позиции сохраняем непрерывную историю до сохранённого курсора.
+        const pages = [first.messages];
+        let batch = first;
+        while (resumeCursor !== undefined && batch.hasMore && batch.messages[0]?.cursor > lastCursor) {
+          const before = batch.messages[0].cursor;
+          batch = await read({before});
+          if (!current()) return;
+          if (!(batch.messages[0]?.cursor < before)) break;
+          pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
+        }
+        resumeCursor = undefined;
+        const merged = mergeHistory(history(), pages.reverse().flat(), lastCursor, first.refreshedCalls);
+        setQueue(batch.queue);
+        commit({messages:merged.messages, replace:!merged.overlap, hasMore:merged.overlap ? undefined : batch.hasMore});
+      } else {
+        const first = await read();
+        if (!current()) return;
+        setQueue(first.queue);
+        let {messages, hasMore} = first;
+        if (needsInitialTopup(messages, hasMore)) {
+          const second = await read({before:messages[0].cursor});
+          if (!current()) return;
+          messages = mergeOlder(messages, second.messages);
+          if (second.queue != null) setQueue(second.queue);
+          hasMore = second.hasMore;
+        }
+        while (target() && hasMore && messages[0]?.cursor > target()) {
+          const before = messages[0].cursor;
+          const page = await read({before});
+          if (!current()) return;
+          if (!(page.messages[0]?.cursor < before)) break;
+          messages = mergeOlder(messages, page.messages);
+          hasMore = page.hasMore;
+        }
+        messages = mergeHistory(history(), messages).messages;
+        commit({messages, hasMore, replace:true, missing:target() && !messages.some(m => m.cursor === target())});
+      }
+    } catch (err) {
+      if (!current()) return;
+      if (!err.disconnected) {
+        timer = setTimeout(() => {
+          if (current()) load(mode, attempt + 1);
+        }, retryDelay(attempt));
+        return;
+      }
+    }
+    loading(null);
+  }
+
+  return {reset, open:() => load('open'), older:() => load('older'), sync:() => load('sync')};
+}
