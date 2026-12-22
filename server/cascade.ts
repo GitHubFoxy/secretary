@@ -81,7 +81,7 @@ export class Cascade {
 
   constructor(private providers:Providers, private model:Pipeline, private voice:string,
     readonly send:Send, readonly callId:string, readonly streamId:string, private emit:Send,
-    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, chat?:LiveChat, tools?:VoiceTools) {
+    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, chat?:LiveChat, private tools?:VoiceTools) {
     const catalog = providers.catalog();
     validateVoice(catalog,model.tts,voice);
     if (!catalog.asr.some(a=>a.id===model.asr) || !catalog.llm.some(m=>m.id===model.llm))
@@ -181,7 +181,9 @@ export class Cascade {
     r.user = user;
     let text = '';
     // A tool call may follow text in the same response. Never speak tentative claims.
-    const action = await this.providers.generateCloud(this.model.llm,
+    // Do not let a generated answer stand in for delivery evidence.
+    const suggested = this.tools?.suggest(user)?.name;
+    const action = suggested === 'delivery' || suggested === 'send' ? 'delegate' : await this.providers.generateCloud(this.model.llm,
       [{role:'system',content:prompt},...this.recent,{role:'user',content:user}],r.control.signal,
       delta=>{ text += delta; if (text.length > 4000) throw new Error(); });
     if (this.response !== r) return;

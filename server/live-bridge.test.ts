@@ -385,3 +385,13 @@ test('неопределённая доставка отображается б�
   expect(sent).toHaveLength(0);
   bridge.close();
 });
+
+test('после паузы нельзя подменить обычное поручение вызовом инструмента',async()=>{
+  const {bridge,events,calls} = toolFixture();
+  bridge.offerRequest('ordinary','Проверь календарь');
+  const {token} = events[0];
+  bridge.pause();
+  await expect(bridge.decide({token,action:'tool',name:'receipt',args:{}})).rejects.toThrow();
+  expect(calls).toEqual([]);
+  bridge.close();
+});

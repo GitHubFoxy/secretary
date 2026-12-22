@@ -32,7 +32,7 @@ export type Decision =
   | {token:string;action:string;task:number;text:string;thread?:number;name?:never;args?:never}
   | ({token:string;action:'tool';task?:never;text?:never;thread?:never} & ToolCall);
 type Preview = {action:'report'|'context'|'status';task:number;payload:string; details:boolean};
-type Proposal = {preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
+type Proposal = {tool:boolean;preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
 
 export function liveStart(model:string, context = '') {
   return {type:'session.start',session:{model,store:false,delegation:{type:'client'},
@@ -70,10 +70,13 @@ export class LiveBridge {
 
   pause() {
     this.generation++;
-    clearTimeout(this.expiry);
-    const pending = this.proposal;
-    this.proposal = undefined;
-    if (pending) this.send({kind:'dismiss',token:pending.token});
+    // Ordinary assignments remain confirmable during the same call's idle shutdown.
+    if (this.closed || this.proposal?.tool || this.proposal?.preview) {
+      clearTimeout(this.expiry);
+      const pending = this.proposal;
+      this.proposal = undefined;
+      if (pending) this.send({kind:'dismiss',token:pending.token});
+    }
     clearTimeout(this.pulse);
     this.pulse = undefined;
     this.pcm = Buffer.alloc(0);
@@ -216,7 +219,7 @@ export class LiveBridge {
     const threads = this.chat?.threads(tasks) ?? [];
     const tools = preview ? undefined : this.tools?.schemas();
     const tool = preview ? undefined : this.tools?.suggest(text);
-    this.proposal = {id,token,threads,ids:tasks.map(t=>t.id),preview};
+    this.proposal = {id,token,threads,tool:!!tool,ids:tasks.map(t=>t.id),preview};
     this.expiry = setTimeout(() => {
       if (this.proposal?.token !== token) return;
       this.proposal = undefined;
@@ -237,7 +240,7 @@ export class LiveBridge {
     if (this.closed || !p || p.token !== token) throw new Error('Запрос уже закрыт');
     if (p.preview && action !== 'reject' && (action !== p.preview.action || task !== p.preview.task))
       throw new Error('Запрос предпросмотра изменился');
-    if (action === 'tool' && (!this.tools ||
+    if (action === 'tool' && (!this.tools || this.seen.get(p.id) !== this.generation ||
       typeof name !== 'string' || !name.trim() || !args || typeof args !== 'object' || Array.isArray(args)))
       throw new Error('Проверьте инструмент и параметры запроса');
     if (action === 'secretary') {

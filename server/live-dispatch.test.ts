@@ -240,7 +240,7 @@ test(mode+(direct?' — #543, прямое обращение к специал�
     async generateCloud(_,messages,_signal,delta) {
       provider.push(JSON.stringify(messages));
       delta('Уже сделано');
-      return 'delegate';
+      return direct ? 'answer' : 'delegate';
     },
     async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
   },(_,display)=>new VoiceTools(db,chat,createDispatcher(sessions),display));
