@@ -350,3 +350,30 @@ test('подтверждённое действие проходит через 
     }
   } finally { db.close(); }
 });
+
+test('содержимое и ошибки диспетчера не попадают в голосовой канал', async()=>{
+  const db = openDatabase(':memory:');
+  const chat = new LiveChat({list:()=>[]} as any,db);
+  const marker = 'private-test-marker';
+  const display:string[] = [];
+  const tools = new VoiceTools(db,chat,{
+    schemas:()=>[{name:'list',description:'',inputSchema:{properties:{},required:[]}}],
+    async execute(){
+      if (display.length) throw new Error(marker);
+      return {value:marker};
+    },
+  },text=>display.push(text));
+  const events:any[] = [];
+  const bridge = new LiveBridge({list:()=>[]} as any,e=>events.push(e),e=>events.push(e),e=>events.push(e),chat,tools);
+  try {
+    for(const id of ['ok','error']){
+      bridge.offerRequest(id,'Список специалистов');
+      const {token,tool} = events.at(-1);
+      await bridge.decide({token,action:'tool',...tool});
+    }
+    expect(display).toHaveLength(1);
+    expect(display[0]).toContain(marker);
+    expect(JSON.stringify(events)).not.toContain(marker);
+    expect(JSON.stringify(events)).toContain('Нет подтверждения действия');
+  } finally { bridge.close(); db.close(); }
+});

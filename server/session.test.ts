@@ -2670,3 +2670,32 @@ for (const kind of ['user', 'cancelled', 'uncertain']) {
     if (kind === 'user') expect(voice.context()).toContain('Владелец: ' + text);
   });
 }
+
+test.each(['codex','claude'])('голосовая квитанция ждёт завершения %s и учитывает ошибку терминального события', async harness => {
+  const {db,create,calls} = setup();
+  const s = await create({harness,parentId:1});
+  const id = crypto.randomUUID();
+  db.query("INSERT INTO voice_operations VALUES ('op','intent',?,?,'pending')").run(id,s.id);
+  const status = () => db.query("SELECT status FROM voice_operations WHERE key='op'").get();
+  s.send('задача', undefined, false, false, undefined, undefined, id);
+  const call = calls[0];
+  call.start();
+  if (harness === 'codex') {
+    call.options.onEvent(codexMessage('Готово','final_answer'));
+    expect(status()).toEqual({status:'accepted'});
+    call.options.onEvent({method:'turn/completed',params:{turn:{status:'failed'}}});
+  } else {
+    call.options.onEvent({type:'result',is_error:true,result:'Ошибка'});
+  }
+  call.end(true);
+  await tick();
+  expect(status()).toEqual({status:'failed'});
+});
+
+test('после сбоя до вызова инструмента квитанция неопределённая, автоматического повтора нет',()=>{
+  const {db} = setup();
+  db.run("INSERT INTO voice_operations VALUES ('op','intent','unused',1,'pending')");
+  const restored = setup(db);
+  expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'uncertain'});
+  expect(restored.calls).toHaveLength(0);
+});
