@@ -1,5 +1,7 @@
 import type { LiveChat } from './live-chat';
-import { expect, test } from 'bun:test';
+import { generateCloud } from './cloud-llm';
+import { voiceEnv } from './voice-env';
+import { expect, spyOn, test } from 'bun:test';
 import { openDatabase, writeEvent } from './database';
 import { VoiceCalls } from './calls';
 import { Realtime } from './realtime';
@@ -137,6 +139,41 @@ test('смена модели в том же звонке не позволяе�
     next.audio(packet); next.commit(crypto.randomUUID()); await tick();
     expect(f.requests[1]).toHaveLength(2);
   } finally {f.close();}
+});
+
+for (const split of [false, true]) test('Cascade не подтверждает действие до согласия, текст и delegate ' +
+  (split ? 'в разных событиях SSE' : 'в одном событии SSE'), async () => {
+  const model = 'google/gemini-3.5-flash-lite';
+  const event = (delta:object, finish_reason:string|null) => 'data: ' + JSON.stringify({
+    model, choices:[{index:0, delta, finish_reason}],
+  }) + '\n\n';
+  const text = {content:'Уже отправил.'};
+  const tool = {tool_calls:[{index:0, type:'function', function:{name:'delegate', arguments:'{}'}}]};
+  const body = split ? event(text,null) + event(tool,'tool_calls') : event({...text,...tool},'tool_calls');
+  const f = setup({
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>'Прочитай отчёт'}),
+    generateCloud:(_,messages,signal,delta)=>generateCloud(model,messages,signal,delta),
+  }, {threads:()=>[]} as unknown as LiveChat);
+  const original = {...voiceEnv};
+  const request = spyOn(globalThis,'fetch').mockImplementation(async()=>new Response(body + 'data: [DONE]\n\n',
+    {headers:{'Content-Type':'text/event-stream'}}));
+  try {
+    Object.assign(voiceEnv, {SECRETARY_CALL_KEY:'fake', SECRETARY_CALL_MODELS:model,
+      SECRETARY_CALL_ENDPOINT:'https://openrouter.ai/api/v1/chat/completions'});
+    const s = f.start();
+    const id = crypto.randomUUID();
+    s.audio(packet); s.commit(id);
+    await tick();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(f.events.filter(e=>e.kind==='proposal').map(e=>e.action)).toEqual(['report']);
+    expect(f.spoken).toEqual([]);
+    s.played(id);
+    expect(f.calls.transcript(f.cmd).messages.map(m=>m.text)).toEqual(['Прочитай отчёт']);
+  } finally {
+    request.mockRestore();
+    Object.assign(voiceEnv,original);
+    f.close();
+  }
 });
 
 test('Cascade читает только явно запрошенный отчёт после сверки предпросмотра, без служебного заголовка',async()=>{
