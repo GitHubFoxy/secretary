@@ -294,9 +294,10 @@ export class Session {
 
   sendQueued(id: unknown) {
     this.requireAccess();
-    this.queue.promote(id, this.turn?.items ?? []);
+    const item = this.queue.promote(id, this.turn?.items ?? []);
     this.stopped = false;
-    this.startOrInterrupt(true);
+    // A delayed retry click may change priority but must not interrupt a new turn.
+    this.startOrInterrupt(!item.mode || !this.turn);
   }
 
   private startOrInterrupt(urgent: boolean) {

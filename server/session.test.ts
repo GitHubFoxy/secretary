@@ -2613,3 +2613,14 @@ test('steer: обрыв между передачей и ACK не повторя
   s.stop();response.resolve('accepted');await tick();
   expect(s.deliveryStatus(queueId)).toBe('uncertain');
 });
+
+test('запоздалый ручной повтор поручения не прерывает новый активный ход', async () => {
+  const {create,calls} = setup();
+  const s = await create();
+  s.send('новый ход');
+  calls[0].start();
+  const {queueId} = s.sendDelegated('поправка', 'steer');
+  s.sendQueued(queueId);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(s.deliveryStatus(queueId)).toBe('queued');
+});

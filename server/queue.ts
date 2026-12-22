@@ -149,6 +149,7 @@ export class MessageQueue {
     this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => priority(a) - priority(b) || a.id - b.id);
+    return item;
   }
 
   peek() {
