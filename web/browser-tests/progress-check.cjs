@@ -6,7 +6,6 @@ const { statSync } = require('node:fs');
 const { PROGRESS_BUILD: build, PROGRESS_SHOTS: shots } = process.env;
 const origin = 'http://127.0.0.1:5187';
 const tool = 'mcp__secretary__send';
-const step = summary => ({ kind: 'step', tool, summary: 'RAW_' + summary });
 const thinking = { kind: 'thinking', text: 'PRIVATE_THOUGHT' };
 const report = text => ({ kind: 'report', text, report: { id: 2, harness: 'codex', folder: '/demo' } });
 const answer = { kind: 'agent', text: 'Готово' };
@@ -42,6 +41,7 @@ async function run(browser, touch) {
   const send = data => socket.send(JSON.stringify(data));
   function status(value) {
     if (value === 'running' && sessions[0].status !== 'running') sessions[0].runningSince = history.length;
+    if (value !== 'running') delete sessions[0].runningSince;
     sessions[0].status = value;
     send({ type: 'sessions', sessions });
   }
@@ -49,6 +49,14 @@ async function run(browser, touch) {
     const message = { ...item, cursor: history.length + 1 };
     history.push(message);
     send({ type: 'message', sessionId: 1, message });
+  }
+  function step(summary) {
+    const id = (history.length + 1).toString(16).padStart(16, '0');
+    push({ kind: 'step', tool, summary: 'RAW_' + summary, calls: [{ id, tool }] });
+    return id;
+  }
+  function finish(id) {
+    push({ kind: 'stepResult', calls: [{ id, status: 'ok' }] });
   }
   await page.routeWebSocket('**/ws', ws => {
     socket = ws;
@@ -62,10 +70,12 @@ async function run(browser, touch) {
       }
       if (type === 'interrupt') {
         send({ ...reply, accepted: true });
+        push({ kind: 'stepEnd', since: sessions[0].runningSince });
         send({ type: 'interrupt_result', sessionId: id, requestId, outcome: 'ended' });
         status('interrupted');
       } else send(reply);
     });
+    send({ type: 'hello', experimentalMode: false });
     status(sessions[0].status);
   });
 
@@ -82,7 +92,9 @@ async function run(browser, touch) {
   const pair = 'Ход завершён · 2';
   async function inspect(label, expected) {
     await settle();
-    const texts = (await rows.allInnerTexts()).map(s => s.trim().replace(/^[▸▾]\s*/, ''));
+    const texts = (await rows.allInnerTexts()).map(s => s.trim());
+    const headers = await rows.getByRole('button', { name: /В работе ·|Ход (завершён|прерван) ·/ }).allTextContents();
+    check(headers.every(text => !/[▸▾]/.test(text)), label + ' — стрелка в заголовке', headers);
     const leaks = (await page.locator('body').innerHTML()).match(/RAW_\w+|PRIVATE_THOUGHT|mcp__secretary__send|NO_REPLY/g);
     check(!leaks, label + ' — утечка', [...new Set(leaks)]);
     if (expected) {
@@ -103,15 +115,16 @@ async function run(browser, touch) {
   await page.goto(origin);
   await rows.getByText('Задача').waitFor();
   status('running');
-  push(step('delegate'));
-  const live = await inspect('Делегирование');
-  check(live.length === 2 && /В работе · 1/.test(live[1]), 'Активная группа', live);
+  const first = step('delegate');
+  await inspect('Делегирование', ['Задача', 'В работе · 1']);
   await shot('live');
+  finish(first);
+  await inspect('Между шагами', ['Задача', title, 'Выполняю задачу…']);
   push({kind:'writing'});
   await inspect('Подготовка ответа', ['Задача', title, 'Готовлю ответ…']);
   push(thinking);
-  await inspect('Размышление');
-  push(step('repeat'));
+  await inspect('Размышление', ['Задача', title, 'Выполняю задачу…']);
+  finish(step('repeat'));
   push(answer);
   status('idle');
   const done = ['Задача', pair, 'Готово'];
@@ -133,7 +146,7 @@ async function run(browser, touch) {
 
   status('running');
   push(report('Отчёт А'));
-  push(step('second'));
+  finish(step('second'));
   push(report('Отчёт Б'));
   push(thinking);
   status('idle'); // NO_REPLY не передаётся по WS.
@@ -143,11 +156,11 @@ async function run(browser, touch) {
   check(cache && !/RAW_|PRIVATE_THOUGHT/.test(cache), 'Скрытые данные в кеше');
   await shot('reports');
   await menu();
-  await click(page.getByRole('navigation').getByText('Тестовый чат', { exact: true }));
+  await click(page.getByRole('navigation').getByRole('link').getByText('Тестовый чат', { exact: true }));
   await rows.getByText('Другой диалог').waitFor();
   await inspect('Другой чат', ['Другой диалог']);
   await menu();
-  await click(button('Открыть основной чат'));
+  await click(page.getByRole('link', { name: 'Открыть основной чат', exact: true }));
   await rows.getByText('Отчёт Б').waitFor();
   await inspect('Возврат', reports);
   await page.reload();
@@ -159,21 +172,23 @@ async function run(browser, touch) {
   await inspect('Reconnect', [...reports, 'После обрыва']);
 
   status('running');
-  push(step('stop'));
+  step('stop');
+  await inspect('Перед остановкой', [...reports, 'После обрыва', 'В работе · 1']);
   await click(button('Остановить текущий ход'));
   await button('Остановить текущий ход').waitFor({ state: 'hidden' });
-  const stopped = [...reports, 'После обрыва', title];
+  const stopped = [...reports, 'После обрыва', 'Ход прерван · 1'];
   await inspect('Остановка', stopped);
   push(user('Повтор'));
   status('running');
-  push(step('error'));
+  step('error');
   push({ kind: 'error', text: 'Ошибка теста' });
   status('idle');
   await inspect('Ошибка', [...stopped, 'Повтор', title + ' · Есть ошибки', /Ошибка теста/]);
 
   status('running');
-  push(step('active'));
-  await inspect('Активный шаг перед выключением');
+  const active = step('active');
+  const restored = [...stopped, 'Повтор', title + ' · Есть ошибки', /Ошибка теста/];
+  await inspect('Активный шаг перед выключением', [...restored, 'В работе · 1']);
   const toggle = await settings();
   check(await toggle.count() === 1, 'Нет переключателя в разделе «Это устройство»');
   if (await toggle.count() === 1) {
@@ -186,7 +201,8 @@ async function run(browser, touch) {
     check(await storage() === '0' && !await toggle.isChecked(), 'Выключение');
     await click(button('Назад'));
     await inspect('Скрытие текущего шага и истории', hidden);
-    push(step('disabled'));
+    finish(active);
+    const disabled = step('disabled');
     await inspect('Новый шаг при выключенной настройке', hidden);
     await shot('off');
     await page.reload();
@@ -197,11 +213,11 @@ async function run(browser, touch) {
     await click(off);
     check(await storage() === '1' && await off.isChecked(), 'Включение');
     await click(button('Назад'));
-    const restored = [...stopped, 'Повтор', title + ' · Есть ошибки', /Ошибка теста/];
     await inspect('Включение посреди хода не оживляет старый инструмент', restored);
-    push(step('new'));
-    const active = await inspect('Новый шаг после включения');
-    check(active.length === restored.length + 1 && active.at(-1).includes('В работе · 1'), 'Текущий шаг', active);
+    finish(disabled);
+    const latest = step('new');
+    await inspect('Новый шаг после включения', [...restored, 'В работе · 1']);
+    finish(latest);
     status('idle');
     await inspect('Новый шаг завершён', [...restored, 'Ход завершён · 3']);
   }
