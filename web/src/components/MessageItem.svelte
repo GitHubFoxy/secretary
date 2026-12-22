@@ -54,7 +54,7 @@
   <span class="inline-flex items-center gap-1 whitespace-nowrap {info.accent}"><Icon name={a.harness} class="size-3.5" />{modelLabel(a.model)}{#if a.reasoning}<span class="text-neutral-500"> · {a.reasoning}</span>{/if}</span>
 {/snippet}
 
-<div data-message={m.key} data-reply={m.kind === 'agent' || m.kind === 'error' ? m.cursor : undefined} class="min-w-0">
+<div data-message={m.key} class="min-w-0">
   {#if ['skill', 'secret', 'sudo'].includes(m.kind)}
     <ApprovalCard message={m} {connected} {ondecide} />  {:else if m.kind === 'activity'}
     <p class="truncate text-sm text-neutral-400">{m.text}</p>
@@ -195,11 +195,11 @@
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
     <div class="flex justify-start">
-      <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
+      <p data-reply={m.cursor} class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
     </div>
   {:else}
     <div class="flex justify-start">
-      <div class="max-w-[85%] min-w-0 px-1">
+      <div data-reply={m.kind === 'agent' ? m.cursor : undefined} class="max-w-[85%] min-w-0 px-1">
         {#if m.preview?.id}
           <AppCard preview={m.preview} />
         {:else if m.preview}

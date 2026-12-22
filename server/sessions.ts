@@ -1,4 +1,5 @@
 import { validNodeFolder } from './node-folder.js';
+import { restoreReplies, replyHello, unreadCounts } from './replies';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
@@ -28,14 +29,18 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'experimentalMode'; enabled: boolean }) => void;
+  publish?: (event: ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
 export class SessionCreationRejected extends Error {}
 
 export class Sessions {
-  readonly callTasks = new CallTasks(this, settings => this.insert(settings));
+  readonly callTasks = new CallTasks(this, settings => {
+    const session = this.insert(settings);
+    session.callTask = true;
+    return session;
+  });
   readonly schedules: Schedules;
   private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
@@ -55,12 +60,27 @@ export class Sessions {
     this.options.publish?.({ type: 'experimentalMode', enabled });
   }
 
-  replySeen(cursor: number) {
+  replySeen(cursor: number, sessionId = SECRETARY_ID, replyHost?: string) {
     if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
-    const pending = this.get(SECRETARY_ID).pendingReply;
-    if (pending?.cursor === cursor) pending.seen = true;
-    else if (!this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ?').run(cursor).changes)
-      throw new Error('Ответ не найден');
+    if (!Number.isSafeInteger(sessionId)) throw new Error('Некорректный sessionId');
+    if (replyHost !== undefined && replyHost !== replyHello(this.db).replyHost) throw new Error('Другой Host');
+    const pending = this.get(sessionId).pendingReply;
+    if (pending?.cursor === cursor) {
+      // Only a successful turn can turn this observation into a receipt.
+      pending.receipt ??= Promise.withResolvers<boolean>();
+      return pending.receipt.promise;
+    }
+    const row = this.db.query('SELECT seen FROM chat_replies WHERE cursor = ? AND session_id = ?')
+      .get(cursor, sessionId) as {seen: number} | null;
+    if (!row) throw new Error('Ответ не найден');
+    if (row.seen) return true;
+    this.db.transaction(() => {
+      const result = this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
+      if (!result.changes) throw new Error('Не удалось сохранить прочтение');
+    })();
+    this.options.publish?.({type:'replySeen', cursor, sessionId});
+    this.options.publish?.(unreadCounts(this.db));
+    return true;
   }
 
   authorizeMcp(id: number, authorization: string | null) {
@@ -98,6 +118,7 @@ export class Sessions {
   // Loads every Session. Turns that were running when Secretary died are marked interrupted;
   // their messages already in flight become delivery_uncertain inside each queue.
   load(secretaryFolder: string) {
+    restoreReplies(this.db);
     this.folder = secretaryFolder;
     const emit = (id: number, event: object) => this.get(id).emit(event);
     this.approvals = { skills: new Skills(secretaryFolder, emit), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
@@ -242,6 +263,7 @@ export class Sessions {
     session.delete();
     this.all.delete(session.id);
     this.tokens.delete(session.id);
+    this.options.publish?.(unreadCounts(this.db));
     this.options.onChange();
   }
 
@@ -307,7 +329,8 @@ export class Sessions {
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
-      if (session.id === SECRETARY_ID && event.type === 'owner_reply') {
+      if (session.id === SECRETARY_ID && event.type === 'owner_reply' && !event.voice) {
+        this.options.publish?.(unreadCounts(this.db));
         this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
       }
       if (event.type === 'status') this.options.onChange();
@@ -326,9 +349,13 @@ export class Sessions {
       if (this.schedules.cancelled(session.id)) return discard();
       if (this.callTasks.report(session, source, answer, discard)) return;
       if (reply) {
-        const { cursor, seen } = reply;
-        this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
-        if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+        const { cursor, receipt } = reply;
+        if (receipt) {
+          this.options.publish?.({type:'replySeen', cursor, sessionId:session.id});
+        } else {
+          this.options.publish?.(unreadCounts(this.db));
+          if (session.id === SECRETARY_ID) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+        }
       }
       if (reportId) this.reports.deliver(reportId);
     };

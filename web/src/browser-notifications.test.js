@@ -403,3 +403,149 @@ test.each(['A','B'])('повторное включение без сети со
   expect(commands).toEqual(host === 'A' ? [{type:'replies',after:4}] : []);
   expect(shown.map(x => x.body)).toEqual(host === 'A' ? ['Ответ 5'] : []);
 });
+
+test('чтение в треде подтверждается на том же Host после обрыва, без переноса на другой', async () => {
+  const calls = [];
+  const c = createReplyNotifications({native:true, request:async command => {
+    calls.push(command);
+    throw Object.assign(new Error(), {disconnected:true});
+  }});
+  clients.push(c);
+  const connect = name => c.receive({...hello(1, name), readSync:true});
+  connect('host');
+  await c.seen(8, 3);
+  c.disconnect();
+  connect('host');
+  await tick();
+  const receipt = {type:'replySeen', cursor:8, sessionId:3, replyHost:'host'};
+  expect(calls).toEqual([receipt, receipt]);
+  c.receive(receipt);
+  c.disconnect();
+  connect('host');
+  await tick();
+  expect(calls).toHaveLength(2);
+  await c.seen(9, 3);
+  c.disconnect();
+  connect('other');
+  await tick();
+  expect(calls).toHaveLength(3);
+});
+
+test('чтение одного ответа на двух вкладках закрывает уведомление и не подтверждает соседний', async () => {
+  const pc = client(), phone = client();
+  for (const c of [pc, phone]) c.receive({...hello(10), readSync:true});
+  phone.receive(live(11));
+  phone.receive(live(12));
+  await tick();
+  expect(shown).toHaveLength(2);
+  await pc.seen(11, 1);
+  expect(commands).toEqual([{type:'replySeen',cursor:11,sessionId:1,replyHost:'A'}]);
+  for (const c of [pc, phone]) c.receive(commands[0]);
+  expect(shown[0].closed).toBe(true);
+  expect(shown[1].closed).toBeUndefined();
+  await phone.seen(11, 1);
+  expect(commands).toHaveLength(1);
+});
+
+test('таймаут чтения повторяет тот же запрос и останавливается после подтверждения', async () => {
+  const c = createReplyNotifications({native:true, request:async command => {
+    commands.push(command);
+    if (commands.length === 1) throw Object.assign(new Error(), {uncertain:true});
+  }});
+  clients.push(c);
+  c.receive({...hello(7), readSync:true});
+  await c.seen(7, 3);
+  await tick();
+  await c.seen(7, 3);
+  await tick();
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).toEqual(commands[1]);
+});
+
+test('видимость сразу после повторного hello не дублирует replySeen', async () => {
+  const c = client(true);
+  for (let i=0; i<2; i++) {
+    c.receive({...hello(7), readSync:true});
+    await c.seen(7, 3);
+    await tick();
+  }
+  expect(commands).toHaveLength(2);
+});
+
+test.each([5,12])('запоздалый hello другой вкладки отличим от отката базы, актуальная граница %d', async maximum => {
+  const a = client(), b = createReplyNotifications({native:false,request:async command => {
+    commands.push(command);
+    return hello(maximum);
+  }});
+  clients.push(b);
+  a.receive({...hello(10),readSync:true});
+  a.receive(live(12));
+  await tick();
+  b.receive({...hello(5),readSync:true});
+  b.receive(live(12));
+  await tick();
+  expect(shown).toHaveLength(maximum === 5 ? 2 : 1);
+  expect(commands).toEqual([{type:'replyWatermark'}]);
+});
+
+test.each([10,12])('разрозненные отметки при through=10 и границе сервера %d',async maximum=>{
+  const name = 'browser-notifications:A';
+  records.set(name,{version:'',through:10,ids:[12]});
+  const c = createReplyNotifications({native:false,request:async command=>{
+    commands.push(command);
+    if (command.type==='replies') return page(12,[12]);
+    return hello(maximum);
+  }});
+  clients.push(c);
+  c.receive({...hello(10),readSync:true});
+  await tick();
+  c.receive(live(12));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(maximum===10 ? ['Ответ 12'] : []);
+  expect(commands[0]).toEqual({type:'replyWatermark'});
+});
+
+test('сверка после отката сохраняет прочтение другой вкладкой во время запроса',async()=>{
+  const name = 'browser-notifications:A';
+  records.set(name,{version:'',through:10,ids:[12]});
+  const c = createReplyNotifications({native:false,request:async()=>{
+    records.get(name).ids.push(13);
+    return hello(10);
+  }});
+  clients.push(c);
+  c.receive({...hello(10),readSync:true});
+  await tick();
+  expect(records.get(name).ids).toEqual([13]);
+});
+
+test('чтение в другом треде не снимает карточку Secretary с тем же курсором', async () => {
+  const c = client();
+  c.receive({...hello(10), readSync:true});
+  c.receive(live(11));
+  await tick();
+  c.receive({type:'replySeen', cursor:11, sessionId:3});
+  await c.seen(11, 4);
+  expect(shown[0].closed).toBeUndefined();
+  await c.seen(11, 1);
+  expect(commands.map(command => command.sessionId)).toEqual([4, 1]);
+  expect(shown[0].closed).toBe(true);
+});
+
+test('новая граница другой вкладки не мешает убрать старый ID при откате базы', async () => {
+  const name = 'browser-notifications:A';
+  records.set(name, {version:'', through:10, ids:[12]});
+  const c = createReplyNotifications({native:false, request:async command => {
+    commands.push(command);
+    // Another tab advanced the cursor and read 13 after the server took its snapshot.
+    records.set(name, {version:'', through:11, ids:[12,13]});
+    return hello(10);
+  }});
+  clients.push(c);
+  c.receive({...hello(10), readSync:true});
+  await tick();
+  expect(commands).toEqual([{type:'replyWatermark'}]);
+  expect(records.get(name)).toEqual({version:'', through:11, ids:[13]});
+  for (const cursor of [11,12,12,13]) c.receive(live(cursor));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 12']);
+});
