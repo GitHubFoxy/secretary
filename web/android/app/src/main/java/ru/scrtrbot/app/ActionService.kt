@@ -3,6 +3,7 @@ package ru.scrtrbot.app
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
+import android.content.Intent
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
@@ -22,9 +23,20 @@ class ActionService : AccessibilityService() {
     private var finish: ((String) -> Unit)? = null
 
     override fun onServiceConnected() { current = this }
-    override fun onDestroy() {
+    val disconnectListeners = mutableSetOf<() -> Unit>()
+
+    private fun disconnect() {
         if (current === this) current = null
         onInterrupt()
+        disconnectListeners.toList().forEach { it() }
+        disconnectListeners.clear()
+    }
+    override fun onUnbind(intent: Intent): Boolean {
+        disconnect()
+        return super.onUnbind(intent)
+    }
+    override fun onDestroy() {
+        disconnect()
         super.onDestroy()
     }
     override fun onInterrupt() { finish?.invoke("unverified") }

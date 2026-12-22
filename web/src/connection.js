@@ -8,6 +8,7 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   }
   function connect() {
     if (stopped || socket && socket.readyState < 2) return;
+    if (socket) disconnect();
     clearTimer();
     const current = socket = new WebSocketImpl(url);
     onAttempt?.();

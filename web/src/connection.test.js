@@ -113,3 +113,16 @@ test('offline rejects pending commands immediately and ignores late socket frame
   expect(events).toEqual(['offline','fresh']);
   c.stop();
 });
+
+test('замена закрывающегося сокета отзывает доступ до подключения нового', () => {
+  const events = [];
+  class Socket {
+    readyState = 2;
+    constructor() { events.push('connect'); }
+    close() {}
+  }
+  const c = createConnection({WebSocketImpl:Socket, onClose:() => events.push('reset')});
+  c.connect();
+  c.connect();
+  expect(events).toEqual(['connect','reset','connect']);
+});
