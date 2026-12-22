@@ -1,10 +1,11 @@
+import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { visibleAnswer, reportText, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -71,12 +72,10 @@ export class Session {
   }
 
   private saveReport(turn: ActiveTurn, answer: string) {
-    if (turn.reportId) this.db.query('DELETE FROM pending_reports WHERE id = ?').run(turn.reportId);
-    if (!visibleAnswer(answer) || !this.row.parent_id || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) return;
-    const info = this.info;
-    if (!info.parent_id) return;
-    turn.reportId ??= crypto.randomUUID();
-    this.db.query('INSERT INTO pending_reports VALUES (?, ?, ?, ?)').run(turn.reportId, this.id, info.parent_id, reportText(info, answer));
+    if (!visibleAnswer(answer) || !this.row.parent_id || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
+      return this.reports.discard(turn.reportId);
+    }
+    turn.reportId = this.reports.replace(turn.reportId, this, answer);
   }
 
   readonly queue: MessageQueue;
@@ -90,6 +89,7 @@ export class Session {
   constructor(
     private db: Database,
     private row: SessionRow,
+    private reports: ReportOutbox,
     private resolveTurn: (row: SessionRow) => Turn | undefined,
     private turnContext: (row: SessionRow, voice?: boolean, restrictTools?: boolean, compact?: boolean) => TurnContext = () => ({}),
     private nodeAvailable: () => boolean = () => true,
@@ -198,7 +198,7 @@ export class Session {
       this.db.query('UPDATE sessions SET parent_id = NULL, orphaned_worker = 1 WHERE parent_id = ?').run(this.id);
       this.cancelRetry();
       this.clearCheckpoint();
-      this.db.query('DELETE FROM pending_reports WHERE child_id = ? OR parent_id = ?').run(this.id, this.id);
+      this.reports.cancelSession(this.id);
       this.queue.discard();
       this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
@@ -295,7 +295,7 @@ export class Session {
     if (!turn || turn.userInterrupt) return false;
     const afterCommit: (() => void)[] = [];
     this.db.transaction(() => {
-      this.saveReport(turn, '');
+      this.reports.discard(turn.reportId);
       this.clearCheckpoint();
       if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
     })();
@@ -318,7 +318,7 @@ export class Session {
       for (const session of tree) {
         session.clearCheckpoint();
         const turn = session.turn;
-        this.db.query('DELETE FROM pending_reports WHERE child_id = ? OR parent_id = ?').run(session.id, session.id);
+        this.reports.cancelSession(session.id);
         session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
@@ -584,7 +584,7 @@ export class Session {
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
     this.turn = undefined;
-    if (!completed && !turn.errorReport && turn.reportId) this.saveReport(turn, '');
+    if (!completed && !turn.errorReport && turn.reportId) this.reports.discard(turn.reportId);
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
     if (!this.stopped && !turn.stop.signal.aborted && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     const launchFailed = turn.items.some(item => this.queue.has(item));
