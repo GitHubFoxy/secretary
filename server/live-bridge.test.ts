@@ -113,8 +113,12 @@ test('подтверждение закреплено за тредом, пап�
     send:(...args:any[])=>{ sends.push(args); return 'OK'; },
   };
   const bridge = new LiveBridge({list:()=>[]} as unknown as LiveTasks,()=>{},e=>events.push(e),()=>{},chat as any);
-  bridge.receive({type:'session.input_transcript.delta',delta:'В чат: проверь версию'});
-  bridge.receive({type:'session.delegation.created',delegation:{id:'req',target:'client'}});
+  const clock = liveTestClock();
+  try {
+    bridge.receive({type:'session.input_transcript.delta',delta:'В чат: проверь версию'});
+    bridge.receive({type:'session.delegation.created',delegation:{id:'req',target:'client'}});
+    clock.advance(2000);
+  } finally { clock.restore(); }
   const {token,text,action} = events[0];
   const cmd={token,text,action,task:0,thread:4};
   for (const thread of [undefined,99]) await expect(bridge.decide({...cmd,thread})).rejects.toThrow();
@@ -779,5 +783,29 @@ for (const split of [false,true]) test('Native #522: расшифровка от
     expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{action:'secretary',text:'Ты отправил?'}]);
     expect(events.some(e=>e.kind==='liveAudio')).toBe(false);
     expect(turns.some(t=>t.type==='result')).toBe(false);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('Native: числовой ответ не считается обрывом вопроса о доставке',()=>{
+  const {bridge,say,events} = fixture();
+  try {
+    say('42.');
+    bridge.receive({type:'session.output_audio.delta',delta:'answer'});
+    expect(events).toMatchObject([{kind:'liveAudio',audio:'answer'}]);
+  } finally { bridge.close(); }
+});
+
+test('Native: делегирование внутри слова сохраняет полный текст диктовки и исходную операцию',async()=>{
+  const clock = liveTestClock();
+  const {bridge,say,events,delegate,sent} = fixture();
+  try {
+    say('В чат: Ты отпра');
+    delegate('early');
+    expect(events).toHaveLength(0);
+    say('вил?');
+    clock.advance(2100);
+    expect(events).toMatchObject([{kind:'proposal',action:'secretary',text:'Ты отправил?'}]);
+    await bridge.decide({...events[0],action:'reject'});
+    expect(sent).toMatchObject([{delegation_id:'early'}]);
   } finally { bridge.close(); clock.restore(); }
 });

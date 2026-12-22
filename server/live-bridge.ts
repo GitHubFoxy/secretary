@@ -16,8 +16,8 @@ const inputGap = 2000;
 const deliveryWords = 'скажи проверь подскажи и а ты вы уже точно всё-таки отправили передали сообщение письмо оно отправлено доставлены дошло покажи квитанция'.split(' ');
 function possibleDelivery(input:string) {
   const words = input.toLowerCase().split(/[\s,№#\d.:;!?…—–]+/u).filter(Boolean);
-  if (!words.every(part=>deliveryWords.some(word=>word.startsWith(part)))) return;
-  return words.length && words.every(word=>deliveryWords.includes(word)) ? 'complete' : 'fragment';
+  if (!words.length || !words.every(part=>deliveryWords.some(word=>word.startsWith(part)))) return;
+  return words.every(word=>deliveryWords.includes(word)) ? 'complete' : 'fragment';
 }
 
 const detailRequest = /подробн|детали/iu;
@@ -318,8 +318,11 @@ export class LiveBridge {
   }
 
   private finishDictation() {
-    if (this.input.trim() && this.isDictation(this.input))
-      this.finishDelegation(undefined,true);
+    if (this.input.trim() && this.isDictation(this.input)) {
+      clearTimeout(this.quiet);
+      this.quiet = undefined;
+      this.finishDelegation(this.earlyDelegation,true);
+    }
   }
 
   offerRequest(id:string,text:string) {
@@ -329,8 +332,9 @@ export class LiveBridge {
   private delegate(id:string,asr?:string,local=false) {
     if (this.closed || typeof id !== 'string' || !id.trim() || id.includes('\0') || id.length > 200 || this.seen.has(id)) return;
     if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
-    // Even a complete verb can precede a later recipient number.
-    if (asr === undefined && (this.partial || (this.suppression === 'receipt' && this.quiet && !/[?!.…]\s*$/u.test(this.input)))) {
+    // Delegation can precede the end of a word or the recipient number.
+    const pending = this.suppression === 'receipt' || this.suppression === 'dictation';
+    if (asr === undefined && (this.partial || (pending && this.quiet && !/[?!.…]\s*$/u.test(this.input)))) {
       this.earlyDelegation ??= id;
       return;
     }
