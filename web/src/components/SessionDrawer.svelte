@@ -1,4 +1,5 @@
 <script>
+  import { getContext } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import { machineInfo } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
@@ -54,12 +55,17 @@
   const hiddenSessions = $derived(sessions.filter(s => !s.internal && s.hidden));
   const hiddenGroups = $derived(groups(hiddenSessions));
 
-  let expanded = $state(new Set(JSON.parse(localStorage.getItem('expanded-specialists') || '[]')));
+  const expandedKey = getContext('storageKey')?.('expanded-specialists');
+  function readExpanded() {
+    try { return new Set(expandedKey && JSON.parse(localStorage.getItem(expandedKey))); }
+    catch { return new Set(); }
+  }
+  let expanded = $state(readExpanded());
   function toggle(id) {
     const next = new Set(expanded);
     next.has(id) ? next.delete(id) : next.add(id);
     expanded = next;
-    localStorage.setItem('expanded-specialists', JSON.stringify([...next]));
+    try { if (expandedKey) localStorage.setItem(expandedKey, JSON.stringify([...next])); } catch { /* In memory only. */ }
   }
 
   const statusText = { running: 'работает', idle: 'свободен', interrupted: 'прерван', stopped: 'остановлен' };

@@ -1,14 +1,9 @@
+import { storageKey } from './host-storage.js';
 import { ordered } from './components/call-order.js';
 
 // localStorage is origin-scoped. Store no endpoints, tokens or call identifiers.
 export const nativeOnly = import.meta.env?.MODE === 'native-alpha';
 const nativeRoute = {id:'openai/gpt-live-1', voice:'default'};
-// The old origin-wide preference belongs only to standalone installations.
-// Hosted must wait for hello and never import a preference of unknown ownership.
-function routeKey(host) {
-  const key = 'secretary.call.route.v1';
-  return host === undefined ? key : host ? key + ':' + host : null;
-}
 
 function parseRoute(value) {
   const {id, voice} = value ?? {};
@@ -20,7 +15,7 @@ function parseRoute(value) {
 
 export function savedRoute(host) {
   if (nativeOnly) return {...nativeRoute};
-  const key = routeKey(host);
+  const key = storageKey('secretary.call.route.v1', host);
   if (!key) return {id:'', voice:''};
   try {
     const stored = JSON.parse(localStorage.getItem(key));
@@ -36,7 +31,7 @@ export function savedRoute(host) {
 
 export function saveRoute(route, host) {
   if (nativeOnly) return route.id === nativeRoute.id && route.voice === nativeRoute.voice;
-  const key = routeKey(host);
+  const key = storageKey('secretary.call.route.v1', host);
   if (!key) return false;
   try {
     if (route.id) localStorage.setItem(key, JSON.stringify(route));

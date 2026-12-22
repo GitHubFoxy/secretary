@@ -1,6 +1,7 @@
 <script>
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
+  import { storageKey } from './host-storage.js';
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
@@ -271,6 +272,9 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  // Components capture their key at mount so teardown still saves to the original Host.
+  $: routeHost = cacheChat ? undefined : historyHost || null;
+  setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
   const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
@@ -895,7 +899,8 @@
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
-  let showProgress = progressEnabled();
+  let showProgress;
+  $: showProgress = progressEnabled(routeHost);
   let resumedProgress;
   function changeProgress(value) {
     // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
@@ -903,7 +908,7 @@
       resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
     showProgress = value;
-    if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
+    if (!saveProgress(value, routeHost)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
@@ -958,7 +963,6 @@
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
   $: callSession = sessions.find(s => s.secretary);
-  $: routeHost = cacheChat ? undefined : historyHost || null;
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
@@ -1183,7 +1187,9 @@
     </div>
 
 
-    <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    {#key routeHost}
+      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    {/key}
   </div>
 {/if}
 </div>
