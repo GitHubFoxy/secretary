@@ -149,15 +149,18 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false }: { clientMessageId?: string; immediate?: boolean } = {}) {
+  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, mode }: { clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
-    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId);
-    return { id: target.id, status: target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status };
+    let receipt;
+    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId);
+    else receipt = target.sendDelegated(message, mode, clientMessageId);
+    const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
+    return { id: target.id, status, ...receipt };
   }
 
   getLocal(id: unknown) {
