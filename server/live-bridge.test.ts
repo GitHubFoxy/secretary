@@ -237,7 +237,7 @@ test('Cascade предлагает исходный ASR один раз, вып�
   bridge.close();
   bridge.offerRequest('late','Позвони');
   expect(events.map(e=>e.kind)).toEqual(['proposal','dismiss','task']);
-  expect(turns.some(e=>e.liveTranscript)).toBe(false);
+  expect(turns).toEqual([{type:'result',result:'Поручение №43 · в работе',liveTranscript:true}]);
 });
 
 test('память и инструменты запрашиваются через подтверждённое сообщение Secretary', async () => {

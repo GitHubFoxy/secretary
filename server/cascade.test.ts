@@ -12,7 +12,7 @@ import type { LiveTasks } from './live-tasks';
 const packet = Buffer.alloc(1200,5).toString('base64');
 const tick = () => Bun.sleep(0);
 
-function setup(overrides:Partial<Providers>={},chat?:LiveChat) {
+function setup(overrides:Partial<Providers>={},chat?:LiveChat,status='running') {
   const db = openDatabase(':memory:');
   const calls = new VoiceCalls(db,()=>{});
   const events:any[] = [], requests:any[] = [], spoken:string[] = [], packets:string[] = [];
@@ -34,7 +34,7 @@ function setup(overrides:Partial<Providers>={},chat?:LiveChat) {
   };
   const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),
     model:{mode:'cascade' as const,asr:'asr',tts:'tts',llm:'llm'},voice:'a'};
-  const tasks = {list:()=>[{id:77}]} as unknown as LiveTasks;
+  const tasks = {list:()=>[{id:77}],run:async()=>({task:77,status})} as unknown as LiveTasks;
   const rt = new Realtime(calls,e=>writeEvent(db,1,e),{},()=>{throw new Error('unexpected native');},tasks,chat,providers);
   calls.start(cmd,owner);
   const start = () => {
@@ -223,4 +223,30 @@ for (const limit of ['время', 'объём']) test('лимит ASR откл�
     s.audio(packet); s.commit(crypto.randomUUID()); await tick();
     expect(f.spoken).toEqual(['Всё хорошо.']);
   } finally {clock.restore(); f.close();}
+});
+
+for (const [action,status,expected] of [
+  ['reject','', 'Запрос отклонён владельцем.'],
+  ['start','running','Поручение №77 · в работе'],
+  ['cancel','cancelled','Поручение №77 · отменено'],
+  ['status','blocked','Поручение №77 · заблокировано'],
+]) test('Cascade один раз сохраняет результат решения: '+action,async()=>{
+  const f = setup({async generateCloud(){return 'delegate';}},undefined,status);
+  try {
+    const s = f.start();
+    s.audio(packet); s.commit(crypto.randomUUID()); await tick();
+    const decide = async()=>{
+      const proposal = f.events.findLast(e=>e.kind==='proposal');
+      await s.decision({token:proposal.token,action,task:77,text:'Проверить'});
+    };
+    await decide();
+    if (action === 'status') await decide();
+    await tick();
+    const id = f.events.findLast(e=>e.kind==='answer').turnId;
+    s.played(id); s.played(id);
+    expect(f.calls.transcript(f.cmd).messages.map(m=>m.text)).toEqual(['Как дела?',expected]);
+    expect(f.spoken).toEqual([expected]);
+    f.rt.progress(77,'idle');
+    expect(f.spoken).toHaveLength(1);
+  } finally {f.close();}
 });

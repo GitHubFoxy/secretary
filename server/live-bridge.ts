@@ -12,6 +12,10 @@ const labels = {
   interrupted:'прервано', stopped:'остановлено', cancelling:'останавливается', cancelled:'отменено',
 };
 
+export function taskLabel({task,status}:LiveTaskStatus) {
+  return 'Поручение №'+task+' · '+labels[status];
+}
+
 // No provider access to raw errors or tool progress. Only a confirmed status
 // request can include a bounded final answer. Withhold suspicious text as a unit.
 function publicStatus({task,status,result}:LiveTaskStatus) {
@@ -88,7 +92,7 @@ export class LiveBridge {
     this.sharedPrivateData = false;
   }
 
-  constructor(private tasks:LiveTasks, private write:Send, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools) {}
+  constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools) {}
 
   start() {
     // Live uses a continuous audio clock, including while the microphone is muted.
@@ -144,8 +148,8 @@ export class LiveBridge {
       : {type:'result',liveTranscript:true,result:text});
   }
 
-  private reply(id:string, content:string) {
-    if (!this.closed && this.seen.get(id) === this.generation) this.write({type:'session.commentary.append',delegation_id:id,content});
+  private reply(id:string, content:string, recorded?:string) {
+    if (!this.closed && this.seen.get(id) === this.generation) this.write({type:'session.commentary.append',delegation_id:id,content}, recorded);
   }
 
   receive(e:any) {
@@ -224,7 +228,7 @@ export class LiveBridge {
       if (this.proposal?.token !== token) return;
       this.proposal = undefined;
       this.send({kind:'dismiss',token});
-      this.reply(id,'Время подтверждения истекло. Действие не выполнялось.');
+      this.reply(id,'Время подтверждения истекло. Действие не выполнялось.',message);
     },60000);
     this.send({kind:'proposal',token,text,action:tool ? 'tool' : action,task,tasks,threads,tools,tool,preview:preview?.payload});
   }
@@ -261,8 +265,9 @@ export class LiveBridge {
     this.proposal = undefined;
     this.send({kind:'dismiss',token});
     if (action === 'reject') {
-      this.emit({type:'result',result:'Запрос отклонён владельцем.',liveTranscript:true});
-      return this.reply(p.id,'Владелец отказался. Действие не выполнялось.');
+      const message = 'Запрос отклонён владельцем.';
+      this.emit({type:'result',result:message,liveTranscript:true});
+      return this.reply(p.id,'Владелец отказался. Действие не выполнялось.',message);
     }
     this.busy = true;
     try {
@@ -276,7 +281,7 @@ export class LiveBridge {
         this.sharedPrivateData = true;
         this.send({kind:'task',message});
         this.emit({type:'result',liveTranscript:true,result:message});
-        return this.reply(p.id,message);
+        return this.reply(p.id,message,message);
       }
       if (action === 'secretary') {
         if (!this.chat) throw new Error('Нет контекста');
@@ -329,10 +334,10 @@ export class LiveBridge {
   private publish(id:string,result:LiveTaskStatus) {
     if (this.closed || this.seen.get(id) !== this.generation) return;
     this.flush();
-    const message = 'Поручение №'+result.task+' · '+labels[result.status];
+    const message = taskLabel(result);
     this.send({kind:'task',message});
-    this.emit({type:'result',result:message});
-    this.reply(id,JSON.stringify(publicStatus(result)));
+    this.emit({type:'result',result:message,liveTranscript:true});
+    this.reply(id,JSON.stringify(publicStatus(result)),message);
   }
 
   close() {

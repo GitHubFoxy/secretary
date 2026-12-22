@@ -1,6 +1,6 @@
 import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
-import { LiveBridge, spokenReport, type Decision } from './live-bridge';
+import { LiveBridge, spokenReport, taskLabel, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
 import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT } from './persona';
@@ -88,7 +88,7 @@ export class Cascade {
     validateVoice(catalog,model.tts,voice);
     if (!catalog.asr.some(a=>a.id===model.asr) || !catalog.llm.some(m=>m.id===model.llm))
       throw new Error('Выбранная модель недоступна');
-    this.bridge = new LiveBridge(tasks,e=>this.reply((e as {content:string}).content),
+    this.bridge = new LiveBridge(tasks,(e,recorded)=>this.reply((e as {content:string}).content,recorded),
       e=>this.event(e),e=>emit({...e,callId}),chat,tools);
   }
 
@@ -211,17 +211,16 @@ export class Cascade {
     await this.speak(r,text.trim());
   }
 
-  private reply(content:string) {
+  private reply(content:string,recorded?:string) {
     // Only a live owner decision can authorize speech, never a timer or background report.
     if (!this.deciding || this.closed || this.input || this.response) return;
-    let text = content;
-    let archived = false;
-    if (content.startsWith('{')) {
+    let text = recorded ?? content;
+    let archived = recorded !== undefined;
+    if (!archived && content.startsWith('{')) {
       const value = JSON.parse(content);
-      archived = value.action === 'report' || (!value.action && value.task && !value.result);
+      archived = value.action === 'report';
       if (typeof value.data === 'string') text = value.action === 'report' ? spokenReport(value.data) : value.data;
-      else if (value.result) text = value.result;
-      else if (value.task) text = 'Поручение №'+value.task+'. Статус доступен в чате.';
+      else if (value.task) text = taskLabel(value) + (value.result ? '. ' + value.result : '');
       else return;
     }
     const r = this.begin(crypto.randomUUID());
