@@ -6,6 +6,7 @@ import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-t
 const detailRequest = /подробн|детали/iu;
 
 const labels = {
+  delivery_uncertain:'доставка не подтверждена',
   queued:'в очереди', running:'в работе', idle:'обработка закончилась', completed:'получен ответ',
   blocked:'заблокировано', failed:'ошибка выполнения', reported:'получен отчёт', succeeded:'выполнено',
   interrupted:'прервано', stopped:'остановлено', cancelling:'останавливается', cancelled:'отменено',

@@ -95,7 +95,7 @@ test('подтверждение статуса не передаёт техни
   expect(await ask('s1')).toEqual({task:43,status:'completed',withheld:true});
   result = 'ответ '.repeat(500);
   expect(await ask('s2')).toEqual({task:43,status:'completed',result:result.slice(0,2000),truncated:true});
-  for (status of ['blocked','failed']) expect(await ask(status)).toEqual({task:43,status});
+  for (status of ['blocked','failed','delivery_uncertain']) expect(await ask(status)).toEqual({task:43,status});
   result = 'Готово';
   for (status of ['reported','succeeded'])
     expect(await ask(status)).toEqual({task:43,status,result,truncated:false});
@@ -376,4 +376,12 @@ test('содержимое и ошибки диспетчера не попад�
     expect(JSON.stringify(events)).not.toContain(marker);
     expect(JSON.stringify(events)).toContain('Нет подтверждения действия');
   } finally { bridge.close(); db.close(); }
+});
+
+test('неопределённая доставка отображается без озвучки и без подтверждения успеха',()=>{
+  const {bridge,events,sent} = fixture();
+  bridge.progress(43,'delivery_uncertain');
+  expect(events).toEqual([{kind:'task',message:'Поручение №43 · доставка не подтверждена'}]);
+  expect(sent).toHaveLength(0);
+  bridge.close();
 });

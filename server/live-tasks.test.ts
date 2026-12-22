@@ -7,7 +7,7 @@ import { openDatabase } from './database';
 import type { TurnOptions } from './harness';
 import { LiveStartRejected, LiveTasks } from './live-tasks';
 import { setSpecialistModel } from './persona';
-import { taskFixture } from './task-fixture';
+import { taskFixture } from './test-fixtures/task-fixture';
 
 const setup = taskFixture();
 

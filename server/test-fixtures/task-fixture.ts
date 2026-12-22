@@ -2,10 +2,10 @@ import { afterEach } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openDatabase } from './database';
-import type { Turn, TurnOptions } from './harness';
-import { LiveTasks } from './live-tasks';
-import { Sessions } from './sessions';
+import { openDatabase } from '../database';
+import type { Turn, TurnOptions } from '../harness';
+import { LiveTasks } from '../live-tasks';
+import { Sessions } from '../sessions';
 
 export function taskFixture() {
   const roots: string[] = [];

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { taskFixture } from './task-fixture';
+import { taskFixture } from './test-fixtures/task-fixture';
 
 const setup = taskFixture();
 
