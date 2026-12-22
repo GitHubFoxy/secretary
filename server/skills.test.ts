@@ -31,3 +31,26 @@ test('предложения подтверждаются по исходной 
     expect(skills.read('day-summary')).toBe('личная версия');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('пилот защищает оба имени при ручном предложении, одобрении старой заявки, восстановлении и удалении', () => {
+  const root = mkdtempSync(join(tmpdir(), 'summary-reserved-'));
+  try {
+    let enabled = false;
+    const skills = new Skills(root, undefined, () => enabled);
+    for (const name of ['day-summary','summary-completed-period']) {
+      skills.approve(skills.propose(1,name,'первая','тест').id);
+      skills.approve(skills.propose(1,name,'вторая','тест').id);
+      const old = skills.propose(1,name,'третья','тест');
+      const [version] = skills.versions(name);
+      enabled = true;
+      expect(() => skills.propose(1,name,'подмена','тест')).toThrow('защищено');
+      expect(() => skills.approve(old.id)).toThrow('защищено');
+      expect(() => skills.restore(name,version)).toThrow('защищено');
+      expect(() => skills.delete(name)).toThrow('защищено');
+      expect(skills.read(name)).toBe('вторая');
+      enabled = false;
+      skills.restore(name,version);
+      expect(skills.read(name)).toBe('первая');
+    }
+  } finally { rmSync(root,{recursive:true,force:true}); }
+});

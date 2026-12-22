@@ -21,7 +21,14 @@ export type TurnOptions = {
   onDispatching: () => void;
   onAccepted: () => void;
 };
-export type Turn = (options: TurnOptions, text: string, images: Image[]) => Promise<boolean>;
+// Only adapters with independently verified isolation may opt in. Never fall back to a normal CLI.
+export type SummaryTurn = (options: Pick<TurnOptions,
+  'model' | 'reasoning' | 'interrupt' | 'stop' | 'onDispatching' | 'onAccepted'> & {
+  mcpUrl:string; mcpToken:string; systemPrompt:string;
+}, text:string) => Promise<string>;
+export type Turn = ((options: TurnOptions, text: string, images: Image[]) => Promise<boolean>) & {
+  isolatedSummary?: SummaryTurn;
+};
 
 export const harnessTiming = { interruptDeadlineMs: 10_000 };
 

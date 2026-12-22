@@ -5,15 +5,16 @@ import { serveMcp, createDispatcher } from './mcp';
 import { LiveChat } from './live-chat';
 import { Sessions } from './sessions';
 import { VoiceTools } from './voice-tools';
-import type { TurnOptions } from './harness';
+import type { Turn, TurnOptions } from './harness';
 
 function fixture(db = openDatabase(':memory:'), callId = 'original') {
   const turns:{options:TurnOptions; text:string; finish:(answer:string)=>void}[] = [];
+  const adapter: Turn = (options,text)=>new Promise(resolve=>{
+    turns.push({options,text,finish(answer){options.onEvent({type:'result',result:answer}); resolve(true);}});
+    options.stop.addEventListener('abort',()=>resolve(false),{once:true});
+  });
   const sessions = new Sessions(db,{
-    turns:{claude:(options,text)=>new Promise(resolve=>{
-      turns.push({options,text,finish(answer){options.onEvent({type:'result',result:answer}); resolve(true);}});
-      options.stop.addEventListener('abort',()=>resolve(false),{once:true});
-    })},
+    turns:{claude:adapter},
     checkModel:async()=>{},onEvent(){},onChange(){},
   });
   sessions.load('/tmp');
@@ -34,7 +35,7 @@ function fixture(db = openDatabase(':memory:'), callId = 'original') {
       return JSON.parse(result.content[0].text);
     },
   },text=>display.push(text),callId);
-  return {tools,turns,display,sessions,db,async close(){
+  return {tools,turns,display,sessions,db,adapter,server,async close(){
     server.stop(true);
     sessions.stop(1);
     await Bun.sleep(0);
@@ -189,23 +190,41 @@ test('голосовой поиск показывает память тольк
   } finally { await f.close(); }
 });
 
-test('auto_skill требует текст до регистрации ID и использует только сводку звонка',async()=>{
+test('#578 auto_skill требует текст до регистрации ID и использует только сводку звонка',async()=>{
   const f = fixture();
   try {
     const {facts} = f.sessions;
     const target = {id:1,scope:facts.view(1).scope};
     facts.decide({...target,action:'enable',revision:0,version:0});
     const summary = (id:string)=>`Сводка выполненных за вчера\n${id} | готово | 2026-05-10T09:00Z | –`;
-    for (const id of ['A','B']) {
-      facts.skills.finish(summary(id));
-      facts.skills.finish('Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество');
+    const parent = f.sessions.get(1);
+    const correction = 'Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество';
+    const auto = {v:1,basis:'completed_at',state:'done_only',missing:'ask',order:'by_id',check:'count_and_ids'};
+    const prompts:string[] = [];
+    const chat = Promise.withResolvers<string>();
+    f.adapter.isolatedSummary = async (options,text) => {
+      options.onDispatching();
+      options.onAccepted();
+      prompts.push(options.systemPrompt);
+      if (text === correction) {
+        const response = await fetch(f.server.url+'mcp/1',{
+          method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+options.mcpToken},
+          body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'skill_propose',arguments:{auto}}}),
+        });
+        const {result} = await response.json() as any;
+        if (result.isError) throw new Error('Предложение отклонено');
+      }
+      return text === summary('CHAT') ? chat.promise : 'Готово';
+    };
+    const send = (text:string) => parent.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    for (const text of [summary('A'),correction,summary('B'),correction]) {
+      send(text);
+      while (parent.busy) await Bun.sleep(0);
     }
     facts.decide({...target,action:'approve',revision:2,version:1});
-    const parent = f.sessions.get(1);
-    parent.send(summary('CHAT'),[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
-    f.turns[0].options.onDispatching();
-    f.turns[0].options.onAccepted();
-    expect(parent.currentSkill()?.control.ask).toEqual(['CHAT']);
+    send(summary('CHAT'));
+    expect(parent.inPilot).toBe(true);
+    expect(prompts.at(-1)).toContain('"ask":["CHAT"]');
 
     const voice = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),createDispatcher(f.sessions),t=>f.display.push(t));
     const key = crypto.randomUUID();
@@ -219,6 +238,13 @@ test('auto_skill требует текст до регистрации ID и и�
     const message = await run(args);
     expect(message).not.toContain('VOICE');
     expect(JSON.parse(f.display[0]).control.ask).toEqual(['VOICE']);
+    expect(f.display[0]).not.toContain('CHAT');
+    expect(message).not.toContain('CHAT');
+    expect(prompts.join('')).not.toContain('VOICE');
+    expect(parent.acceptedItem?.text).toBe(summary('CHAT'));
+    chat.resolve('Итог чата');
+    while (parent.busy) await Bun.sleep(0);
+    expect(JSON.stringify(parent.events())).not.toContain('VOICE');
     expect(await run(args)).toContain('Повтор исключён');
     expect(f.display).toHaveLength(1);
   } finally { await f.close(); }

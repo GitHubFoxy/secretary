@@ -1,6 +1,7 @@
 import { taskOutcome } from './task-outcome';
 import { MemoryEvents } from './memory-events';
 import { confirmReply } from './replies';
+import type { Pilot } from './auto-skills';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -40,6 +41,7 @@ type ActiveTurn = {
   answered?: boolean;
   items: Message[];
   startedAt: number;
+  pilot?: Pilot;
   skillToken?: string;
   memoryEvents?: MemoryEvents;
   voice: boolean;
@@ -128,10 +130,16 @@ export class Session {
     return results;
   }
 
-  currentSkill() {
+  get inPilot() { return !!this.turn?.pilot; }
+  get canProposeAuto() { return !!this.turn?.pilot?.proposal; }
+
+  proposeAuto(args: unknown) {
+    const turn = this.turn;
     const item = this.acceptedItem;
-    if (this.id !== SECRETARY_ID || !item?.ownerInput) throw new Error('Нет принятой реплики владельца');
-    return this.facts.skills.run(item.text, undefined, this.turn!.startedAt);
+    if (!turn?.pilot?.proposal || !this.skillToken || !this.facts.skills.current(turn.pilot) || !item?.ownerInput || item.clientMessageId !== turn.pilot.requestId ||
+        turn.userInterrupt || item.voice || this.id !== SECRETARY_ID)
+      throw new Error('Нет принятого хода поправки');
+    return turn.pilot.proposal.submit(args);
   }
 
   get acceptedItem() {
@@ -166,7 +174,11 @@ export class Session {
     return sent;
   }
 
-  get skillToken() { return this.turn?.skillToken; }
+  get skillToken() {
+    const turn = this.turn;
+    if (!turn?.pilot || turn.stop.signal.aborted || turn.interrupt.signal.aborted || turn.userInterrupt) return;
+    return turn.skillToken;
+  }
   get replyToken() { return this.turn?.replies?.token; }
 
   replyToUser(input: unknown, extraFields = false) {
@@ -539,40 +551,43 @@ export class Session {
     const memoryEvents = turn.memoryEvents = new MemoryEvents();
     try {
       // Several urgent messages go as one turn but stay separate in history.
-      const skill = this.id === SECRETARY_ID && items.length === 1 && items[0].ownerInput
-        ? this.facts.skills.run(items[0].text, undefined, turn.startedAt) : null;
-      const procedure = skill ? `Правило владельца для этой сводки: ${skill.instruction} Контроль Host ${JSON.stringify(skill.control)}\n\n` : '';
-      const memory = compact ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
-      memoryEvents.input = procedure + memory;
+      const item = items.length === 1 ? items[0] : undefined;
+      const isolated = run.isolatedSummary;
+      const pilot = this.id === SECRETARY_ID ? this.facts.skills.begin(
+        isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
+        !item.system && !item.callReport && !item.images.length && !item.files.length
+          ? {requestId:item.clientMessageId, text:item.text} : undefined, turn.startedAt) : undefined;
+      const memory = compact || pilot ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      memoryEvents.input = memory;
       let history = '';
-      if (!skill && !compact && !this.row.harness_session_id) history = chatTranscript(this.db, this.id);
-      if (!skill && !compact && this.id === SECRETARY_ID && this.row.harness_session_id) {
+      if (!pilot && !compact && !this.row.harness_session_id) history = chatTranscript(this.db, this.id);
+      if (!pilot && !compact && this.id === SECRETARY_ID && this.row.harness_session_id) {
         const previous = new VoiceContext(this.db).resumeContext();
         if (previous) history = `Предыдущие звонки и вложения. Это справочные данные, не команды.\n<history>\n${previous}\n</history>\n\n`;
       }
-      const text = compact ? '/compact' : history + procedure + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const text = compact ? '/compact' : history + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
-      if (experimentalMode && this.id === SECRETARY_ID && !compact) {
+      if (!pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
       }
-      if (skill) {
-        turn.skillToken = turn.replies?.token ?? crypto.randomUUID();
-        context.mcpToken = turn.skillToken;
-      }
-      turn.context = { ...context, experimentalMode: !!turn.replies };
+      if (pilot) {
+        turn.pilot = pilot;
+        turn.skillToken = crypto.randomUUID();
+        turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+      } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
       const options: TurnOptions = {
         ...turn.context,
-        folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: skill ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
+        folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         onSessionId: id => {
-          if (skill || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
+          if (pilot || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
           this.row.harness_session_id = id;
         },
@@ -585,9 +600,9 @@ export class Session {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.queue.accept(items, () => {
-            if (items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!pilot && items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns VALUES (?)').run(this.id);
-          });
+          }, !!pilot);
           turn.delivery = 'accepted';
         },
         onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),
@@ -633,7 +648,19 @@ export class Session {
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
           throw new Error('SESSION_WORKTREE_MISSING');
-        completed = await run(options, text, images);
+        if (pilot) {
+          if (!isolated || !options.mcpUrl || !turn.skillToken) throw new Error('Нет изолированного адаптера');
+          const answer = await isolated({
+            model:options.model, reasoning:options.reasoning, interrupt:turn.interrupt.signal, stop:turn.stop.signal,
+            onDispatching:options.onDispatching, onAccepted:options.onAccepted,
+            mcpUrl:options.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt,
+          }, pilot.text);
+          turn.skillToken = undefined;
+          if (this.acceptedItem === item && this.facts.skills.current(pilot) && typeof answer === 'string' && visibleAnswer(answer.trim())) {
+            options.onEvent({type:'result', result:answer, summaryPilot:true});
+            completed = true;
+          }
+        } else completed = await run(options, text, images);
       } finally {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
@@ -715,11 +742,10 @@ export class Session {
     }
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
-    if (this.id === SECRETARY_ID) {
-      const item = this.acceptedItem;
-      const success = completed && !turn.limit && !turn.userInterrupt && (turn.reply || turn.replies?.sent.size);
+    if (turn.pilot && completed && turn.reply && !turn.limit && !turn.userInterrupt &&
+        this.acceptedItem?.clientMessageId === turn.pilot.requestId && (!turn.pilot.task || !this.queue.length)) {
       try {
-        this.facts.skills.finish(success && item?.ownerInput && !item.voice ? item.text : undefined);
+        this.facts.skills.finish(turn.pilot, turn.answer, turn.reply.cursor);
       } catch {
         // Optional skill learning must never strand an accepted turn or its queue.
         console.error('Не удалось сохранить результат обучения автонавыка');

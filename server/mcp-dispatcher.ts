@@ -1,3 +1,4 @@
+import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
 import { listAllNotes, listNotes, saveNote } from './notes';
 import type { Skills } from './skills';
@@ -88,14 +89,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     ['skill_propose', 'Предложить владельцу создать или изменить skill.', { name: { type: 'string' }, content: { type: 'string' }, reason: { type: 'string' } }, ['name', 'content', 'reason'],
       async ({ callerId, skills }: ToolContext, args: any) => {
+        if (Object.hasOwn(args,'auto')) throw new Error('Автопредложение вне хода поправки');
         return skills.propose(callerId, args.name, args.content, args.reason);
       },
     ],
-    ...(isSecretary ? [[
-      'auto_skill', 'Применить одобренный навык к текущей реплике. Для отдельной голосовой сессии укажите текст сводки.', {text:{type:'string'}}, [],
-      async ({sessions, callerId}: ToolContext, args: any) => {
-        if (!independentVoice) return sessions.get(callerId).currentSkill();
-        if (typeof args.text !== 'string' || args.text.length > 16000) throw new Error('Проверьте текст сводки');
+    ...(isSecretary && independentVoice ? [[
+      'auto_skill', 'Применить одобренный навык к переданному тексту сводки звонка.', {text:{type:'string',minLength:1,maxLength:16000}}, ['text'],
+      async ({sessions}: ToolContext, args: any) => {
+        if (Object.keys(args).length !== 1 || typeof args.text !== 'string' || !args.text.trim() || args.text.length > 16000) throw new Error('Проверьте текст сводки');
         return sessions.facts.skills.run(args.text);
       },
     ]] : []),
@@ -438,7 +439,9 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   }
 
   const isSecretary = callerId === SECRETARY_ID;
+  const pilot = () => transport !== 'internal' && isSecretary && secretary.inPilot;
   function definitions() {
+    if (pilot()) return [];
     const caller = sessions.get(callerId).info;
     if (!isSecretary && !isSpecialist(caller)) throw new Error('Нет доступа к MCP');
     const nodeId = caller.node_id;
@@ -446,14 +449,20 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal');
-    if (transport !== 'internal' && isSecretary && secretary.skillToken && (!sessions.voiceMcp || secretary.callSource))
-      return tools.filter(tool => ['memory_search','auto_skill','reply_to_user'].includes(String(tool.name)));
+
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
-      ? tools.filter(tool => tool.name === 'call_task') : tools;
+      ? tools.filter(tool => tool.name === 'call_task')
+      : transport === 'internal' || (isSecretary && sessions.voiceMcp)
+        ? tools.filter(tool => tool.name !== 'skill_propose') : tools;
   }
 
   async function execute(name: string, args: Record<string, unknown>): Promise<any> {
+    if (pilot() && transport !== 'internal') {
+      transport.reauthorize();
+      if (name !== 'skill_propose') throw new Error('Неизвестный инструмент');
+      return secretary.proposeAuto(args);
+    }
     const folder = secretary.info.folder;
     // CallTasks creates private sessions under the Secretary folder, also on custom Hosts.
     const allowed = isSecretary ? sessions.list()
@@ -484,7 +493,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   }
 
   return {
-    schemas: (): { name: string; description: string; inputSchema: any }[] => schemas(definitions()),
+    schemas: (): { name: string; description: string; inputSchema: any }[] => pilot() && secretary.canProposeAuto ? [proposalTool] : schemas(definitions()),
     execute,
   };
 }

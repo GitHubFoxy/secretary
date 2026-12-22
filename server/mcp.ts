@@ -27,9 +27,10 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
-      const record = isSecretary ? secretary.delegationRecorder() : undefined;
+      const record = isSecretary && !secretary.inPilot ? secretary.delegationRecorder() : undefined;
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
+      const accepted = isSecretary && secretary.inPilot && secretary.acceptedItem;
       const msg = await req.json();
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
@@ -38,6 +39,8 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const reauthorize = () => {
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
+        if (isSecretary && secretary.inPilot && (!accepted || accepted !== secretary.acceptedItem))
+          throw new Error('Нет принятого хода пилота');
         if (changed()) throw new Error('Голосовой ход изменился');
       };
       const owner = source?.speechTarget?.owner;

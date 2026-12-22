@@ -87,7 +87,7 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
-    const token = session?.skillToken ?? session?.replyToken ?? this.tokens.get(id);
+    const token = session?.inPilot ? session.skillToken : session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
@@ -126,7 +126,7 @@ export class Sessions {
     restoreReplies(this.db);
     this.folder = secretaryFolder;
     const emit = (id: number, event: object) => this.get(id).emit(event);
-    this.approvals = { skills: new Skills(secretaryFolder, emit), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
+    this.approvals = { skills: new Skills(secretaryFolder, emit, () => this.facts.skills.enabled), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
     this.db.transaction(() => {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
