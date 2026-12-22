@@ -31,6 +31,7 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 
 type ActiveTurn = {
   items: Message[];
+  voice: boolean;
   interrupt: AbortController;
   stop: AbortController;
   delivery: 'waiting' | 'dispatched' | 'accepted';
@@ -43,7 +44,7 @@ type ActiveTurn = {
   reportId?: string;
   errorReport?: string;
   answer: string;
-  reply?: { cursor: number; seen: boolean };
+  reply?: { cursor: number; receipt?: PromiseWithResolvers<boolean> };
   limit?: { resetsAt?: number };
 };
 
@@ -135,11 +136,12 @@ export class Session {
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (turn.replies.sent.has(text)) return { delivered: true };
-    const event = { type: 'owner_reply', text };
+    const { voice } = turn;
+    const event = { type: 'owner_reply', text, ...(voice && {voice}) };
     turn.replies.pending = text;
     const cursor = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
-      this.db.query('INSERT INTO secretary_replies VALUES (?, 0)').run(cursor);
+      if (!voice) this.db.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
       return cursor;
     })();
     turn.replies.pending = undefined;
@@ -451,7 +453,7 @@ export class Session {
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }
-    const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const turn: ActiveTurn = this.turn = { items, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
@@ -525,7 +527,11 @@ export class Session {
             codexFinal = answer.codexFinal;
           } else if (!internal && !compact && (answer || terminal)) {
             turn.answer = this.row.parent_id ? final : answer?.text ?? turn.answer;
-            if (answer) turn.reply = this.id === SECRETARY_ID && answer.final ? { cursor, seen: false } : undefined;
+            if (answer || failed) {
+              turn.reply?.receipt?.resolve(false);
+              const visible = this.id === SECRETARY_ID || !isInternal(this.row);
+              turn.reply = visible && !turn.voice && !event.callId && answer?.final && !failed ? { cursor } : undefined;
+            }
           }
           if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
@@ -566,7 +572,12 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
-    this.finish(turn, completed, failure);
+    try {
+      this.finish(turn, completed, failure);
+    } finally {
+      // A discarded or failed turn never committed the observed reply.
+      turn.reply?.receipt?.resolve(false);
+    }
   }
 
   private finish(turn: ActiveTurn, completed: boolean, failure?: string) {

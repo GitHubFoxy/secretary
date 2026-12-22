@@ -74,6 +74,9 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
   db.query('INSERT OR IGNORE INTO reply_host VALUES (1, ?)').run(randomUUID());
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
+  // Existing rows belong exclusively to Secretary. No replay of historical thread events.
+  addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
+  db.run('CREATE INDEX IF NOT EXISTS replies_by_session ON secretary_replies(session_id, cursor)');
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;

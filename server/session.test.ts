@@ -1,4 +1,4 @@
-import { publishUnread, replies, replyHello } from './replies';
+import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
 import { Nodes } from './nodes';
@@ -2583,4 +2583,74 @@ test('синхронизация проверяет поздний ответ з
   expect(page.messages.some(m => m.kind === 'call')).toBe(false);
   expect(page.refreshedCalls).toEqual([{callId:cmd.callId,durationMs:6000,hasTurns:true}]);
   expect(chatPage(db,2,undefined,[cmd.callId]).refreshedCalls).toBeUndefined();
+});
+
+test('раннее прочтение Specialist не затрагивает соседний ответ и журнал Android', async () => {
+  const {db, sessions, calls, create, published} = setup();
+  const thread = await create();
+  const host = replyHello(db).replyHost;
+  for (const text of ['один', 'два']) {
+    thread.send(text);
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent({type:'result', result:'готово'});
+    const cursor = chatPage(db, thread.id).messages.at(-1)!.cursor;
+    expect(() => sessions.replySeen(cursor)).toThrow();
+    expect(() => sessions.replySeen(cursor, thread.id, 'чужой')).toThrow();
+    if (text === 'два') sessions.replySeen(cursor, thread.id, host);
+    call.end(true);
+    await tick();
+  }
+  expect(unreadCounts(db).counts).toEqual({[thread.id]:1});
+  expect(replies(db, 0)).toEqual({items:[], through:0, hasMore:false});
+  expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
+  sessions.delete(thread.id);
+  expect(unreadCounts(db).counts).toEqual({});
+});
+
+test.each([true, false])('голосовой ход не создаёт непрочитанный ответ, звонок %s', async call => {
+  const {sessions, calls, db, published} = setup();
+  sessions.setExperimentalMode(true);
+  sessions.get(1).send('вопрос', undefined, false, true, () => {}, undefined, undefined, call ? 'call' : undefined);
+  calls[0].start();
+  calls[0].answer('ответ');
+  await tick();
+  expect(replies(db, 0).items).toEqual([]);
+  expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
+  expect(published.some(event => event.type === 'speech_event')).toBe(true);
+});
+
+test('ранняя квитанция подтверждается только после записи успешного хода', async () => {
+  const {db, calls, sessions} = setup();
+  for (const completed of [false, true]) {
+    sessions.get(1).send('вопрос');
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent({type:'result', result:'ответ'});
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipt = sessions.replySeen(cursor);
+    call.end(completed);
+    expect(await receipt).toBe(completed);
+    expect(replyHello(db).replyCursor).toBe(completed ? cursor : 0);
+    expect(unreadCounts(db).counts).toEqual({});
+  }
+});
+
+test('миграция сохраняет квитанции Android и не переносит архив Specialist в счётчики', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'read-migration-'));
+  const path = join(dir, 'history.sqlite');
+  try {
+    const old = new Database(path);
+    old.exec('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+    old.exec('CREATE TABLE secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
+    for (const id of [1,1,2]) {
+      old.query('INSERT INTO events VALUES (?, ?, ?)').run(id, JSON.stringify({type:'result', result:'архив'}), new Date().toISOString());
+    }
+    old.exec('INSERT INTO secretary_replies VALUES (1,0),(2,1)');
+    old.close();
+    const db = openDatabase(path);
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(replies(db, 0)).toEqual({items:[{cursor:1, text:'архив'}], through:2, hasMore:false});
+    db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
