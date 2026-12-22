@@ -1,3 +1,6 @@
+import { openDatabase } from './database';
+import { LiveChat } from './live-chat';
+import { VoiceTools } from './voice-tools';
 import {expect, test} from 'bun:test';
 import {LiveBridge} from './live-bridge';
 import type {LiveTasks} from './live-tasks';
@@ -324,4 +327,26 @@ test('после паузы старое решение недействител
   expect(events.at(-1).kind).toBe('proposal');
   expect(calls).toEqual([]);
   bridge.close();
+});
+
+test('подтверждённое действие проходит через мост один раз даже при повторе после реконнекта', async()=>{
+  const db = openDatabase(':memory:');
+  const chat = new LiveChat({list:()=>[]} as any,db);
+  const calls:string[] = [];
+  const tools = new VoiceTools(db,chat,{
+    schemas:()=>[{name:'list',description:'',inputSchema:{properties:{},required:[]}}],
+    async execute(name){ calls.push(name); return []; },
+  },()=>{});
+  try {
+    for(let i=0;i<2;i++){
+      const events:any[] = [];
+      const bridge = new LiveBridge({list:()=>[]} as any,()=>{},event=>events.push(event),()=>{},chat,tools);
+      try {
+        bridge.offerRequest('same-request','Список специалистов');
+        const {token,tool} = events[0];
+        await bridge.decide({token,action:'tool',...tool});
+        expect(calls).toEqual(['list']);
+      } finally { bridge.close(); }
+    }
+  } finally { db.close(); }
 });

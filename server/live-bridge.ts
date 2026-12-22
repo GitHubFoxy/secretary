@@ -262,7 +262,7 @@ export class LiveBridge {
     }
     this.busy = true;
     try {
-      if (this.chat && ['tool','secretary','start','followup','cancel'].includes(action) && !this.chat.claim(p.id)) {
+      if (this.chat && ['secretary','start','followup','cancel'].includes(action) && !this.chat.claim(p.id)) {
         this.send({kind:'task',message:'Запрос уже зарегистрирован. Проверьте историю.'});
         return this.reply(p.id,'Повтор исключён. Проверь состояние через статус.');
       }
