@@ -75,6 +75,37 @@ test('android_action доступен только Secretary и без подк�
   expect((await env.callTool(spec.data.id, 'android_action', {action:'capabilities'})).isError).toBe(true);
 });
 
+for (const mode of [false, true]) test('MCP отклоняет поздний send предыдущего хода после приёма следующего, reply_to_user=' + mode, async () => {
+  const { sessions, calls, server, rpc } = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('первый');
+  const first = calls[0];
+  first.start();
+  first.options.onSessionId('existing-session');
+  const bearer = 'Bearer ' + first.options.mcpToken;
+  main.send('второй');
+  first.answer('готово');
+  await flush();
+  const next = calls[1];
+  next.start();
+  expect(next.options.resumeId).toBe('existing-session');
+
+  const late = await fetch(server.url + 'mcp/1', {
+    method: 'POST',
+    headers: { authorization: bearer, 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
+      params: { name: 'send', arguments: { name: 'Тест', folder: '/tmp', message: 'позднее поручение' } } }),
+  });
+  expect(late.status).toBe(401);
+  expect(calls).toHaveLength(2);
+  const tools = await rpc(1, 'tools/list');
+  expect(tools.body.result.tools.some((tool: any) => tool.name === 'reply_to_user')).toBe(mode);
+  next.answer('готово');
+  await flush();
+});
+
 test('Secretary Agent: list отдаёт сессии и модели, send создаёт Specialist с наследованием и поддерживает queue/immediate', async () => {
   const env = setup();
   servers.push(env.server);
@@ -148,6 +179,7 @@ test('read по умолчанию отдаёт очищенные сообще�
   env.calls[0].start();
   env.calls[0].options.onEvent({ type: 'tool_use', name: 'Bash' });
   env.calls[0].answer('готово');
+  await flush();
 
   const clean = await env.callTool(1, 'read', { id: s1 });
   expect(clean.data).toEqual([

@@ -322,9 +322,9 @@ export class Sessions {
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
     const session = new Session(this.db, row, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
-      if (r.id === SECRETARY_ID && restrictTools !== undefined && (restrictTools || this.restricted)) {
+      if (r.id === SECRETARY_ID && restrictTools !== undefined) {
         this.restricted = restrictTools;
-        // A delayed MCP request from a previous turn cannot act on a new utterance.
+        // A delayed MCP request from a previous turn cannot act on a new turn.
         this.renewToken(r.id);
       }
       const token = this.tokens.get(r.id);
