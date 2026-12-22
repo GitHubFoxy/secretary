@@ -29,6 +29,7 @@ if 'reply_to_user' in sys.argv[sys.argv.index('--append-system-prompt')+1]:
     result = json.load(urllib.request.urlopen(request))['result']
     assert not result.get('isError'), result
     record('reply_to_user')
+    wait('published')
     answer = 'NO_REPLY'
 event(type='assistant', message=dict(role='assistant',content=[dict(type='text',text=answer)]))
 record('result')

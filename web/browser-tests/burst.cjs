@@ -130,7 +130,18 @@ async function run(browser) {
         await input.waitFor();
         await page.getByLabel('Очередь сообщений').getByText(texts[1], { exact: true }).waitFor();
       }
+      const pauseAfterReply = experimental && stage === 'after';
+      if (pauseAfterReply) fs.writeFileSync(home + '/published', '');
       fs.unlinkSync(gate);
+      if (pauseAfterReply) {
+        await page.getByText('OK-' + texts[0], { exact: true }).waitFor();
+        await page.getByText('Ждёт завершения хода', { exact: true }).waitFor({timeout:5000});
+        await until(() => trace().includes('reply_to_user ' + texts[0]));
+        assert.equal(sql('select status from sessions where id=1'), 'running');
+        assert.deepEqual(queue.map((m) => m.clientMessageId), ids.slice(1));
+        assert.ok(!trace().includes('stdin ' + texts[1]));
+        fs.unlinkSync(home + '/published');
+      }
       await until(
         () =>
           sql('select status from sessions where id=1') === 'idle' && !sql('select id from pending_messages'),
@@ -165,7 +176,7 @@ async function run(browser) {
     });
     await run(browser);
   } finally {
-    for (const gate of ['before', 'after']) fs.rmSync(home + '/' + gate, { force: true });
+    for (const gate of ['before', 'after', 'published']) fs.rmSync(home + '/' + gate, { force: true });
     host.kill();
     await browser?.close();
     fs.rmSync(home, { force: true, recursive: true });
