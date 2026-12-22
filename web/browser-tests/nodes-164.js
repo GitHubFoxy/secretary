@@ -41,7 +41,7 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, running(id, count = 1) {
+  return {commands, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
     const workers = Array.from({length:count-1}, (_,i) => ({id:10+i, parent_id:id, name:'Worker '+i, harness:'codex', status:'running'}));
     emit({type:'sessions',sessions:[...sessions.map(s=>s.id===id?{...s,status:'running'}:s), ...workers]});
   }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
@@ -209,6 +209,10 @@ test('Машина в шапке открывает полный путь без
       await dialog.waitFor({state:'hidden'});
       const running = header.getByText(session.node_id ? 'Работает' : 'Работаю…',{exact:true});
       for (const n of [1,5,11]) {
+        if (n > 1) {
+          host.idle();
+          await running.waitFor({state:'hidden'});
+        }
         host.running(session.id, n);
         await running.waitFor();
         assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
