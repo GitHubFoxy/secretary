@@ -136,6 +136,7 @@ export class Cascade {
     if (this.discardUntilCommit) return;
     if (!this.input) {
       this.cancelResponse();
+      this.bridge.interruptAndroid();
       const input = this.input = this.providers.openAsr(this.model.asr);
       this.inputDeadline = setTimeout(()=>this.tooLong(),asrLimitMs);
       this.opening = true;
@@ -199,7 +200,7 @@ export class Cascade {
     // A tool call may follow text in the same response. Never speak tentative claims.
     // Do not let a generated answer stand in for delivery evidence.
     const suggested = this.tools?.suggest(user)?.name;
-    const action = suggested === 'delivery' || suggested === 'send' ? 'delegate' : await this.providers.generateCloud(this.model.llm,
+    const action = suggested === 'android_action' || suggested === 'delivery' || suggested === 'send' ? 'delegate' : await this.providers.generateCloud(this.model.llm,
       [{role:'system',content:prompt},...this.recent,{role:'user',content:user}],r.control.signal,
       delta=>{ text += delta; if (text.length > 4000) throw new Error(); });
     if (this.response !== r) return;

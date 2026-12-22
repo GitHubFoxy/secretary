@@ -1,5 +1,6 @@
 import {test, expect} from 'bun:test';
-import {androidActions, parseAndroid} from './android-actions';
+import {parseAndroid} from '../../server/android-command.js';
+import {androidActions} from './android-actions';
 
 test('Только полная команда с явной целью', () => {
   expect(parseAndroid('Открой Ютуб.')).toEqual({action:'open', target:'youtube'});
