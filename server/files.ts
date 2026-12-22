@@ -78,5 +78,5 @@ export async function fileResponse(id: string, encodedName: string, download = f
   }
   const inline = !download && /^(image\/(?!svg)|video\/|audio\/)/.test(file.type);
   const disposition = inline ? 'inline' : `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
-  return new Response(file, { headers: { 'Content-Type': file.type, 'Content-Disposition': disposition, 'X-Content-Type-Options': 'nosniff' } });
+  return new Response(file, { headers: { 'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 }

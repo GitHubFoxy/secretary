@@ -232,8 +232,11 @@
   $: if (!switching && shared.length && secretarySession && !shareBusy) applyShared(shared[0], secretarySession);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
-  const pendingResetStorage = 'secretary:codex-reset-attempt';
-  try { resetKey = sessionStorage.getItem(pendingResetStorage); } catch {}
+  let pendingResetStorage;
+  function restoreReset(host) {
+    pendingResetStorage = 'secretary:codex-reset-attempt' + (cacheChat ? '' : ':' + host);
+    try { resetKey = sessionStorage.getItem(pendingResetStorage); } catch { resetKey = null; }
+  }
   $: resetCount = limits?.rateLimitResetCredits?.availableCount;
   let opencodeLimits = null, opencodeLimitsStatus = '';
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
@@ -322,6 +325,7 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      pendingNodes = undefined;
       android.reset();
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
@@ -473,7 +477,13 @@
     if (secretary) select(secretary.id);
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
+  // Older Hosts send the machine list immediately before hello.
+  let pendingNodes;
   function handleMessage(msg) {
+    if (!cacheChat && !connected && msg.type !== 'hello') {
+      if (msg.type === 'nodes') pendingNodes = msg;
+      return;
+    }
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'toolResult') {
@@ -538,7 +548,12 @@
       readSync = msg.readSync === true;
       if (!readSync) unread = {};
       replies.receive(msg);
+      restoreReset(msg.replyHost);
       connected = true;
+      if (pendingNodes) {
+        handleMessage(pendingNodes);
+        pendingNodes = undefined;
+      }
       loadVideoInterval();
       loadOwner();
       optimisticMessages = msg.optimisticMessages === 1;

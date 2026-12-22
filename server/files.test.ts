@@ -65,6 +65,7 @@ test('отдаёт сохранённый файл только по его uuid
     const photo = await saveFile(new Request('http://localhost/files?name=photo.jpg', {method:'POST', headers:{'Content-Type':'image/jpeg'}, body:'JPG'}), root);
     const page = await saveFile(new Request('http://localhost/files?name=page.html', {method:'POST', headers:{'Content-Type':'text/html'}, body:'<script>'}), root);
     const served = await fileResponse(photo.id, 'photo.jpg', false, root);
+    expect(served?.headers.get('cache-control')).toBe('no-store');
     expect(served?.headers.get('content-type')).toBe('image/jpeg');
     expect(served?.headers.get('content-disposition')).toBe('inline');
     expect(await served?.text()).toBe('JPG');
