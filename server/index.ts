@@ -316,6 +316,9 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
+    const expectedHost = request.headers.get('X-Secretary-Host');
+    if (expectedHost && expectedHost !== replyHello(db).replyHost)
+      return new Response('Подключён другой Host', {status:409});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
@@ -327,9 +330,6 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
-    const uploadHost = request.headers.get('X-Secretary-Host');
-    if (uploadHost && uploadHost !== replyHello(db).replyHost)
-      return new Response('Подключён другой Host', {status:409});
     if (url.pathname === '/files' && request.method === 'POST')
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);

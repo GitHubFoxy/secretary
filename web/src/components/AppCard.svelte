@@ -1,5 +1,6 @@
 <script>
-  import { apps } from '../apps.js';
+  import { getContext } from 'svelte';
+  const apps = getContext('apps');
   let { preview, onmissing } = $props();
   let app = $derived($apps.items?.find(item => item.id === preview.id));
   let busy = $state(false), error = $state(false);

@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { clipboardImages } from '../clipboard-images.js';
@@ -241,7 +243,7 @@
         if (current.mode === 'video') {
           const file = new File(parts, 'video.' + (active.mimeType.split(/[/;]/)[1] || 'webm'), {type:active.mimeType}), length = Math.min(60, seconds);
           const ready = Promise.all(captured.filter(frame => frame.time < length).map(async frame => ({...await frame.data, video:{seconds:length, time:frame.time, note:true}})))
-            .then(frames => { if (!frames.length) throw new Error('Не удалось получить кадры видео'); return finishVideo(file, frames, length, Number(videoInterval)); })
+            .then(frames => { if (!frames.length) throw new Error('Не удалось получить кадры видео'); return finishVideo(file, frames, length, Number(videoInterval), hostFetch); })
             .catch(error => ({error:error.message}));
           return onvideo({id:current.id, url:URL.createObjectURL(file), video:{seconds:length, time:0, note:true}, ready});
         } else return onvoice({id:current.id, key:crypto.randomUUID(), seconds, wav:wavFromRecording(parts)});
@@ -276,7 +278,7 @@
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
     const prepare = async () => {
-      try { return video ? await prepareVideo(file, interval) : {frames:[await prepareImage(file)], file}; }
+      try { return video ? await prepareVideo(file, interval, hostFetch) : {frames:[await prepareImage(file)], file}; }
       catch (error) { return {error:error.message}; }
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});

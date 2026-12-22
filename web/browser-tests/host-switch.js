@@ -69,6 +69,23 @@ try {
     await input.press('Enter');
   }
   assert(!writes.some(w=>w.host==='B'));
+  // Cookie switches to B while the WebSocket and the open profile still belong to A.
+  active = 'A';
+  saved = false;
+  await page.reload();
+  await hello(6);
+  await page.getByText('Account A',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Список сессий'}).click();
+  await page.getByRole('button',{name:'Профиль', exact:true}).click();
+  const owner = page.locator('#owner-name');
+  await owner.fill('ALFA');
+  active = 'B';
+  await page.route('**/settings/owner', route => route.request().headers()['x-secretary-host'] !== active
+    ? route.fulfill({status:409, body:'Подключён другой Host'}) : route.fulfill({json:{name:'ALFA'}}));
+  const put = page.waitForRequest(r => r.url().endsWith('/settings/owner') && r.method() === 'PUT');
+  await owner.press('Enter');
+  assert.equal((await put).headers()['x-secretary-host'], 'A');
+  await page.getByText(/Не удалось сохранить.*Подключён другой Host/).waitFor();
   console.log('Host switch protected');
 } finally { await browser.close(); }
 

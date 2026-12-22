@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
@@ -62,7 +64,7 @@
     ownerSaving = true;
     ownerStatus = 'Сохраняю…';
     try {
-      const response = await fetch('/settings/owner', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+      const response = await hostFetch('/settings/owner', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
       if (!response.ok) throw new Error(await response.text());
       const saved = await response.json();
       onownerchange?.(saved.name);
@@ -75,10 +77,10 @@
   }
 
   async function loadSpecialistModel() {
-    try { const response = await fetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
+    try { const response = await hostFetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
   }
   async function saveSpecialistModel(value) {
-    const response = await fetch('/settings/specialist-model', {method:'PUT', body:JSON.stringify(value)});
+    const response = await hostFetch('/settings/specialist-model', {method:'PUT', body:JSON.stringify(value)});
     if (!response.ok) throw new Error(await response.text());
     specialistModel = value;
   }

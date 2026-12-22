@@ -45,5 +45,3 @@ export function createApps(request = fetch) {
 
   return { subscribe: store.subscribe, refresh, setPinned };
 }
-
-export const apps = createApps();

@@ -1,10 +1,12 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   let { onback } = $props();
   let skills = $state([]), selected = $state(null), error = $state('');
   async function load() {
     try {
-      const response = await fetch('/settings/skills');
+      const response = await hostFetch('/settings/skills');
       if (!response.ok) throw new Error(await response.text());
       skills = await response.json();
       if (selected) selected = skills.find(s => s.name === selected.name) || null;
@@ -18,7 +20,7 @@
   async function action(method, version) {
     if (!confirm(method === 'DELETE' ? `Удалить ${selected.name}?` : 'Откатить skill к этой версии?')) return;
     try {
-      const response = await fetch(`/settings/skills?name=${encodeURIComponent(selected.name)}`, { method, ...(version ? {body: JSON.stringify({version})} : {}) });
+      const response = await hostFetch(`/settings/skills?name=${encodeURIComponent(selected.name)}`, { method, ...(version ? {body: JSON.stringify({version})} : {}) });
       if (!response.ok) throw new Error(await response.text());
       await load();
     } catch (e) { error = String(e); }

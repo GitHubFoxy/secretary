@@ -10,7 +10,7 @@ const bundle = await Bun.build({
       import { mount, flushSync } from "svelte";
       import Nodes from "./Nodes.svelte";
       import SettingsPanel from "./SettingsPanel.svelte";
-      window.render = (props) => flushSync(() => mount(props.session ? SettingsPanel : Nodes, {target: document.body, props}));
+      window.render = (props) => flushSync(() => mount(props.session ? SettingsPanel : Nodes, {target: document.body, props, context:new Map([["hostFetch", window.fetch]])}));
     `}));
     build.onLoad({filter: /\.svelte$/}, async ({path}) => {
       const {js} = compile(await Bun.file(path).text(), {filename: path});

@@ -1,6 +1,6 @@
 <script>
   import { androidActions } from './android-actions.js';
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, setContext } from 'svelte';
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
@@ -33,7 +33,7 @@
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
-  import { apps } from './apps.js';
+  import { createApps } from './apps.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -186,12 +186,12 @@
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
   async function loadVideoInterval() {
-    try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
+    try { const response = await hostFetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
   }
   async function saveVideoInterval(event) {
     const value = event.target.value;
-    try { const response = await fetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
+    try { const response = await hostFetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
     catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = videoInterval; }
   }
   let assistantStatus = '';
@@ -243,7 +243,7 @@
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
-    try { const response = await fetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
+    try { const response = await hostFetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
     catch {}
   }
   let interruptStates = {};
@@ -251,13 +251,19 @@
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
-  async function upload(url, options) {
+  async function hostFetch(url, options = {}) {
     if (!connected) throw new Error('Нет подключения к Host');
+    const originalHost = historyHost;
     const headers = new Headers(options.headers);
     if (historyHost) headers.set('X-Secretary-Host', historyHost);
-    return fetch(url, {...options, headers});
+    const response = await fetch(url, {...options, headers});
+    if (historyHost !== originalHost) throw new Error('Подключён другой Host');
+    return response;
   }
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: upload, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  setContext('hostFetch', hostFetch);
+  const apps = createApps(hostFetch);
+  setContext('apps', apps);
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -518,6 +524,8 @@
           reportState = new Map();
         }
         unread = {};
+        ownerName = '';
+        videoInterval = '1';
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -531,6 +539,8 @@
       if (!readSync) unread = {};
       replies.receive(msg);
       connected = true;
+      loadVideoInterval();
+      loadOwner();
       optimisticMessages = msg.optimisticMessages === 1;
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
@@ -703,7 +713,7 @@
         if (!transcript) {
           const wav = await item.wav;
           if (!wav) throw new Error('Не услышал речь');
-          const response = await upload('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
+          const response = await hostFetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
           if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
@@ -799,7 +809,7 @@
   async function loadLimits() {
     const read = ++limitsRead;
     try {
-      const response = await fetch('/codex/limits', { signal: AbortSignal.timeout(20_000) });
+      const response = await hostFetch('/codex/limits', { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(await response.text());
       const result = await response.json();
       if (read === limitsRead) { limits = result; limitsStatus = ''; }
@@ -822,7 +832,7 @@
     }
     resetting = true; resetStatus = '';
     try {
-      const response = await fetch('/codex/limits/reset', { method: 'POST', headers: { 'Idempotency-Key': resetKey }, signal: AbortSignal.timeout(20_000) });
+      const response = await hostFetch('/codex/limits/reset', { method: 'POST', headers: { 'Idempotency-Key': resetKey }, signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error();
       const { outcome } = await response.json();
       const message = {
@@ -851,14 +861,14 @@
   function refreshLimits() { loadLimits(); loadOpencodeLimits(); loadOrcarouterLimits(); }
   async function loadOpencodeLimits() {
     try {
-      const response = await fetch('/opencode/limits');
+      const response = await hostFetch('/opencode/limits');
       if (!response.ok) throw new Error(await response.text());
       opencodeLimits = await response.json(); opencodeLimitsStatus = '';
     } catch (err) { opencodeLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
   async function loadOrcarouterLimits() {
     try {
-      const response = await fetch('/orcarouter/limits');
+      const response = await hostFetch('/orcarouter/limits');
       if (!response.ok) throw new Error(await response.text());
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
@@ -940,8 +950,6 @@
   let composerHeight = 0, keyboard = 0, chatViewport;
   $: if (chatViewport) keyboard = keyboardInset({ viewport: window.visualViewport, container: chatViewport, activeElement: document.activeElement });
   onMount(() => {
-    loadVideoInterval();
-    loadOwner();
     if (resumed?.position) messageList?.restorePosition(resumed.position);
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];

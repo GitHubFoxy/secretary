@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   let { onback, oncopy, destination, dirty = $bindable(false) } = $props();
   let editor = $state();
@@ -28,14 +30,14 @@
   const url = (file) => `/settings/memory?name=${encodeURIComponent(file)}`;
   async function list() {
     try {
-      const response = await fetch('/settings/memory');
+      const response = await hostFetch('/settings/memory');
       if (!response.ok) throw new Error(await response.text());
       files = await response.json(); status = '';
     } catch (err) { status = `Не удалось загрузить: ${err.message || err}`; }
   }
   async function open(file) {
     try {
-      const response = await fetch(url(file));
+      const response = await hostFetch(url(file));
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
       name = file; text = saved = data.text; version = data.version; status = '';
@@ -45,7 +47,7 @@
     busy = true;
     try {
       const value = text;
-      const response = await fetch(url(name), { method: 'PUT', body: JSON.stringify({ text: value, version }) });
+      const response = await hostFetch(url(name), { method: 'PUT', body: JSON.stringify({ text: value, version }) });
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json(); saved = value; version = data.version; status = 'Сохранено';
     } catch (err) { status = `Не удалось сохранить: ${err.message || err}`; }
@@ -55,7 +57,7 @@
     if (!confirm(`Удалить ${name}?`)) return;
     busy = true;
     try {
-      const response = await fetch(url(name), { method: 'DELETE', body: JSON.stringify({ version }) });
+      const response = await hostFetch(url(name), { method: 'DELETE', body: JSON.stringify({ version }) });
       if (!response.ok) throw new Error(await response.text());
       name = ''; dirty = false; await list();
     } catch (err) { status = `Не удалось удалить: ${err.message || err}`; }

@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   import { harnesses, modelLabel } from '../agents.js';
   let { valid = $bindable(true), remoteHarnesses = null, harness = $bindable(), model = $bindable(), reasoning = $bindable(), current = null } = $props();
@@ -8,7 +10,7 @@
   let available = $state(harnesses.map(h => h.value));
   $effect(() => {
     if (remoteHarnesses) return;
-    fetch('/harnesses').then(r => r.json()).then(
+    hostFetch('/harnesses').then(r => r.json()).then(
       result => { if (Array.isArray(result.harnesses) && result.harnesses.length) available = result.harnesses; },
       () => {},
     );
@@ -30,7 +32,7 @@
     details = [];
     loadError = '';
     try {
-      const response = await fetch(`/model-details?harness=${name}`);
+      const response = await hostFetch(`/model-details?harness=${name}`);
       if (!response.ok) {
         if (id === requestId) loadError = `Не удалось получить список моделей с Host (HTTP ${response.status}).`;
         return;
