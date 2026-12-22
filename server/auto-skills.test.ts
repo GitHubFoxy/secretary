@@ -1,11 +1,13 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { AutoSkills, checkAccess } from './auto-skills';
+import { AutoSkills } from './auto-skills';
+import { checkAccess } from './skill-runtime';
+import { AndroidActions } from './android';
 
 const correction = 'Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество';
 const request = 'Сводка выполненных за вчера\nA | готово | 2026-05-10T09:00Z | –';
 
-test('две поправки, проверка версии, отказ, улучшение, повторное применение, откат и отключение', () => {
+test('две поправки, проверка версии, отказ, улучшение, повторное применение, откат и отключение', async () => {
   const db = new Database(':memory:');
   const skills = new AutoSkills(db);
   const example = (id: string, text: string) => {
@@ -42,6 +44,13 @@ test('две поправки, проверка версии, отказ, улу
   skills.decide('restore', 1, 7);
   expect(skills.run(request)?.version).toBe(1);
   expect(() => skills.run(request, {capabilities: [], permissions: []})).toThrow();
+  const android = new AndroidActions();
+  android.register(() => {}, ['telegram']);
+  const {access} = await android.run({action:'capabilities'}) as any;
+  const summary = skills.run(request)!;
+  expect(summary).toMatchObject({capabilities:['summary.text'], permissions:[]});
+  expect(() => skills.run(request, access)).toThrow('недоступны');
+  expect(() => checkAccess({capabilities:['android.open','app.telegram'],permissions:['android.session']},summary)).toThrow();
   skills.decide('disable', 0, 8);
   expect(skills.run(request)).toBeNull();
   db.close();

@@ -1,18 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
+import { checkAccess, type Access } from './skill-runtime';
 
-type Access = { capabilities: string[]; permissions: string[] };
 type Rule = { order: 'by_id' | 'by_completion'; missing: 'ask' | 'separate'; verify: 'count' | 'count_and_ids' };
 type Version = Rule & { id: number; state: 'pending' | 'approved' | 'rejected' };
 const host: Access = { capabilities: ['summary.text'], permissions: [] };
-
-export function checkAccess(required: Access, available: Access) {
-  for (const kind of ['capabilities', 'permissions'] as const) {
-    if (!Array.isArray(required[kind]) || !Array.isArray(available[kind]) ||
-        required[kind].some(name => !available[kind].includes(name)))
-      throw new Error('Возможность или разрешение устройства недоступны');
-  }
-}
 
 function validDate(value: string) {
   return /^\d{4}-\d\d-\d\dT\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value)) &&
