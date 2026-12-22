@@ -121,14 +121,17 @@ export class LiveTasks {
     const pending = session.queue.list().find(item => item.id === request.queue_id);
     if (pending) return {task, status: status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
     const last = this.lastMessage(task, request.queue_id);
-    if (last?.kind === 'uncertain') return {task, status:'delivery_uncertain'};
-    if (last?.kind === 'cancelled') return {task, status:'cancelled'};
+    // A discarded followup says nothing about work still running in the tree.
+    if (status === 'idle' || last?.kind === 'uncertain' || last?.kind === 'cancelled') {
+      if (work.running) return {task,status:'running'};
+      if (work.queued || this.sessions.creatingChild(task)) return {task,status:'queued'};
+      if (last?.kind === 'uncertain') return {task,status:'delivery_uncertain'};
+      if (last?.kind === 'cancelled') return {task,status:'cancelled'};
+    }
     if (status === 'interrupted' || status === 'stopped')
       return last?.kind === 'error' ? {task, status:'failed', error:last.text} : {task, status};
-    if (status === 'idle' && work.running) return {task,status:'running'};
-    if (status === 'idle' && (work.queued || this.sessions.creatingChild(task))) return {task,status:'queued'};
     if (status === 'idle' && last?.kind === 'error') return {task,status:'failed',error:last.text};
-    if (status === 'idle' && last?.kind === 'agent' && last.text) return { task, status: taskOutcome(last.text), result: last.text };
+    if (status === 'idle' && last?.kind === 'agent' && !last.progress && last.text) return { task, status: taskOutcome(last.text), result: last.text };
     if (status === 'running' && last?.kind === 'step') return {task,status,progress:last.tool};
     if (status === 'running' && last?.kind === 'agent') return {task,status,progress:last.text};
     return { task, status };
@@ -179,6 +182,7 @@ export class LiveTasks {
     };
     if (action === 'cancel') {
       this.db.transaction(() => {
+        if (this.cancelled(task)) { record(action); return; }
         const { status, result } = this.status(session);
         if (result !== undefined || status === 'failed' || status === 'delivery_uncertain') {
           // Consume the key so a replay cannot stop a later followup.
@@ -186,7 +190,6 @@ export class LiveTasks {
           return;
         }
         record(action);
-        if (status === 'cancelled' || status === 'cancelling') return;
         this.sessions.schedules.removeTree(task);
         this.sessions.stop(task);
       })();

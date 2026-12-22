@@ -425,3 +425,37 @@ for (const status of ['cancelled','delivery_uncertain'] as const)
     expect(await live.run('status', task, '', '')).toEqual({task,status});
     db.close();
   });
+
+for (const state of ['cancelled','delivery_uncertain'] as const)
+  test('отмена дерева после потери уточнения: ' + state, async () => {
+    const {db,live,sessions,calls,folder} = setup();
+    const {task} = await live.run('start',0,'проверка','a');
+    const worker = await sessions.create({folder,harness:'claude',model:'opus',reasoning:null,parentId:task});
+    worker.send('часть');
+    await live.run('followup',task,'поправка','b');
+    const queue = sessions.get(task).queue;
+    queue.drop(queue.peek(),state);
+    calls[0].finish(true);
+    await Bun.sleep(0);
+    const before = await live.run('status',task,'','');
+    const stopping = await live.run('cancel',task,'','stop');
+    expect(calls[1].options.stop.aborted).toBe(true);
+    expect(before.status).toBe('running');
+    expect(stopping.status).toBe('cancelling');
+    calls[1].finish(false);
+    await Bun.sleep(0);
+    expect(await live.run('cancel',task,'','stop')).toEqual({task,status:'cancelled'});
+    db.close();
+  });
+
+test('комментарий Codex виден во время работы, но не становится итогом',async()=>{
+  const {live,calls,db} = setup();
+  const {task} = await live.run('start',0,'проверка','a');
+  const text = 'Ошибка промежуточного шага';
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'commentary',text}}});
+  expect(await live.run('status',task,'','')).toEqual({task,status:'running',progress:text});
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  expect(await live.run('status',task,'','')).toEqual({task,status:'idle'});
+  db.close();
+});
