@@ -20,11 +20,27 @@ function origin(input: string) {
 }
 
 async function readCode() {
-  if (!process.stdin.isTTY) return (await Bun.stdin.text()).trim();
-  const result = Bun.spawnSync(['/bin/bash', '-c', 'read -rs -p "Код сопряжения: " code && printf "%s" "$code"'],
-    { stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
-  console.error();
-  return result.success ? result.stdout.toString().trim() : '';
+  const input = process.stdin;
+  if (!input.isTTY) return (await Bun.stdin.text()).trim();
+  const wasRaw = input.isRaw;
+  input.setRawMode(true);
+  try {
+    process.stderr.write('Код сопряжения: ');
+    let code = '';
+    for await (const chunk of input) {
+      for (const char of chunk.toString()) {
+        if (char === '\r' || char === '\n') return code.trim();
+        if (char === '\x03' || char === '\x04') return '';
+        if (char === '\b' || char === '\x7f') code = code.slice(0, -1);
+        else code += char;
+      }
+    }
+    return '';
+  } finally {
+    input.setRawMode(wasRaw);
+    input.pause();
+    console.error();
+  }
 }
 
 function credentials(data: any) {

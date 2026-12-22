@@ -1,3 +1,4 @@
+import { validNodeFolder } from '../../server/node-folder.js';
 import { harnesses } from './agents.js';
 
 export function allowedHarnesses(nodes, id) {
@@ -18,12 +19,13 @@ export function selectDraft(drafts, session, nodes, nodeId = session.node_id ?? 
   return drafts.at(-1);
 }
 
-export function validFolder(folder) {
-  return folder.trim().startsWith('/') && !folder.includes('\0');
+export function validFolder({ folder, nodeId }, nodes) {
+  const platform = nodeId === null ? 'linux' : nodes.find(n => n.id === nodeId)?.platform;
+  return validNodeFolder(folder.trim(), platform);
 }
 
 export function canCreate(draft, nodes) {
   const allowed = allowedHarnesses(nodes, draft.nodeId);
-  return validFolder(draft.folder)
+  return validFolder(draft, nodes)
     && (allowed === null || allowed.includes(draft.harness));
 }

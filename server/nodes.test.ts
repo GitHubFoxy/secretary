@@ -17,12 +17,12 @@ function fixture() {
     const authorize=()=>nodes.authorize(new Request('http://localhost/node',{headers:{authorization:'Bearer '+token}}));
     return {id,token,code,authorize};
   }
-  function connect(id:string) {
+  function connect(id:string,platform='linux',home='/home/demo') {
     const frames:any[]=[];
     const socket={closed:false,send(s:string){frames.push(JSON.parse(s));return s.length;},close(){this.closed=true;}};
     const send=(msg:object)=>nodes.receive(id,socket,JSON.stringify(msg));
     nodes.connect(id,socket);
-    send({type:'hello',instance:crypto.randomUUID(),home:'/home/demo',platform:'linux',harnesses:['claude']});
+    send({type:'hello',instance:crypto.randomUUID(),home,platform,harnesses:['claude']});
     return {frames,socket,send};
   }
   function start(id:string) {
@@ -162,4 +162,21 @@ test('код, токен и отзыв действуют только на св
   b.nodes.revoke(id);
   expect(a.nodes.authorize(request)).toBe(id);
   expect(b.nodes.list()).toEqual([]);
+});
+
+test('hello проверяет home по платформе привязанной Node', async () => {
+  const { nodes, add, connect, start } = fixture();
+  const { id } = await add('demo');
+  const home = 'C:\\Users\\demo';
+  expect(connect(id, 'linux', home).socket.closed).toBe(true);
+  expect(connect(id, 'win32', '/tmp').socket.closed).toBe(true);
+  const win = connect(id, 'win32', home);
+  expect(nodes.list()[0]).toMatchObject({ online:true, platform:'win32', home });
+  const wrong = start(id);
+  await expect(wrong.promise).rejects.toThrow('Недопустимый');
+  expect(wrong.events).toEqual([]);
+  expect(win.frames.map(f => f.type)).toEqual(['ready']);
+  nodes.disconnect(id, win.socket);
+  expect(connect(id, 'darwin', '/Users/demo').frames[0].type).toBe('ready');
+  nodes.revoke(id);
 });

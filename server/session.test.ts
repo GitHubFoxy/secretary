@@ -2670,3 +2670,23 @@ for (const kind of ['user', 'cancelled', 'uncertain']) {
     if (kind === 'user') expect(voice.context()).toContain('Владелец: ' + text);
   });
 }
+
+test('Windows: маршрут и формат папки задаёт привязанная Node', async () => {
+  const { create, node, calls, routes } = machines();
+  const folder = 'C:\\Users\\Demo Name\\work';
+  for (const nodeId of [null, 'n', 'missing'])
+    await expect(create({ nodeId, folder, platform: 'win32' })).rejects.toThrow();
+  node.platform = 'win32';
+  await expect(create({ nodeId: 'n', folder: '/tmp', platform: 'linux' })).rejects.toThrow();
+  const s = await create({ nodeId: 'n', folder });
+  node.platform = 'linux';
+  s.send('test');
+  expect(routes).toEqual([]);
+  expect(calls).toHaveLength(0);
+  node.platform = 'win32';
+  s.resumePending();
+  expect(routes).toEqual(['n/' + s.id + '/claude']);
+  expect(calls[0].options.folder).toBe(folder);
+  calls[0].start();
+  calls[0].answer('ok');
+});
