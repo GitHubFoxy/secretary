@@ -12,7 +12,7 @@
   import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
   import { isTurnComplete } from '../voice-turn.js';
   let {
-    delegated, realtime, streamAsr, view, onview, onprofile, speechError = '',
+    delegated, realtime, streamAsr, view, onview, onprofile, speechError = '', androidStatus = '',
     voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
     connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
     onpausespeech, onstopspeech, onclose,
@@ -387,6 +387,7 @@
   {#snippet details()}
     <div class="text-center text-xs text-neutral-300">
       <span role="status">{status}</span>
+      {#if androidStatus}<p role="status">{androidStatus}</p>{/if}
       {#if delegated}
         <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
       {/if}

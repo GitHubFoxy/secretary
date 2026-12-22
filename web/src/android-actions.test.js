@@ -111,3 +111,87 @@ test('после реконнекта старый диалог и отзыв н
   lateRevoke();
   expect(p.devices()).toBe(1);
 });
+
+const event = {id:'gesture', action:'scroll_down', target:'youtube'};
+async function device(execute, request = async () => ({})) {
+  const replies = [];
+  let ready;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), enable:async ({token}) => ({token, installed:['youtube']}), disable:async () => {}, execute,
+  }, cmd => {
+    if (cmd.type === 'androidReply') replies.push(cmd.status);
+    return request(cmd);
+  }, status => { if (status.startsWith('Действия включены')) ready(); });
+  async function connect() {
+    const enabled = Promise.withResolvers();
+    ready = enabled.resolve;
+    client.handle('/android on');
+    await enabled.promise;
+  }
+  await connect();
+  return {client, connect, replies, frame:{...event, expires:Date.now()+5000}};
+}
+
+test('Конкурентные копии ждут один жест, смена параметров не получает его подтверждение', async () => {
+  const gesture = Promise.withResolvers();
+  let count = 0;
+  const {client, replies, frame} = await device(() => { count++; return gesture.promise; });
+  const first = client.receive(frame);
+  const duplicate = client.receive({...frame});
+  gesture.resolve({status:'verified'});
+  await Promise.all([first, duplicate]);
+  for (const change of [{target:'telegram'}, {action:'open'}, {expires:frame.expires+1}])
+    await client.receive({...frame, ...change});
+  await client.receive(frame);
+  expect(count).toBe(1);
+  expect(replies).toEqual(['verified','verified','blocked','blocked','blocked','verified']);
+});
+
+for (const status of ['verified', 'unverified']) test(`Потеря ответа при ${status} не приводит к новому жесту`, async () => {
+  let count = 0, lost = true;
+  const {client, replies, frame} = await device(async () => {
+    count++;
+    if (status === 'verified') return {status};
+    throw new Error('Нет ответа плагина');
+  }, async cmd => {
+    if (cmd.type === 'androidReply' && lost) { lost = false; throw new Error('Нет ответа Host'); }
+  });
+  await client.receive(frame);
+  await client.receive(frame);
+  expect(count).toBe(1);
+  expect(replies).toEqual([status,status]);
+});
+
+test('После реконнекта старый id не выполняется и поздний ответ не уходит в новый сокет', async () => {
+  const gesture = Promise.withResolvers();
+  let count = 0;
+  const {client, replies, frame, connect} = await device(() => { count++; return gesture.promise; });
+  const first = client.receive(frame);
+  client.reset();
+  await connect();
+  gesture.resolve({status:'verified'});
+  await first;
+  await client.receive(frame);
+  await client.receive({...frame, id:'next'});
+  expect(count).toBe(2);
+  expect(replies).toEqual(['blocked','verified']);
+});
+
+test('Потеря ответа androidRun оставляет неизвестный исход без автоматического повтора', async () => {
+  const commands = [];
+  const enabled = Promise.withResolvers(), outcome = Promise.withResolvers();
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), enable:async ({token}) => ({token, installed:['youtube']}), disable:async () => {},
+  }, async cmd => {
+    commands.push(cmd.type);
+    if (cmd.type === 'androidRun') throw Object.assign(new Error('timeout'), {uncertain:true});
+  }, status => {
+    if (status.startsWith('Действия включены')) enabled.resolve();
+    else outcome.resolve(status);
+  });
+  client.handle('/android on');
+  await enabled.promise;
+  expect(client.handle('Прокрути вниз в YouTube', true)).toBe(true);
+  expect(await outcome.promise).toContain('Результат неизвестен, не повторяйте');
+  expect(commands).toEqual(['androidState', 'androidState', 'androidRun']);
+});

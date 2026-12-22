@@ -33,6 +33,7 @@ async function check(sheet, width, scenario, transcript) {
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
+  const android = scenario === 'android';
   const messages = [], submitted = Promise.withResolvers();
   const writes = [], calls = [];
   const draftRequest = Promise.withResolvers();
@@ -44,6 +45,10 @@ async function check(sheet, width, scenario, transcript) {
     socket = ws;
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
+      if (cmd.type === 'androidRun') {
+        submitted.resolve(cmd);
+        return send({type:'reply', requestId:cmd.requestId, status:'timeout'});
+      }
       if (['callStart','callEnd'].includes(cmd.type)) calls.push(cmd);
       if (sheet && width === 1280 && cmd.type === 'draftSave') { if (cmd.text) draftRequest.resolve(cmd.requestId); else send({type:'reply',requestId:cmd.requestId}); return; }
       if (cmd.type === 'send' || cmd.type === 'callDelegate') { messages.push(cmd); submitted.resolve(cmd); }
@@ -89,7 +94,11 @@ async function check(sheet, width, scenario, transcript) {
     }
     return route.fulfill({json:{}});
   });
-  await page.addInitScript(({sheet, width, split}) => {
+  await page.addInitScript(({sheet, width, split, android}) => {
+    if (android) window.Capacitor = {
+      PluginHeaders:[{name:'AndroidActions', methods:['enable','disable','addListener','removeListener'].map(name => ({name, rtype:'promise'}))}],
+      nativeCallback:() => 'listener', nativePromise:async (_,method,args) => ({token:args?.token, installed:['youtube']}),
+    };
     if (width !== 320) window.SecretaryOverlay = {close:() => window.overlayClosed = true};
     window.tracks = [];
     const media = navigator.mediaDevices;
@@ -97,7 +106,7 @@ async function check(sheet, width, scenario, transcript) {
     media.getUserMedia = async options => {
       if (window.deny) throw new DOMException('private-script', 'NotAllowedError');
       let stream;
-      if (sheet && (!window.tone || (split && tracks.length === 1))) {
+      if ((sheet || android) && (!window.tone || (split && tracks.length === 1))) {
         const context = window.tone = new AudioContext();
         const output = context.createMediaStreamDestination();
         const tone = context.createOscillator();
@@ -111,13 +120,18 @@ async function check(sheet, width, scenario, transcript) {
       if (window.delayMedia) await new Promise(resolve => window.releaseMedia = resolve);
       return stream;
     };
-  }, {sheet, width, split:Array.isArray(transcript)});
+  }, {sheet, width, android, split:Array.isArray(transcript)});
   const button = name => page.getByRole('button', {name, exact:true});
   const visible = text => page.getByText(text, {exact:true}).waitFor();
   const stopped = () => page.waitForFunction(() => tracks.length && tracks.every(t => t.readyState === 'ended'));
   await page.goto('http://127.0.0.1:5187/' + (sheet ? '?overlay' : ''));
   if (!sheet) {
     await button('Позвонить').waitFor();
+    if (android) {
+      await page.locator('#message').fill('/android on');
+      await page.locator('#message').evaluate(el => el.form.requestSubmit());
+      await page.getByText(/Действия включены/).waitFor();
+    }
     await checkSignal(page);
     await button('Позвонить').click();
   }
@@ -131,6 +145,19 @@ async function check(sheet, width, scenario, transcript) {
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
   assert.equal(await call.getByRole('combobox').count(), 0);
   assert.equal(requests, 0);
+  if (android) {
+    const warning = call.getByRole('status').filter({hasText:/Результат неизвестен, не повторяйте.*youtube/});
+    await warning.waitFor();
+    await panel.click();
+    await expand.waitFor();
+    await warning.waitFor();
+    assert.equal((await submitted.promise).args.action, 'scroll_down');
+    assert.deepEqual(messages, []);
+    assert.deepEqual(errors, []);
+    await page.close();
+    console.log('Android radio OK');
+    return;
+  }
   if (scenario === 'hangup') {
     await visible('Слушаю');
     await exit.waitFor();
@@ -390,6 +417,7 @@ async function check(sheet, width, scenario, transcript) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(false, 390, 'android', 'Прокрути вниз в YouTube');
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   await check(true, 320, 'delegate', ['Передай в чат.', 'Привет!']);
   await check(true, 320, 'delegate', 'Передай в чат: Привет!');

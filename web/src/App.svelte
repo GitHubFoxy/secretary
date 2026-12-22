@@ -933,7 +933,7 @@
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
-    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
+    realtime, streamAsr, voiceMessages, smartTurn, speechError, androidStatus, sessionId:callSession?.id,
     running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
     speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
