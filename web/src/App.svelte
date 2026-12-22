@@ -936,6 +936,7 @@
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
   $: callSession = sessions.find(s => s.secretary);
+  $: routeHost = cacheChat ? undefined : historyHost || null;
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
@@ -1005,7 +1006,9 @@
       <LiveProposal {proposal} ondecide={decideProposal} />
     {/key}
   {/if}
-  <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {#key routeHost}
+    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
       <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
@@ -1018,7 +1021,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}

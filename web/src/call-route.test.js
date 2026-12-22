@@ -49,3 +49,31 @@ test('Cascade never substitutes an unavailable component or a voice from another
   for (const key of ['asr','llm','tts']) expect(valid({[key]:'gone'})).toBe(false);
   expect(valid({},'b')).toBe(false);
 });
+
+test('на одном origin каждый Hosted Host видит только свой маршрут, включая повторный вход', () => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map();
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{
+      getItem:key => data.get(key), setItem:(key, v) => data.set(key, v), removeItem:key => data.delete(key),
+    }});
+    const a = {id:'direct', voice:'cedar'};
+    const b = {id:{mode:'cascade',asr:'a',llm:'l',tts:'t'}, voice:'b'};
+    saveRoute(a);
+    expect(savedRoute('A').id).toBe('');
+    expect(saveRoute(a, 'A')).toBe(true);
+    expect(savedRoute('B').id).toBe('');
+    expect(saveRoute(b, 'B')).toBe(true);
+    expect(savedRoute('A')).toEqual(a);
+    expect(savedRoute('B')).toEqual(b);
+    expect(savedRoute(null).id).toBe('');
+    expect(saveRoute(a, null)).toBe(false);
+    saveRoute({id:'',voice:''}, 'A');
+    expect(savedRoute('A').id).toBe('');
+    expect(savedRoute('B')).toEqual(b);
+    expect(savedRoute()).toEqual(a);
+  } finally {
+    if (old) Object.defineProperty(globalThis, 'localStorage', old);
+    else delete globalThis.localStorage;
+  }
+});

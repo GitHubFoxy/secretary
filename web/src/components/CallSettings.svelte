@@ -1,21 +1,22 @@
 <script>
+  import { untrack } from 'svelte';
   import CallModel from './CallModel.svelte';
   import { savedRoute, saveRoute, supportsRoute } from '../call-route.js';
   import { callCatalog } from '../call-catalog.svelte.js';
 
-  let {realtime, callActive, connected = true} = $props();
+  let {routeHost, realtime, callActive, connected = true} = $props();
   const catalog = callCatalog(() => connected && realtime);
-  let route = $state.raw(savedRoute());
+  let route = $state.raw(untrack(() => savedRoute(routeHost)));
   let storageError = $state(false);
 
   // The call can change the stored model while the profile remains mounted.
   $effect(() => {
-    if (!callActive) route = savedRoute();
+    if (!callActive) route = savedRoute(routeHost);
   });
 
   function choose(next) {
     if (callActive || !supportsRoute(catalog(), next.id, next.voice)) return;
-    storageError = !saveRoute(next);
+    storageError = !saveRoute(next, routeHost);
     if (!storageError) route = next;
   }
 </script>

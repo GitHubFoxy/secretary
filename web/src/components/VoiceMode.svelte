@@ -12,7 +12,7 @@
   import Icon from './Icon.svelte';
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
-    delegated, realtime, view, onview, onprofile,
+    routeHost, delegated, realtime, view, onview, onprofile,
     connected = false, openedAt = performance.now(), onstart, onphoto, oncamera, onclose,
   } = $props();
 
@@ -21,7 +21,7 @@
   let cameraRequest = 0;
   const hasMedia = !!navigator.mediaDevices?.getUserMedia;
   let audio, autostarted = $state(false), disposed = false;
-  let route = $state.raw(savedRoute());
+  let route = $state.raw(untrack(() => savedRoute(routeHost)));
   const catalog = callCatalog(() => connected && realtime);
   const {id:model, voice} = $derived(route);
   let storageWarning = $state(false), phase = $state(''), latency = $state(null);
@@ -36,7 +36,7 @@
     const resume = listening || !model;
     finish();
     route = next;
-    storageWarning = !saveRoute(route);
+    storageWarning = !saveRoute(route, routeHost);
     hint = '';
     if (resume) listen();
   }
