@@ -15,7 +15,9 @@ import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
-import { MessageQueue, type Message, type Selection } from './queue';
+import { TurnInbox } from './turn-inbox';
+export type { DeliveryMode } from './queue';
+import { MessageQueue, type DeliveryMode, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
@@ -38,6 +40,7 @@ type ActiveTurn = {
   noReply?: boolean;
   terminalFailure?: boolean;
   answered?: boolean;
+  inbox: TurnInbox;
   items: Message[];
   startedAt: number;
   skillToken?: string;
@@ -147,10 +150,13 @@ export class Session {
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  sendCallReport(text: string, commit?: () => void) {
-    const message = this.queue.add(text, [], false, false, undefined, [], { callReport: true, commit });
+  enqueueReport(text: string, commit?: () => void, callReport = false) {
+    this.requireAccess();
+    const message = this.queue.add(text, [], false, false, undefined, [], { callReport, mode:'steer', commit });
     this.stopped = false;
+    const active = this.turn;
     this.startOrInterrupt(false);
+    active?.inbox.offer(message);
     return message;
   }
 
@@ -276,7 +282,18 @@ export class Session {
 
   // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false) {
+  deliveryStatus(queueId: number) {
+    return this.queue.status(queueId);
+  }
+
+  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false) {
+    this.requireAccess();
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode);
+    if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
+    return {queueId, mode, delivery:this.deliveryStatus(queueId)};
+  }
+
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false, mode?: DeliveryMode) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -287,20 +304,21 @@ export class Session {
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : [])])).digest('hex');
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : []), ...(mode === 'steer' ? [mode] : [])])).digest('hex');
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
       // Legacy receipts prove duplication, but cannot identify a waiting message.
       if (receipt.pending_id === null) return;
+      if (mode) return receipt.pending_id;
       if (this.queue.peek().some(item => item.id === receipt.pending_id)) this.resumePending();
       return;
     }
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
-    this.queue.add(text, images, urgent, voice, speechTarget, files, {
+    const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
-      delegated, plainMessage: true, clientMessageId, callId,
+      delegated, plainMessage:true, clientMessageId, callId, mode,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
@@ -311,7 +329,10 @@ export class Session {
     });
     if (resetContext) this.row.harness_session_id = null;
     this.stopped = false;
+    const active = this.turn;
     this.startOrInterrupt(urgent);
+    if (mode === 'steer') active?.inbox.offer(message);
+    return message.id;
   }
 
   async compact() {
@@ -341,7 +362,8 @@ export class Session {
 
   sendQueued(id: unknown) {
     this.requireAccess();
-    const manual = this.queue.promote(id, this.turn?.items ?? []);
+    const manual = this.queue.promote(id, this.turn?.items ?? [], !this.turn && this.info.status === 'interrupted');
+    if (!manual) return;
     this.stopped = false;
     if (this.retry) void this.next({ manual });
     else this.startOrInterrupt(true);
@@ -383,7 +405,7 @@ export class Session {
         session.clearCheckpoint();
         const turn = session.turn;
         this.reports.cancelSession(session.id);
-        session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
+        session.queue.dropAll(item => turn && (turn.inbox.dispatched === item || (turn.delivery !== 'waiting' && turn.items.includes(item)))
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
           this.db.query('INSERT OR IGNORE INTO stopping_sessions VALUES (?)').run(session.id);
@@ -524,7 +546,9 @@ export class Session {
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }
-    const turn: ActiveTurn = this.turn = { items, startedAt: Date.now(), voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, !!items[0]?.delegated), items, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    turn.interrupt.signal.addEventListener('abort', () => turn.inbox.bind(null));
+    turn.stop.signal.addEventListener('abort', () => turn.inbox.bind(null));
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
@@ -571,6 +595,10 @@ export class Session {
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: skill ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
+        // Background input must never trigger or change a spoken answer.
+        onSteer: compact || speechTarget || callId ? undefined : channel => {
+          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
+        },
         onSessionId: id => {
           if (skill || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
@@ -599,6 +627,7 @@ export class Session {
           const codexEnd = event.method === 'turn/completed';
           const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
             (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');
+          if (terminal) turn.inbox.bind(null);
           if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()));
@@ -675,6 +704,7 @@ export class Session {
         } else this.emit(event);
       }
     }
+    await turn.inbox.close();
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
     // A final answer can precede a failed turn/completed or a transport error.
     if (turn.delivery === 'accepted') {

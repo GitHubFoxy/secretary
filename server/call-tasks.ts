@@ -127,7 +127,7 @@ export class CallTasks {
     // A failed launch leaves the same revision available for retry. Discard its
     // provisional outbox entry so recovery cannot deliver it as a final answer.
     if (!task.cancelled && !task.report && !this.pending(task) && visibleAnswer(answer)) {
-      const message = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), commit);
+      const message = this.sessions.get(SECRETARY_ID).enqueueReport(reportText(session.info, answer), commit, true);
       task.report = {message, outcome:taskOutcome(answer)};
     } else commit?.();
     return true;

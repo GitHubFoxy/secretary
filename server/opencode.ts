@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
-import { onAbort, spawnHarness, type Turn, type TurnOptions } from './harness';
+import { onAbort, spawnHarness, type Steer, type Turn, type TurnOptions } from './harness';
 import type { Image } from './images';
 import { visibleAnswer } from './chat';
 import { jsonRpc } from './json-rpc';
@@ -89,6 +89,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
   const final = options.secretary && !options.compact && options.experimentalMode
     ? finalMessage() : null;
   let dispatched = false, accepted = false, answer = '', sessionId = '';
+  let steer: Steer | undefined;
   let prompting = false, previewLength = 0;
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
@@ -98,7 +99,11 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       if (message.method === 'session/update') {
         // Resume can replay old updates before the current prompt.
         if (!prompting || message.params?.sessionId !== sessionId) return;
-        if (!accepted) { accepted = true; options.onAccepted(); }
+        if (!accepted) {
+          accepted = true;
+          options.onAccepted();
+          if (steer && !aborted()) options.onSteer?.(steer);
+        }
         const update = message.params.update;
         const chunk = update?.sessionUpdate === 'agent_message_chunk' ? update.content?.text : null;
         if (final) answer = final(update);
@@ -131,6 +136,17 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
     if (aborted()) return false;
     if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: spec.reasoningConfigId, value: options.reasoning });
     if (aborted()) return false;
+    if (spec.name === 'OpenCode' && initialized?._meta?.steering?.supported === true && !options.compact) {
+      steer = async (text, onDispatching) => {
+        if (!prompting || aborted()) return 'rejected';
+        const params = { sessionId, prompt: [{ type: 'text', text }] };
+        onDispatching();
+        const result = await request('_session/steering', params);
+        if (result?.outcome === 'injected') return 'accepted';
+        if (result?.outcome === 'promptRequired' && result.reason === 'noRunningTurn') return 'rejected';
+        throw new Error('OpenCode не подтвердил доставку сообщения в текущий ход');
+      };
+    }
     const prompt = async (promptText: string, blocks: any[]) => {
       dispatched = true;
       options.onDispatching();
@@ -144,6 +160,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
         return completed;
       } finally {
         prompting = false;
+        if (steer) options.onSteer?.(null);
         if (previewLength) options.onPreview?.(null);
       }
     };

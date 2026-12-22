@@ -1,5 +1,6 @@
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts } from './replies';
+import { CreationReceipts } from './mcp-creation';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { FactAccess } from './fact-access';
@@ -44,6 +45,7 @@ export class Sessions {
   });
   readonly facts: FactAccess;
   readonly schedules: Schedules;
+  readonly creations: CreationReceipts;
   private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
   private all = new Map<number, Session>();
@@ -94,6 +96,7 @@ export class Sessions {
   }
 
   constructor(readonly db: Database, private options: Options) {
+    this.creations = new CreationReceipts(db);
     this.schedules = new Schedules(db, this);
     this.facts = new FactAccess(db, this);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
@@ -183,15 +186,19 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false }: { clientMessageId?: string; immediate?: boolean; delegated?: boolean } = {}) {
+  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false, mode }: { delegated?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
-    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated && row.parent_id === null);
-    return { id: target.id, status: target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status };
+    delegated = delegated && row.parent_id === null;
+    let receipt;
+    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated);
+    else receipt = target.sendDelegated(message, mode, clientMessageId, delegated);
+    const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
+    return { id: target.id, status, ...receipt };
   }
 
   getLocal(id: unknown) {
@@ -353,7 +360,7 @@ export class Sessions {
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
-      if (recipient) this.all.get(recipient)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
+      if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reply, reportId) => {
       const discard = () => this.reports.discard(reportId);

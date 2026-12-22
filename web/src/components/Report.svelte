@@ -58,6 +58,7 @@
     <span>{message.report.harness}</span><span class="break-all">{message.report.folder}</span>
     <button class="sr-only focus:not-sr-only focus:cursor-pointer focus:text-neutral-200 focus:underline" aria-expanded={expanded} onclick={toggleExpanded}>{expanded ? 'Свернуть отчёт' : 'Развернуть отчёт'}</button>
   </div>
+  {#if message.caption}<div role="status" class="mb-1 text-xs text-neutral-400">{message.caption}</div>{/if}
   <div class="relative min-w-0">
     <div bind:this={preview} class={expanded ? '' : 'max-h-24 overflow-hidden'}><Markdown text={message.text} /></div>
   </div>

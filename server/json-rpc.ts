@@ -14,15 +14,15 @@ export function jsonRpc(stream: ReadableStream<Uint8Array>, send: (message: obje
 }: RpcOptions = {}) {
   let id = 0;
   let closed: Error | undefined;
-  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; accepted?: () => void }>();
+  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; accepted?: (result: any) => void }>();
   const done = readJsonLines(stream, message => {
     if (message.method || message.id === undefined) { onMessage(message); return; }
     const waiter = pending.get(message.id);
     if (!waiter) return;
-    if (message.error) waiter.reject(new Error(errorMessage(message.error)));
+    if (message.error) waiter.reject(new Error(errorMessage(message.error), { cause: message.error }));
     else {
       // The next notification may be in the same chunk. Persist acceptance before processing it.
-      waiter.accepted?.();
+      waiter.accepted?.(message.result);
       waiter.resolve(message.result);
     }
     pending.delete(message.id);
@@ -34,7 +34,7 @@ export function jsonRpc(stream: ReadableStream<Uint8Array>, send: (message: obje
       pending.clear();
       return error;
     });
-  function request(method: string, params: unknown, accepted?: () => void): Promise<any> {
+  function request(method: string, params: unknown, accepted?: (result: any) => void): Promise<any> {
     if (closed) return Promise.reject(closed);
     return new Promise((resolve, reject) => {
       const requestId = ++id;

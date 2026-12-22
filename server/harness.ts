@@ -3,6 +3,9 @@ import { homedir } from 'node:os';
 import type { Image } from './images';
 import type { Role } from './external-mcp';
 
+// Only a definite refusal permits retry. After dispatch, a missing ACK means uncertain delivery.
+export type Steer = (text: string, onDispatching: () => void) => Promise<'accepted' | 'rejected'>;
+
 // One turn of a harness. Session owns the queue and history; the adapter only speaks the harness protocol.
 // Contract, in order: onSessionId and onEvent any time; onDispatching right before the message is written to the
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
@@ -17,13 +20,14 @@ export type TurnOptions = {
   stop: AbortSignal;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
+  onSteer?: (send: Steer | null) => void;
   onPreview?: (text: string | null) => void;
   onDispatching: () => void;
   onAccepted: () => void;
 };
 export type Turn = (options: TurnOptions, text: string, images: Image[]) => Promise<boolean>;
 
-export const harnessTiming = { interruptDeadlineMs: 10_000 };
+export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000, remoteSteerDeadlineMs: 15_000 };
 
 export function onAbort(signal: AbortSignal, callback: () => void) {
   if (signal.aborted) callback();

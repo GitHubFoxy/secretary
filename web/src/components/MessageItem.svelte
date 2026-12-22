@@ -79,7 +79,7 @@
     <div class="flex justify-start">
       <Report message={m} session={sessions.find(s => s.id === m.report.id)} {onselect} />
     </div>
-    {#if m.queueId != null && onsendQueued}
+    {#if m.sendNow && onsendQueued}
       <button type="button" class="btn-ghost min-h-11 text-xs" disabled={!connected} onclick={() => onsendQueued(m.queueId)}>Отправить сейчас</button>
     {/if}
   {:else if m.kind === 'voice'}

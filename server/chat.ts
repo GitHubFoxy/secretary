@@ -20,7 +20,7 @@ export type ChatMessage =
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
-  | { kind: 'report'; text: string; report: Child }
+  | { kind: 'report'; queueId?: number; text: string; report: Child }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
   | { kind: 'switch'; from: AgentSettings; to: AgentSettings };
 
@@ -248,15 +248,16 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
   const images: Image[] = event?.images || [];
   const files: FileAttachment[] = event?.files || [];
+  const queued = event?.queueId != null && event.mode ? {queueId:event.queueId} : {};
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
     const report = chatReport(event, text);
     if (report) {
       const { reportText: answer, ...author } = report;
-      return { kind: 'report', ...author, text: answer };
+      return { kind: 'report', ...queued, ...author, text: answer };
     }
-    return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
+    return text || images.length || files.length ? { kind: 'user', ...queued, ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
@@ -264,7 +265,7 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     const report = chatReport(event, event.text);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
-      ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
+      ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
       ...(report && { ...report, queueId: event.queueId }),
     };

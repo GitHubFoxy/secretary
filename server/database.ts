@@ -112,6 +112,10 @@ export function openDatabase(path: string) {
   addColumn('voice_operations', 'call_id TEXT');
   db.run('CREATE INDEX IF NOT EXISTS operations_by_call ON voice_operations(call_id)');
   addColumn('message_receipts', 'pending_id INTEGER');
+  // Keep the reservation even after deletion. The first enqueue already persists its own receipt.
+  db.run(`CREATE TABLE IF NOT EXISTS mcp_creations (
+    id TEXT PRIMARY KEY, caller_id INTEGER NOT NULL, intent TEXT NOT NULL, child_id INTEGER
+  )`);
   db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
