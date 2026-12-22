@@ -207,6 +207,19 @@ test('Live передаёт непрерывный PCM, принимает от�
   expect(m.sent).toHaveLength(33);
 });
 
+test('Live ждёт фокуса при mute с уже полученным первым пакетом liveAudio', () => {
+  const m = mock('gpt-live-1');
+  m.call.focus(false);
+  m.receive({kind:'liveAudio', audio:btoa('\0\x10'.repeat(2400))});
+  m.call.resetInput();
+  expect(m.sources).toHaveLength(0);
+  m.call.focus(true);
+  expect(m.sources).toHaveLength(1);
+  m.call.focus(false);
+  expect(m.sources[0].stopped).toBe(true);
+  m.call.stop();
+});
+
 test('тихий статус не создаёт источники звука и не прерывает речь, в том числе при mute',()=>{
   const m = mock('gpt-live-1');
   const status = () => m.receive({kind:'task',message:'Поручение №2 · в работе'});

@@ -27,6 +27,28 @@ try {
   const button = name => page.getByRole('button', {name, exact:true});
   const field = name => page.getByRole('combobox', {name, exact:true});
   const voice = field('Голос');
+  async function checkMutedPlayback(id, legacy = false) {
+    const before = await page.evaluate(() => ({events:volumeEvents, count:pcmStarts}));
+    if (!legacy) await page.evaluate(() => SecretaryCallAudio.onmessage({data:'interrupted'}));
+    await button('Выключить микрофон').click();
+    await button('Включить микрофон').waitFor();
+    assert.deepEqual(await page.evaluate(() => volumeEvents), before.events);
+    assert.equal(await page.evaluate(turnId => {
+      if (!receive({kind:'answer', turnId})) return false;
+      receive({kind:'audio', turnId, audio:btoa('\0\x10'.repeat(2400))});
+      receive({kind:'done', turnId});
+      return true;
+    }, id), true);
+    if (!legacy) {
+      assert.equal(await page.evaluate(() => pcmStarts), before.count);
+      await page.evaluate(() => SecretaryCallAudio.onmessage({data:'ready'}));
+    }
+    await page.waitForFunction(id => window.playedId === id, id);
+    assert.equal(await page.evaluate(() => pcmStarts), before.count + 1);
+    await button('Включить микрофон').click();
+    await page.getByText('Слушаю').waitFor();
+    assert.deepEqual(await page.evaluate(() => volumeEvents), before.events);
+  }
   async function checkLayout(mode) {
     const picker = field('Модель ' + mode);
     await picker.waitFor();
@@ -108,11 +130,13 @@ try {
   await page.waitForFunction(() => starts.length === 2);
   assert.deepEqual(await page.evaluate(() => starts[1]), {model:{...model,llm:'one'},voice:'b'});
   await page.getByText('Слушаю').waitFor();
+  await checkMutedPlayback('cascade');
   await button('Native').click();
   await page.waitForFunction(() => starts.length === 3);
   assert.deepEqual(await page.evaluate(() => starts[2]), {model:'gpt-realtime-mini',voice:'cedar'});
   await page.getByText('Слушаю').waitFor();
   await checkLayout('Native');
+  await checkMutedPlayback('native');
   await button('Cascade').click();
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts[3]), {model:{...model,llm:'one'},voice:'b'});
@@ -142,10 +166,12 @@ try {
   await page.goto(url + '?call&legacy');
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => volumeEvents), ['start']);
+  await checkMutedPlayback('legacy-cascade', true);
   await button('Native').click();
   await page.waitForFunction(() => starts.length === 2);
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
+  await checkMutedPlayback('legacy-native', true);
   await button('Завершить звонок').click();
   assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
   assert.deepEqual(writes, []);
