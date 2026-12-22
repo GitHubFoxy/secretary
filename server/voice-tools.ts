@@ -5,6 +5,7 @@ import type { LiveChat } from './live-chat';
 
 type Args = Record<string,unknown>;
 type Dispatcher = {
+  readonly androidRegistration?:string;
   schemas(): {name:string; description:string; inputSchema:any}[];
   execute(name:string,args:Args):Promise<unknown>;
 };
@@ -61,6 +62,8 @@ export class VoiceTools {
       inputSchema:{type:'object',properties:{id:{type:'integer',description:'Номер специалиста'}},required:[]}}];
   }
 
+  get androidRegistration() { return this.dispatcher.androidRegistration; }
+
   suggest(text:string) {
     const android = parseAndroid(text);
     if (android && this.dispatcher.schemas().some(t=>t.name==='android_action'))
@@ -96,7 +99,7 @@ export class VoiceTools {
     return (key ? 'Адресат №' : 'Последняя отправка в этом звонке, адресат №')+row.target+'. '+labels[row.status];
   }
 
-  async execute(id:string,name:string,args:Args,valid:()=>boolean = ()=>true) {
+  async execute(id:string,name:string,args:Args,valid:()=>boolean = ()=>true,registration?:string) {
     if (!id || !args || typeof args!=='object' || Array.isArray(args)) throw new Error('Проверьте параметры');
     const schema = this.schemas().find(t=>t.name===name)?.inputSchema;
     if (!schema || Object.keys(args).some(k=>!Object.hasOwn(schema.properties,k)) ||
@@ -134,6 +137,14 @@ export class VoiceTools {
       return labels.denied;
     }
     try {
+      if (name==='android_action') {
+        if (!registration || registration!==this.dispatcher.androidRegistration) {
+          mark('blocked');
+          return 'Разрешение Android отсутствует или изменилось. Действие не выполнялось. Повторите команду после включения.';
+        }
+        // AndroidActions checks the same registration at dispatch, alongside device permissions.
+        args = {...args,registration};
+      }
       const result = await this.dispatcher.execute(name,target ? {...args,clientMessageId:uuid} : args);
       if (target) {
         const receipt = this.db.query('SELECT 1 FROM message_receipts WHERE id=? AND session_id=?').get(uuid,target);
