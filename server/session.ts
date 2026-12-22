@@ -1,4 +1,4 @@
-import { confirmReply } from './replies';
+import { confirmReply, flushReplies } from './replies';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -84,7 +84,8 @@ export class Session {
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
+  onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
+  onComplete?: (answer: string, source?: string, reportId?: string) => void;
   onUsageLimit?: (limit: { resetsAt?: number }, source?: string) => void;
 
   constructor(
@@ -141,14 +142,15 @@ export class Session {
     const { voice } = turn;
     const event = { type: 'owner_reply', text, ...(voice && {voice}) };
     turn.replies.pending = text;
-    const cursor = this.db.transaction(() => {
+    const {cursor, batch} = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
-      if (!voice) this.db.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
-      return cursor;
+      const batch = voice ? undefined : flushReplies(this.db, {cursor, sessionId:this.id, seen:false});
+      return {cursor, batch};
     })();
     turn.replies.pending = undefined;
     turn.replies.sent.add(text);
     this.publish(event, cursor);
+    if (batch) this.onReplies?.(batch);
     if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
     return { delivered: true };
   }
@@ -208,6 +210,7 @@ export class Session {
     })();
     this.deleted = true;
     this.listeners = [];
+    this.onReplies = undefined;
     this.onComplete = undefined;
   }
 
@@ -559,8 +562,9 @@ export class Session {
       if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
         const { cursor, receipt } = turn.reply;
         try {
-          confirmReply(this.db, this.id, cursor, !!receipt);
+          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt});
           receipt?.resolve(true);
+          this.onReplies?.(batch);
         } catch (error) {
           receipt?.resolve(false);
           turn.reply = undefined;
@@ -635,7 +639,7 @@ export class Session {
     if (!this.stopped && !launchFailed && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
     if (errorReport || (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length)) {
-      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, errorReport ? undefined : turn.reply, turn.reportId); }
+      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, turn.reportId); }
       catch (error) { console.error('Report failed', error); }
     }
   }

@@ -2795,6 +2795,93 @@ for (const seen of [false, true]) {
   });
 }
 
+for (const seen of [false, true]) test('отказ INSERT confirmed_replies сохраняет успешный ход, прочитан '+seen, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'confirmed-'));
+  const path = join(dir, 'history.sqlite');
+  let db = openDatabase(path);
+  try {
+    const {calls, sessions} = setup(db);
+    sessions.get(1).send('вопрос');
+    calls[0].start();
+    calls[0].options.onEvent({type:'result', result:'A'});
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipt = seen && sessions.replySeen(cursor);
+    db.exec("CREATE TEMP TRIGGER broken BEFORE INSERT ON confirmed_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+    calls[0].end(true);
+    await tick();
+    if (seen) expect(await receipt).toBe(true);
+    for (let i = 0; i < 2; i++) {
+      db.close();
+      db = openDatabase(path);
+      setup(db);
+      expect(replies(db, 0)).toEqual({items:seen ? [] : [{cursor,text:'A'}], through:cursor, hasMore:false});
+      expect(unreadCounts(db).counts).toEqual(seen ? {} : {1:1});
+    }
+  } finally {
+    db.close();
+    rmSync(dir, {recursive:true, force:true});
+  }
+});
+
+for (const owner of [false, true]) test('догоняющая рассылка A+B без дублей, owner_reply '+owner, async () => {
+  const {db, sessions, calls, published} = setup();
+  const main = sessions.get(1);
+  db.exec("CREATE TEMP TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  main.send('первый');
+  calls[0].start();
+  calls[0].answer('A');
+  await tick();
+  const notifications = () => published.filter(e => e.type === 'secretary_reply').map(e => e.text);
+  expect(notifications()).toEqual([]);
+  db.exec('DROP TRIGGER broken');
+  sessions.setExperimentalMode(owner);
+  main.send('второй');
+  calls[1].start();
+  if (owner) main.replyToUser('B');
+  calls[1].answer('B');
+  await tick();
+  expect(notifications()).toEqual(['A','B']);
+  main.send('третий');
+  calls[2].start();
+  calls[2].answer('C');
+  await tick();
+  expect(notifications()).toEqual(['A','B','C']);
+  expect(replies(db,0).items.map(item => item.text)).toEqual(notifications());
+  db.close();
+});
+
+for (const outcome of ['unknown', 'stop', 'failed']) test('терминальное событие без успеха после открытия SQLite: '+outcome, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'terminal-'));
+  const path = join(dir, 'history.sqlite');
+  let db = openDatabase(path);
+  try {
+    const {calls, sessions, published} = setup(db);
+    const main = sessions.get(1);
+    main.send('вопрос');
+    calls[0].start();
+    calls[0].options.onEvent({type:'result', result:'черновик'});
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipt = sessions.replySeen(cursor);
+    if (outcome !== 'unknown') {
+      if (outcome === 'stop') main.stop();
+      calls[0].end(outcome === 'stop');
+      expect(await receipt).toBe(false);
+      await tick();
+    }
+    expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+    db.close();
+    db = openDatabase(path);
+    const restored = setup(db);
+    expect(chatPage(db, 1).messages.some(m => m.cursor === cursor)).toBe(true);
+    expect(restored.published.some(e => e.type === 'secretary_reply')).toBe(false);
+    expect(replies(db, 0)).toEqual({items:[], through:0, hasMore:false});
+    expect(() => restored.sessions.replySeen(cursor)).toThrow('Ответ не найден');
+  } finally {
+    db.close();
+    rmSync(dir, {recursive:true, force:true});
+  }
+});
+
 test('две ранние квитанции относятся только к последнему успешному финалу', async () => {
   const {db, calls, sessions, published} = setup();
   const main = sessions.get(1);

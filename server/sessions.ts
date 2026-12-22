@@ -12,7 +12,6 @@ import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
-import { markdownText } from './speech-text';
 import { allowedModel, allowedModels } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
@@ -320,12 +319,17 @@ export class Sessions {
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));
     this.all.set(session.id, session);
+    session.onReplies = ({registered, notifications}) => {
+      if (registered.some(reply => !reply.seen)) this.options.publish?.(unreadCounts(this.db));
+      for (const {cursor, sessionId, seen} of registered) {
+        if (seen) this.options.publish?.({type:'replySeen', cursor, sessionId});
+      }
+      for (const item of notifications) {
+        this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item});
+      }
+    };
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
-      if (session.id === SECRETARY_ID && event.type === 'owner_reply' && !event.voice) {
-        this.options.publish?.(unreadCounts(this.db));
-        this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
-      }
       if (event.type === 'status') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt }, source) => {
@@ -337,19 +341,10 @@ export class Sessions {
       const info = session.info;
       if (info.parent_id) this.all.get(info.parent_id)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
     };
-    session.onComplete = (answer, source, reply, reportId) => {
+    session.onComplete = (answer, source, reportId) => {
       const discard = () => this.reports.discard(reportId);
       if (this.schedules.cancelled(session.id)) return discard();
       if (this.callTasks.report(session, source, answer, discard)) return;
-      if (reply) {
-        const { cursor, receipt } = reply;
-        if (receipt) {
-          this.options.publish?.({type:'replySeen', cursor, sessionId:session.id});
-        } else {
-          this.options.publish?.(unreadCounts(this.db));
-          if (session.id === SECRETARY_ID) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
-        }
-      }
       if (reportId) this.reports.deliver(reportId);
     };
     return session;
