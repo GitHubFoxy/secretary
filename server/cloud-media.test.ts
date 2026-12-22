@@ -109,6 +109,24 @@ test('Cascade uses only configured cloud transports in an isolated HOME', async 
       await assert.rejects(pending);
       assert.equal(calls,7);
 
+      async function stream(id,voice) {
+        const first = Promise.withResolvers();
+        const before = output.length;
+        const timer = setTimeout(()=>first.reject(new Error(id + ' buffered until EOF')), 1500);
+        const finished = speakCloud(id,voice,'Привет',signal,b=>{
+          output.push(b);
+          first.resolve();
+        });
+        try {
+          await Promise.race([first.promise, finished.then(()=>assert.fail('premature EOF'))]);
+          assert.ok(output.length > before);
+        } finally {
+          clearTimeout(timer);
+          endResponse?.();
+          await finished;
+        }
+      }
+      let endResponse;
       https.request = (options,respond) => ({
         on() {},
         end(body) {
@@ -119,10 +137,14 @@ test('Cascade uses only configured cloud transports in an isolated HOME', async 
           assert.equal(JSON.parse(body).voiceId,'Alyona');
           const wav = Buffer.concat([Buffer.from('RIFF'),Buffer.alloc(40),Buffer.from([1,2])]);
           const line = JSON.stringify({result:{audioContent:wav.toString('base64')}});
-          respond(Object.assign(Readable.from([line.slice(0,8),line.slice(8)]),{statusCode:200}));
+          const response = new Readable({read() {}});
+          endResponse = ()=>response.push(null);
+          respond(Object.assign(response,{statusCode:200}));
+          response.push(line.slice(0,8));
+          response.push(line.slice(8) + '\n');
         },
       });
-      await speak('inworld','Alyona');
+      await stream('inworld','Alyona');
       assert.deepEqual(output,['AQI=']);
       assert.equal(calls,8);
 
@@ -135,10 +157,10 @@ test('Cascade uses only configured cloud transports in an isolated HOME', async 
         assert.equal(body.transcript,'Привет');
         assert.deepEqual(body.output_format,{container:'raw',encoding:'pcm_s16le',sample_rate:24000});
         return new Response(new ReadableStream({start(c) {
-          c.enqueue(Uint8Array.of(3)); c.enqueue(Uint8Array.of(4,5,6)); c.close();
+          c.enqueue(Uint8Array.of(3)); c.enqueue(Uint8Array.of(4,5,6)); endResponse = ()=>c.close();
         }}));
       };
-      await speak('cartesia','two');
+      await stream('cartesia','two');
       assert.deepEqual(Buffer.concat(output.map(b => Buffer.from(b,'base64'))), Buffer.from([1,2,3,4,5,6]));
       globalThis.fetch = async () => new Response('fail',{status:429});
       await assert.rejects(speak('cartesia','one'),/429/);
