@@ -615,7 +615,12 @@ export class Session {
     if (this.id === SECRETARY_ID) {
       const item = this.acceptedItem;
       const success = completed && !turn.limit && !turn.userInterrupt && (turn.reply || turn.replies?.sent.size);
-      this.facts.skills.finish(success && item?.ownerInput && !item.voice ? item.text : undefined);
+      try {
+        this.facts.skills.finish(success && item?.ownerInput && !item.voice ? item.text : undefined);
+      } catch {
+        // Optional skill learning must never strand an accepted turn or its queue.
+        console.error('Не удалось сохранить результат обучения автонавыка');
+      }
     }
     this.turn = undefined;
     if (!completed && !turn.errorReport && turn.reportId) this.reports.discard(turn.reportId);
