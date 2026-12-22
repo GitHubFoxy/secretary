@@ -1,3 +1,4 @@
+import { AndroidActions, androidSchema } from './android';
 import { listAllNotes, listNotes, saveNote } from './notes';
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
@@ -37,6 +38,8 @@ type ToolContext = {
   skills: Skills;
   root: string;
   previewBase: string | undefined;
+  android: AndroidActions;
+  device?: (event:object)=>void;
   cameraFrame?: () => Promise<string>;
   resolveTarget: (id: unknown, allowSelf?: boolean) => ReturnType<Sessions['get']>;
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
@@ -343,6 +346,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       'Только в голосовом ходе Secretary. Запусти одно фоновое поручение по реплике (start, message). Сохрани числовой taskId для status, update (новое полное задание в message) или cancel в том же звонке. Результат придёт отчётом.',
       {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
       async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
+    ], ['android_action', 'По прямой просьбе владельца. Сначала capabilities. Для действия обязателен target. Нужны включённая служба специальных возможностей, /android on и разблокированный экран. Только verified подтверждает результат. Не повторяй при неопределённом исходе.', androidSchema, ['action'],
+      async ({android, device}: ToolContext, args: any) => android.run(args, device),
     ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!cameraFrame) throw new Error('Неизвестный инструмент');
@@ -385,6 +390,8 @@ export type McpOptions = {
   root?: string;
   previewBase?: string;
   onAppsChanged?: () => void;
+  android?: AndroidActions;
+  device?: (event:object)=>void;
   cameraFrame?: () => Promise<string>;
 };
 
@@ -394,7 +401,7 @@ export function createDispatcher(sessions: Sessions, options: McpOptions = {}) {
 
 export function dispatcherFor(sessions: Sessions, callerId: number, {
   listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl,
-  onAppsChanged = () => {}, cameraFrame,
+  onAppsChanged = () => {}, cameraFrame, android = new AndroidActions(), device,
 }: McpOptions, transport: 'http' | 'internal') {
   const { sudo, secrets, skills } = sessions.approvals;
 
@@ -445,7 +452,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
 
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(String(args.action))) onAppsChanged();
     return result;
   }

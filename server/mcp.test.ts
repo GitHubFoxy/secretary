@@ -63,12 +63,22 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
 const servers: ReturnType<typeof serveMcp>[] = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 
+test('android_action доступен только Secretary и без подключённого устройства ничего не запускает', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const capabilities = await env.callTool(1, 'android_action', {action:'capabilities'});
+  expect(capabilities.data).toMatchObject({available:false, devices:0, installed:[]});
+  expect((await env.callTool(1, 'android_action', {action:'open', target:'telegram'})).isError).toBe(true);
+  const spec = await env.callTool(1, 'send', {name:'Тест', folder:'/tmp/test', message:'пример'});
+  expect((await env.callTool(spec.data.id, 'android_action', {action:'capabilities'})).isError).toBe(true);
+});
+
 test('Secretary Agent: list отдаёт сессии и модели, send создаёт Specialist с наследованием и поддерживает queue/immediate', async () => {
   const env = setup();
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'auto_skill', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'auto_skill', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');

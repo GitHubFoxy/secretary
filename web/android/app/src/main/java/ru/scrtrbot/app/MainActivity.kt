@@ -41,6 +41,7 @@ class MainActivity : BridgeActivity() {
             setPluginsConfiguration(JSONObject().put("SystemBars", JSONObject().put("style", "DARK")))
             if (host == null) setStartPath("/setup.html") else setServerUrl(host)
         }.create()
+        registerPlugin(AndroidActionsPlugin::class.java)
         registerPlugin(HostPlugin::class.java)
         registerPlugin(SharePlugin::class.java)
         registerPlugin(DownloadsPlugin::class.java)
