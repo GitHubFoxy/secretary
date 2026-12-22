@@ -14,6 +14,10 @@ export function replyHello(db: Database) {
     { replyHost: string; replyCursor: number };
 }
 
+function replyItem({cursor, json}: {cursor: number; json: string}) {
+  return {cursor, text: markdownText(agentAnswer(JSON.parse(json))!)};
+}
+
 export function replies(db: Database, after: number) {
   if (!Number.isSafeInteger(after) || after < 0) throw new Error('Некорректный after');
   const { replyCursor } = replyHello(db);
@@ -21,9 +25,7 @@ export function replies(db: Database, after: number) {
   const limit = 10;
   const rows = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
     WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`).all(SECRETARY_ID, after, replyCursor, limit + 1) as {cursor: number; json: string}[];
-  const items = rows.slice(0, limit).map(({cursor, json}) => ({
-    cursor, text: markdownText(agentAnswer(JSON.parse(json))!),
-  }));
+  const items = rows.slice(0, limit).map(replyItem);
   const hasMore = rows.length > limit;
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
 }
@@ -45,19 +47,45 @@ export function restoreReplies(db: Database) {
   flushReplies(db);
 }
 
-function flushReplies(db: Database) {
-  db.transaction(() => {
-    const inserted = db.query(`INSERT INTO secretary_replies (cursor, session_id, seen)
+type Reply = {cursor: number; sessionId: number; seen: boolean};
+
+export function flushReplies(db: Database, direct?: Reply) {
+  return db.transaction(() => {
+    const registered = db.query(`INSERT INTO secretary_replies (cursor, session_id, seen)
       SELECT cursor, session_id, seen FROM confirmed_replies WHERE true
-      ON CONFLICT(cursor) DO UPDATE SET seen = max(seen, excluded.seen)`).run();
-    const removed = db.query('DELETE FROM confirmed_replies').run();
-    if (inserted.changes !== removed.changes) throw new Error('Не удалось зарегистрировать все ответы');
+      ON CONFLICT(cursor) DO UPDATE SET seen = max(seen, excluded.seen)
+      RETURNING cursor, session_id AS sessionId, seen`).all() as
+      {cursor: number; sessionId: number; seen: number}[];
+    if (db.query('DELETE FROM confirmed_replies').run().changes !== registered.length)
+      throw new Error('Не удалось зарегистрировать все ответы');
+    if (direct) {
+      const {cursor, sessionId, seen} = direct;
+      const saved = db.query('INSERT INTO secretary_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
+      if (!saved.changes) throw new Error('Не удалось зарегистрировать ответ');
+      registered.push({cursor, sessionId, seen:Number(seen)});
+    }
+    // SQLite does not guarantee RETURNING order. Clients advance their cursor on each notification.
+    const notifications = [];
+    for (const {cursor, sessionId, seen} of registered.sort((a, b) => a.cursor - b.cursor)) {
+      if (seen || sessionId !== SECRETARY_ID) continue;
+      const row = db.query('SELECT json FROM events WHERE rowid = ? AND session_id = ?').get(cursor, sessionId) as {json:string};
+      notifications.push(replyItem({cursor, json:row.json}));
+    }
+    return {registered, notifications};
   })();
 }
 
-export function confirmReply(db: Database, sessionId: number, cursor: number, seen: boolean) {
-  // Commit separately so a failed insert or a restart can be retried on load.
-  const saved = db.query('INSERT INTO confirmed_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
-  if (!saved.changes) throw new Error('Не удалось сохранить подтверждение ответа');
-  flushReplies(db);
+export function confirmReply(db: Database, reply: Reply) {
+  const {cursor, sessionId, seen} = reply;
+  try {
+    // Roll back even a trigger's RAISE(FAIL) before trying the delivery log directly.
+    db.transaction(() => {
+      const saved = db.query('INSERT INTO confirmed_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
+      if (!saved.changes) throw new Error('Не удалось сохранить подтверждение ответа');
+    })();
+  } catch (error) {
+    console.error('Reply checkpoint failed', error);
+    return flushReplies(db, reply);
+  }
+  return flushReplies(db);
 }
