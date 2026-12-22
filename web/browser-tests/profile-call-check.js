@@ -102,6 +102,15 @@ try {
   await button('Включить микрофон').click();
   await page.getByText('Слушаю').waitFor();
   assert.equal(await page.evaluate(() => starts[0].model.mode),'cascade');
+  await page.goto(url + '?call&legacy');
+  await page.getByText('Слушаю').waitFor();
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start']);
+  await button('Native GPT-Live').click();
+  await page.waitForFunction(() => starts.length === 2);
+  await page.getByText('Слушаю').waitFor();
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
+  await button('Завершить звонок').click();
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
   assert.deepEqual(writes, []);
 } finally {
   await browser.close();

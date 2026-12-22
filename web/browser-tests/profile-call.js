@@ -8,7 +8,8 @@ window.previews = [];
 window.starts = [];
 window.frames = 0;
 window.volumeEvents = [];
-window.SecretaryCallAudio = {postMessage(action) {
+if (location.search.includes('legacy')) window.SecretaryCallVolume = {postMessage: action => volumeEvents.push(action)};
+else window.SecretaryCallAudio = {postMessage(action) {
   volumeEvents.push(action);
   if (action === 'start') this.onmessage({data:'ready'});
 }};
