@@ -13,6 +13,7 @@ test('кадр приходит только от клиента с камеро
     const other = () => {};
     expect(() => camera.request()).toThrow('Камера не включена');
     camera.set(client, true);
+    expect(() => camera.request(other)).toThrow("Камера не включена");
     const result = camera.request();
     const data = Buffer.from([255,216,255,1,2,3]).toString('base64');
     await camera.reply(other, id, {type:'image/jpeg', data}, null);

@@ -85,7 +85,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let activeCall = null, proposal = null;
+  let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
   async function decideProposal(item, decision) {
@@ -100,7 +100,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = null; });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
 
   const streamAsr = createStreamAsr(async (command, timeout) => {
     const call = activeCall;
@@ -472,6 +472,10 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'realtime') {
+      if (msg.kind === 'toolResult') {
+        if (realtime.matches(msg)) toolResult = msg.value;
+        return;
+      }
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
@@ -965,7 +969,13 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if chatAction}
+  {#if toolResult}
+    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
+      <h2>Ответ инструмента</h2>
+      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult}</pre>
+      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
+    </section>
+  {:else if chatAction}
     {#key chatAction.key}
       <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
     {/key}

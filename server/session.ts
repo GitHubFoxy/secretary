@@ -1,3 +1,4 @@
+import { taskOutcome } from './task-outcome';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -64,7 +65,13 @@ export class Session {
     return this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       this.clearCheckpoint();
-      if (turn.items.length && turn.delivery === 'accepted') this.saveReport(turn, answer);
+      if (turn.items.length && turn.delivery === 'accepted') {
+        this.saveReport(turn, answer);
+        if (answer && turn.items.length === 1 && turn.items[0].clientMessageId) {
+          this.db.query('UPDATE voice_operations SET status=? WHERE client_id=? AND target=?')
+            .run(taskOutcome(answer),turn.items[0].clientMessageId,this.id);
+        }
+      }
       return cursor;
     })();
   }
@@ -566,6 +573,11 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
+    if (!completed && turn.delivery === 'accepted') {
+      for (const item of turn.items) if (item.clientMessageId)
+        this.db.query('UPDATE voice_operations SET status=? WHERE client_id=? AND target=?')
+          .run(turn.userInterrupt || turn.stop.signal.aborted ? 'cancelled' : 'failed',item.clientMessageId,this.id);
+    }
     this.finish(turn, completed, failure);
   }
 

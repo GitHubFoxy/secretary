@@ -1,3 +1,4 @@
+import type { VoiceTools } from './voice-tools';
 import { pcmBytes, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
@@ -117,7 +118,8 @@ export class Realtime {
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
-    private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers) {
+    private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
+    private tools?:(owner:Send,display:(value:string)=>void)=>VoiceTools) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
@@ -145,17 +147,21 @@ export class Realtime {
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
+    const tools = this.tools?.(send, value=>{
+      if (this.active?.streamId === cmd.streamId && this.active.callId === cmd.callId && this.active.send === send)
+        send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value});
+    });
     if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
       if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
       this.active = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
-        ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat);
+        ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat,tools);
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
     }
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,shutdown:this.shutdown} : undefined);
+      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -209,12 +215,12 @@ class Stream {
   private queued = false;
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
-    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;shutdown:LiveShutdown}) {
+    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
         this.send({type:'realtime',callId,streamId,...e});
-      },e=>this.emit({...e,callId}),live.chat);
+      },e=>this.emit({...e,callId}),live.chat,live.tools);
   }
 
   private bridge?: LiveBridge;
