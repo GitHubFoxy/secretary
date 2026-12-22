@@ -1,3 +1,4 @@
+import { createDispatcher } from './mcp-dispatcher';
 import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
@@ -3423,4 +3424,68 @@ test('после лимита только продолжение поручен
   expect(last.calls).toHaveLength(0);
   expect(last.sessions.chatHistory(1, 20).filter(m => m.kind === 'report').map(m => m.text))
     .toEqual([expect.stringContaining('Упёрся в лимит'), 'pong']);
+});
+
+test('independentVoice сохраняет маршрут при рестарте хода и продолжении по расписанию после лимита', async () => {
+  const { db, sessions, create, calls } = setup();
+  const { id } = await create({parentId:1});
+  await createDispatcher(sessions).execute('send', {id, message:'звонок', clientMessageId:crypto.randomUUID()});
+  calls[0].start();
+  const resumed = setup(db);
+  resumed.sessions.resumePending();
+  resumed.calls[0].start();
+  resumed.calls[0].options.onEvent({type:'result', is_error:true, result:'Rate limit reached'});
+  resumed.calls[0].end(false);
+  await tick();
+  expect(resumed.calls).toHaveLength(1);
+  const [resume] = resumed.sessions.schedules.list([id]);
+  const next = setup(db);
+  next.sessions.schedules.tick(resume.next_run!);
+  next.calls[0].start();
+  next.calls[0].answer('ответ только для звонка');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+  next.sessions.get(id).send('прямое сообщение');
+  next.calls[1].start();
+  next.calls[1].answer('обычный ответ');
+  await tick();
+  expect(next.calls[2].text).toContain('] обычный ответ');
+});
+
+test('independentVoice и прямое срочное сообщение не объединяются после перезапуска Node', async () => {
+  const { db, sessions, create, node } = machines();
+  const { id } = await create({parentId:1, nodeId:node.id});
+  node.online = false;
+  sessions.get(id).send('позже');
+  await createDispatcher(sessions).execute('send', {id, message:'звонок', mode:'interrupt'});
+  sessions.get(id).send('прямое', [], true);
+  const online = machines(db);
+  online.sessions.resumePending();
+  expect(online.calls[0].text).toBe('звонок');
+  online.calls[0].start();
+  online.calls[0].answer('ответ для звонка');
+  await tick();
+  expect(online.calls).toHaveLength(2);
+  expect(online.calls[1].text).toBe('прямое');
+});
+
+test('отчёт Worker ждёт конца independentVoice и обрабатывается отдельным ходом', async () => {
+  const { sessions, create, calls } = setup();
+  const target = await create({parentId:1});
+  const worker = await create({parentId:target.id});
+  await createDispatcher(sessions).execute('send', {id:target.id, message:'звонок'});
+  calls[0].start();
+  calls[0].options.onSteer!(async (_, dispatch) => { dispatch(); return 'accepted'; });
+  worker.send('задача');
+  calls[1].start();
+  calls[1].answer('итог Worker');
+  await tick();
+  calls[0].answer('личное');
+  await tick();
+  expect(calls[2].text).toContain('] итог Worker');
+  calls[2].start();
+  calls[2].answer('итог Specialist');
+  await tick();
+  expect(calls).toHaveLength(4);
+  expect(calls[3].text).toContain('] итог Specialist');
 });

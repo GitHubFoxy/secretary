@@ -197,7 +197,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           if (isSecretary) {
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
-            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, mode, immediate, clientMessageId });
+            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
             if (mode !== undefined || clientMessageId === undefined) return result;
             const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
               'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
@@ -269,7 +269,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           phase = 'send';
           let receipt;
-          if (mode === undefined) child.send(args.message);
+          if (independentVoice) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
+          else if (mode === undefined) child.send(args.message);
           else receipt = child.sendDelegated(args.message, mode, clientMessageId);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {

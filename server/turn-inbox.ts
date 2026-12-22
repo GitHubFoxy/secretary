@@ -1,5 +1,5 @@
 import { harnessTiming, type Steer } from './harness';
-import type { Message, MessageQueue } from './queue';
+import { ReportRoute, type Message, type MessageQueue } from './queue';
 
 // Owned by one turn. Only items received during that turn may use its live channel.
 // All others stay durable for the next turn, including messages restored on startup.
@@ -10,10 +10,12 @@ export class TurnInbox {
   private closed = false;
   dispatched?: Message;
 
-  constructor(private queue: MessageQueue, private delegated: boolean) {}
+  constructor(private queue: MessageQueue, private route: ReportRoute) {}
 
   offer(item: Message) {
-    if (this.closed || (item.plainMessage && !!item.delegated !== this.delegated)) return;
+    if (this.closed) return;
+    // Worker reports can join a delegated turn, but never a private voice turn.
+    if (item.route !== this.route && (item.plainMessage || this.route === ReportRoute.IndependentVoice)) return;
     this.waiting.push(item);
     this.pump();
   }
@@ -61,8 +63,6 @@ export class TurnInbox {
       }
       if (!this.queue.has(item)) return;
       if (result === 'accepted' && this.dispatched) {
-        // An injected report continues the active route on recovery. A queued report stays independent.
-        item.delegated = this.delegated;
         this.queue.accept([item], () => {});
       } else {
         // Only a definitive refusal can undo the dispatch marker.

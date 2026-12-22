@@ -191,7 +191,7 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false, mode }: { delegated?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
+  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false, independentVoice = false, mode }: { delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
@@ -200,8 +200,8 @@ export class Sessions {
     target.requireAccess();
     delegated = delegated && row.parent_id === null;
     let receipt;
-    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated);
-    else receipt = target.sendDelegated(message, mode, clientMessageId, delegated);
+    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice);
+    else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice);
     const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
     return { id: target.id, status, ...receipt };
   }
@@ -363,14 +363,14 @@ export class Sessions {
       this.options.onEvent(session, event, cursor);
       if (event.type === 'status') this.options.onChange();
     });
-    session.onUsageLimit = ({ resetsAt, delegated }, source, recipient) => {
+    session.onUsageLimit = ({ resetsAt, route }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       const info = session.info;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился',
-        undefined, new Date(at).toISOString(), now, delegated);
+        undefined, new Date(at).toISOString(), now, route);
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reportId) => {

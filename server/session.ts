@@ -19,7 +19,7 @@ import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { TurnInbox } from './turn-inbox';
 export type { DeliveryMode } from './queue';
-import { MessageQueue, type DeliveryMode, type Message, type Selection } from './queue';
+import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
@@ -49,7 +49,7 @@ type ActiveTurn = {
   skillToken?: string;
   memoryEvents?: MemoryEvents;
   voice: boolean;
-  delegated: boolean;
+  route: ReportRoute;
   interrupt: AbortController;
   stop: AbortController;
   delivery: 'waiting' | 'dispatched' | 'accepted';
@@ -91,8 +91,9 @@ export class Session {
   }
 
   private reportRecipient(turn: ActiveTurn) {
+    if (turn.route === ReportRoute.IndependentVoice) return;
     if (this.row.parent_id) return this.row.parent_id;
-    if (turn.delegated) return SECRETARY_ID;
+    if (turn.route === ReportRoute.Secretary && isSpecialist(this.row) && !isInternal(this.row)) return SECRETARY_ID;
   }
 
   private saveReport(turn: ActiveTurn, answer: string) {
@@ -112,7 +113,7 @@ export class Session {
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string) => void;
-  onUsageLimit?: (limit: { resetsAt?: number; delegated: boolean }, source?: string, recipient?: number) => void;
+  onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute }, source?: string, recipient?: number) => void;
 
   constructor(
     private db: Database,
@@ -318,14 +319,14 @@ export class Session {
     return this.queue.status(queueId);
   }
 
-  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false) {
+  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false, independentVoice = false) {
     this.requireAccess();
-    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode);
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice);
     if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false, mode?: DeliveryMode) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -350,7 +351,8 @@ export class Session {
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
-      delegated, plainMessage:true, clientMessageId, callId, mode,
+      route: reportRoute(delegated, independentVoice),
+      plainMessage:true, clientMessageId, callId, mode,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
@@ -458,10 +460,10 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit?: () => void, delegated = false) {
+  enqueueScheduled(text: string, commit?: () => void, route = ReportRoute.Parent) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
-    this.queue.add(text, [], false, false, undefined, [], { commit, delegated });
+    this.queue.add(text, [], false, false, undefined, [], { commit, route });
     this.stopped = false;
     this.startOrInterrupt(false);
   }
@@ -469,11 +471,11 @@ export class Session {
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      const accepted = this.db.query<{delegated: number}, [number]>(
+      const accepted = this.db.query<{delegated: ReportRoute}, [number]>(
         'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
       ).get(this.id);
       if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
-      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, delegated: accepted.delegated === 1 });
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, route: accepted.delegated });
     })();
   }
 
@@ -602,9 +604,8 @@ export class Session {
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }
-    const delegated = this.row.parent_id === null && isSpecialist(this.row) && !isInternal(this.row)
-      && items.length > 0 && items.every(item => item.delegated);
-    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, !!items[0]?.delegated), items, delegated, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const route = items[0]?.route ?? ReportRoute.Parent;
+    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     turn.interrupt.signal.addEventListener('abort', () => turn.inbox.bind(null));
     turn.stop.signal.addEventListener('abort', () => turn.inbox.bind(null));
     this.queue.begin(items);
@@ -673,7 +674,7 @@ export class Session {
           this.queue.accept(items, () => {
             if (!pilot && items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
-                .run(this.id, Number(turn.delegated));
+                .run(this.id, turn.route);
           });
           turn.delivery = 'accepted';
         },
@@ -848,7 +849,7 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.({ ...turn.limit, delegated: turn.delegated }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.({ ...turn.limit, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.

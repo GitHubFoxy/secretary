@@ -1684,3 +1684,33 @@ test('note_save обновляет открытые заметки только 
     {type:'notesChanged', sessionId:1}, {type:'notesChanged', sessionId:id},
   ]);
 });
+
+test('independentVoice не передаёт ответ в #1 и не принимает обычный steer в голосовой ход', async () => {
+  const { sessions, server, calls, callTool } = setup();
+  servers.push(server);
+  const voice = createDispatcher(sessions);
+  const {id} = await voice.execute('send', {name:'Тест', folder:'/tmp', message:'звонок', mode:'follow_up', clientMessageId:crypto.randomUUID()});
+  const target = sessions.get(id);
+  calls[0].start();
+  const live: string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    return 'accepted';
+  });
+  await voice.execute('send', {id, message:'голосовое уточнение', mode:'steer'});
+  await flush();
+  const {data} = await callTool(1, 'send', {id, message:'поручение', mode:'steer'});
+  await flush();
+  expect(live).toEqual(['голосовое уточнение']);
+  expect(target.deliveryStatus(data.queueId)).toBe('queued');
+  calls[0].answer('ответ для звонка');
+  await flush();
+  expect(calls).toHaveLength(2);
+  expect(calls[1].text).toEndWith('поручение');
+  calls[1].start();
+  calls[1].answer('итог поручения');
+  await flush();
+  expect(calls[2].text).toContain('] итог поручения');
+  expect(target.info.parent_id).toBe(1);
+});
