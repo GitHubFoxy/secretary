@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
-import { harnessTiming } from './harness';
+import { connect as connectAgent } from './node-agent';
+import { harnessTiming, type Steer, type TurnOptions } from './harness';
 import { Nodes } from './nodes';
 
 function fixture() {
@@ -17,19 +18,19 @@ function fixture() {
     const authorize=()=>nodes.authorize(new Request('http://localhost/node',{headers:{authorization:'Bearer '+token}}));
     return {id,token,code,authorize};
   }
-  function connect(id:string) {
+  function connect(id:string,platform='linux',home='/home/demo') {
     const frames:any[]=[];
     const socket={closed:false,send(s:string){frames.push(JSON.parse(s));return s.length;},close(){this.closed=true;}};
     const send=(msg:object)=>nodes.receive(id,socket,JSON.stringify(msg));
     nodes.connect(id,socket);
-    send({type:'hello',instance:crypto.randomUUID(),home:'/home/demo',platform:'linux',harnesses:['claude']});
+    send({type:'hello',instance:crypto.randomUUID(),home,platform,harnesses:['claude']});
     return {frames,socket,send};
   }
-  function start(id:string) {
+  function start(id:string,onSteer?:TurnOptions['onSteer']) {
     const events:any[]=[];
     const stop=new AbortController(), interrupt=new AbortController();
     const promise=nodes.turn(id,2,'claude')({
-      folder:'/home/demo',model:'test',reasoning:null,resumeId:null,
+      onSteer,folder:'/home/demo',model:'test',reasoning:null,resumeId:null,
       mcpRole:'specialist',mcpUrl:'http://127.0.0.1:1/mcp/2',mcpToken:'private-host-token',
       stop:stop.signal,interrupt:interrupt.signal,
       onDispatching(){events.push('dispatch');},onAccepted(){events.push('accepted');},
@@ -163,3 +164,150 @@ test('код, токен и отзыв действуют только на св
   expect(a.nodes.authorize(request)).toBe(id);
   expect(b.nodes.list()).toEqual([]);
 });
+
+test('hello проверяет home по платформе привязанной Node', async () => {
+  const { nodes, add, connect, start } = fixture();
+  const { id } = await add('demo');
+  const home = 'C:\\Users\\demo';
+  expect(connect(id, 'linux', home).socket.closed).toBe(true);
+  expect(connect(id, 'win32', '/tmp').socket.closed).toBe(true);
+  const win = connect(id, 'win32', home);
+  expect(nodes.list()[0]).toMatchObject({ online:true, platform:'win32', home });
+  const wrong = start(id);
+  await expect(wrong.promise).rejects.toThrow('Недопустимый');
+  expect(wrong.events).toEqual([]);
+  expect(win.frames.map(f => f.type)).toEqual(['ready']);
+  nodes.disconnect(id, win.socket);
+  expect(connect(id, 'darwin', '/Users/demo').frames[0].type).toBe('ready');
+  nodes.revoke(id);
+});
+test('steer через WebSocket выполняется один раз и подтверждается только исполнителем', async () => {
+  const {nodes,add,start}=fixture();
+  const {id,token}=await add('Remote');
+  const online=Promise.withResolvers<void>();
+  const ready=Promise.withResolvers<Steer>();
+  const entered=Promise.withResolvers<void>();
+  const accept=Promise.withResolvers<'accepted'>();
+  const calls:string[]=[];
+  const requests:string[]=[];
+  const controller=new AbortController();
+  const socket={send:(_data:string)=>0,close:()=>{}};
+  const host=Bun.serve({
+    hostname:'127.0.0.1',port:0,
+    fetch(req,server) {
+      if (nodes.authorize(req)===id && server.upgrade(req)) return;
+      return new Response(null,{status:403});
+    },
+    websocket:{
+      open(ws) {
+        nodes.connect(id,socket);
+        socket.send=data=>{
+          const frame=JSON.parse(data);
+          if (frame.type==='steer') {
+            requests.push(frame.messageId);
+            duplicate=()=>ws.send(data);
+          }
+          return ws.send(data);
+        };
+        socket.close=()=>ws.close();
+      },
+      message(ws,data) {
+        nodes.receive(id,socket,data);
+        if (JSON.parse(String(data)).type==='hello') online.resolve();
+      },
+      close(ws) { nodes.disconnect(id,socket); },
+    },
+  });
+  let duplicate:()=>void;
+  const agent=connectAgent({claude:async o=>{
+    o.onSteer!(async (text,dispatch)=>{
+      dispatch();
+      calls.push(text);
+      if (text==='reject') return 'rejected';
+      if (text==='lost') throw new Error('lost');
+      entered.resolve();
+      return accept.promise;
+    });
+    o.onAccepted();
+    await new Promise<void>(resolve=>o.stop.addEventListener('abort',()=>resolve()));
+    return false;
+  }},String(host.url).replace('http:', 'ws:'),token,'test',()=>true,controller.signal);
+  try {
+    await online.promise;
+    const changes:(Steer|null)[]=[];
+    const turn=start(id,send=>{
+      changes.push(send);
+      if (send) ready.resolve(send);
+    });
+    const send=await ready.promise;
+    expect(turn.events).toEqual(['dispatch','accepted']);
+    await expect(send('blocked',()=>{throw new Error('blocked');})).rejects.toThrow('blocked');
+    let settled=false;
+    const result=send('first',()=>turn.events.push('sending')).finally(()=>{settled=true;});
+    expect(turn.events.at(-1)).toBe('sending');
+    await entered.promise;
+    duplicate!();
+    expect(await send('reject',()=>{})).toBe('rejected');
+    expect(settled).toBe(false);
+    accept.resolve('accepted');
+    expect(await result).toBe('accepted');
+    await expect(send('lost',()=>{})).rejects.toThrow('delivery_uncertain');
+    expect(calls).toEqual(['first','reject','lost']);
+    expect(new Set(requests).size).toBe(3);
+    const pending=send('pending',()=>{});
+    const outcome=Promise.allSettled([turn.promise,pending]);
+    nodes.revoke(id);
+    const [finished,delivery]=await outcome;
+    expect(finished.status).toBe('rejected');
+    expect(delivery).toEqual({status:'rejected',reason:new Error('delivery_uncertain')});
+    expect(changes).toEqual([send,null]);
+  } finally {
+    controller.abort();
+    host.stop(true);
+    await agent;
+  }
+});
+
+for (const end of ['revoke','disconnect','finish','interrupt']) {
+  test('steer игнорирует устаревшие подтверждения и закрывается при '+end,async()=>{
+    const {nodes,add,connect,start}=fixture();
+    const {id}=await add('Remote');
+    const c=connect(id);
+    const changes:(Steer|null)[]=[];
+    const turn=start(id,send=>changes.push(send));
+    const {turnId}=c.frames.at(-1);
+    let seq=0;
+    const emit=(type:string,data:object={})=>c.send({turnId,type,seq:++seq,...data});
+    emit('steerReady',{ready:true});
+    expect(changes).toHaveLength(0);
+    emit('accepted');
+    emit('steerReady',{ready:true});
+    const old=changes.at(-1)!;
+    const first=old('one',()=>{});
+    const ack={messageId:c.frames.at(-1).messageId,status:'accepted'};
+    emit('steerResult',ack);
+    expect(await first).toBe('accepted');
+    emit('steerReady',{ready:false});
+    emit('steerReady',{ready:true});
+    expect(await old('stale',()=>{throw new Error();})).toBe('rejected');
+    const send=changes.at(-1)!;
+    const pending=send('two',()=>{});
+    const late={...ack,messageId:c.frames.at(-1).messageId};
+    emit('steerResult',ack);
+    const outcome=Promise.allSettled([turn.promise,pending]);
+    if (end==='revoke') nodes.revoke(id);
+    if (end==='disconnect') nodes.disconnect(id,c.socket);
+    if (end==='interrupt') turn.interrupt.abort();
+    if (end==='finish') emit('finish',{ok:true});
+    emit('steerResult',late);
+    emit('steerReady',{ready:true});
+    if (end==='interrupt') emit('finish',{ok:false});
+    const [finished,delivery]=await outcome;
+    expect(delivery).toEqual({status:'rejected',reason:new Error('delivery_uncertain')});
+    expect(changes).toEqual([old,null,send,null]);
+    expect(await send('late',()=>{throw new Error();})).toBe('rejected');
+    if (end==='finish' || end==='interrupt') expect(finished).toEqual({status:'fulfilled',value:end==='finish'});
+    else expect(finished.status).toBe('rejected');
+    nodes.disconnect(id,c.socket);
+  });
+}

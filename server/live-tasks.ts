@@ -1,3 +1,5 @@
+import { taskOutcome, type TaskOutcome } from './task-outcome';
+import { chatMessage } from './chat';
 import type { Database } from 'bun:sqlite';
 import { mkdtempSync, realpathSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +13,7 @@ export class LiveStartRejected extends Error {
 
 export type LiveTaskStatus = {
   task: number;
-  status: 'queued' | 'running' | 'idle' | 'completed' | 'interrupted' | 'stopped' | 'cancelling' | 'cancelled';
+  status: 'queued' | 'running' | 'idle' | TaskOutcome | 'delivery_uncertain' | 'interrupted' | 'stopped' | 'cancelling';
   progress?: string;
   result?: string;
   error?: string;
@@ -47,6 +49,8 @@ export class LiveTasks {
       key TEXT PRIMARY KEY NOT NULL, request TEXT NOT NULL, task INTEGER NOT NULL,
       action TEXT NOT NULL, folder TEXT NOT NULL
     )`);
+    if (!db.query("SELECT 1 FROM pragma_table_info('live_task_requests') WHERE name = 'queue_id'").get())
+      db.run('ALTER TABLE live_task_requests ADD COLUMN queue_id INTEGER');
     db.run('CREATE INDEX IF NOT EXISTS live_task_actions ON live_task_requests(task, action)');
   }
 
@@ -90,20 +94,46 @@ export class LiveTasks {
     return !!this.db.query("SELECT 1 FROM live_task_requests WHERE task = ? AND action = 'cancel'").get(task);
   }
 
-  private status(session: Session): LiveTaskStatus {
+  private lastMessage(task: number, queueId: number | null) {
+    if (queueId === null) return;
+    using rows = this.db.prepare<{json:string}, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
+    let last;
+    for (const row of rows.iterate(task)) {
+      const event = JSON.parse(row.json);
+      if (event.type === 'user') return event.queueId === queueId ? last : undefined;
+      if (event.type === 'cancelled' || event.type === 'delivery_uncertain') {
+        if (event.queueId === queueId) return chatMessage(event);
+        continue;
+      }
+      last ??= chatMessage(event);
+    }
+  }
+
+  private status(session: Session, key?: string): LiveTaskStatus {
     const { id: task, status } = session.info;
     if (status !== 'running' && status !== 'idle' && status !== 'interrupted' && status !== 'stopped')
       throw new Error('Неизвестный статус сессии');
     const work = this.sessions.schedules.workInTree(task);
     if (this.cancelled(task)) return { task, status: work.running || work.queued ? 'cancelling' : 'cancelled' };
-    const last = this.sessions.chatHistory(task, 1).at(-1);
-    if (status === 'interrupted') return { task, status, error: last?.kind === 'error' ? last.text : undefined };
-    if (session.queue.length) return { task, status: session.queue.list().some(item => !item.delivering) ? 'queued' : status };
-    if (status === 'running' && last?.kind === 'step') return { task, status, progress: last.tool };
-    if (status === 'idle' && work.running) return {task,status:'running'};
-    if (status === 'idle' && (work.queued || this.sessions.creatingChild(task))) return {task,status:'queued'};
-    if (status === 'idle' && last?.kind === 'agent') return { task, status: 'completed', result: last.text };
-    if (status === 'running' && last?.kind === 'agent') return { task, status, progress: last.text };
+    const request = this.db.query(`SELECT key, queue_id FROM live_task_requests
+      WHERE task = ? AND action IN ('start','followup') ORDER BY rowid DESC LIMIT 1`).get(task) as {key:string; queue_id:number|null};
+    if (key && key !== request.key) return {task, status:'idle'};
+    const pending = session.queue.list().find(item => item.id === request.queue_id);
+    if (pending) return {task, status: status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
+    const last = this.lastMessage(task, request.queue_id);
+    // A discarded followup says nothing about work still running in the tree.
+    if (status === 'idle' || last?.kind === 'uncertain' || last?.kind === 'cancelled') {
+      if (work.running) return {task,status:'running'};
+      if (work.queued || this.sessions.creatingChild(task)) return {task,status:'queued'};
+      if (last?.kind === 'uncertain') return {task,status:'delivery_uncertain'};
+      if (last?.kind === 'cancelled') return {task,status:'cancelled'};
+    }
+    if (status === 'interrupted' || status === 'stopped')
+      return last?.kind === 'error' ? {task, status:'failed', error:last.text} : {task, status};
+    if (status === 'idle' && last?.kind === 'error') return {task,status:'failed',error:last.text};
+    if (status === 'idle' && last?.kind === 'agent' && !last.progress && last.text) return { task, status: taskOutcome(last.text), result: last.text };
+    if (status === 'running' && last?.kind === 'step') return {task,status,progress:last.tool};
+    if (status === 'running' && last?.kind === 'agent') return {task,status,progress:last.text};
     return { task, status };
   }
 
@@ -122,7 +152,7 @@ export class LiveTasks {
     ).get(key) as { request: string; task: number } | null;
     if (previous) {
       if (previous.request !== request) throw new Error('Ключ уже использован для другого запроса');
-      return 'result' in previous ? previous.result : this.status(this.owned(previous.task));
+      return 'result' in previous ? previous.result : this.status(this.owned(previous.task), action === 'cancel' ? undefined : key);
     }
 
     if (action !== 'start') return this.dispatch(this.owned(task), action, text, key, request);
@@ -146,27 +176,27 @@ export class LiveTasks {
 
   private dispatch(session: Session, action: string, text: string, key: string, request: string) {
     const task = session.id;
-    const record = (effect: string) => {
-      this.db.query('INSERT INTO live_task_requests (key, request, task, action, folder) VALUES (?, ?, ?, ?, ?)')
-        .run(key, request, task, effect, session.info.folder);
+    const record = (effect: string, queueId?: number) => {
+      this.db.query('INSERT INTO live_task_requests (key, request, task, action, folder, queue_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(key, request, task, effect, session.info.folder, queueId ?? null);
     };
     if (action === 'cancel') {
       this.db.transaction(() => {
-        const { status } = this.status(session);
-        if (status === 'completed') {
+        if (this.cancelled(task)) { record(action); return; }
+        const { status, result } = this.status(session);
+        if (result !== undefined || status === 'failed' || status === 'delivery_uncertain') {
           // Consume the key so a replay cannot stop a later followup.
           record('cancel_noop');
           return;
         }
         record(action);
-        if (status === 'cancelled' || status === 'cancelling') return;
         this.sessions.schedules.removeTree(task);
         this.sessions.stop(task);
       })();
     } else {
       if (this.cancelled(task)) throw new Error('Поручение отменено');
       // The queue commits the receipt with the message before starting the turn.
-      session.enqueueScheduled(text, () => record(action));
+      session.enqueueScheduled(text, (id?: number) => record(action, id));
     }
     return this.status(session);
   }

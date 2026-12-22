@@ -1,0 +1,55 @@
+name: Multiple Machines
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-node.yml'
+      - 'tests/machines/**'
+      - 'server/session*.ts'
+      - 'server/queue.ts'
+      - 'server/node*.ts'
+      - 'server/node-folder.js'
+      - 'server/harness.ts'
+      - 'server/codex.ts'
+      - 'server/config.ts'
+      - 'server/test-fixtures/fake-codex.ts'
+      - 'web/src/thread-form.js'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+      - name: Validate drive paths and reject UNC and Unix paths
+        run: bun tests/machines/windows-node-smoke.ts --probe
+      - name: Pair on loopback and stop a test process tree
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun).Source
+          $sandbox = New-Item -ItemType Directory -Path 'test home'
+          $env:HOME = $env:USERPROFILE = $sandbox.FullName
+          & $bun tests/machines/windows-node-smoke.ts --windows
+  roundtrip:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+      - name: Check hidden pairing input and terminal restoration
+        run: python3 tests/machines/pair-tty.py
+      - name: Two Nodes and a Host on loopback
+        run: bun tests/machines/machines-e2e.ts

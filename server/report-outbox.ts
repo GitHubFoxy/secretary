@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { reportText } from './chat';
-import type { Session } from './session';
+import { isSpecialist, isInternal, SECRETARY_ID, type Session } from './session';
 import type { Schedules } from './schedules';
 
 type PendingReport = { id: string; child_id: number; parent_id: number; text: string };
@@ -13,13 +13,12 @@ export class ReportOutbox {
   ) {}
 
   // Runs inside the transaction that records the terminal event and clears the checkpoint.
-  replace(id: string | undefined, child: Session, answer: string) {
+  replace(id: string | undefined, child: Session, recipient: number, answer: string) {
     this.discard(id);
     const source = child.info;
-    if (!source.parent_id) return;
     id ??= crypto.randomUUID();
     this.db.query('INSERT INTO pending_reports (id, child_id, parent_id, text) VALUES (?, ?, ?, ?)')
-      .run(id, source.id, source.parent_id, reportText(source, answer));
+      .run(id, source.id, recipient, reportText(source, answer));
     return id;
   }
 
@@ -48,8 +47,10 @@ export class ReportOutbox {
     const commit = () => this.discard(report.id);
     if (!parent || !child || parent.revoked || child.revoked || this.schedules.cancelled(child.id)) return commit();
     const source = child.info;
-    if (source.parent_id !== parent.id || parent.info.orphaned_worker) return commit();
-    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { commit });
-    else parent.enqueueScheduled(report.text, commit);
+    // A standalone Specialist can reply only to the Secretary recorded by the Host.
+    const delegated = source.parent_id === null && parent.id === SECRETARY_ID && isSpecialist(source) && !isInternal(source);
+    if ((!delegated && source.parent_id !== parent.id) || parent.info.orphaned_worker) return commit();
+    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { mode:'steer', commit });
+    else parent.enqueueReport(report.text, commit);
   }
 }

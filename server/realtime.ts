@@ -1,3 +1,5 @@
+import type { VoiceTools } from './voice-tools';
+import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
 import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
@@ -8,7 +10,6 @@ import { SECRETARY_ID } from './session';
 
 type Send = (message: object) => void;
 type Call = {id:number; callId:string; streamId:string};
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
@@ -30,13 +31,6 @@ function serviceError(error: {code?:string; type?:string} | undefined, fallback:
   return error?.code === 'rate_limit_exceeded' || error?.type === 'rate_limit_exceeded'
     ? 'Достигнут лимит голосовой модели. Повторной отправки не будет.'
     : fallback;
-}
-
-function pcmBytes(audio: string) {
-  if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
-  const bytes = Buffer.from(audio, 'base64');
-  if (bytes.length % 2 || bytes.toString('base64') !== audio) throw new Error('Ожидается PCM16 в base64');
-  return bytes;
 }
 
 function microphoneSpeech(data: Buffer) {
@@ -116,68 +110,60 @@ class LiveShutdown {
 
 export class Realtime {
   private config;
-  private active?: Stream;
-  private shutdown = new LiveShutdown(() => this.active?.resume());
+  private active?: Stream | Cascade;
+  private shutdown = new LiveShutdown(() => { if (this.active instanceof Stream) this.active.resume(); });
 
   get lastLiveUsageSeconds() { return this.shutdown.seconds; }
-  private availability?: {result:Promise<boolean>; expires:number};
+  private previews?:Preview;
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
-    private tasks?:LiveTasks, private chat?:LiveChat) {
+    private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
+    private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools) {
+    if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
 
-  private async probe({url, key}: NonNullable<ReturnType<typeof configuration>>) {
-    const socket = this.connect(url, key);
-    const {promise, resolve} = Promise.withResolvers<boolean>();
-    const timer = setTimeout(() => resolve(false), 3000);
-    let requested = false;
-    try {
-      socket.onerror = socket.onclose = () => resolve(false);
-      socket.onopen = () => {
-        try {
-          socket.send(JSON.stringify(sessionUpdate(voices[0])));
-          requested = true;
-        } catch { resolve(false); }
-      };
-      socket.onmessage = ({data}) => {
-        try {
-          if (typeof data !== 'string' || data.length > 2_000_000) return resolve(false);
-          const {type} = JSON.parse(data);
-          if (type === 'session.updated') resolve(requested);
-          if (type === 'error') resolve(false);
-        } catch { resolve(false); }
-      };
-      return await promise;
-    } finally {
-      clearTimeout(timer);
-      socket.close();
-    }
+  catalog({id}:{id:number}) {
+    if (id !== SECRETARY_ID || !this.cloud) throw new Error('Облачный звонок недоступен');
+    return this.cloud.catalog();
+  }
+
+  preview({id,tts,voice}:{id:number;tts:string;voice:string},send:Send) {
+    if (id !== SECRETARY_ID || !this.previews || this.active) throw new Error('Прослушивание недоступно');
+    return this.previews.play(send,tts,voice);
   }
 
   async models({id}: {id:number}) {
     if (id !== SECRETARY_ID) throw new Error('Только для Secretary');
     if (!this.config) return {models:[]};
     if (this.config.live) return {models:this.tasks ? [{id:this.config.model,name:this.config.model,voices:['default']}] : []};
-    if (!this.availability || Date.now() >= this.availability.expires) {
-      const check = {result:this.probe(this.config).catch(() => false), expires:Infinity};
-      this.availability = check;
-      check.result.then(() => { check.expires = Date.now() + 30000; });
-    }
     const {model} = this.config;
-    return {models:await this.availability.result ? [{id:model, name:model, voices}] : []};
+    return {models:[{id:model, name:model, voices}]};
   }
 
-  start(cmd: Call & {model:string; voice:string}, send: Send) {
-    this.calls.requireActive(cmd, send);
+  start(cmd: Call & {model:string|Pipeline; voice:string}, send: Send) {
+    const call = this.calls.requireActive(cmd, send);
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
+    if (this.active) throw new Error('Realtime уже занят');
+    let stream: Stream | Cascade;
+    const tools = this.tools?.(send, (value,notice)=>{
+      if (stream && this.active === stream)
+        send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
+    },cmd.callId);
+    if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
+      if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
+      stream = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
+        ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat,tools);
+      this.active = stream;
+      send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
+      return;
+    }
     const config = this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
-    if (this.active) throw new Error('Realtime уже занят');
-    const stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,shutdown:this.shutdown} : undefined);
+    stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
+      this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -195,6 +181,7 @@ export class Realtime {
   }
 
   close(send: Send, keepCallId?: string) {
+    this.previews?.close(send);
     if (this.active?.send === send && this.active.callId !== keepCallId) this.active.close();
   }
 }
@@ -215,7 +202,6 @@ class Stream {
   private lastAudio = performance.now();
   private credit = 3 * bytesPerSecond;
   private buffered = 0;
-  private turnIds = new Set<string>();
   private commits = 0;
   private turns: Turn[] = [];
   private current?: Turn;
@@ -230,12 +216,12 @@ class Stream {
   private queued = false;
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
-    private emit: Send, private release: () => void, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;shutdown:LiveShutdown}) {
+    private emit: Send, private release: () => void, private turnIds:Set<string>, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
         this.send({type:'realtime',callId,streamId,...e});
-      },e=>this.emit({...e,callId}),live.chat);
+      },e=>this.emit({...e,callId}),live.chat,live.tools);
   }
 
   private bridge?: LiveBridge;
@@ -352,7 +338,12 @@ class Stream {
     } catch { this.close('Ошибка отправки в Realtime'); }
   }
 
-  audio(audio: string) {
+  private inputId?:string;
+
+  audio(audio: string, turnId?:string) {
+    if (turnId !== undefined && repeatedTurn(this.turnIds,turnId)) return;
+    if (!this.buffered) this.inputId = turnId;
+    if (this.inputId !== turnId) throw new Error('Аудио другой реплики');
     if (!this.ready) throw new Error('Realtime ещё не готов');
     if (this.closed) throw new Error('Realtime остановлен');
     const data = pcmBytes(audio);
@@ -405,16 +396,14 @@ class Stream {
 
   commit(turnId?: string) {
     if (this.bridge) throw new Error('В GPT-Live конец речи определяет сервер');
+    if (turnId !== undefined && repeatedTurn(this.turnIds,turnId)) return;
+    if (this.inputId !== undefined && this.inputId !== turnId) throw new Error('Некорректный turnId');
     if (!this.ready || this.buffered < bytesPerSecond / 10) throw new Error('Нужно минимум 100 мс аудио');
     if (this.current && !this.current.done && !this.current.cancelled) throw new Error('Ответ ещё не завершён');
     if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
     if (this.current && awaitingPlayback(this.current))
       throw new Error('Воспроизведение ещё не завершено');
-    if (turnId !== undefined) {
-      if (typeof turnId !== 'string' || !uuid.test(turnId) || this.turnIds.has(turnId))
-        throw new Error('Некорректный turnId');
-      this.turnIds.add(turnId);
-    }
+    if (turnId !== undefined) this.turnIds.add(turnId);
     this.commits++;
     this.buffered = 0;
     this.current = {turnId, outputBytes:0, cancelled:false, done:false};
@@ -464,7 +453,7 @@ class Stream {
       if (!final && turn.user === undefined) return;
       if (turn.user === undefined) turn.user = missingTranscript;
       if (turn.user) {
-        this.emit({type:'user', callId:this.callId, message:{content:turn.user}});
+        this.emit({type:'user', callId:this.callId, liveTranscript:true, message:{content:turn.user}});
         turn.user = '';
       }
       if (!final && !turn.done) return;
@@ -475,7 +464,7 @@ class Stream {
         if (!turn.turnId) result = '[Воспроизведение не подтверждено]';
         else if (!turn.played || !turn.completed) result = '[Ответ воспроизведён не полностью]';
       }
-      if (result) this.emit({type:'result', callId:this.callId, result});
+      if (result) this.emit({type:'result', callId:this.callId, liveTranscript:true, result});
       this.turns.shift();
     }
   }
@@ -502,13 +491,12 @@ class Stream {
     if (this.bridge) {
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт', e);
       if (!this.started) return;
-      if (e.type === 'session.output_audio.delta') {
-        const pcm = pcmBytes(e.delta);
-        if (audible(pcm)) this.activity(false);
-      }
+      const pcm = e.type === 'session.output_audio.delta' ? pcmBytes(e.delta) : undefined;
+      if (this.bridge.receive(e) === false) return;
+      if (pcm && audible(pcm)) this.activity(false);
       if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) this.activity(true);
       if (e.type === 'session.output_transcript.delta' && e.delta?.trim()) this.activity(false);
-      return this.bridge.receive(e);
+      return;
     }
     if (e.type === 'input_audio_buffer.committed') {
       const input = this.turns.find(t => !t.inputId);

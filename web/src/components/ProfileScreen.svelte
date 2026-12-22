@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
@@ -9,7 +11,7 @@
   import AgentView from './AgentView.svelte';
   import SkillsScreen from './SkillsScreen.svelte';
   import InstructionsEditor from './InstructionsEditor.svelte';
-  import MemoryEditor from './MemoryEditor.svelte';
+  import FactsScreen from './FactsScreen.svelte';
   import SpecialistModel from './SpecialistModel.svelte';
   import McpServers from './McpServers.svelte';
   import { harnessInfo, modelLabel } from '../agents.js';
@@ -17,7 +19,6 @@
   let {
     connected = false,
     realtime,
-    onchangeModel,
     callActive = false,
     showProgress, onchangeprogress,
     videoInterval = '1',
@@ -25,7 +26,7 @@
     assistantStatus = '',
     secretary = null,
     sessions = [], nodes, initialMachines = false, onthread,
-    ownerName = '',
+    ownerName = '', routeHost,
     dirty = $bindable(false),
     onback,
     onownerchange,
@@ -41,11 +42,18 @@
     secretary: { title: 'Secretary Agent', hint: 'Как Secretary Agent общается с тобой и что о тебе помнит.' },
     specialist: { title: 'Specialists', hint: 'Общие инструкции для всех Specialists. Workers их не получают.' },
   };
-  let browserNotifications = $state(notificationsEnabled());
+  let browserNotifications = $state(false);
   let notificationStatus = $state('');
+  $effect(() => {
+    browserNotifications = notificationsEnabled(routeHost);
+    notificationStatus = '';
+  });
   async function toggleNotifications(event) {
-    notificationStatus = await setNotificationsEnabled(event.target.checked);
-    browserNotifications = notificationsEnabled();
+    const host = routeHost;
+    const status = await setNotificationsEnabled(event.target.checked, host);
+    if (host !== routeHost) return;
+    notificationStatus = status;
+    browserNotifications = notificationsEnabled(host);
     event.target.checked = browserNotifications;
   }
   let screen = $state('main');
@@ -63,7 +71,7 @@
     ownerSaving = true;
     ownerStatus = 'Сохраняю…';
     try {
-      const response = await fetch('/settings/owner', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
+      const response = await hostFetch('/settings/owner', {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name})});
       if (!response.ok) throw new Error(await response.text());
       const saved = await response.json();
       onownerchange?.(saved.name);
@@ -76,10 +84,10 @@
   }
 
   async function loadSpecialistModel() {
-    try { const response = await fetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
+    try { const response = await hostFetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
   }
   async function saveSpecialistModel(value) {
-    const response = await fetch('/settings/specialist-model', {method:'PUT', body:JSON.stringify(value)});
+    const response = await hostFetch('/settings/specialist-model', {method:'PUT', body:JSON.stringify(value)});
     if (!response.ok) throw new Error(await response.text());
     specialistModel = value;
   }
@@ -109,7 +117,7 @@
 {:else if screen === 'skills'}
   <SkillsScreen onback={() => (screen = 'main')} />
 {:else if screen === 'memory'}
-  <MemoryEditor bind:dirty onback={() => (screen = 'main')} />
+  <FactsScreen {request} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'model' && secretary}
   <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={() => (screen = 'main')} />
 {:else}
@@ -167,11 +175,7 @@
 
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-400">Звонки</h2>
-        {#if secretary}
-          <CallSettings session={secretary} {connected} {realtime} {onchangeModel} {callActive} />
-        {:else}
-          <p role="status" class="text-sm text-neutral-400">Настройки звонка недоступны без Secretary Agent.</p>
-        {/if}
+        <CallSettings {routeHost} {connected} {realtime} {callActive} />
         <label class="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-sm">
           Кадры видео
           <select class="bg-neutral-900 py-1 text-right text-neutral-200 disabled:text-neutral-400"
@@ -201,7 +205,7 @@
             </button>
             <button type="button" class="w-full cursor-pointer px-3.5 py-3 text-left text-red-400 hover:bg-red-950/30" onclick={onresetHost}>Сбросить адрес Host</button>
             {:else}
-            <label class="flex items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">Уведомления в браузере <input type="checkbox" checked={browserNotifications} onchange={toggleNotifications} /></label>
+            <label class="flex items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">Уведомления в браузере <input type="checkbox" disabled={routeHost === null} checked={browserNotifications} onchange={toggleNotifications} /></label>
             {/if}
           </div>
           {#if notificationStatus}<p role="alert" class="text-sm text-red-400">{notificationStatus}</p>{/if}

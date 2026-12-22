@@ -94,13 +94,18 @@ class AssistantSession(private val service: AssistantSessionService) : VoiceInte
         }
         webView?.let { root.removeView(it); it.destroy() }
         val sheet = ComposerWebView(service, null).apply {
-            enableImages(host)
+            bindHost(host)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             // Шторку рисует веб-интерфейс, вокруг неё должно быть видно приложение под ней.
             setBackgroundColor(Color.TRANSPARENT)
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    (view as ComposerWebView).endCallAudio()
+                    super.onPageStarted(view, url, favicon)
+                }
+
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     (view as ComposerWebView).imageRequest(request) ?: super.shouldInterceptRequest(view, request)
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =

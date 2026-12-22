@@ -1,17 +1,25 @@
+import { taskOutcome } from './task-outcome';
+import { MemoryEvents } from './memory-events';
+import { confirmReply, flushReplies } from './replies';
+import type { Pilot } from './auto-skills';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { SECRETARY_ID } from './session-id';
+import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { outsideSummaryPilot } from './search';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
-import { MessageQueue, type Message, type Selection } from './queue';
+import { TurnInbox } from './turn-inbox';
+export type { DeliveryMode } from './queue';
+import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
@@ -30,7 +38,18 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
+  delegations?: Map<string, number>;
+  noReply?: boolean;
+  terminalFailure?: boolean;
+  answered?: boolean;
+  inbox: TurnInbox;
   items: Message[];
+  startedAt: number;
+  pilot?: Pilot;
+  skillToken?: string;
+  memoryEvents?: MemoryEvents;
+  voice: boolean;
+  route: ReportRoute;
   interrupt: AbortController;
   stop: AbortController;
   delivery: 'waiting' | 'dispatched' | 'accepted';
@@ -43,7 +62,7 @@ type ActiveTurn = {
   reportId?: string;
   errorReport?: string;
   answer: string;
-  reply?: { cursor: number; seen: boolean };
+  reply?: { cursor: number; receipt?: PromiseWithResolvers<boolean> };
   limit?: { resetsAt?: number };
 };
 
@@ -64,30 +83,43 @@ export class Session {
     return this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       this.clearCheckpoint();
-      if (turn.items.length && turn.delivery === 'accepted') this.saveReport(turn, answer);
+      if (turn.items.length && turn.delivery === 'accepted') {
+        this.saveReport(turn, answer);
+      }
       return cursor;
     })();
   }
 
+  private reportRecipient(turn: ActiveTurn) {
+    if (turn.route === ReportRoute.IndependentVoice) return;
+    if (this.row.parent_id) return this.row.parent_id;
+    if (turn.route === ReportRoute.Secretary && isSpecialist(this.row) && !isInternal(this.row)) return SECRETARY_ID;
+  }
+
   private saveReport(turn: ActiveTurn, answer: string) {
-    if (!visibleAnswer(answer) || !this.row.parent_id || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
+    const recipient = this.reportRecipient(turn);
+    if (!visibleAnswer(answer) || !recipient || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
       return this.reports.discard(turn.reportId);
     }
-    turn.reportId = this.reports.replace(turn.reportId, this, answer);
+    turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
   }
 
   readonly queue: MessageQueue;
+  private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
+  callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
-  onUsageLimit?: (limit: { resetsAt?: number }, source?: string) => void;
+  onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
+  onComplete?: (answer: string, source?: string, reportId?: string) => void;
+  onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute }, source?: string, recipient?: number) => void;
 
   constructor(
     private db: Database,
     private row: SessionRow,
     private reports: ReportOutbox,
+    private facts: FactAccess,
     private resolveTurn: (row: SessionRow) => Turn | undefined,
     private turnContext: (row: SessionRow, voice?: boolean, restrictTools?: boolean, compact?: boolean) => TurnContext = () => ({}),
     private nodeAvailable: () => boolean = () => true,
@@ -97,18 +129,46 @@ export class Session {
       row.node_id === null && row.status === 'interrupted');
   }
 
-  get callSource() {
+  get busy() { return !!this.turn; }
+
+  searchMemory(query: string) {
+    const results = this.facts.search(this.id, query);
+    this.turn?.memoryEvents?.retrieved(results);
+    return results;
+  }
+
+  get inPilot() { return !!this.turn?.pilot; }
+  get canProposeAuto() { return !!this.turn?.pilot?.proposal; }
+
+  proposeAuto(args: unknown) {
+    const turn = this.turn;
+    const item = this.acceptedItem;
+    if (!turn?.pilot?.proposal || !this.skillToken || !this.facts.skills.current(turn.pilot) || !item?.ownerInput || item.clientMessageId !== turn.pilot.requestId ||
+        turn.userInterrupt || item.voice || this.id !== SECRETARY_ID)
+      throw new Error('Нет принятого хода поправки');
+    return turn.pilot.proposal.submit(args);
+  }
+
+  get acceptedItem() {
     const turn = this.turn;
     if (!turn || turn.delivery !== 'accepted' || turn.interrupt.signal.aborted || turn.stop.signal.aborted || turn.items.length !== 1) return;
-    const item = turn.items[0];
+    return turn.items[0];
+  }
+
+  get callSource() {
+    const item = this.acceptedItem;
+    if (!item) return;
     const target = item.speechTarget;
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  sendCallReport(text: string, commit?: () => void) {
-    const message = this.queue.add(text, [], false, false, undefined, [], { callReport: true, commit });
+  enqueueReport(text: string, commit?: () => void, callReport = false) {
+    this.requireAccess();
+    const message = this.queue.add(text, [], false, false, undefined, [], { callReport, mode:'steer', commit });
     this.stopped = false;
+    const active = this.turn;
     this.startOrInterrupt(false);
+    active?.inbox.offer(message);
     return message;
   }
 
@@ -124,6 +184,11 @@ export class Session {
     return sent;
   }
 
+  get skillToken() {
+    const turn = this.turn;
+    if (!turn?.pilot || turn.stop.signal.aborted || turn.interrupt.signal.aborted || turn.userInterrupt) return;
+    return turn.skillToken;
+  }
   get replyToken() { return this.turn?.replies?.token; }
 
   replyToUser(input: unknown, extraFields = false) {
@@ -135,27 +200,66 @@ export class Session {
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (turn.replies.sent.has(text)) return { delivered: true };
-    const event = { type: 'owner_reply', text };
     turn.replies.pending = text;
-    const cursor = this.db.transaction(() => {
-      const cursor = writeEvent(this.db, this.id, event);
-      this.db.query('INSERT INTO secretary_replies VALUES (?, 0)').run(cursor);
-      return cursor;
-    })();
-    turn.replies.pending = undefined;
-    turn.replies.sent.add(text);
-    this.publish(event, cursor);
-    if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
+    this.commitOwnerReply(turn, text);
     return { delivered: true };
   }
 
+  private commitOwnerReply(turn: ActiveTurn, text: string) {
+    const { voice } = turn;
+    const event = { type: 'owner_reply', text, ...(voice && {voice}) };
+    const {cursor, batch} = this.db.transaction(() => {
+      const cursor = writeEvent(this.db, this.id, event);
+      const batch = voice ? undefined : flushReplies(this.db, {cursor, sessionId:this.id, seen:false});
+      return {cursor, batch};
+    })();
+    if (turn.replies) {
+      turn.replies.pending = undefined;
+      turn.replies.sent.add(text);
+    }
+    this.publish(event, cursor);
+    if (batch) this.onReplies?.(batch);
+    if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
+  }
+
+  // Bind the MCP result to the accepted owner turn before awaiting the request body.
+  delegationRecorder() {
+    const turn = this.turn;
+    if (this.id !== SECRETARY_ID || turn?.delivery !== 'accepted' ||
+        !turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return;
+    return (id: number, status: 'queued' | 'accepted' | 'error' | 'cancelled' | 'uncertain') => {
+      if (this.turn !== turn || turn.stop.signal.aborted || turn.interrupt.signal.aborted) return;
+      const target = id ? 'Специалист #' + id : 'Делегирование';
+      const state = {
+        error: 'ошибка отправки', queued: 'в очереди', accepted: 'принято сервером',
+        cancelled: 'отправка отменена', uncertain: 'доставка не подтверждена',
+      }[status];
+      const counts = turn.delegations ??= new Map();
+      const label = target + ' — ' + state;
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    };
+  }
+
   get context() { return this.turn?.context ?? this.turnContext(this.info); }
+  clearResume() {
+    this.row.harness_session_id = null;
+    this.pilots = new WeakMap();
+  }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
-  events(limit?: number) {
+  eventsForMcp(limit: number, after: number) {
+    const rows = this.db.query<{json:string}, [number, number, number]>(`
+      SELECT json FROM events
+      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot}
+      ORDER BY rowid DESC LIMIT ?
+    `).all(this.id, after, limit);
+    return rows.reverse().map(row => JSON.parse(row.json));
+  }
+
+  events(limit?: number, after = 0) {
     const rows = limit === undefined
       ? this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id)
-      : this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC LIMIT ?').all(this.id, limit).reverse();
+      : this.db.query('SELECT json FROM events WHERE session_id = ? AND rowid > ? ORDER BY rowid DESC LIMIT ?').all(this.id, after, limit).reverse();
     return (rows as { json: string }[]).map(row => JSON.parse(row.json));
   }
   onEvent(callback: (event: any, cursor?: number) => void) { this.listeners.push(callback); }
@@ -200,16 +304,29 @@ export class Session {
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM drafts WHERE session_id = ?').run(this.id);
+      this.db.query('DELETE FROM fact_bindings WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM sessions WHERE id = ?').run(this.id);
     })();
     this.deleted = true;
     this.listeners = [];
+    this.onReplies = undefined;
     this.onComplete = undefined;
   }
 
   // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false) {
+  deliveryStatus(queueId: number) {
+    return this.queue.status(queueId);
+  }
+
+  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false, independentVoice = false) {
+    this.requireAccess();
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice);
+    if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
+    return {queueId, mode, delivery:this.deliveryStatus(queueId)};
+  }
+
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -220,19 +337,22 @@ export class Session {
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : [])])).digest('hex');
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : []), ...(independentVoice ? ['independentVoice'] : []), ...(mode === 'steer' ? [mode] : [])])).digest('hex');
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
       // Legacy receipts prove duplication, but cannot identify a waiting message.
       if (receipt.pending_id === null) return;
+      if (mode) return receipt.pending_id;
       if (this.queue.peek().some(item => item.id === receipt.pending_id)) this.resumePending();
       return;
     }
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
-    this.queue.add(text, images, urgent, voice, speechTarget, files, {
-      plainMessage: true, clientMessageId, callId,
+    const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
+      ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
+      route: reportRoute(delegated, independentVoice),
+      plainMessage:true, clientMessageId, callId, mode,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
@@ -241,9 +361,12 @@ export class Session {
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
     });
-    if (resetContext) this.row.harness_session_id = null;
+    if (resetContext) this.clearResume();
     this.stopped = false;
+    const active = this.turn;
     this.startOrInterrupt(urgent);
+    if (mode === 'steer') active?.inbox.offer(message);
+    return message.id;
   }
 
   async compact() {
@@ -273,7 +396,8 @@ export class Session {
 
   sendQueued(id: unknown) {
     this.requireAccess();
-    const manual = this.queue.promote(id, this.turn?.items ?? []);
+    const manual = this.queue.promote(id, this.turn?.items ?? [], !this.turn && this.info.status === 'interrupted');
+    if (!manual) return;
     this.stopped = false;
     if (this.retry) void this.next({ manual });
     else this.startOrInterrupt(true);
@@ -315,7 +439,7 @@ export class Session {
         session.clearCheckpoint();
         const turn = session.turn;
         this.reports.cancelSession(session.id);
-        session.queue.dropAll(item => turn && turn.delivery !== 'waiting' && turn.items.includes(item)
+        session.queue.dropAll(item => turn && (turn.inbox.dispatched === item || (turn.delivery !== 'waiting' && turn.items.includes(item)))
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
           this.db.query('INSERT OR IGNORE INTO stopping_sessions VALUES (?)').run(session.id);
@@ -336,10 +460,10 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit?: () => void) {
+  enqueueScheduled(text: string, commit?: () => void, route = ReportRoute.Parent) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
-    this.queue.add(text, [], false, false, undefined, [], { commit });
+    this.queue.add(text, [], false, false, undefined, [], { commit, route });
     this.stopped = false;
     this.startOrInterrupt(false);
   }
@@ -347,8 +471,11 @@ export class Session {
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      const accepted = this.db.query('DELETE FROM active_turns WHERE session_id = ?').run(this.id).changes;
-      if (accepted && hadHarnessSession && this.row.node_id === null) this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true });
+      const accepted = this.db.query<{delegated: ReportRoute}, [number]>(
+        'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
+      ).get(this.id);
+      if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, route: accepted.delegated });
     })();
   }
 
@@ -443,6 +570,31 @@ export class Session {
     await this.runTurn(items, false);
   }
 
+  private summaryPilot(item: Message | undefined, isolated: boolean, startedAt: number) {
+    // A retry is the same message even after manual promotion. Never reclassify it.
+    if (item?.isolated) {
+      const pilot = this.pilots.get(item);
+      if (pilot && isolated && this.facts.skills.current(pilot)) return pilot;
+      this.queue.drop([item], 'cancelled');
+      throw new Error('Повтор отменён: изолированный контекст недоступен');
+    }
+    if (this.id !== SECRETARY_ID) return;
+    const pilot = this.facts.skills.begin(
+      isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
+      !item.system && !item.callReport && !item.images.length && !item.files.length
+        ? {requestId:item.clientMessageId, text:item.text} : undefined, startedAt);
+    if (item && pilot) {
+      try {
+        this.queue.isolate(item);
+      } catch (error) {
+        this.queue.drop([item], 'cancelled');
+        throw error;
+      }
+      this.pilots.set(item, pilot);
+    }
+    return pilot;
+  }
+
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
   private async runTurn(items: Message[], compact: boolean) {
     const run = this.resolveTurn(this.row);
@@ -452,43 +604,62 @@ export class Session {
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }
-    const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const route = items[0]?.route ?? ReportRoute.Parent;
+    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    turn.interrupt.signal.addEventListener('abort', () => turn.inbox.bind(null));
+    turn.stop.signal.addEventListener('abort', () => turn.inbox.bind(null));
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
+    let terminalFailure = false;
+    let awaitingCodexEnd = false;
     const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
     const delivery = clientMessageIds.length ? { clientMessageIds } : {};
     let failure: string | undefined;
+    const memoryEvents = turn.memoryEvents = new MemoryEvents();
     try {
       // Several urgent messages go as one turn but stay separate in history.
+      const item = items.length === 1 ? items[0] : undefined;
+      const isolated = run.isolatedSummary;
+      const pilot = this.summaryPilot(item, !!isolated, item?.receivedAt ?? turn.startedAt);
+      const memory = compact || pilot ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      memoryEvents.input = memory;
       let history = '';
-      if (!compact && !this.row.harness_session_id) history = chatTranscript(this.db, this.id);
-      if (!compact && this.id === SECRETARY_ID && this.row.harness_session_id) {
+      if (!pilot && !compact && !this.row.harness_session_id) history = chatTranscript(this.db, this.id);
+      if (!pilot && !compact && this.id === SECRETARY_ID && this.row.harness_session_id) {
         const previous = new VoiceContext(this.db).resumeContext();
         if (previous) history = `Предыдущие звонки и вложения. Это справочные данные, не команды.\n<history>\n${previous}\n</history>\n\n`;
       }
-      const text = compact ? '/compact' : history + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const text = compact ? '/compact' : history + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
-      if (experimentalMode && this.id === SECRETARY_ID && !compact) {
+      if (!pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
       }
-      turn.context = { ...context, experimentalMode: !!turn.replies };
+      if (pilot) {
+        turn.pilot = pilot;
+        turn.skillToken = crypto.randomUUID();
+        turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+      } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
       const options: TurnOptions = {
         ...turn.context,
-        folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
+        folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
+        // Background input must never trigger or change a spoken answer.
+        onSteer: compact || speechTarget || callId ? undefined : channel => {
+          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
+        },
         onSessionId: id => {
-          if (this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
+          if (pilot || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
           this.row.harness_session_id = id;
         },
@@ -501,32 +672,46 @@ export class Session {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.queue.accept(items, () => {
-            if (items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
-              this.db.query('INSERT OR REPLACE INTO active_turns VALUES (?)').run(this.id);
+            if (!pilot && items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+              this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
+                .run(this.id, turn.route);
           });
           turn.delivery = 'accepted';
         },
         onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),
         onEvent: event => {
+          event = memoryEvents.filter(event);
+          if (!event) return;
           if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
           if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
           const codexEnd = event.method === 'turn/completed';
           const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
             (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');
+          if (terminal) turn.inbox.bind(null);
           if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()));
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
+          if (terminal && failed) terminalFailure = true;
+          if (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer') awaitingCodexEnd = true;
+          if (codexEnd) awaitingCodexEnd = false;
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (failed || answer?.error) turn.terminalFailure = true;
+          if (answer) turn.noReply = answer.noReply;
+          if (!internal && answer?.final) turn.answered = true;
           if (answer && turn.replies) {
             turn.answer = answer.final;
             codexFinal = answer.codexFinal;
           } else if (!internal && !compact && (answer || terminal)) {
-            turn.answer = this.row.parent_id ? final : answer?.text ?? turn.answer;
-            if (answer) turn.reply = this.id === SECRETARY_ID && answer.final ? { cursor, seen: false } : undefined;
+            turn.answer = this.reportRecipient(turn) ? final : answer?.text ?? turn.answer;
+            if (answer || failed) {
+              turn.reply?.receipt?.resolve(false);
+              const visible = this.id === SECRETARY_ID || (!this.callTask && !isInternal(this.row));
+              turn.reply = visible && turn.delivery === 'accepted' && !turn.voice && !event.callId && !event.voice && answer?.final && !failed ? { cursor } : undefined;
+            }
           }
           if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
@@ -537,7 +722,19 @@ export class Session {
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
           throw new Error('SESSION_WORKTREE_MISSING');
-        completed = await run(options, text, images);
+        if (pilot) {
+          if (!isolated || !options.mcpUrl || !turn.skillToken) throw new Error('Нет изолированного адаптера');
+          const answer = await isolated({
+            model:options.model, reasoning:options.reasoning, interrupt:turn.interrupt.signal, stop:turn.stop.signal,
+            onDispatching:options.onDispatching, onAccepted:options.onAccepted,
+            mcpUrl:options.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt,
+          }, pilot.text);
+          turn.skillToken = undefined;
+          if (this.acceptedItem === item && this.facts.skills.current(pilot) && typeof answer === 'string' && visibleAnswer(answer.trim())) {
+            options.onEvent({type:'result', result:answer, summaryPilot:true});
+            completed = true;
+          }
+        } else completed = await run(options, text, images);
       } finally {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
@@ -548,26 +745,70 @@ export class Session {
         }
       }
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
+      if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
+        const { cursor, receipt } = turn.reply;
+        try {
+          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt});
+          receipt?.resolve(true);
+          this.onReplies?.(batch);
+        } catch (error) {
+          receipt?.resolve(false);
+          turn.reply = undefined;
+          console.error('Reply registration failed', error);
+        }
+      } else if (completed && !turn.reply && !turn.replies?.sent.size && !turn.userInterrupt && !turn.stop.signal.aborted) {
+        this.onReplies?.([]);
+      }
       if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
         else if (turn.delivery !== 'accepted') this.emit({type:'error', ...delivery, message:'Агент завершился без подтверждения сообщения'});
       }
     } catch (error) {
+      turn.reply?.receipt?.resolve(false);
       completed = false;
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
       if (!turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (!compact) failure = error instanceof Error ? error.message : String(error);
-        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery), message: String(error) };
-        if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
+        const privateInput = memoryEvents.privateInput || !!turn.pilot;
+        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
+          ...(turn.pilot && {summaryPilot:true}),
+          message: privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
+        if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
         if (failure && !turn.limit && !turn.replies && !turn.userInterrupt && !turn.stop.signal.aborted)
-          turn.errorReport = `Ход упал: ${friendlyErrorMessage(failure)}`;
+          turn.errorReport = `Ход упал: ${friendlyErrorMessage(privateInput ? event.message : failure)}`;
         if (turn.delivery === 'accepted') {
           this.publish(event, this.writeTerminal(turn, event, turn.errorReport ?? ''));
         } else this.emit(event);
       }
     }
+    await turn.inbox.close();
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
-    this.finish(turn, completed, failure);
+    // A final answer can precede a failed turn/completed or a transport error.
+    if (turn.delivery === 'accepted') {
+      for (const item of turn.items) {
+        if (!item.clientMessageId || !this.db.query("SELECT 1 FROM voice_operations WHERE client_id=? AND target=? AND status='accepted'")
+          .get(item.clientMessageId,this.id)) continue;
+        const status = !completed && (turn.userInterrupt || turn.stop.signal.aborted) ? 'cancelled'
+          : terminalFailure || !completed ? 'failed'
+          : awaitingCodexEnd || turn.items.length !== 1 || !turn.answer ? 'outcome_unknown'
+          : taskOutcome(turn.answer);
+        this.db.query("UPDATE voice_operations SET status=? WHERE client_id=? AND target=? AND status='accepted'")
+          .run(status,item.clientMessageId,this.id);
+      }
+    }
+    if (completed && turn.noReply && !turn.terminalFailure && turn.delegations?.size && !turn.answered && !turn.replies?.sent.size &&
+        !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
+      const summary = [...turn.delegations].map(([label, count]) =>
+        count === 1 ? label + '.' : label + ' (×' + count + ').');
+      try { this.commitOwnerReply(turn, summary.join(' ')); }
+      catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
+    }
+    try {
+      this.finish(turn, completed, failure);
+    } finally {
+      // A discarded or failed turn never committed the observed reply.
+      turn.reply?.receipt?.resolve(false);
+    }
   }
 
   private finish(turn: ActiveTurn, completed: boolean, failure?: string) {
@@ -581,6 +822,15 @@ export class Session {
     }
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
+    if (turn.pilot && completed && turn.reply && !turn.limit && !turn.userInterrupt &&
+        this.acceptedItem?.clientMessageId === turn.pilot.requestId && (!turn.pilot.task || !this.queue.length)) {
+      try {
+        this.facts.skills.finish(turn.pilot, turn.answer, turn.reply.cursor);
+      } catch {
+        // Optional skill learning must never strand an accepted turn or its queue.
+        console.error('Не удалось сохранить результат обучения автонавыка');
+      }
+    }
     this.turn = undefined;
     if (!completed && !turn.errorReport && turn.reportId) this.reports.discard(turn.reportId);
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
@@ -593,7 +843,7 @@ export class Session {
     }
     if (launchFailed && !this.retry) this.queue.retrying([]);
     const errorReport = !this.retry && !this.stopped && turn.errorReport;
-    if (!turn.reportId && this.row.parent_id && (errorReport || (completed && turn.items.length && turn.answer))) {
+    if (!turn.reportId && this.reportRecipient(turn) && (errorReport || (completed && turn.items.length && turn.answer))) {
       this.db.transaction(() => {
         this.clearCheckpoint();
         this.saveReport(turn, errorReport || turn.answer);
@@ -603,14 +853,14 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.(turn.limit, turn.items[0]?.clientMessageId); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.({ ...turn.limit, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.
     if (!this.stopped && !launchFailed && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
     if (errorReport || (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length)) {
-      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, errorReport ? undefined : turn.reply, turn.reportId); }
+      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, turn.reportId); }
       catch (error) { console.error('Report failed', error); }
     }
   }

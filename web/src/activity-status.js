@@ -1,12 +1,16 @@
+import { storageKey } from './host-storage.js';
 import { publicTool, toolLabel, actionLabel } from '../../server/tool-label.js';
 
 import { publicHeading } from '../../server/public-progress.js';
 
-const preference = 'secretary-show-progress';
-export function progressEnabled() {
+export function progressEnabled(host) {
+  const preference = storageKey('secretary-show-progress', host);
+  if (!preference) return true;
   try { return localStorage.getItem(preference) !== '0'; } catch { return true; }
 }
-export function saveProgress(enabled) {
+export function saveProgress(enabled, host) {
+  const preference = storageKey('secretary-show-progress', host);
+  if (!preference) return false;
   try { localStorage.setItem(preference, enabled ? '1' : '0'); return true; } catch { return false; }
 }
 

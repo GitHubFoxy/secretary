@@ -119,14 +119,14 @@ test('поисковый индекс перестраивается при см
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('удаление события очищает поиск, даже если rowid используется повторно', () => {
+test('удаление всех событий очищает поиск и не освобождает rowid', () => {
   const db = openDatabase(':memory:');
   try {
     const id = writeEvent(db, 2, {type:'result', result:'удалённый факт'});
     expect(recall(db, 2, 'удалённый')).toHaveLength(1);
     db.query('DELETE FROM events WHERE session_id = ?').run(2);
     expect(recall(db, 2, 'удалённый')).toEqual([]);
-    expect(writeEvent(db, 2, {type:'result', result:'новый факт'})).toBe(id);
+    expect(writeEvent(db, 2, {type:'result', result:'новый факт'})).toBeGreaterThan(id);
     expect(recall(db, 2, 'новый')).toHaveLength(1);
     expect(recall(db, 2, 'удалённый')).toEqual([]);
   } finally { db.close(); }
@@ -163,4 +163,46 @@ test('миграция версии 2 связывает FTS rowid с исход
     db.query('DELETE FROM events WHERE rowid = ?').run(id);
     expect(recall(db, 2, 'сохранённый')).toEqual([]);
   } finally { db.close(); }
+});
+
+test('после удаления конца старой истории и перезапуска rowid растёт между сессиями', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-event-id-'));
+  const path = join(dir, 'db');
+  try {
+    const old = new Database(path);
+    old.run('CREATE TABLE events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)');
+    old.run(`INSERT INTO events(rowid, session_id, json, time) VALUES
+      (7, 1, '{"type":"result","result":"архив"}', ''),
+      (42, 2, '{}', ''), (43, 2, '{}', '')`);
+    old.close();
+    let db = openDatabase(path);
+    db.run('DELETE FROM events WHERE session_id = 2');
+    db.close();
+    db = openDatabase(path);
+    try {
+      expect(db.query('SELECT rowid FROM events').all()).toEqual([{ rowid: 7 }]);
+      expect(recall(db, 1, 'архив')).toHaveLength(1);
+      expect(writeEvent(db, 3, { type: 'status' })).toBeGreaterThan(43);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('старые активные ходы и расписания не получают маршрут в Secretary при обновлении', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-upgrade-'));
+  try {
+    const path = join(dir, 'old.sqlite');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE active_turns (session_id INTEGER PRIMARY KEY);
+      INSERT INTO active_turns VALUES (2);
+      CREATE TABLE schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL,
+        text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER);
+      INSERT INTO schedules VALUES (1, 2, 'личное', NULL, 123, NULL);
+    `);
+    old.close();
+    const db = openDatabase(path);
+    expect(db.query('SELECT session_id, delegated FROM active_turns').values()).toEqual([[2, 0]]);
+    expect(db.query('SELECT text, next_run, delegated FROM schedules').values()).toEqual([['личное', 123, 0]]);
+    db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });

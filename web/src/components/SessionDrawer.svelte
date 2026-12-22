@@ -1,4 +1,5 @@
 <script>
+  import { getContext } from 'svelte';
   import { prefersReducedMotion } from 'svelte/motion';
   import { machineInfo } from '../nodes.js';
   import { fade, fly } from 'svelte/transition';
@@ -6,7 +7,7 @@
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   function follow(event, id) {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -54,12 +55,17 @@
   const hiddenSessions = $derived(sessions.filter(s => !s.internal && s.hidden));
   const hiddenGroups = $derived(groups(hiddenSessions));
 
-  let expanded = $state(new Set(JSON.parse(localStorage.getItem('expanded-specialists') || '[]')));
+  const expandedKey = getContext('storageKey')?.('expanded-specialists');
+  function readExpanded() {
+    try { return new Set(expandedKey && JSON.parse(localStorage.getItem(expandedKey))); }
+    catch { return new Set(); }
+  }
+  let expanded = $state(readExpanded());
   function toggle(id) {
     const next = new Set(expanded);
     next.has(id) ? next.delete(id) : next.add(id);
     expanded = next;
-    localStorage.setItem('expanded-specialists', JSON.stringify([...next]));
+    try { if (expandedKey) localStorage.setItem(expandedKey, JSON.stringify([...next])); } catch { /* In memory only. */ }
   }
 
   const statusText = { running: 'работает', idle: 'свободен', interrupted: 'прерван', stopped: 'остановлен' };
@@ -72,6 +78,12 @@
 </script>
 
 <svelte:window onkeydown={e => { if (open && e.key === 'Escape') onclose(); }} />
+
+{#snippet badge(count)}
+  {#if count > 0}
+    <span class="shrink-0 rounded-full bg-white px-1.5 text-xs font-semibold text-black" aria-label="Непрочитанные ответы: {count}">{count}</span>
+  {/if}
+{/snippet}
 
 {#snippet agentLine(s)}
   <span class="flex items-center gap-1 truncate text-xs text-neutral-500"><Icon name={s.harness} class="size-3 shrink-0 {harnessInfo(s.harness).accent}" />{modelLabel(s.model)}{#if s.reasoning}<span>· {s.reasoning}</span>{/if}</span>
@@ -86,6 +98,7 @@
       <span class="flex min-w-0 items-center gap-2">
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
+        {@render badge((unread[s.id] ?? 0) + (unfolded ? 0 : workers.reduce((n,w) => n + (unread[w.id] ?? 0), 0)))}
       </span>
       {#if active || s.node_id != null || nodes.length}
         <span class="flex items-baseline gap-1 whitespace-nowrap pl-3.5 text-xs text-neutral-400">
@@ -135,7 +148,7 @@
   <aside class="flex h-full flex-col border-r border-neutral-900 bg-neutral-950" style:transform="translateX({offset}px)" style:transition={dragging ? 'none' : 'transform 150ms ease-out'} style:touch-action="pan-y" ontouchstart={touchStart} ontouchmove={touchMove} ontouchend={touchEnd} ontouchcancel={touchEnd}>
     <div class="flex items-center justify-between border-b border-neutral-900 px-4 py-3">
       <a href={sessionHref(secretaryId)} class="min-w-0 cursor-pointer text-left" aria-label="Открыть основной чат" onclick={e => follow(e, secretaryId)}>
-        <span class="block truncate text-sm font-semibold text-neutral-100">Secretary</span>
+        <span class="flex items-center gap-2 text-sm font-semibold text-neutral-100">Secretary {@render badge(unread[secretaryId])}</span>
         {#if secretary}{@render agentLine(secretary)}{/if}
       </a>
       <button class="icon-btn" aria-label="Закрыть" onclick={onclose}>

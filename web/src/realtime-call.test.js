@@ -1,15 +1,16 @@
 import { test, expect } from 'bun:test';
 import { realtimeCall } from './realtime-call.js';
+import { realtimeTransport } from './realtime-transport.js';
 
 const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
 
 function mock(model = 'model') {
-  const turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
+  const packetIds = [], turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
   let receive, commits = 0;
   const api = {
     async start(model, voice, callback) { receive = callback; },
-    audio(data) { sent.push(atob(data)); },
+    audio(data,id) { packetIds.push(id); sent.push(atob(data)); },
     commit(id) { turns.push(id); commits++; },
     played(id) { played.push(id); },
     cancel(ms) { cancelled.push(ms); },
@@ -31,7 +32,7 @@ function mock(model = 'model') {
   const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
   call.start(model, 'voice');
   const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
-  return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
+  return {packetIds, turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
 
 test('PCM16 LE сохраняет тихое начало до подтверждения речи после короткой паузы', () => {
@@ -206,6 +207,19 @@ test('Live передаёт непрерывный PCM, принимает от�
   expect(m.sent).toHaveLength(33);
 });
 
+test('Live ждёт фокуса при mute с уже полученным первым пакетом liveAudio', () => {
+  const m = mock('gpt-live-1');
+  m.call.focus(false);
+  m.receive({kind:'liveAudio', audio:btoa('\0\x10'.repeat(2400))});
+  m.call.resetInput();
+  expect(m.sources).toHaveLength(0);
+  m.call.focus(true);
+  expect(m.sources).toHaveLength(1);
+  m.call.focus(false);
+  expect(m.sources[0].stopped).toBe(true);
+  m.call.stop();
+});
+
 test('тихий статус не создаёт источники звука и не прерывает речь, в том числе при mute',()=>{
   const m = mock('gpt-live-1');
   const status = () => m.receive({kind:'task',message:'Поручение №2 · в работе'});
@@ -238,4 +252,61 @@ test('после перебивания следующий ответ слыше
   reply();
   expect(m.sources).toHaveLength(2);
   m.call.stop();
+});
+
+test('запоздалый ответ подтверждения не вытесняет новую запись и её воспроизведение', () => {
+  const m = mock({mode:'cascade'});
+  const late = {kind:'answer',turnId:crypto.randomUUID()};
+  m.feed(speech,12);
+  m.receive(late);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive(late);
+  m.receive({kind:'audio',turnId,audio:btoa('\0\0'.repeat(2400))});
+  expect(m.sources).toHaveLength(1);
+  m.receive({kind:'done',turnId});
+  m.receive(late);
+  expect(m.sources[0].stopped).not.toBe(true);
+  m.sources[0].onended();
+  expect(m.played).toEqual([turnId]);
+});
+
+test('Cascade отбрасывает длинную реплику целиком и слушает снова только после паузы', async () => {
+  const commands = [], updates = [], errors = [];
+  const active = {ready:Promise.resolve(true)};
+  const api = realtimeTransport(async cmd => { commands.push(cmd); }, () => active);
+  const call = realtimeCall(api, {currentTime:0}, change => updates.push(change), error => errors.push(error));
+  const model = {mode:'cascade'};
+  await call.start(model, 'voice');
+  const feed = (samples, n) => { for (let i=0; i<n; i++) call.frame(samples); };
+  feed(silence, 55);
+  feed(speech, 40);
+  feed(silence, 10);
+  // 55 кадров с началом речи, ещё 28 кадров речи и 10 кадров паузы.
+  feed(speech, 58000 / 25 - 55 - 28 - 10);
+  await Promise.resolve();
+  expect(commands.filter(c => c.type === 'realtimeCommit')).toHaveLength(0);
+  expect(commands.filter(c => c.type === 'realtimeDiscard')).toEqual([
+    expect.objectContaining({streamId:commands[0].streamId,turnId:commands[1].turnId}),
+  ]);
+  expect(updates.filter(u => u.task)).toEqual([{task:expect.stringMatching(/повторите короче/i)}]);
+  const count = commands.length;
+  feed(speech, 160);
+  feed(silence, 31);
+  feed(speech, 40);
+  feed(silence, 32);
+  expect(commands).toHaveLength(count);
+  expect(call.streaming).toBe(false);
+  feed(speech, 16);
+  feed(silence, 32);
+  expect(updates.findLast(u => 'task' in u).task).toBe('');
+  const next = commands.at(-1);
+  expect(next.type).toBe('realtimeCommit');
+  expect(next.streamId).toBe(commands[0].streamId);
+  expect(commands.slice(count).filter(c => c.type === 'realtimeAudio' && c.streamId === next.streamId)).toHaveLength(48);
+  const packets = commands.filter(c=>c.type === 'realtimeAudio');
+  expect(commands[1].turnId).toBeTruthy();
+  expect([...new Set(packets.map(c=>c.turnId))]).toEqual([commands[1].turnId,next.turnId]);
+  expect(errors).toEqual([]);
+  call.stop();
 });

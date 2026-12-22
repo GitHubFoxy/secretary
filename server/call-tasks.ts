@@ -1,3 +1,4 @@
+import { taskOutcome, type TaskOutcome } from './task-outcome';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { specialistModel } from './persona';
@@ -11,7 +12,7 @@ type Task = {
   signal: AbortSignal;
   revision: string;
   cancelled: boolean;
-  report?: Message;
+  report?: {message: Message; outcome: TaskOutcome};
 };
 
 export class CallTasks {
@@ -19,16 +20,30 @@ export class CallTasks {
   private tasks = new WeakMap<Session, Task>();
   // The socket lifetime cannot survive a restart. Durable message_receipts prevent
   // the original utterance from being accepted again, even in a different call.
-  private receipts = new WeakMap<AbortSignal, Map<string, {request:string; task:Task}>>();
+  private receipts = new WeakMap<AbortSignal, Map<string, {request:string; task:Task; revision:string}>>();
 
   constructor(private sessions: Sessions, private insert: (settings: NewSession) => Session) {}
+
+  private pending(task: Task) {
+    return task.session.queue.list().find(item => item.clientMessageId === task.revision);
+  }
 
   private status(task: Task) {
     const {id:taskId, status} = task.session.info;
     if (task.cancelled) return {taskId, status:status === 'running' ? 'cancelling' : 'cancelled'};
-    if (status === 'interrupted') return {taskId, status};
-    if (task.session.queue.list().some(item => item.clientMessageId === task.revision && !item.delivering)) return {taskId, status:'queued'};
-    return {taskId, status:task.report ? 'completed' : status};
+    const pending = this.pending(task);
+    if (pending) return {taskId, status:status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
+    const input = task.session.events().findLast(event => event.clientMessageId === task.revision);
+    if (input?.type === 'cancelled' || input?.type === 'delivery_uncertain') return {taskId, status:input.type};
+    if (!task.report) return {taskId, status};
+    const parent = this.sessions.get(SECRETARY_ID);
+    const {message:report, outcome} = task.report;
+    if (parent.queue.has(report)) return {taskId, status:report.delivering ? 'running' : 'queued'};
+    const matches = (event: {queueId?: number}) => event.queueId === report.id;
+    const delivery = parent.events(32).findLast(matches) ?? parent.events().findLast(matches);
+    if (delivery?.type === 'cancelled') return {taskId, status:'cancelled'};
+    if (delivery?.type !== 'user' || input?.type !== 'user') return {taskId, status:'delivery_uncertain'};
+    return {taskId, status:outcome};
   }
 
   async run({action, message, taskId}: {action:string; message?:string; taskId?:number}) {
@@ -51,6 +66,8 @@ export class CallTasks {
       const prior = receipts.get(key);
       if (!prior || action === 'status') return;
       if (prior.request !== request) throw new Error('Поручение по этой реплике уже принято');
+      if (!prior.task.cancelled && prior.revision !== prior.task.revision)
+        return {taskId:prior.task.session.id, status:'idle'};
       return this.status(prior.task);
     };
     const previous = replay();
@@ -79,11 +96,11 @@ export class CallTasks {
         return this.status(task);
       }
       if (task.report) {
-        if (!parent.queue.has(task.report) || task.report.delivering) {
-          if (action === 'update') throw new Error('Нельзя изменить поручение: отчёт уже передан');
+        if (!parent.queue.has(task.report.message) || task.report.message.delivering) {
+          if (action === 'update') throw new Error('Нельзя изменить поручение: отчёт уже вышел из очереди или передаётся');
           return this.status(task);
         }
-        parent.queue.drop([task.report], 'cancelled');
+        parent.queue.drop([task.report.message], 'cancelled');
         task.report = undefined;
       }
       task.cancelled = action === 'cancel';
@@ -93,7 +110,7 @@ export class CallTasks {
       task.revision = crypto.randomUUID();
       this.sessions.stop(session.id);
     }
-    receipts.set(key, {request, task});
+    receipts.set(key, {request, task, revision:task.revision});
     if (action === 'update') task.session.sendReplacement(message!, task.revision);
     else if (action === 'start') task.session.send(message, [], false, false, undefined, [], task.revision);
     return this.status(task);
@@ -107,8 +124,11 @@ export class CallTasks {
     }
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
-    if (!task.cancelled && !task.report && visibleAnswer(answer)) {
-      task.report = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), commit);
+    // A failed launch leaves the same revision available for retry. Discard its
+    // provisional outbox entry so recovery cannot deliver it as a final answer.
+    if (!task.cancelled && !task.report && !this.pending(task) && visibleAnswer(answer)) {
+      const message = this.sessions.get(SECRETARY_ID).enqueueReport(reportText(session.info, answer), commit, true);
+      task.report = {message, outcome:taskOutcome(answer)};
     } else commit?.();
     return true;
   }

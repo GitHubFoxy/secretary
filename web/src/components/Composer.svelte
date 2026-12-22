@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import { onMount, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import { clipboardImages } from '../clipboard-images.js';
@@ -241,7 +243,7 @@
         if (current.mode === 'video') {
           const file = new File(parts, 'video.' + (active.mimeType.split(/[/;]/)[1] || 'webm'), {type:active.mimeType}), length = Math.min(60, seconds);
           const ready = Promise.all(captured.filter(frame => frame.time < length).map(async frame => ({...await frame.data, video:{seconds:length, time:frame.time, note:true}})))
-            .then(frames => { if (!frames.length) throw new Error('Не удалось получить кадры видео'); return finishVideo(file, frames, length, Number(videoInterval)); })
+            .then(frames => { if (!frames.length) throw new Error('Не удалось получить кадры видео'); return finishVideo(file, frames, length, Number(videoInterval), hostFetch); })
             .catch(error => ({error:error.message}));
           return onvideo({id:current.id, url:URL.createObjectURL(file), video:{seconds:length, time:0, note:true}, ready});
         } else return onvoice({id:current.id, key:crypto.randomUUID(), seconds, wav:wavFromRecording(parts)});
@@ -253,7 +255,7 @@
   // Поле растёт вместе с текстом; больше максимальной высоты (max-h в разметке) прокручивается.
   function fit() {
     area.style.height = 'auto';
-    area.style.height = area.scrollHeight + 'px';
+    if (value.trim()) area.style.height = area.scrollHeight + 'px';
   }
   $effect(() => { void value; if (area) fit(); });
   // Высота зависит и от ширины: при запуске из кэша поле может появиться раньше, чем у него есть ширина.
@@ -276,7 +278,7 @@
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
     const prepare = async () => {
-      try { return video ? await prepareVideo(file, interval) : {frames:[await prepareImage(file)], file}; }
+      try { return video ? await prepareVideo(file, interval, hostFetch) : {frames:[await prepareImage(file)], file}; }
       catch (error) { return {error:error.message}; }
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
@@ -336,7 +338,13 @@
   });
   function paste(e) {
     const files = clipboardImages(e.clipboardData);
-    if (files.length) { e.preventDefault(); add(files); }
+    if (files.length) { e.preventDefault(); add(files); return; }
+    if (value.slice(0, area.selectionStart).trim() || value.slice(area.selectionEnd).trim()) return;
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text || (!value && text === text.trim())) return;
+    e.preventDefault();
+    area.setRangeText(text.trim(), 0, area.value.length, 'end');
+    area.dispatchEvent(new Event('input', {bubbles:true}));
   }
 
   let canSubmit = $derived(!disabled && !finishing && (comment

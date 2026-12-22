@@ -2,25 +2,28 @@
   let active;
 </script>
 <script>
-  import { onMount } from 'svelte';
+  import { getContext, onMount } from 'svelte';
   import { sleepState } from './sleep-timer.js';
   let { src, video = false, round = false, poster = '', title = 'Медиафайл' } = $props();
   let media = $state(), playing = $state(false), current = $state(0), length = $state(0), speed = $state(1), timer = $state('off'), error = $state('');
   let deadline = null, originalVolume = 1;
   let key = $derived(`media:${src.split('?')[0]}`);
   const format = n => `${Math.floor((n || 0) / 60)}:${String(Math.floor((n || 0) % 60)).padStart(2, '0')}`;
+  const positionsKey = getContext('storageKey')?.('media-positions');
   function save() {
+    if (!positionsKey) return;
     try {
-      const positions = JSON.parse(localStorage.getItem('media-positions') || '{}');
+      const positions = JSON.parse(localStorage.getItem(positionsKey) || '{}');
       delete positions[key];
       if (media.currentTime > 0 && !media.ended) positions[key] = media.currentTime;
-      localStorage.setItem('media-positions', JSON.stringify(Object.fromEntries(Object.entries(positions).slice(-100))));
+      localStorage.setItem(positionsKey, JSON.stringify(Object.fromEntries(Object.entries(positions).slice(-100))));
     } catch {}
   }
   function restore() {
     length = Number.isFinite(media.duration) ? media.duration : 0;
+    if (!positionsKey) return;
     try {
-      const position = JSON.parse(localStorage.getItem('media-positions') || '{}')[key];
+      const position = JSON.parse(localStorage.getItem(positionsKey) || '{}')[key];
       if (position > 0 && position < length) media.currentTime = position;
     } catch {}
   }

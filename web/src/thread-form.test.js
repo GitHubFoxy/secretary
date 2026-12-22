@@ -44,3 +44,15 @@ test('явный Host отличается от машины текущего ч
   draft.folder = '/work';
   expect(canCreate(draft, [])).toBe(false);
 });
+
+test('Windows: только абсолютная локальная папка на выбранной машине', () => {
+  const machines = [...nodes, { ...nodes[0], id: 'win', platform: 'win32' }];
+  const valid = (folder, nodeId = 'win') => canCreate({ folder, nodeId, harness: 'codex', platform: 'win32' }, machines);
+  for (const folder of ['C:\\', 'd:/мой проект', 'C:\\Users\\demo']) {
+    expect(valid(folder)).toBe(true);
+    for (const id of [null, 'a', 'unknown']) expect(valid(folder, id)).toBe(false);
+  }
+  for (const folder of ['/work', '\\work', 'C:work', 'work', '\\\\host\\share', '//host/share',
+    '\\\\?\\C:\\work', '\\\\.\\pipe\\name', 'C:/NUL.txt', 'D:\\aux\\a', 'C:/COM1', 'C:/demo.', 'C:/demo ', 'C:/demo /work', 'C:/a:b', 'C:/a\0b'])
+    expect(valid(folder)).toBe(false);
+});

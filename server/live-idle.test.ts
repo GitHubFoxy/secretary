@@ -1,3 +1,4 @@
+import { dictationChat } from './test-fixtures/dictation';
 import {liveTestClock} from './test-fixtures/live-test-clock';
 import {expect, test} from 'bun:test';
 import {Realtime} from './realtime';
@@ -29,21 +30,22 @@ class Socket {
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
 }
 
-async function fixture() {
+async function fixture(chat?:import('./live-chat').LiveChat, tools?:ConstructorParameters<typeof Realtime>[7]) {
   const events:any[] = [], sockets:Socket[] = [], runs:string[] = [];
   const send = (e:object)=>events.push(e);
   const model = 'gpt-live-1';
   const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'default'};
-  const rt = new Realtime({requireActive(){}} as unknown as VoiceCalls,()=>{},{
+  const call = {turnIds:new Set<string>()};
+  const rt = new Realtime({requireActive(){return call;}} as unknown as VoiceCalls,()=>{},{
     SECRETARY_REALTIME_MODEL:model,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid',SECRETARY_REALTIME_KEY:'test',
   },()=>{
     const socket = new Socket();
     sockets.push(socket);
     return socket as unknown as WebSocket;
   },{
-    list:()=>[{id:1,name:'task'}],
+    list:()=>chat ? [] : [{id:1,name:'task'}],
     run(action:string) { runs.push(action); return {task:1,status:'running'}; },
-  } as unknown as LiveTasks);
+  } as unknown as LiveTasks,chat,undefined,tools);
   await rt.start(cmd,send);
   const stream = rt.stream(cmd,send);
   const speak = ()=>{ stream.audio(voice); stream.audio(voice); };
@@ -353,4 +355,81 @@ scenario('самостоятельное закрытие провайдером
   expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(0);
   expect(ws.readyState).toBe(3);
   expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
+});
+
+for (const split of [false,true]) test('Native передаёт диктовку только после подтверждения, две реплики='+split,async()=>{
+  const clock = liveTestClock();
+  const target = dictationChat();
+  const f = await fixture(target.chat);
+  try {
+    f.speak();
+    const [ws] = f.sockets;
+    ws.start();
+    const say = (delta:string)=>ws.receive('session.input_transcript.delta',{delta});
+    const delegate = (id:string)=>ws.receive('session.delegation.created',{delegation:{id,target:'client'}});
+    say('Передай в');
+    say(split ? ' чат.' : ' чат: ');
+    if (split) {
+      delegate('prefix');
+      expect(f.events.some(e=>e.kind==='proposal')).toBe(false);
+    }
+    say('При');
+    say('вет!');
+    if (split) clock.advance(2100);
+    else delegate('body');
+    delegate('body');
+    const proposals = f.events.filter(e=>e.kind==='proposal');
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({action:'secretary',text:'Привет!'});
+    expect(target.sent).toEqual([]);
+    const decision = {...proposals[0],thread:1};
+    await f.stream.decision(decision);
+    await expect(f.stream.decision(decision)).rejects.toThrow();
+    await Bun.sleep(0);
+    expect(target.sent).toEqual(['Привет!']);
+    expect(f.runs).toEqual([]);
+  } finally { f.rt.close(f.send); target.close(); clock.restore(); }
+});
+
+test('повторный старт Native с теми же идентификаторами не принимает display старого потока',async()=>{
+  const displays:((value:string)=>void)[] = [];
+  const {rt,cmd,send,events} = await fixture(undefined,(_,display)=>{
+    displays.push(display);
+    return {} as import('./voice-tools').VoiceTools;
+  });
+  try {
+    rt.close(send);
+    await rt.start(cmd,send);
+    displays[0]('private');
+    displays[1]('current');
+    expect(events.filter(e=>e.kind==='toolResult').map(e=>e.value)).toEqual(['current']);
+  } finally { rt.close(send); }
+});
+
+test('Native #543: ложный ответ не продлевает соединение и не переходит в следующий сокет',async()=>{
+  const clock = liveTestClock();
+  const f = await fixture(undefined,()=>({
+    schemas:()=>[], suggest:()=>({name:'delivery',args:{}}),
+  } as unknown as import('./voice-tools').VoiceTools));
+  try {
+    f.speak();
+    const [ws] = f.sockets;
+    ws.start();
+    ws.receive('session.input_transcript.delta',{delta:'Ты отправил?'});
+    clock.advance(2000);
+    const proposal = f.events.at(-1);
+    expect(proposal).toMatchObject({kind:'proposal',tool:{name:'delivery'}});
+    clock.advance(14000);
+    ws.receive('session.output_audio.delta',{delta:voice});
+    ws.receive('session.output_transcript.delta',{delta:'Уже отправил'});
+    clock.advance(1000);
+    ws.acknowledge();
+    expect(f.events.at(-1)).toMatchObject({kind:'dismiss',token:proposal.token});
+    await expect(f.stream.decision({token:proposal.token,action:'tool',...proposal.tool})).rejects.toThrow();
+    f.speak();
+    f.sockets[1].start();
+    expect(JSON.stringify(f.sockets[1].sent)).not.toContain('Уже отправил');
+    f.sockets[1].receive('session.output_audio.delta',{delta:voice});
+    expect(f.events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
+  } finally { f.rt.close(f.send); clock.restore(); }
 });

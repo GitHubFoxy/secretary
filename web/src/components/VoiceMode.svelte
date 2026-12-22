@@ -1,107 +1,59 @@
 <script>
   import { realtimeCall, rate } from '../realtime-call.js';
-  import { streamRecognition } from '../stream-recognition.js';
+  import { watchCallAudioRoute } from '../call-audio-route.js';
+  import { resumeAudio } from '../speech.js';
+  import CallModel from './CallModel.svelte';
+  import { callCatalog } from '../call-catalog.svelte.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
-  import { nativeOnly, savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
-  import { activeAsr, loadVoiceOptions } from '../call-voice.js';
+  import { nativeOnly, savedRoute, saveRoute, supportsRoute } from '../call-route.js';
   import CallSurface from './CallSurface.svelte';
   import CallFace from './CallFace.svelte';
   import { onDestroy, untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  import { wavFromRecording } from '../voice.js';
-  import { VAD, microphoneFrame, initialVoiceActivity } from '../voice-vad.js';
-  import { isTurnComplete } from '../voice-turn.js';
+  import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
-    delegated, realtime, streamAsr, view, onview, onprofile, speechError = '',
-    voiceMessages = [], smartTurn = true, sessionId, running = false, processing = false, speaking = false,
-    connected = false, openedAt = performance.now(), onstart, onvoice, onphoto, oncamera,
-    onpausespeech, onstopspeech, onclose,
+    routeHost, delegated, realtime, view, onview, onprofile,
+    connected = false, openedAt = performance.now(), onstart, onphoto, oncamera, onclose,
   } = $props();
 
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
   let camera = $state(null), video = $state(null), facing = $state('environment'), cameraStatus = $state('');
   let cameraRequest = 0;
   const hasMedia = !!navigator.mediaDevices?.getUserMedia;
-  let recording = null, audio, autostarted = $state(false), disposed = false, lastKey = $state(null), timing;
+  let audio, autostarted = $state(false), disposed = false;
+  let route = $state.raw(untrack(() => savedRoute(routeHost)));
+  const catalog = callCatalog(() => connected && realtime);
+  const {id:model, voice} = $derived(route);
+  let storageWarning = $state(false), phase = $state(''), latency = $state(null);
+  let live, microphone, vad, inPhrase = $state(false);
+  const checked = $derived(!model ? (catalog().cascadeReady || catalog().directReady) : model.mode === 'cascade' ? catalog().cascadeReady : catalog().directReady);
+  const unavailable = $derived(!supportsRoute(catalog(), model, voice));
+  const routeBusy = $derived(!connected || starting || inPhrase || !!phase || !checked);
+  const talking = $derived(phase === 'Озвучиваю');
 
-  const saved = savedRoute();
-  let catalog = $state([]), model = $state(saved.id), voice = $state(saved.voice);
-  let checked = $state(false), storageWarning = $state(false);
-  const unavailable = $derived(!!model && !supportsVoice(catalog, model, voice));
-  const routeBusy = $derived(!connected || starting || running || processing || speaking || !!phase || (!!model && !checked));
-  let phase = $state(''), latency = $state(null);
-  let live, microphone;
-  let streamingAsr = $state(''), pendingAsr = $state(false);
-  function selectAsr(option) {
-    const next = streamAsr && (option?.streaming ?? option?.id === 'realtime') ? option.id : '';
-    if (next === streamingAsr) return;
-    streamingAsr = next;
-    // Loading the catalog must not discard an utterance already being recorded.
-    if (!connected || model || (!listening && !microphone)) return;
-    if (live?.busy || recording?.startSeconds != null) pendingAsr = true;
-    else finish(false, true);
-  }
-  $effect(() => {
-    if (!connected || !streamAsr || model) return;
-    const controller = new AbortController();
-    async function refresh() {
-      try {
-        const options = await loadVoiceOptions(controller.signal);
-        if (!controller.signal.aborted) selectAsr(activeAsr(options));
-      } catch {
-        // Keep the existing recorded-audio fallback if streaming options are unavailable.
-      }
-    }
-    refresh();
-    return () => controller.abort();
-  });
-  const talking = $derived(model ? phase === 'Озвучиваю' : speaking);
-
-  $effect(() => {
-    const api = realtime;
-    checked = false;
-    catalog = [];
-    if (!connected) return;
-    let stale = false;
-    async function refresh() {
-      let list;
-      try { list = directModels(await api.models()); }
-      catch { list = []; }
-      if (stale || disposed) return;
-      catalog = list;
-      checked = true;
-    }
-    refresh();
-    return () => { stale = true; };
-  });
-
-  function choose(id, nextVoice) {
-    if (routeBusy || (id && !supportsVoice(catalog, id, nextVoice))) return;
-    if (live?.busy || live?.streaming || recording?.startSeconds != null) {
-      hint = 'Дождитесь конца фразы перед сменой режима.';
-      return;
-    }
-    const resume = listening;
-    finish(false);
-    onstopspeech?.();
-    model = id;
-    voice = id ? nextVoice : '';
-    storageWarning = !saveRoute(model, voice);
+  function choose(next) {
+    if (routeBusy || live?.streaming || !supportsRoute(catalog(), next.id, next.voice)) return;
+    const resume = listening || !model;
+    finish();
+    route = next;
+    storageWarning = !saveRoute(route, routeHost);
     hint = '';
-    latency = null;
     if (resume) listen();
   }
 
+  let releaseRoute;
   let taskNotice = $state('');
   function toggleMic() {
-    if (!model || !live || starting || live.streaming) {
-      if (listening || starting) finish(false);
+    if (!live || starting || live.streaming) {
+      if (listening || starting) finish();
       else listen();
       return;
     }
     listening = !listening;
     microphone.getAudioTracks()[0].enabled = listening;
     live.resetInput();
+    vad = initialVoiceActivity();
+    inPhrase = false;
     level = 0;
   }
 
@@ -109,33 +61,31 @@
     microphone = media;
     function fail(message) {
       if (signal.aborted || microphone !== media) return;
-      finish(false);
+      finish();
       hint = message;
     }
     media.getAudioTracks()[0].onended = () => fail('Микрофон отключён');
     let context;
     try { context = audio = new AudioContext({sampleRate:rate}); }
     catch { return fail('Устройство не поддерживает звук 24 кГц'); }
-    const id = sessionId;
-    const active = () => !signal.aborted && connected && !disposed && listening && sessionId === id;
-    function onLevel(rms) { level += (Math.min(1, rms * 4) - level) * 0.3; }
+    vad = initialVoiceActivity();
+    function onLevel(rms) {
+      level += (Math.min(1, rms * 4) - level) * 0.3;
+      // GPT-Live sends continuous PCM and has no local streaming flag.
+      if (typeof model === 'string') {
+        vad = voiceActivity(vad, rms, false);
+        if (vad.silence >= VAD.silence) vad = initialVoiceActivity();
+        inPhrase = !!vad.speech;
+      }
+    }
     try {
-      const call = live = model ? realtimeCall(realtime, context, change => {
+      const call = live = realtimeCall(realtime, context, change => {
         if ('phase' in change) phase = change.phase;
         if ('task' in change) taskNotice = change.task;
         if (change.latency) latency = change.latency;
         if ('rms' in change) onLevel(change.rms);
-      }, fail) : streamRecognition(streamAsr, media, {
-        recognizing:() => { phase = 'Распознаю речь'; level = 0; },
-        active, onLevel, fail, pause:onpausespeech, speaking:() => speaking, interrupt:() => onstopspeech?.(),
-        deliver({end, ...item}) {
-          timing.end = end;
-          if (item.transcript) timing.recognized = performance.now();
-          lastKey = crypto.randomUUID();
-          onvoice({id, key:lastKey, timing, signal, ...item});
-          finish(false, true);
-        },
-      });
+      }, fail);
+      call.focus(!window.SecretaryCallAudio);
       await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
       if (signal.aborted || microphone !== media) return;
       const node = new AudioWorkletNode(context, 'microphone', {
@@ -145,23 +95,29 @@
       node.onprocessorerror = () => fail('Запись прервалась');
       node.port.onmessage = ({data}) => {
         if (!listening || signal.aborted || microphone !== media) return;
-        try { call.frame(data); }
-        catch { fail('Не удалось передать звук'); }
+        try {
+          call.frame(data);
+          if (model.mode === 'cascade') inPhrase = call.streaming;
+        } catch { fail('Не удалось передать звук'); }
       };
       context.createMediaStreamSource(media).connect(node);
+      releaseRoute = watchCallAudioRoute({
+        cascade: model.mode === 'cascade',
+        recover: () => resumeAudio(context),
+        onFocus: value => call.focus(value),
+      });
       starting = false;
       listening = true;
-      timing.listening = performance.now();
     } catch { fail('Не удалось подключить потоковое аудио'); }
   }
 
   let captureController = new AbortController();
   $effect(() => {
     if (!connected) {
-      untrack(() => { finish(false); stopCamera(); });
-    } else if (!autostarted && (!model || checked)) {
+      untrack(() => { finish(); stopCamera(); });
+    } else if (!autostarted && checked) {
       autostarted = true;
-      untrack(() => { onstart?.(model); if (!unavailable) listen(openedAt); });
+      untrack(() => { onstart?.(model); if (!unavailable) listen(); });
     }
   });
   // Don't leave a camera capturing out of sight, even while permission is pending.
@@ -199,10 +155,10 @@
     catch (error) { cameraStatus = 'Не удалось отправить снимок'; }
   }
 
-  async function listen(press = performance.now()) {
+  async function listen() {
     if (disposed || listening || starting || !connected || unavailable) return;
     const {signal} = captureController;
-    timing = {press};
+
     starting = true;
     hint = '';
     let media;
@@ -224,137 +180,44 @@
       return;
     }
     if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
-    if (model || streamingAsr) {
-      return startPcm(media, signal);
-    }
-    try { startRecorder(media, signal); }
-    catch {
-      media.getTracks().forEach(track => track.stop());
-      finish(false);
-      hint = 'Не удалось начать запись. Проверьте микрофон.';
-    }
+    return startPcm(media, signal);
   }
 
-  function startRecorder(media, signal) {
-    const chunks = [], started = Date.now(), recorder = new MediaRecorder(media), active = {recorder, media, send:false, timing};
-    recording = active;
-    recorder.onerror = media.getAudioTracks()[0].onended = () => {
-      if (recording !== active) return;
-      finish(false);
-      hint = 'Запись прервалась. Включите микрофон снова.';
-    };
-    recorder.ondataavailable = event => {
-      chunks.push(event.data);
-      active.snapshot?.();
-      active.snapshot = null;
-    };
-    recorder.onstop = () => {
-      media.getTracks().forEach(track => track.stop());
-      const seconds = (Date.now() - started) / 1000;
-      if (!active.send || signal.aborted || !connected || disposed) return;
-      lastKey = crypto.randomUUID();
-      const wav = wavFromRecording(chunks, {trim:false, lastSeconds:seconds - active.startSeconds});
-      onvoice({id:sessionId, key:lastKey, seconds, timing:active.timing, immediate:active.interrupted === true, wav, signal});
-    };
-    recorder.start();
-    starting = false; listening = true; timing.listening = performance.now();
-    audio = new AudioContext();
-    const analyser = audio.createAnalyser();
-    analyser.fftSize = 2 ** Math.round(Math.log2(audio.sampleRate * VAD.window / 1000));
-    const samples = new Float32Array(analyser.fftSize);
-    audio.createMediaStreamSource(media).connect(analyser);
-    let vad = initialVoiceActivity();
-    async function checkTurn() {
-      active.checking = true;
-      const lastLoud = active.lastLoud;
-      try {
-        await new Promise((resolve, reject) => {
-          const timeout = setTimeout(() => { active.snapshot = null; reject(new Error('Нет данных записи')); }, 1000);
-          active.snapshot = () => { clearTimeout(timeout); resolve(); };
-          recorder.requestData();
-        });
-        const wav = await wavFromRecording(chunks.slice(), {trim:false, lastSeconds:Math.min(8, (Date.now() - started) / 1000 - active.startSeconds)});
-        if (recording !== active || active.lastLoud !== lastLoud) return;
-        const complete = await isTurnComplete(wav, fetch, signal);
-        if (recording !== active || active.lastLoud !== lastLoud) return;
-        if (complete !== false) finish(true, true);
-        else active.incomplete = true;
-      } catch {
-        if (recording === active && active.lastLoud === lastLoud) finish(true, true);
-      } finally { active.checking = false; }
-    }
-    active.timer = setInterval(() => {
-      if (recording !== active) return;
-      analyser.getFloatTimeDomainData(samples);
-      vad = microphoneFrame(vad, samples, audio.sampleRate, speaking && !active.interrupted, onpausespeech);
-      level += (Math.min(1, vad.rms * 4) - level) * 0.3;
-      if ((vad.speech || vad.accepted || vad.interrupt) && active.startSeconds == null) {
-        active.startSeconds = Math.max(0, (Date.now() - started - VAD.preroll) / 1000);
-      }
-      if (!vad.silence) active.lastLoud = performance.now();
-      if (vad.interrupt) { active.interrupted = true; onstopspeech?.(); }
-      if (vad.end && !active.checking) {
-        if (!smartTurn || (active.incomplete && vad.silence >= 2000)) finish(true, true);
-        else if (!active.incomplete) checkTurn();
-      }
-      if (vad.silence === 0) active.incomplete = false;
-      if (recording === active && Date.now() - started > 60000) finish(vad.interrupted || vad.accepted, true);
-    }, VAD.window);
-  }
-
-  function finish(send, restart = false) {
-    pendingAsr = false;
-    if (!restart) {
-      captureController.abort();
-      captureController = new AbortController();
-    }
+  function finish() {
+    captureController.abort();
+    captureController = new AbortController();
+    inPhrase = false;
     starting = false; listening = false;
     level = 0;
     microphone?.getTracks().forEach(track => track.stop());
     microphone = null;
-    if (!model) onpausespeech?.(false);
     taskNotice = '';
+    releaseRoute?.();
+    releaseRoute = undefined;
     live?.stop();
     live = null;
     phase = '';
     latency = null;
     audio?.close(); audio = null;
-    if (recording) {
-      if (send) { recording.timing.end = recording.lastLoud ?? performance.now(); }
-      clearInterval(recording.timer);
-      recording.send = send;
-      if (recording.recorder.state !== 'inactive') recording.recorder.stop();
-      recording.media.getTracks().forEach(track => track.stop());
-    }
-    recording = null;
-    if (restart && !disposed && connected) listen();
   }
 
   function shutdown() {
     if (disposed) return;
     disposed = true;
-    finish(false);
+    finish();
     stopCamera();
     oncamera?.(null);
-    onstopspeech?.();
   }
   function close() { shutdown(); onclose?.(); }
 
-  const questionError = $derived(voiceMessages.find(item => item.key === lastKey)?.error);
-  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint || (model ? '' : questionError || speechError));
+  const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint);
   const micStatus = $derived(listening ? 'Слушаю' : 'Микрофон выключен');
-  const status = $derived.by(() => {
-    if (!connected) return autostarted ? 'Нет связи' : 'Подключаюсь…';
-    if (model) return phase || (starting ? 'Подключаюсь…' : micStatus);
-    if (speaking) return 'Озвучиваю';
-    if (phase || processing) return 'Распознаю речь';
-    if (running) return 'Готовлю ответ';
-    return starting ? 'Запрашиваю доступ' : micStatus;
-  });
+  const status = $derived(!connected && autostarted ? 'Нет связи' :
+    !checked || starting ? 'Подключаюсь…' : phase || micStatus);
   const micLabel = $derived(starting ? 'Отменить включение микрофона' : listening ? 'Выключить микрофон' : 'Включить микрофон');
 
   const mood = $derived(talking ? 'speak' : !connected || starting || issue ? 'idle'
-    : status === 'Распознаю речь' ? 'recognize' : status === 'Готовлю ответ' ? 'think'
+    : phase === 'Готовлю ответ' ? 'think'
     : listening ? 'listen' : 'idle');
 
   function toggleCamera() {
@@ -364,7 +227,7 @@
   }
 </script>
 
-<svelte:window onpagehide={() => { finish(false); stopCamera(); }}
+<svelte:window onpagehide={() => { finish(); stopCamera(); }}
   onkeydown={e => { if (e.key === 'Escape' && view !== 'ball') onview('ball'); }} />
 
 <CallSurface camera={cameraPreview} {view} {onview} {onprofile} {openedAt} onclose={close}>
@@ -391,16 +254,18 @@
         <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
       {/if}
       {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
-      {#if pendingAsr}<p>Новое распознавание — со следующей фразы</p>{/if}
+      {#if !nativeOnly && checked}
+        <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
+      {/if}
       {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
-      {#if connected && unavailable && checked}
+      {#if connected && model && unavailable && checked}
         <p role="alert">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
         {#if !nativeOnly}
-          <button class="btn-ghost" disabled={routeBusy} onclick={() => choose('')}>Перейти на каскад</button>
+          <p>Выберите доступный режим или проверьте настройки в профиле.</p>
         {/if}
       {/if}
       {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
-      {#if model && latency}<p>До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>{/if}
+      {#if latency}<p>До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>{/if}
       {#if cameraStatus}<p role="status">{cameraStatus}</p>{/if}
     </div>
   {/snippet}

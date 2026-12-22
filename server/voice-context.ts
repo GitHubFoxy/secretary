@@ -45,7 +45,7 @@ export class VoiceContext {
     );
     for (const row of rows.iterate(SECRETARY_ID)) {
       const event = JSON.parse(row.json);
-      if (event.liveTranscript === true) continue;
+      if (event.liveTranscript === true || event.summaryPilot) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;
       yield {event, message:chatMessage(event)};
@@ -104,11 +104,11 @@ export class VoiceContext {
   context(): string { return this.history('local'); }
 
   // The caller must obtain explicit consent for this call before sharing with GPT Live.
-  publicContext(): string { return this.history('public'); }
+  publicContext(details = false): string { return this.history('public', !details); }
 
   resumeContext(): string { return this.history('resume'); }
 
-  private history(view: 'local' | 'public' | 'resume') {
+  private history(view: 'local' | 'public' | 'resume', compact = false) {
     const lines: string[] = [];
     const files = new Set<string>();
     let remaining = budget;
@@ -129,13 +129,15 @@ export class VoiceContext {
       const suffix = paths.length ? '\n' + paths.join('\n') : '';
       const room = remaining - prefix.length - suffix.length;
       if (room < 1) break;
-      const text = message.text.slice(0, room).replace(/[\uD800-\uDBFF]$/, '');
+      const clipped = compact && message.text.length > 320;
+      const excerpt = clipped ? message.text.slice(0,319).replace(/[\uD800-\uDBFF]$/, '') + '…' : message.text;
+      const text = excerpt.slice(0, room).replace(/[\uD800-\uDBFF]$/, '');
       const entry = prefix + text + suffix;
       // Use the same recency window on resume, without replaying ordinary chat.
       if (view !== 'resume' || message.call) lines.push(entry);
       else if (paths.length) lines.push(paths.join('\n'));
-      remaining -= entry.length + 1;
-      if (remaining <= 0 || message.text.length > room) break;
+      remaining -= prefix.length + message.text.length + suffix.length + 1;
+      if (remaining <= 0 || (compact && lines.length >= 8)) break;
     }
     return lines.reverse().join('\n');
   }

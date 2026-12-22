@@ -1,7 +1,8 @@
 <script>
-  import { onMount, tick } from 'svelte';
+  import { androidActions } from './android-actions.js';
+  import { onMount, tick, setContext } from 'svelte';
+  import { storageKey } from './host-storage.js';
   import { createReplyNotifications } from './browser-notifications.js';
-  import { createStreamAsr } from './stream-asr.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
@@ -13,7 +14,7 @@
   import { createInterruptFeedback } from './interrupt-feedback.js';
   import { createUpdateChecker, prepareUpdate, takeUpdate, switchDocument } from './updates.js';
   import QueuePanel from './components/QueuePanel.svelte';
-  import { splitQueue, shouldShowActivity } from './pending-message.js';
+  import { splitQueue, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
   import { machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
@@ -33,7 +34,7 @@
   import Modal from './components/Modal.svelte';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
-  import { apps } from './apps.js';
+  import { createApps } from './apps.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -85,7 +86,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let activeCall = null, proposal = null;
+  let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
   async function decideProposal(item, decision) {
@@ -100,13 +101,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
-
-  const streamAsr = createStreamAsr(async (command, timeout) => {
-    const call = activeCall;
-    if (!call || !await call.ready || activeCall !== call) throw new Error('Звонок прерван');
-    return connection.request({...command, id:call.id, callId:call.callId}, timeout);
-  });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
 
   function startCall() {
     if (activeCall || !connected || !callSession) return;
@@ -124,7 +119,6 @@
   function finishCall() {
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
-    streamAsr.stop();
     proposal = null;
     chatAction = null;
     delegated = null;
@@ -192,21 +186,13 @@
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
-  let smartTurn = true;
-  async function recordStart() {
-    if (callSession && connected) {
-      smartTurn = true;
-      const result = await command({type:'speechWarm'});
-      smartTurn = result?.smartTurn !== false;
-    }
-  }
   async function loadVideoInterval() {
-    try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
+    try { const response = await hostFetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
   }
   async function saveVideoInterval(event) {
     const value = event.target.value;
-    try { const response = await fetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
+    try { const response = await hostFetch('/settings/video', {method:'PUT', body:value}); if (!response.ok) throw new Error(await response.text()); videoInterval = value; voiceStatus = ''; }
     catch (err) { voiceStatus = `Не удалось сохранить настройку: ${err.message}`; event.target.value = videoInterval; }
   }
   let assistantStatus = '';
@@ -247,8 +233,11 @@
   $: if (!switching && shared.length && secretarySession && !shareBusy) applyShared(shared[0], secretarySession);
   let limitsOpen = false, limits = null, limitsStatus = '';
   let limitsRead = 0, resetKey = null, resetting = false, resetStatus = '';
-  const pendingResetStorage = 'secretary:codex-reset-attempt';
-  try { resetKey = sessionStorage.getItem(pendingResetStorage); } catch {}
+  let pendingResetStorage;
+  function restoreReset(host) {
+    pendingResetStorage = 'secretary:codex-reset-attempt' + (cacheChat ? '' : ':' + host);
+    try { resetKey = sessionStorage.getItem(pendingResetStorage); } catch { resetKey = null; }
+  }
   $: resetCount = limits?.rateLimitResetCredits?.availableCount;
   let opencodeLimits = null, opencodeLimitsStatus = '';
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
@@ -258,7 +247,7 @@
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
-    try { const response = await fetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
+    try { const response = await hostFetch('/settings/owner'); if (!response.ok) throw new Error(await response.text()); ownerName = (await response.json()).name || ''; }
     catch {}
   }
   let interruptStates = {};
@@ -266,13 +255,29 @@
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
-  async function upload(url, options) {
+  function lockHost() {
+    replies.resetHost();
+    hostChanged = true;
+    pendingNodes = undefined;
+    connection.disconnect();
+  }
+  async function hostFetch(url, options = {}) {
     if (!connected) throw new Error('Нет подключения к Host');
+    const originalHost = historyHost;
     const headers = new Headers(options.headers);
     if (historyHost) headers.set('X-Secretary-Host', historyHost);
-    return fetch(url, {...options, headers});
+    const response = await fetch(url, {...options, headers});
+    if (response.status === 409 && response.headers.has('X-Secretary-Host-Mismatch') && originalHost === historyHost) lockHost();
+    if (historyHost !== originalHost) throw new Error('Подключён другой Host');
+    return response;
   }
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: upload, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  setContext('hostFetch', hostFetch);
+  // Components capture their key at mount so teardown still saves to the original Host.
+  $: routeHost = cacheChat ? undefined : historyHost || null;
+  setContext('storageKey', key => storageKey(key, routeHost));
+  const apps = createApps(hostFetch);
+  setContext('apps', apps);
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -331,6 +336,8 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      pendingNodes = undefined;
+      android.reset();
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
       reconnecting = false;
@@ -339,7 +346,13 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
+  let androidStatus = '';
+  const android = androidActions(Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null,
+    connection.request, status => androidStatus = status);
+  let readSync = false, unread = {};
+  $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
   const replies = createReplyNotifications({
+    hosted: !cacheChat,
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
     open: cursor => {
@@ -350,7 +363,13 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
-  const sendQueued = id => command({type:'sendQueued', id:selected, messageId:id});
+  function sendQueued(id) {
+    // Статус мог измениться до перерисовки кнопки.
+    const item = queue.find(item => item.id === id);
+    const sessionStatus = sessions.find(session => session.id === selected)?.status;
+    if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
+    return command({type:'sendQueued', id:selected, messageId:id});
+  }
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   // Между страницами звонок может завершиться или получить первую реплику.
   let callsDuringRead;
@@ -470,8 +489,19 @@
     if (secretary) select(secretary.id);
   }
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
+  // Older Hosts send the machine list immediately before hello.
+  let pendingNodes;
   function handleMessage(msg) {
+    if (!cacheChat && !connected && msg.type !== 'hello') {
+      if (msg.type === 'nodes') pendingNodes = msg;
+      return;
+    }
+    if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
+      if (msg.kind === 'toolResult') {
+        if (realtime.matches(msg)) toolResult = {value:msg.value, notice:msg.notice};
+        return;
+      }
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
@@ -488,6 +518,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
       if (connected) return;
@@ -497,8 +528,7 @@
       if (historyHost !== undefined && historyHost !== msg.replyHost &&
           (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
            voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || notesOpen || profileOpen)) {
-        hostChanged = true;
-        connection.disconnect();
+        lockHost();
         return;
       }
       hostChanged = false;
@@ -514,6 +544,9 @@
           message = '';
           reportState = new Map();
         }
+        unread = {};
+        ownerName = '';
+        videoInterval = '1';
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -523,8 +556,17 @@
       }
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
+      readSync = msg.readSync === true;
+      if (!readSync) unread = {};
       replies.receive(msg);
+      restoreReset(msg.replyHost);
       connected = true;
+      if (pendingNodes) {
+        handleMessage(pendingNodes);
+        pendingNodes = undefined;
+      }
+      loadVideoInterval();
+      loadOwner();
       optimisticMessages = msg.optimisticMessages === 1;
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
@@ -599,8 +641,9 @@
   async function submit(immediate = false, video = null) {
     if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
     const attachments = remote ? [] : images;
-    if (!video && !message.trim() && !attachments.length) return;
-    if (!video && message.trim() === '/compact') {
+    const text = video ? '' : message.trim();
+    if (!video && !text && !attachments.length) return;
+    if (text === '/compact') {
       if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
       if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
       if (current?.status === 'running') { error = 'Сессия работает'; return; }
@@ -608,7 +651,11 @@
       try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
       return;
     }
-    const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images:attachments, immediate};
+    if (!video && !attachments.length && current.secretary && android.handle(text)) {
+      message = ''; scheduleDraft(''); drafts.save(selected);
+      return;
+    }
+    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:video ? [video] : attachments, immediate};
     if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); drafts.save(selected); }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     scrollRequest++;
@@ -692,14 +739,14 @@
         if (!transcript) {
           const wav = await item.wav;
           if (!wav) throw new Error('Не услышал речь');
-          const response = await upload('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
+          const response = await hostFetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav, signal});
           if (!response.ok) throw new Error('Не удалось распознать речь. Повторите отправку.');
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
         }
         if (item.timing) item.timing.recognized = performance.now();
-        const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
+        const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
           const sent = {images:item.images, text, immediate:false};
           try {
@@ -729,6 +776,10 @@
             open.text = [open.text, transcript].filter(Boolean).join(' ');
             if (open === chatAction) chatAction = open;
           }
+          return false;
+        }
+        if (!item.text && !item.images?.length && sessions.some(s => s.id === item.id && s.secretary) && android.handle(transcript, true)) {
+          discardVoice(item);
           return false;
         }
         if (item.timing) voiceTimings.set(item.key, item.timing);
@@ -784,7 +835,7 @@
   async function loadLimits() {
     const read = ++limitsRead;
     try {
-      const response = await fetch('/codex/limits', { signal: AbortSignal.timeout(20_000) });
+      const response = await hostFetch('/codex/limits', { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error(await response.text());
       const result = await response.json();
       if (read === limitsRead) { limits = result; limitsStatus = ''; }
@@ -807,7 +858,7 @@
     }
     resetting = true; resetStatus = '';
     try {
-      const response = await fetch('/codex/limits/reset', { method: 'POST', headers: { 'Idempotency-Key': resetKey }, signal: AbortSignal.timeout(20_000) });
+      const response = await hostFetch('/codex/limits/reset', { method: 'POST', headers: { 'Idempotency-Key': resetKey }, signal: AbortSignal.timeout(20_000) });
       if (!response.ok) throw new Error();
       const { outcome } = await response.json();
       const message = {
@@ -836,19 +887,20 @@
   function refreshLimits() { loadLimits(); loadOpencodeLimits(); loadOrcarouterLimits(); }
   async function loadOpencodeLimits() {
     try {
-      const response = await fetch('/opencode/limits');
+      const response = await hostFetch('/opencode/limits');
       if (!response.ok) throw new Error(await response.text());
       opencodeLimits = await response.json(); opencodeLimitsStatus = '';
     } catch (err) { opencodeLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
   async function loadOrcarouterLimits() {
     try {
-      const response = await fetch('/orcarouter/limits');
+      const response = await hostFetch('/orcarouter/limits');
       if (!response.ok) throw new Error(await response.text());
       orcarouterLimits = await response.json(); orcarouterLimitsStatus = '';
     } catch (err) { orcarouterLimitsStatus = `Не удалось загрузить: ${err.message || err}`; }
   }
-  let showProgress = progressEnabled();
+  let showProgress;
+  $: showProgress = progressEnabled(routeHost);
   let resumedProgress;
   function changeProgress(value) {
     // A snapshot cannot tell whether an earlier tool is still active. Wait for fresh progress.
@@ -856,7 +908,7 @@
       resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
     showProgress = value;
-    if (!saveProgress(value)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
+    if (!saveProgress(value, routeHost)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
   }
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
@@ -883,7 +935,10 @@
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
-  $: pending = splitQueue(queue.filter(item => !item.callId && !accepted.has(item.clientMessageId)), current?.status, failedIds);
+  $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
+  $: pending = splitQueue(queue.filter(item =>
+    !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
+  ), current?.status, failedIds);
   $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
@@ -907,26 +962,14 @@
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
-  async function changeCallModel(model) {
-    const secretary = sessions.find(s => s.secretary);
-    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
-    const {id, harness, reasoning} = secretary;
-    const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
-    await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
-    // configure публикует sessions до reply.
-    if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
-  }
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
-    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
-    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
-    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
+    onstart:() => { startCall(); micPress(); },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
-    onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
-  $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
+  $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
@@ -934,8 +977,6 @@
   let composerHeight = 0, keyboard = 0, chatViewport;
   $: if (chatViewport) keyboard = keyboardInset({ viewport: window.visualViewport, container: chatViewport, activeElement: document.activeElement });
   onMount(() => {
-    loadVideoInterval();
-    loadOwner();
     if (resumed?.position) messageList?.restorePosition(resumed.position);
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
@@ -969,14 +1010,21 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if chatAction}
+  {#if toolResult}
+    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
+      <h2>Ответ инструмента</h2>
+      {#if toolResult.notice}<p role="status">{toolResult.notice}</p>{/if}
+      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult.value}</pre>
+      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
+    </section>
+  {:else if chatAction}
     {#key chatAction.key}
       <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
     {/key}
@@ -985,7 +1033,9 @@
       <LiveProposal {proposal} ondecide={decideProposal} />
     {/key}
   {/if}
-  <VoiceMode {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {#key routeHost}
+    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+  {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
       <svelte:component this={device.default} showChat={drawerOpen || profileOpen} view={callView} onview={setCallView} />
@@ -998,9 +1048,9 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
-    onchangeModel={changeCallModel} callActive={voiceMode}
+    callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}
@@ -1026,7 +1076,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
+    <TopBar unread={unreadTotal} secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
@@ -1100,13 +1150,16 @@
       </div>
     </Modal>
 
+    {#if androidStatus}
+      <button class="px-4 py-2 text-sm" onclick={() => androidStatus = ''}>{androidStatus} ×</button>
+    {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+        <MessageList sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
@@ -1134,7 +1187,9 @@
     </div>
 
 
-    <SessionDrawer {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    {#key routeHost}
+      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    {/key}
   </div>
 {/if}
 </div>

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { secretaryFolder } from './config';
 import { selectHarnesses } from './harnesses';
+import { adapters } from './adapters';
 import { nodeTurns } from './node-turns';
 
 const config = `${secretaryFolder}/node.json`;
@@ -20,11 +21,27 @@ function origin(input: string) {
 }
 
 async function readCode() {
-  if (!process.stdin.isTTY) return (await Bun.stdin.text()).trim();
-  const result = Bun.spawnSync(['/bin/bash', '-c', 'read -rs -p "Код сопряжения: " code && printf "%s" "$code"'],
-    { stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
-  console.error();
-  return result.success ? result.stdout.toString().trim() : '';
+  const input = process.stdin;
+  if (!input.isTTY) return (await Bun.stdin.text()).trim();
+  const wasRaw = input.isRaw;
+  input.setRawMode(true);
+  try {
+    process.stderr.write('Код сопряжения: ');
+    let code = '';
+    for await (const chunk of input) {
+      for (const char of chunk.toString()) {
+        if (char === '\r' || char === '\n') return code.trim();
+        if (char === '\x03' || char === '\x04') return '';
+        if (char === '\b' || char === '\x7f') code = code.slice(0, -1);
+        else code += char;
+      }
+    }
+    return '';
+  } finally {
+    input.setRawMode(wasRaw);
+    input.pause();
+    console.error();
+  }
 }
 
 function credentials(data: any) {
@@ -45,6 +62,7 @@ async function pair(host: string, replace: boolean) {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }), signal: AbortSignal.timeout(timeout),
   });
+  if (response.status === 403) throw new Error('Ошибка сопряжения (HTTP 403). Проверьте адрес Host и получите новый код сопряжения.');
   if (!response.ok) throw new Error(`Ошибка сопряжения (HTTP ${response.status})`);
   const data = credentials(await response.json().catch(() => null));
   const tmp = `${config}.${crypto.randomUUID()}`;
@@ -58,8 +76,8 @@ async function pair(host: string, replace: boolean) {
   console.log(`Сопряжение завершено. Настройки сохранены в ${config}`);
 }
 
-async function connect(url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
-  const harnesses = selectHarnesses().filter(name => Bun.which(name));
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
+  const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
   let ready = false, closed = false, deadline = Date.now() + timeout;
@@ -76,7 +94,7 @@ async function connect(url: string, token: string, instance: string, claim: (id:
     if (Date.now() >= deadline || ws.readyState !== WebSocket.OPEN) return close();
     try { ws.send(JSON.stringify(frame)); } catch { close(); }
   }
-  const turns = nodeTurns(harnesses, claim, send);
+  const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
   ws.onopen = () => send({ type: 'hello', platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
@@ -128,7 +146,8 @@ async function run(db: Database) {
     const { signal } = controller;
     let backoff = 1000;
     while (!signal.aborted) {
-      if (await connect(url, token, instance, claim, signal)) backoff = 1000;
+      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
+      if (await connect(executors, url, token, instance, claim, signal)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;

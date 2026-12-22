@@ -1,7 +1,8 @@
 <script>
+  import { getContext } from 'svelte';
   import Icon from './Icon.svelte';
   import AppCard from './AppCard.svelte';
-  import { apps } from '../apps.js';
+  const apps = getContext('apps');
   let { onback } = $props();
   let missing = $state('');
 </script>

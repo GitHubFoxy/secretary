@@ -1,14 +1,23 @@
 const key = 'browser-notifications';
 const settings = new EventTarget();
-const epochKey = key + ':epoch';
-export function notificationsEnabled() {
-  try { return localStorage.getItem(key) === 'true' && globalThis.Notification?.permission === 'granted'; }
+// undefined is a standalone installation. Hosted needs a confirmed Host first.
+function preferenceKey(host) {
+  return host === undefined ? key : host ? key + ':host:' + host : null;
+}
+
+export function notificationsEnabled(host) {
+  const preference = preferenceKey(host);
+  if (!preference) return false;
+  try { return localStorage.getItem(preference) === 'true' && globalThis.Notification?.permission === 'granted'; }
   catch { return false; }
 }
-export async function setNotificationsEnabled(enabled) {
+export async function setNotificationsEnabled(enabled, host) {
+  const preference = preferenceKey(host);
+  if (!preference) return '';
+  const epochKey = preference + ':epoch';
   try {
     if (!enabled) {
-      localStorage.removeItem(key);
+      localStorage.removeItem(preference);
       localStorage.setItem(epochKey, crypto.randomUUID());
       return '';
     }
@@ -17,8 +26,8 @@ export async function setNotificationsEnabled(enabled) {
     const permission = await Notification.requestPermission();
     if (permission !== 'granted') return permission === 'denied' ? 'Разрешите уведомления в настройках браузера' : '';
     if (before === localStorage.getItem(epochKey)) {
-      localStorage.setItem(key, 'true');
-      settings.dispatchEvent(new Event('enabled'));
+      localStorage.setItem(preference, 'true');
+      settings.dispatchEvent(new CustomEvent('enabled', {detail:preference}));
     }
     return '';
   } catch { return 'Уведомления недоступны в этом браузере'; }
@@ -59,12 +68,16 @@ function updateReplies(name, commit) {
   });
 }
 
-export function createReplyNotifications({request, open, native}) {
+export function createReplyNotifications({request, open, native, hosted = false}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
   let lastHost, pendingClick, saveBaseline;
-  const enabled = () => {
+  // Event cursors are unique within one Host database, including across threads.
+  const unconfirmed = new Map();
+  const scope = host => hosted ? host || null : undefined;
+  const enabled = event => {
+    if (event.detail !== preferenceKey(scope(lastHost))) return;
     try { saveBaseline?.(); } catch { /* Storage may be unavailable. */ }
   };
   settings.addEventListener('enabled', enabled);
@@ -105,7 +118,8 @@ export function createReplyNotifications({request, open, native}) {
 
   function disconnect() {
     // Resume an active subscription only. If disabled before disconnect, skip the offline backlog.
-    if (current && !notificationsEnabled()) saveBaseline = undefined;
+    if (current && !notificationsEnabled(scope(current.host))) saveBaseline = undefined;
+    if (current) for (const timer of current.retries.values()) clearTimeout(timer);
     current = null;
     for (const [timer, resolve] of timers) {
       clearTimeout(timer);
@@ -114,16 +128,26 @@ export function createReplyNotifications({request, open, native}) {
     timers.clear();
   }
 
-  function connect(host, maximum) {
+  function connect(host, maximum, readSync) {
     disconnect();
-    if (host !== lastHost) closeCards();
+    const changedHost = host !== lastHost;
+    if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host};
+    const session = current = {host, readSync, confirmed:new Set(), retries:new Map()};
+    if (!readSync || !host || changedHost) unconfirmed.clear();
+    else {
+      const outstanding = [...unconfirmed.values()];
+      queueMicrotask(() => {
+        if (current !== session) return;
+        for (const command of outstanding)
+          if (unconfirmed.get(readKey(command)) === command) transmit(session, command);
+      });
+    }
     const click = pendingClick;
     pendingClick = null;
     if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
-    if (native) return;
+    if (native || (hosted && !host)) return;
     if (!host) {
       session.live = ({text}) => {
         if (typeof text === 'string' && shouldNotify({enabled:notificationsEnabled(),
@@ -135,11 +159,12 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     let latest = maximum;
-    const name = key + ':' + host;
+    const preference = preferenceKey(scope(host));
+    const name = hosted ? preference : key + ':' + host;
 
     function epoch() {
       try {
-        if (notificationsEnabled()) return localStorage.getItem(epochKey) ?? '';
+        if (notificationsEnabled(scope(host))) return localStorage.getItem(preference + ':epoch') ?? '';
         return null;
       } catch { return null; }
     }
@@ -150,7 +175,7 @@ export function createReplyNotifications({request, open, native}) {
       return updateReplies(name, (state, store) => {
         if ((!persistOnDisconnect && current !== session) || epoch() !== version) return;
         // Migrate the previous cursor on first use only.
-        if (state === undefined) {
+        if (!hosted && state === undefined) {
           try { state = JSON.parse(localStorage.getItem(name)); } catch { state = null; }
         }
         if (state?.version !== version || !Array.isArray(state.ids) || !state.ids.every(valid) ||
@@ -184,11 +209,29 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     async function replay(version) {
+      let ahead;
       let after = await update(version, state => {
-        // A restored database can reuse cursors beyond the new maximum.
-        state.through = Math.min(state.through ?? maximum, maximum);
-        state.ids = state.ids.filter(id => id <= maximum);
+        state.through ??= maximum;
+        if (readSync) {
+          ahead = new Set(state.ids.filter(id => id > maximum));
+        } else {
+          state.through = Math.min(state.through, maximum);
+          state.ids = state.ids.filter(id => id <= maximum);
+        }
       });
+      // A late hello can trail another tab. Only rewind after a fresh server
+      // snapshot and only if no tab advanced the shared cursor meanwhile.
+      if (readSync && (after > maximum || ahead?.size) && current === session) {
+        const snapshot = await request({type:'replyWatermark'});
+        if (current !== session || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
+        maximum = snapshot.replyCursor;
+        latest = Math.max(latest, maximum);
+        after = await update(version, state => {
+          if (state.through === after) state.through = Math.min(state.through, maximum);
+          // Prune stale IDs independently of cursor advancement, preserving new marks.
+          state.ids = state.ids.filter(id => id <= maximum || !ahead.has(id));
+        });
+      }
       if (current !== session || !valid(after)) return;
       // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
       const active = new Map(cards);
@@ -255,24 +298,71 @@ export function createReplyNotifications({request, open, native}) {
     if (destroyed) return;
     if (msg.type === 'hello') {
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
-      connect(host, msg.replyCursor);
+      connect(host, msg.replyCursor, msg.readSync === true);
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
-    else if (msg.type === 'replySeen' && valid(msg.cursor)) current?.read?.(msg.cursor);
+    else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
+      if (msg.replyHost && msg.replyHost !== current.host) return;
+      confirm(current, msg);
+      if ((msg.sessionId ?? 1) === 1) current.read?.(msg.cursor);
+    }
   }
 
-  async function seen(cursor) {
+  function readKey({sessionId = 1, cursor}) {
+    return `${sessionId}:${cursor}`;
+  }
+
+  function confirm(session, command) {
+    const key = readKey(command);
+    clearTimeout(session.retries.get(key));
+    session.retries.delete(key);
+    unconfirmed.delete(key);
+    session.confirmed.add(key);
+    if (session.confirmed.size > 512) session.confirmed.delete(session.confirmed.values().next().value);
+  }
+
+  async function transmit(session, command, delay = 1000) {
+    try {
+      await request(command);
+      if (current === session) confirm(session, command);
+    } catch (error) {
+      const key = readKey(command);
+      if (current !== session || unconfirmed.get(key) !== command || error?.disconnected) return;
+      if (!error?.uncertain) return unconfirmed.delete(key);
+      session.retries.set(key, setTimeout(() => {
+        session.retries.delete(key);
+        if (current === session && unconfirmed.get(key) === command)
+          transmit(session, command, Math.min(30000, delay * 2));
+      }, delay));
+    }
+  }
+
+  async function seen(cursor, sessionId) {
     if (!current?.host || !valid(cursor) || !cursor) return;
-    current.read?.(cursor);
-    try { await request({type:'replySeen', cursor}); } catch { /* Socket closed. */ }
+    if (!current.readSync && sessionId != null && sessionId !== 1) return;
+    const command = {type:'replySeen', cursor};
+    if (current.readSync) {
+      if (!valid(sessionId) || !sessionId) return;
+      Object.assign(command, {sessionId, replyHost:current.host});
+    }
+    const key = readKey(command);
+    if (current.confirmed.has(key) || unconfirmed.has(key)) return;
+    if (current.readSync) unconfirmed.set(key, command);
+    if ((command.sessionId ?? 1) === 1) current.read?.(cursor);
+    await transmit(current, command);
+  }
+
+  function resetHost() {
+    disconnect();
+    lastHost = pendingClick = saveBaseline = undefined;
+    unconfirmed.clear();
+    closeCards();
   }
 
   function destroy() {
     settings.removeEventListener('enabled', enabled);
     destroyed = true;
-    saveBaseline = undefined;
-    disconnect();
-    closeCards();
+    resetHost();
   }
 
-  return {receive, seen, disconnect, destroy};
+  return {receive, seen, disconnect, resetHost, destroy};
 }

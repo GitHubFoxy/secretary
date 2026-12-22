@@ -1,3 +1,4 @@
+import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
 import { LiveTasks } from './live-tasks';
@@ -6,11 +7,13 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
+import { mediaCatalog, openAsr, speakCloud } from './cloud-media';
+import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
-import { publishUnread, replies, replyHello } from './replies';
+import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage, hasCallTurns, isCallTurn } from './chat';
@@ -20,13 +23,14 @@ import { selectHarnesses, type Harness } from './harnesses';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
-import { serveMcp } from './mcp';
+import { VoiceTools } from './voice-tools';
+import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
 import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { getDraft, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session';
-import { listNotes, listAllNotes, saveNote, deleteNote } from './notes';
+import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
@@ -38,6 +42,7 @@ import { StreamAsr, transcribe, voiceOptions, voiceModel, setVoiceModel } from '
 import { hasSmartTurn, turnComplete } from './smart-turn';
 
 const auth = openAuth(secretaryFolder);
+const android = new AndroidActions();
 const camera = cameraRequests(secretaryFolder);
 const memory = new Memory(secretaryFolder);
 const externalMcp = new ExternalMcp(secretaryFolder);
@@ -48,7 +53,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
-const calls = new VoiceCalls(db, publish);
+const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
 let speechOwner: ((message: object) => void) | undefined;
@@ -70,10 +75,10 @@ const sessions = new Sessions(db, {
   checkModel: checkReasoning,
   onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
-  onEvent(session, event, cursor) {
+  onEvent(session, event, cursor, queuedAt) {
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
-    if (event.type === 'secretary_reply' && cursor === undefined) { void publishUnread(db, event, publish); return; }
+    if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
@@ -104,19 +109,34 @@ function stopRecognition(send: Client) {
   recognition.delete(send);
 }
 const liveTasks = new LiveTasks(sessions, db);
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, new LiveChat(sessions, db));
+const liveChat = new LiveChat(sessions, db);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
+  catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
+}, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+  android, device:owner, cameraFrame:()=>camera.request(owner),
+}),display,callId));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
+  replyWatermark: () => replyHello(db),
   replies: cmd => replies(db, cmd.after),
-  replySeen: cmd => {
-    sessions.replySeen(cmd.cursor);
-    publish({type:'replySeen', cursor:cmd.cursor});
+  replySeen: async cmd => {
+    if (cmd.sessionId !== undefined && cmd.replyHost === undefined) throw new Error('Не указан replyHost');
+    const committed = await sessions.replySeen(cmd.cursor, cmd.sessionId, cmd.replyHost);
+    if (!committed) throw new Error('Ответ не сохранён');
   },
+  facts: cmd => sessions.facts.view(cmd.id),
+  autoSkillDecision: cmd => sessions.facts.decide(cmd),
+  factJoin: cmd => sessions.facts.join(cmd),
+  factSave: cmd => sessions.facts.save(cmd, memory),
+  factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
+  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidRun: (cmd, send) => android.run(cmd.args, send),
+  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -137,7 +157,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   draft: cmd => ({text: getDraft(db, sessions.get(cmd.id).id)}),
   draftSave: cmd => { const session = sessions.get(cmd.id); if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки'); saveDraft(db, session.id, cmd.text); publish({type:'draftChanged', sessionId:session.id, text:cmd.text, from:cmd.from}); },
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
-  noteSave: cmd => { const session = sessions.get(cmd.id); saveNote(db, session.id, cmd.noteId, cmd.text, cmd.title); publish({type:'notesChanged', sessionId:session.id}); },
+  noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: cmd => {
     const session = sessions.get(cmd.id);
@@ -152,10 +172,17 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     }
     return stream.asr.handle(cmd);
   },
+  cascadeCatalog: cmd => realtime.catalog(cmd),
+  cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
-  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
+  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio, cmd.turnId),
+  realtimeDiscard: (cmd, send) => {
+    const stream = realtime.stream(cmd, send);
+    if (!('discardInput' in stream)) throw new Error('Сброс доступен только в Cascade');
+    stream.discardInput(cmd.turnId);
+  },
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
   realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),
   realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs, cmd.turnId),
@@ -177,7 +204,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, true);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -213,10 +240,18 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); }; socket.subscribe('events'); socket.send(JSON.stringify(nodesEvent())); socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, ...replyHello(db)})); socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() })); socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() })); },
+      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      socket.subscribe('events');
+      socket.send(JSON.stringify(nodesEvent()));
+      socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify(unreadCounts(db)));
+      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
+      socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
+    },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      android.remove(send);
       camera.remove(send);
       stopRecognition(send);
       realtime.close(send);
@@ -239,7 +274,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: () => camera.request() });
+serveMcp(sessions, { android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
@@ -281,6 +316,9 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
+    const expectedHost = request.headers.get('X-Secretary-Host');
+    if (expectedHost && expectedHost !== replyHello(db).replyHost)
+      return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
@@ -292,9 +330,6 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
-    const uploadHost = request.headers.get('X-Secretary-Host');
-    if (uploadHost && uploadHost !== replyHello(db).replyHost)
-      return new Response('Подключён другой Host', {status:409});
     if (url.pathname === '/files' && request.method === 'POST')
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);

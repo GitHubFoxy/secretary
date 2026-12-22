@@ -31,7 +31,7 @@ class MainActivity : BridgeActivity() {
     public override fun onPause() { resumed = null; super.onPause() }
 
     override fun load() {
-        HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).enableImages(it) }
+        HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).bindHost(it) }
         super.load()
     }
 
@@ -41,12 +41,18 @@ class MainActivity : BridgeActivity() {
             setPluginsConfiguration(JSONObject().put("SystemBars", JSONObject().put("style", "DARK")))
             if (host == null) setStartPath("/setup.html") else setServerUrl(host)
         }.create()
+        registerPlugin(AndroidActionsPlugin::class.java)
         registerPlugin(HostPlugin::class.java)
         registerPlugin(SharePlugin::class.java)
         registerPlugin(DownloadsPlugin::class.java)
         registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                (view as ComposerWebView).endCallAudio()
+                super.onPageStarted(view, url, favicon)
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                 (view as ComposerWebView).imageRequest(request) ?: super.shouldInterceptRequest(view, request)
         }

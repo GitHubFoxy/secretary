@@ -1,10 +1,12 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   let { onback } = $props();
   let data = $state(null), error = $state(''), selected = $state('');
   async function load() {
     try {
-      const response = await fetch(`/settings/agent-view${selected ? `?session=${encodeURIComponent(selected)}` : ''}`);
+      const response = await hostFetch(`/settings/agent-view${selected ? `?session=${encodeURIComponent(selected)}` : ''}`);
       if (!response.ok) throw new Error(await response.text());
       data = await response.json(); error = '';
     } catch (e) { error = String(e); }

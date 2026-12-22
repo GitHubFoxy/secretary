@@ -52,29 +52,29 @@ internal class ReplyQueue(
     private val cancel: (Long) -> Unit
 ) {
     private val pending = TreeMap<Long, Reply>()
-    private val seen = mutableSetOf<Long>()
+    private val suppressed = mutableSetOf<Long>()
     private var position = 0L
     private val active = mutableSetOf<Long>()
     private var after = 0L
     private var waiting = false
-    private var boundary: Long? = null
-    private var more = false
+    private var checking: Long? = null
     private var scheduled = false
 
     fun start(previous: Long?, maximum: Long, cards: Set<Long> = emptySet()) {
+        position = previous ?: maximum
         if (previous == null) {
-            position = maximum
             save(position)
-            return
+            if (cards.isEmpty()) return
         }
-        position = previous
         active.addAll(cards)
-        // Scan old cards without moving the delivery cursor backwards.
-        fetch(minOf(position, active.minOrNull()?.minus(1) ?: position))
+        // Android may have posted a card before the cursor reached disk.
+        cards.filterTo(suppressed) { it > position }
+        fetch(position)
     }
 
     private fun fetch(cursor: Long) {
-        after = cursor
+        // Scan old cards without moving the delivery cursor backwards.
+        after = minOf(cursor, active.minOrNull()?.minus(1) ?: cursor)
         waiting = true
         request(after)
     }
@@ -87,25 +87,54 @@ internal class ReplyQueue(
 
     fun page(items: List<Reply>, through: Long, hasMore: Boolean) {
         require(waiting && through >= after && (!hasMore || through > after))
+        require(hasMore || through >= (checking ?: 0L))
         for (item in items) {
             require(item.cursor > after && item.cursor <= through)
-            if (item.cursor > position) pending[item.cursor] = item
+            if (item.cursor > position && item.cursor !in suppressed) {
+                pending.putIfAbsent(item.cursor, item)
+            }
         }
         // A live event omitted from this range was already read on the server.
         val unread = items.mapTo(mutableSetOf()) { it.cursor }
         active.removeAll { cursor ->
-            if (cursor <= through && cursor !in unread) cancel(cursor)
-            cursor <= through
+            val covered = cursor <= through || !hasMore
+            if (covered && cursor !in unread) cancel(cursor)
+            covered
         }
-        pending.headMap(through, true).keys.retainAll(unread)
+        pending.headMap(through, true).keys.removeAll { it !in unread || it in suppressed }
+        val candidate = checking
+        checking = null
         waiting = false
-        boundary = through
-        more = hasMore
-        drain()
+        val first = pending.firstEntry()?.value
+        if (first != null && first.cursor == candidate && first.cursor <= through) {
+            // Let already queued replySeen and disconnect callbacks run first.
+            scheduled = true
+            later(0) {
+                scheduled = false
+                if (first.cursor !in suppressed && first.text.isNotBlank()) {
+                    show(first)
+                    // Reconcile a read that raced the last snapshot and notification.
+                    active.add(first.cursor)
+                }
+                advance(first.cursor)
+                finishPage(through, hasMore, 350)
+            }
+        } else {
+            finishPage(through, hasMore, 0)
+        }
     }
 
-    fun read(cursor: Long) {
-        if (cursor > position) seen.add(cursor)
+    private fun finishPage(through: Long, hasMore: Boolean, minDelay: Long) {
+        if (pending.isEmpty() || pending.firstKey() > through) {
+            advance(through)
+            if (hasMore) return fetch(through)
+        }
+        drain(minDelay)
+    }
+
+    fun read(cursor: Long, sessionId: Long = 1L) {
+        if (sessionId != 1L) return
+        if (cursor > position) suppressed.add(cursor)
         active.remove(cursor)
         cancel(cursor)
     }
@@ -113,28 +142,23 @@ internal class ReplyQueue(
     private fun advance(cursor: Long) {
         if (cursor <= position) return
         position = cursor
-        seen.removeAll { it <= cursor }
+        pending.headMap(cursor, true).clear()
+        suppressed.removeAll { it <= cursor }
         save(cursor)
     }
 
     private fun drain(minDelay: Long = 0) {
         if (waiting || scheduled) return
-        val end = boundary
-        if (end != null && (pending.isEmpty() || pending.firstKey() > end)) {
-            advance(end)
-            boundary = null
-            if (more) return fetch(end)
-        }
-        val first = pending.firstEntry()?.value ?: return
+        val first = pending.firstEntry()?.value
+        if (first == null && active.isEmpty()) return
         scheduled = true
-        val ageMs = (System.nanoTime() - first.receivedAt) / 1_000_000
-        later(maxOf(minDelay, 1500 - ageMs)) {
-            val reply = checkNotNull(pending.pollFirstEntry()).value
-            if (reply.cursor !in seen && reply.text.isNotBlank()) show(reply)
-            advance(reply.cursor)
+        val grace = if (first == null) 0L else 1500 - (System.nanoTime() - first.receivedAt) / 1_000_000
+        later(maxOf(minDelay, grace)) {
             scheduled = false
-            // Pace a backlog so Android does not rate-limit notification updates.
-            drain(350)
+            // A broadcast can lag behind a desktop read. Recheck from the committed
+            // cursor so a delayed live event cannot jump over another unread reply.
+            checking = first?.cursor
+            fetch(position)
         }
     }
 }

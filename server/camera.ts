@@ -12,11 +12,10 @@ export function cameraRequests(root: string, timeout = 15000) {
     }
   }
   return {
-    set(client: Client, enabled: boolean) { if (enabled) { clients.delete(client); clients.add(client); } else remove(client); },
+    set(client: Client, enabled: boolean) { if (enabled) clients.add(client); else remove(client); },
     remove,
-    request() {
-      const client = Array.from(clients).at(-1);
-      if (!client) throw new Error('Камера не включена');
+    request(client:Client) {
+      if (!clients.has(client)) throw new Error('Камера не включена');
       const id = crypto.randomUUID();
       return new Promise<string>((resolve, reject) => {
         const timer = setTimeout(() => { pending.delete(id); reject(new Error('Время ожидания камеры истекло')); }, timeout);

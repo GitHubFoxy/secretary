@@ -1,5 +1,5 @@
 import {test, expect} from 'bun:test';
-import {directModels, supportsVoice, savedRoute, saveRoute} from './call-route.js';
+import {cascadeModels, supportsRoute, directModels, supportsVoice, savedRoute, saveRoute} from './call-route.js';
 
 test('only offered routes with the exact selected voice can resume', () => {
   const list = ['other','gpt-realtime-mini','google/gemini-live-1','openai/gpt-live-1'].map(id => ({id, voices:['a']}));
@@ -18,12 +18,60 @@ test('direct choice persists until explicit cascade selection, storage errors ar
       getItem:() => value, setItem:(_, v) => value = v, removeItem:() => value = null,
     }});
     expect(savedRoute().id).toBe('');
-    expect(saveRoute('m','a')).toBe(true);
+    expect(saveRoute({id:'m',voice:'a'})).toBe(true);
     expect(savedRoute()).toEqual({id:'m',voice:'a'});
-    saveRoute('', '');
-    expect(savedRoute().id).toBe('');
+    const id = {mode:'cascade',asr:'a',llm:'l',tts:'t'};
+    const route = {id,voice:'v',other:savedRoute()};
+    expect(saveRoute(route)).toBe(true);
+    expect(savedRoute()).toEqual(route);
+    value = JSON.stringify({...route, other:{id,voice:'wrong'}});
+    expect(savedRoute()).toEqual({id,voice:'v'});
+    value = JSON.stringify({...route, other:{id:'m'}});
+    expect(savedRoute()).toEqual({id,voice:'v'});
+    saveRoute({id:'',voice:''});
+    expect(savedRoute()).toEqual({id:'',voice:''});
     delete globalThis.localStorage;
-    expect(saveRoute('m','a')).toBe(false);
+    expect(saveRoute({id:'m',voice:'a'})).toBe(false);
+  } finally {
+    if (old) Object.defineProperty(globalThis, 'localStorage', old);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('Cascade never substitutes an unavailable component or a voice from another engine', () => {
+  const cascade = cascadeModels({
+    asr:[{id:'a'}], llm:[{id:'l'}, {id:'gone',available:false}],
+    tts:[{id:'t', voices:['v']}, {id:'other',voices:['b']}],
+  });
+  const model = {mode:'cascade',asr:'a',llm:'l',tts:'t'};
+  const valid = (changes, voice = 'v') => supportsRoute({cascade}, {...model,...changes}, voice);
+  expect(valid({})).toBe(true);
+  for (const key of ['asr','llm','tts']) expect(valid({[key]:'gone'})).toBe(false);
+  expect(valid({},'b')).toBe(false);
+});
+
+test('на одном origin каждый Hosted Host видит только свой маршрут, включая повторный вход', () => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map();
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {configurable:true, value:{
+      getItem:key => data.get(key), setItem:(key, v) => data.set(key, v), removeItem:key => data.delete(key),
+    }});
+    const a = {id:'direct', voice:'cedar'};
+    const b = {id:{mode:'cascade',asr:'a',llm:'l',tts:'t'}, voice:'b'};
+    saveRoute(a);
+    expect(savedRoute('A').id).toBe('');
+    expect(saveRoute(a, 'A')).toBe(true);
+    expect(savedRoute('B').id).toBe('');
+    expect(saveRoute(b, 'B')).toBe(true);
+    expect(savedRoute('A')).toEqual(a);
+    expect(savedRoute('B')).toEqual(b);
+    expect(savedRoute(null).id).toBe('');
+    expect(saveRoute(a, null)).toBe(false);
+    saveRoute({id:'',voice:''}, 'A');
+    expect(savedRoute('A').id).toBe('');
+    expect(savedRoute('B')).toEqual(b);
+    expect(savedRoute()).toEqual(a);
   } finally {
     if (old) Object.defineProperty(globalThis, 'localStorage', old);
     else delete globalThis.localStorage;

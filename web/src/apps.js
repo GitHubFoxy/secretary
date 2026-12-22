@@ -20,6 +20,10 @@ export function createApps(request = fetch) {
     const version = ++revision;
     try {
       const response = await request('/apps');
+      if ([401, 403, 409].includes(response.status)) {
+        if (version === revision) store.set({ items: [], error: true });
+        return;
+      }
       if (!response.ok) throw new Error();
       const items = await response.json();
       if (!Array.isArray(items)) throw new Error();
@@ -45,5 +49,3 @@ export function createApps(request = fetch) {
 
   return { subscribe: store.subscribe, refresh, setPinned };
 }
-
-export const apps = createApps();

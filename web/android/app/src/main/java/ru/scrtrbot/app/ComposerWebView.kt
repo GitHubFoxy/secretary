@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -44,9 +45,47 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         super.addJavascriptInterface(obj, name)
     }
 
-    fun enableImages(host: String) {
+    private var callAudio: CallAudioRoute? = null
+
+    private var audioPage: JavaScriptReplyProxy? = null
+
+    private fun startCallAudio() {
+        val page = audioPage ?: return
+        if (!isAttachedToWindow || destroyed || !trusted() || callAudio != null) return
+        callAudio = CallAudioRoute(context) { state ->
+            // Permanent loss needs a new gesture, even if the window is reattached.
+            if (state == "lost") audioPage = null
+            page.postMessage(state)
+        }.also { it.start() }
+    }
+
+    internal fun endCallAudio() {
+        audioPage = null
+        callAudio?.close()
+        callAudio = null
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (callAudio != null && trusted() && callAudio?.handle(event) == true) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    fun bindHost(host: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         origin = Uri.parse(host)
+        WebViewCompat.addWebMessageListener(this, "SecretaryCallAudio", setOf(host)) { _, message, _, mainFrame, proxy ->
+            if (!mainFrame || !trusted() || destroyed) return@addWebMessageListener
+            when (message.data) {
+                "start" -> {
+                    endCallAudio()
+                    audioPage = proxy
+                    startCallAudio()
+                }
+                "stop" -> endCallAudio()
+            }
+        }
         WebViewCompat.addWebMessageListener(this, "SecretaryIme", setOf(host)) { _, message, _, isMainFrame, proxy ->
             if (!isMainFrame || !trusted()) return@addWebMessageListener
             val data = try { JSONObject(message.data ?: "") } catch (_: Exception) { return@addWebMessageListener }
@@ -141,6 +180,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
     }
 
     override fun destroy() {
+        endCallAudio()
         destroyed = true
         focused = false
         reply = null
@@ -150,7 +190,16 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         super.destroy()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startCallAudio()
+    }
+
     override fun onDetachedFromWindow() {
+        // Detaching the view doesn't necessarily navigate the document or fire pagehide.
+        callAudio?.close()
+        callAudio = null
+        audioPage?.postMessage("interrupted")
         focused = false
         reply = null
         files.values.forEach { it.first.delete() }

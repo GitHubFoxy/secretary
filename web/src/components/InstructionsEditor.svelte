@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   // dirty — есть несохранённая правка: пока она есть, приложение не перезагружается ради обновления.
   let { role, title, hint, onback, dirty = $bindable(false) } = $props();
@@ -9,7 +11,7 @@
 
   async function load() {
     try {
-      const response = await fetch(`/settings/agents/${role}`);
+      const response = await hostFetch(`/settings/agents/${role}`);
       if (!response.ok) throw new Error(await response.text());
       const data = await response.json();
       text = saved = data.text; system = data.system; loaded = true; status = '';
@@ -19,7 +21,7 @@
     saving = true; status = 'Сохранение…';
     try {
       const value = text;
-      const response = await fetch(`/settings/agents/${role}`, {method:'PUT', body:value});
+      const response = await hostFetch(`/settings/agents/${role}`, {method:'PUT', body:value});
       if (!response.ok) throw new Error(await response.text());
       saved = value; status = 'Сохранено';
     } catch (err) { status = `Не удалось сохранить: ${err.message || err}`; }

@@ -20,7 +20,7 @@ export type ChatMessage =
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
-  | { kind: 'report'; text: string; report: Child }
+  | { kind: 'report'; queueId?: number; text: string; report: Child }
   | { kind: 'compaction'; time: string; beforeTokens?: number; afterTokens?: number }
   | { kind: 'switch'; from: AgentSettings; to: AgentSettings };
 
@@ -51,7 +51,7 @@ export function agentAnswer(event: any): string | null {
 }
 
 export function visibleAnswer(text: string | null | undefined): text is string {
-  return !!text && !text.startsWith('NO_REPLY');
+  return !!text && !text.trimStart().startsWith('NO_REPLY');
 }
 
 export function ownerReplyText(input: unknown) {
@@ -65,9 +65,10 @@ export function classifyAnswer(event: any) {
   if (text === null) return null;
   const phase = event.params?.item?.phase;
   const kind = chatMessage(event)?.kind;
-  const final = kind === 'agent' && !event.parent_tool_use_id && (!phase || phase === 'final_answer')
-    ? ownerReplyText(text) : '';
-  return { text, final, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
+  const topLevel = !event.parent_tool_use_id && (!phase || phase === 'final_answer');
+  const final = kind === 'agent' && topLevel ? ownerReplyText(text) : '';
+  const noReply = topLevel && text.trim() === 'NO_REPLY';
+  return { text, final, noReply, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
 }
 
 export function speechAnswer(event: any) {
@@ -247,15 +248,16 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
   const images: Image[] = event?.images || [];
   const files: FileAttachment[] = event?.files || [];
+  const queued = event?.queueId != null && event.mode ? {queueId:event.queueId} : {};
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
     const report = chatReport(event, text);
     if (report) {
       const { reportText: answer, ...author } = report;
-      return { kind: 'report', ...author, text: answer };
+      return { kind: 'report', ...queued, ...author, text: answer };
     }
-    return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
+    return text || images.length || files.length ? { kind: 'user', ...queued, ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
@@ -263,7 +265,7 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     const report = chatReport(event, event.text);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
-      ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
+      ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
       ...(report && { ...report, queueId: event.queueId }),
     };
@@ -290,7 +292,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
-      if (view !== 'chat' && event.liveTranscript) continue;
+      if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);
         if (call) yield {kind:'call' as const, ...call, cursor};
@@ -305,9 +307,10 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0) {
   const messages: (ChatMessage & {cursor: number})[] = [];
   for (const message of messagesBefore(db, sessionId, before, view)) {
+    if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
   }
@@ -334,8 +337,8 @@ export function chatTranscript(db: Database, sessionId: number) {
   return `Это продолжение чата, который до тебя вёл другой агент. Его последние сообщения:\n<history>\n${lines.reverse().join('\n\n')}\n</history>\n\n`;
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number) {
-  return recentMessages(db, sessionId, limit, 'transcript').map(({cursor, ...message}) => message);
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
+  return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
 }
 
 export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {

@@ -1,3 +1,5 @@
+import { createDispatcher } from './mcp';
+import { VoiceTools } from './voice-tools';
 import {liveTestClock} from './test-fixtures/live-test-clock';
 import { setSpecialistModel } from './persona';
 import { chatTranscript } from './chat';
@@ -199,5 +201,158 @@ test('GPT-Live → подтверждение владельца → насто�
     } finally { clock.restore(); }
   } finally {
     rt.close(owner); calls.close(owner); db.close(); rmSync(root,{recursive:true,force:true});
+  }
+});
+
+for (const mode of ['native','cascade']) for (const direct of [true,false])
+test(mode+(direct?' — #543, прямое обращение к специалисту при занятом чате':' — текстовый ход, голосовое поручение и уточнение после закрытия звонка'), async()=>{
+  const root = mkdtempSync(join(tmpdir(),'parallel-call-'));
+  const db = openDatabase(':memory:');
+  const turns:{options:TurnOptions;text:string;finish:(answer:string)=>void}[] = [];
+  const sessions = new Sessions(db,{
+    turns:{claude:(options,text)=>new Promise(resolve=>{
+      options.onSessionId(crypto.randomUUID());
+      options.onDispatching();
+      options.onAccepted();
+      turns.push({options,text,finish(answer){options.onEvent({type:'result',result:answer}); resolve(true);}});
+      options.stop.addEventListener('abort',()=>resolve(false),{once:true});
+    })},
+    checkModel:async()=>{},onEvent(){},onChange(){},
+  });
+  sessions.load(root);
+  setSpecialistModel(root,{harness:'claude',model:'opus',reasoning:'high'});
+  const calls = new VoiceCalls(db,()=>{});
+  const tasks = new LiveTasks(sessions, db);
+  const events:any[] = [], provider:string[] = [];
+  const owner = (e:object)=>events.push(e);
+  const target = direct ? await sessions.create({parentId:1,folder:root,harness:'claude',name:'Тестовый наставник',model:'opus',reasoning:null}) : undefined;
+  let question = target ? 'Передай специалисту №'+target.id+' тестовый вопрос' : 'Проверь календарь';
+  const chat = new LiveChat(sessions,db);
+  const native = 'openai/gpt-live-1';
+  const ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(s),
+    close(){ws.onclose!(new CloseEvent('close'));}} as unknown as WebSocket;
+  const receive = (type:string,fields={})=>ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type,...fields})}));
+  const rt = new Realtime(calls,e=>sessions.get(1).emit(e),{
+    SECRETARY_REALTIME_MODEL:native,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/live/sessions',SECRETARY_REALTIME_KEY:'test',
+  },()=>ws,tasks,chat,{
+    catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'b',name:'B'}],tts:[{id:'c',name:'C',voices:['default']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},finish:async()=>question,stop(){}}),
+    async generateCloud(_,messages,_signal,delta) {
+      provider.push(JSON.stringify(messages));
+      delta('Уже сделано');
+      return direct ? 'answer' : 'delegate';
+    },
+    async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
+  },(_,display,callId)=>new VoiceTools(db,chat,createDispatcher(sessions),display,callId));
+  try {
+    const secretary = sessions.get(1);
+    secretary.send('Вопрос из чата');
+    await Bun.sleep(10);
+    expect(turns[0].text).toContain('Вопрос из чата');
+    const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),voice:'default',
+      model:mode==='native'?native:{mode:'cascade' as const,asr:'a',llm:'b',tts:'c'}};
+    calls.start(cmd,owner);
+    await rt.start(cmd,owner);
+    const stream = rt.stream(cmd,owner);
+    const speech = Buffer.alloc(4800);
+    for(let i=0;i<2400;i++) speech.writeInt16LE(Math.round(4000*Math.sin(i/15)),2*i);
+    stream.audio(speech.toString('base64'));
+    if (mode==='native') {
+      ws.onopen!(new Event('open'));
+      receive('session.started');
+      receive('session.input_transcript.delta',{delta:question});
+      receive('session.delegation.created',{delegation:{target:'client',id:'parallel'}});
+    } else {
+      stream.commit(crypto.randomUUID());
+      await Bun.sleep(5);
+    }
+    const proposal = events.find(e=>e.kind==='proposal');
+    expect(proposal?.text).toBe(question);
+    expect(provider.join('')).not.toContain('Вопрос из чата');
+    expect(provider.join('')).not.toContain('Уже сделано');
+    expect(tasks.list()).toHaveLength(0);
+    const decision = direct ? {token:proposal.token,action:'tool',...proposal.tool} : proposal;
+    await stream.decision(decision);
+    await expect(stream.decision(decision)).rejects.toThrow();
+    expect(turns[1].text).toContain(question);
+    expect(turns[0].options.stop.aborted).toBeFalse();
+    expect(calls.transcript(cmd).messages.filter(m=>m.text===question)).toHaveLength(1);
+    if (target) {
+      expect(proposal.tool).toMatchObject({name:'send',args:{id:target.id}});
+      expect(db.query('SELECT call_id FROM voice_operations WHERE target=?').all(target.id)).toEqual([{call_id:cmd.callId}]);
+      expect(tasks.list()).toHaveLength(0);
+      expect(turns).toHaveLength(2);
+      expect(provider.join('')).toContain('принял сообщение');
+      turns[1].finish('Блокер: нет доступа к тестовой системе');
+      await Bun.sleep(10);
+      expect(provider.join('')).not.toContain('тестовой системе');
+      question = 'Ты отправил сообщение?';
+      if (mode === 'native') {
+        receive('session.input_transcript.delta',{delta:question});
+        receive('session.delegation.created',{delegation:{target:'client',id:'check-delivery'}});
+      } else {
+        stream.audio(speech.toString('base64'));
+        stream.commit(crypto.randomUUID());
+        await Bun.sleep(5);
+      }
+      const check = events.findLast(e=>e.kind==='proposal');
+      expect(check?.tool?.name).toBe('delivery');
+      await stream.decision({token:check.token,action:'tool',...check.tool});
+      expect(provider.join('')).toContain('не выполнено');
+      if (mode==='native') {
+        const clock = liveTestClock();
+        try {
+          const before = events.length;
+          receive('session.input_transcript.delta',{delta:'А ты уже отпра'});
+          receive('session.output_audio.delta',{delta:speech.toString('base64')});
+          receive('session.output_transcript.delta',{delta:'Уже сделано'});
+          receive('session.input_transcript.delta',{delta:'вил специалисту №'+target.id+'?'});
+          clock.advance(2000);
+          const pending = events.slice(before);
+          expect(pending.map(e=>e.kind)).toEqual(['proposal']);
+          const local = pending[0];
+          expect(local.tool).toMatchObject({name:'delivery',args:{id:target.id}});
+          const writes = provider.length;
+          await stream.decision({token:local.token,action:'tool',...local.tool});
+          expect(events.at(-1).message).toContain('не выполнено');
+          receive('session.delegation.created',{delegation:{target:'client',id:'late'}});
+          receive('session.output_transcript.delta',{delta:'Уже сделано'});
+          receive('session.input_transcript.delta',{delta:'Продолжим'});
+          expect(provider).toHaveLength(writes);
+          expect(events.slice(before).filter(e=>e.kind==='proposal')).toHaveLength(1);
+          expect(JSON.stringify(calls.transcript(cmd))).not.toContain('Уже сделано');
+        } finally { clock.restore(); }
+      }
+      expect(provider.join('')).not.toContain('Уже сделано');
+      expect(turns).toHaveLength(2);
+      expect(turns[0].options.stop.aborted).toBeFalse();
+      turns[0].finish('Ответ в чате');
+      await Bun.sleep(10);
+      rt.close(owner); calls.close(owner);
+      if (mode==='native') receive('session.closed',{usage:{seconds:1}});
+      return;
+    }
+    const [task] = tasks.list();
+    sessions.get(task.id).send('Только среда');
+    turns[0].finish('Ответ в чате');
+    await Bun.sleep(10);
+    expect(provider.join('')).not.toContain('Ответ в чате');
+    rt.close(owner); calls.close(owner);
+    if (mode==='native') receive('session.closed',{usage:{seconds:1}});
+    expect(turns[1].options.stop.aborted).toBeFalse();
+    const before = provider.length;
+    turns[1].finish('Проверил календарь');
+    await Bun.sleep(15);
+    const followups = turns.filter(t=>t.text.includes('Только среда'));
+    expect(followups).toHaveLength(1);
+    followups[0].finish('В среду свободно');
+    await Bun.sleep(15);
+    expect(provider).toHaveLength(before);
+    expect(tasks.list()).toHaveLength(1);
+  } finally {
+    rt.close(owner); calls.close(owner);
+    sessions.stop(1);
+    await Bun.sleep(10);
+    db.close(); rmSync(root,{recursive:true,force:true});
   }
 });

@@ -30,6 +30,9 @@ try {
   async function hello(n) {
     await waitFor(()=>sockets.length >= n);
     const ws = sockets[n-1];
+    if (process.env.TEST_HOSTED && n === 2) {
+      ws.send(JSON.stringify({type:'message',sessionId:1,message:{cursor:3,kind:'agent',text:'Foreign before hello'}}));
+    }
     ws.send(JSON.stringify({type:'hello', replyHost:active,messageReceipts:1,optimisticMessages:1}));
     ws.send(JSON.stringify({type:'sessions',sessions:[{id:1,secretary:true,status:'idle',harness:'codex'}]}));
   }
@@ -47,6 +50,7 @@ try {
   await hello(2);
   await page.getByText('Подключён другой Host').waitFor({timeout:3000});
   assert(!writes.some(w=>w.host==='B'));
+  assert.equal(await page.getByText('Foreign before hello').count(), 0);
   active = 'A';
   await page.getByText('Проверить подключение').click();
   await hello(3);
@@ -69,7 +73,41 @@ try {
     await input.press('Enter');
   }
   assert(!writes.some(w=>w.host==='B'));
+  // Cookie switches to B while the WebSocket and the open profile still belong to A.
+  active = 'A';
+  saved = false;
+  await page.reload();
+  await hello(6);
+  await page.getByText('Account A',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Список сессий'}).click();
+  await page.getByRole('button',{name:'Профиль', exact:true}).click();
+  const owner = page.locator('#owner-name');
+  await owner.fill('ALFA');
+  active = 'B';
+  await page.route('**/settings/owner', route => route.request().headers()['x-secretary-host'] !== active
+    ? route.fulfill({status:409, headers:{'X-Secretary-Host-Mismatch':'1'}, body:'Подключён другой Host'}) : route.fulfill({json:{name:'ALFA'}}));
+  const put = page.waitForRequest(r => r.url().endsWith('/settings/owner') && r.method() === 'PUT');
+  await owner.press('Enter');
+  assert.equal((await put).headers()['x-secretary-host'], 'A');
+  await page.getByText(/Не удалось сохранить.*Подключён другой Host/).waitFor();
+  await page.getByRole("dialog",{name:"Подключён другой Host"}).waitFor({timeout:2000});
   console.log('Host switch protected');
+  if (process.env.TEST_HOSTED) {
+    await page.evaluate(() => {
+      sessionStorage.setItem('secretary:codex-reset-attempt', 'legacy');
+      sessionStorage.setItem('secretary:codex-reset-attempt:A', 'pending-A');
+    });
+    for (const [n, host] of [[7,'B'],[8,'A']]) {
+      active = host;
+      await page.reload();
+      await hello(n);
+      await page.getByText('Account '+host,{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Список сессий'}).click();
+      await page.getByRole('button',{name:'Лимиты',exact:true}).click();
+      await page.getByText('Лимиты',{exact:true}).first().waitFor();
+      assert.equal(await page.getByText('Повторить запрос',{exact:true}).count(), Number(host === 'A'));
+    }
+  }
 } finally { await browser.close(); }
 
 async function waitFor(condition) {

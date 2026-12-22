@@ -1,4 +1,4 @@
-import { playback } from './speech.js';
+import { playback, resumeAudio, watchCallAudio } from './speech.js';
 import { VAD, microphoneFrame, initialVoiceActivity } from './voice-vad.js';
 
 export const rate = 24000;
@@ -12,8 +12,10 @@ function encode(samples) {
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
   let turnId, finished;
+  let cascade = false, repeatRequested = false;
   let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
+  const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
   const output = playback(context, () => {
     echoUntil = context.currentTime + 0.2;
     confirm();
@@ -60,6 +62,7 @@ export function realtimeCall(api, context, update, fail) {
     const start = output.add(buffer);
     if (first) {
       first = false;
+      if (start === undefined) { state(); return; }
       const sound = performance.now() + 1000 * (start - now + (context.baseLatency || 0) + (context.outputLatency || 0));
       update({latency:[Math.round(sound - ended), Math.round(sound - committed)]});
     }
@@ -69,10 +72,21 @@ export function realtimeCall(api, context, update, fail) {
   function event({kind, audio, message, turnId:id}) {
     if (closed) return;
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
-    if (live && kind === 'task') return update({task:message});
+    if (kind === 'task') {
+      repeatRequested = false;
+      return update({task:message});
+    }
     if (live && kind === 'liveAudio') {
       try { play(audio); } catch { fail('Не удалось воспроизвести ответ'); }
       return;
+    }
+    if (!live && kind === 'answer') {
+      if (!id || pending || input.streaming || output.playing) return false;
+      pending = true;
+      finished = first = false;
+      turnId = id;
+      state();
+      return true;
     }
     if (!pending || (id !== undefined && id !== turnId)) return;
     if (kind === 'audio') {
@@ -88,22 +102,38 @@ export function realtimeCall(api, context, update, fail) {
   }
 
   const input = voiceInput(api, {
+    overflow(inputId) {
+      repeatRequested = true;
+      update({task:'Реплика слишком длинная. Повторите короче.'});
+      api.discard(inputId);
+    },
+    cascade:()=>cascade,
     onLevel:rms => update({rms}),
     speaking:() => output.playing || context.currentTime < echoUntil,
-    pause:output.pause, begin:cancel,
-    commit(lastVoice) {
+    pause:output.pause,
+    begin() {
+      cancel();
+      if (repeatRequested) {
+        repeatRequested = false;
+        update({task:''});
+      }
+      return crypto.randomUUID();
+    },
+    commit(lastVoice, inputId) {
       pending = first = true;
       output.stop();
       ended = lastVoice;
       committed = performance.now();
       state();
-      turnId = crypto.randomUUID();
+      turnId = inputId;
       api.commit(turnId);
     },
   });
 
   return {
+    focus:output.focus,
     start(model, voice) {
+      cascade = model?.mode === 'cascade';
       live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
       return api.start(model, voice, event);
     },
@@ -130,38 +160,57 @@ export function realtimeCall(api, context, update, fail) {
     stop() {
       if (closed) return;
       closed = true;
+      unwatch?.();
       cancel();
       api.stop(event);
     },
   };
 }
 
-export function voiceInput(api, {onLevel, speaking, pause, begin, commit}) {
+export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, begin, commit}) {
+  let captured = 0, inputId, discarding = false;
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
     const echo = !streaming && speaking();
     vad = microphoneFrame(vad, samples, rate, echo, pause);
     onLevel(vad.rms);
+    if (discarding) {
+      if (vad.silence >= VAD.silence) {
+        discarding = streaming = false;
+        vad = initialVoiceActivity();
+      }
+      return;
+    }
     if (!vad.silence) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
       if (!vad.interrupt && !vad.accepted) return;
-      begin(echo, preroll.length * VAD.window);
+      inputId = begin(echo, preroll.length * VAD.window);
       streaming = true;
-      for (const chunk of preroll) api.audio(encode(chunk));
+      captured = preroll.length - 1;
+      for (const chunk of preroll) api.audio(encode(chunk), inputId);
       preroll = [];
-    } else api.audio(encode(samples));
-    if (vad.silence < VAD.silence && vad.speech < 60000) return;
+    } else api.audio(encode(samples), inputId);
+    // Include preroll and pauses, leaving two seconds for transport before ASR expires.
+    captured++;
+    if (vad.silence < VAD.silence) {
+      if (cascade?.()) {
+        if (captured * VAD.window < 58000) return;
+        discarding = true;
+        return overflow(inputId);
+      }
+      if (vad.speech < 60000) return;
+    }
     streaming = false;
     vad = initialVoiceActivity();
-    commit(lastVoice);
+    commit(lastVoice, inputId);
   }
 
   return {
     frame,
     get streaming() { return streaming; },
-    resetInput() { pause?.(false); preroll = []; vad = initialVoiceActivity(); },
+    resetInput() { streaming = false; pause?.(false); preroll = []; vad = initialVoiceActivity(); },
   };
 }

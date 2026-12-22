@@ -20,12 +20,28 @@ class ReplyQueueTest {
         while (timers.isNotEmpty()) timers.removeFirst()()
     }
 
+    @Test fun otherThreadCannotSuppressOrCancelSecretaryReply() {
+        queue.start(0, 1)
+        queue.read(1, 3)
+        queue.page(listOf(Reply(1, "main")), 1, false)
+        flush()
+        queue.page(listOf(Reply(1, "main")), 1, false)
+        flush()
+        assertEquals(listOf(1L), shown)
+        queue.read(1, 3)
+        assertTrue(cancelled.isEmpty())
+        queue.read(1, 1)
+        assertEquals(listOf(1L), cancelled)
+    }
+
     @Test fun firstHelloSkipsHistoryAndCommitsOnlyAfterDelivery() {
         queue.start(null, 10)
         queue.live(Reply(10, "old"))
         repeat(2) { queue.live(Reply(11, "new")) }
         assertEquals(listOf(10L), saved)
         assertTrue(requests.isEmpty())
+        flush()
+        queue.page(listOf(Reply(11, "new")), 11, false)
         flush()
         queue.live(Reply(11, "duplicate"))
         flush()
@@ -42,9 +58,15 @@ class ReplyQueueTest {
         queue.page(listOf(Reply(2, "first")), 4, true)
         assertEquals(listOf(0L), requests)
         flush()
-        assertEquals(listOf(0L, 4L), requests)
+        queue.page(listOf(Reply(2, "first")), 4, true)
+        flush()
+        assertEquals(listOf(0L, 0L, 1L), requests)
         assertEquals(listOf(2L), shown)
+        queue.page(listOf(Reply(2, "first"), Reply(6, "second")), 7, false)
+        flush()
         queue.page(listOf(Reply(6, "second")), 7, false)
+        flush()
+        queue.page(listOf(Reply(6, "second"), Reply(9, "live")), 9, false)
         flush()
         assertEquals(listOf(2L, 6L, 9L), shown)
         assertEquals(listOf(2L, 4L, 6L, 7L, 9L), saved)
@@ -57,6 +79,10 @@ class ReplyQueueTest {
         queue.live(Reply(4, "c"))
         queue.read(3)
         flush()
+        queue.page(listOf(Reply(3, "stale"), Reply(4, "c")), 4, false)
+        flush()
+        queue.page(listOf(Reply(4, "c")), 4, false)
+        flush()
         queue.read(4)
         assertEquals(listOf(4L), shown)
         assertEquals(listOf(2L, 3L, 4L), cancelled)
@@ -66,14 +92,20 @@ class ReplyQueueTest {
     @Test fun interruptionMidPageResumesAtLastProcessedReply() {
         queue.start(1, 4)
         queue.page(listOf(Reply(2, "a"), Reply(3, "b")), 4, true)
+        flush()
+        queue.page(listOf(Reply(2, "a"), Reply(3, "b")), 4, true)
         timers.removeFirst()()
         assertEquals(listOf(2L), saved)
         timers.clear()
         val next = newQueue()
         next.start(saved.last(), 5)
-        assertEquals(listOf(1L, 2L), requests)
+        assertEquals(listOf(1L, 1L, 2L), requests)
         next.live(Reply(5, "new"))
         next.page(listOf(Reply(3, "b")), 4, false)
+        flush()
+        next.page(listOf(Reply(3, "b")), 4, false)
+        flush()
+        next.page(listOf(Reply(3, "b"), Reply(5, "new")), 5, false)
         flush()
         assertEquals(listOf(2L, 3L, 5L), shown)
     }
@@ -96,6 +128,8 @@ class ReplyQueueTest {
         assertEquals(listOf(4L), saved)
         queue.live(Reply(5, "new"))
         flush()
+        queue.page(listOf(Reply(5, "new")), 5, false)
+        flush()
         assertEquals(listOf(5L), shown)
     }
 
@@ -107,9 +141,97 @@ class ReplyQueueTest {
         assertEquals(listOf(1L, 6L), requests)
         queue.page(listOf(Reply(14, "new")), 15, false)
         flush()
+        queue.page(listOf(Reply(14, "new")), 15, false)
+        flush()
         assertEquals(listOf(4L, 10L), cancelled)
         assertEquals(listOf(14L), shown)
         assertEquals(listOf(14L, 15L), saved)
+    }
+
+    @Test fun missedReadDuringGraceIsCheckedBeforePosting() {
+        queue.start(null, 1)
+        queue.live(Reply(2, "read on desktop"))
+        flush()
+        assertTrue(shown.isEmpty())
+        assertEquals(listOf(1L), requests)
+        queue.page(emptyList(), 2, false)
+        assertEquals(2L, saved.last())
+    }
+
+    @Test fun reconnectDoesNotRepostCardAheadOfSavedCursor() {
+        queue.start(1, 3, setOf(2L, 3L))
+        queue.page(listOf(Reply(2, "already posted")), 3, false)
+        flush()
+        assertTrue(shown.isEmpty())
+        assertEquals(listOf(3L), cancelled)
+        assertEquals(3L, saved.last())
+    }
+
+    @Test fun queuedReadWinsAfterVerificationAndLaterReadOnlyCancelsItsCard() {
+        queue.start(null, 1)
+        queue.live(Reply(3, "second"))
+        flush()
+        val replies = listOf(Reply(2, "first"), Reply(3, "second"))
+        queue.page(replies, 3, false)
+        flush()
+        queue.page(replies, 3, false)
+        queue.read(2)
+        flush()
+        queue.page(listOf(Reply(3, "second")), 3, false)
+        flush()
+        assertEquals(listOf(3L), shown)
+        assertEquals(listOf(2L), cancelled)
+        queue.read(3)
+        assertEquals(listOf(2L, 3L), cancelled)
+    }
+
+    @Test fun missedReadAtPostingIsReconciledWithoutAnotherLiveEvent() {
+        queue.start(null, 1)
+        queue.live(Reply(2, "answer"))
+        flush()
+        queue.page(listOf(Reply(2, "answer")), 2, false)
+        flush()
+        assertEquals(listOf(2L), shown)
+        assertEquals(listOf(1L, 1L), requests)
+        queue.page(emptyList(), 2, false)
+        flush()
+        assertEquals(listOf(2L), cancelled)
+        assertEquals(2, requests.size)
+    }
+
+    @Test fun multiplePagesWithSelectiveReadsAndReconnect() {
+        val unread = (1L..32L).toMutableSet()
+        var answered = 0
+        fun sync(connection: ReplyQueue) {
+            repeat(100) {
+                flush()
+                if (answered == requests.size) return
+                val after = requests[answered++]
+                val remaining = unread.filter { it > after }
+                val items = remaining.take(10).map { Reply(it, "same text") }
+                val more = remaining.size > items.size
+                connection.page(items, if (more) items.last().cursor else 32L, more)
+            }
+            fail("Queue did not settle")
+        }
+
+        queue.start(0, 32)
+        queue.live(Reply(32, "same text"))
+        for (cursor in listOf(1L, 4L, 16L, 31L)) {
+            unread.remove(cursor)
+            queue.read(cursor)
+        }
+        sync(queue)
+        assertEquals(unread.toList(), shown)
+        assertEquals(32L, saved.last())
+
+        val offlineReads = setOf(2L, 15L, 32L)
+        unread.removeAll(offlineReads)
+        val next = newQueue()
+        next.start(saved.last(), 32, shown.toSet())
+        sync(next)
+        assertEquals(offlineReads, cancelled.takeLast(3).toSet())
+        assertEquals(unread.toList(), shown.filterNot { it in cancelled })
     }
 
     private val db = "e77a848b-4dd7-4a32-836d-39236ee42d13"

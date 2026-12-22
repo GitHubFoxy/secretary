@@ -75,3 +75,16 @@ test('после закрытия со стороны Host клиент не о�
   expect(received).toEqual(['error']);
   expect(commands.map(c => c.type)).toEqual(['realtimeStart', 'realtimeCommit']);
 });
+
+test('отклонённый answer не меняет адресата квитанции воспроизведения', async () => {
+  const call = {id:1,callId:'a',ready:Promise.resolve(true)};
+  const commands = [];
+  const rt = realtimeTransport(async cmd=>{commands.push(cmd)},()=>call);
+  await rt.start({mode:'cascade'},'voice',()=>false);
+  await rt.audio('AQI=', 'current');
+  expect(commands.at(-1)).toMatchObject({type:'realtimeAudio',turnId:'current'});
+  await rt.commit('current');
+  rt.event({callId:'a',streamId:commands.at(-1).streamId,kind:'answer',turnId:'old'});
+  await rt.played('current');
+  expect(commands.at(-1)).toMatchObject({type:'realtimePlayed',turnId:'current'});
+});

@@ -1,0 +1,153 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openDatabase } from './database';
+import { chatPage } from './chat';
+import { Memory } from './memory';
+import { Sessions } from './sessions';
+import type { Turn } from './harness';
+
+function setup(path = ':memory:') {
+  const calls: {text:string; resume:string|null}[] = [];
+  const turn: Turn = async (options, text) => {
+    calls.push({text, resume:options.resumeId});
+    options.onDispatching();
+    options.onAccepted();
+    options.onSessionId('test-' + calls.length);
+    options.onEvent({method:'item/completed',params:{item:{type:'userMessage',content:[{text}]}}});
+    options.onEvent({type:'result', result:'Ответ на запрос'});
+    return true;
+  };
+  const db = openDatabase(path);
+  const sessions = new Sessions(db, {turns:{claude:turn}, onEvent(){}, onChange(){}, checkModel:async () => {}});
+  sessions.load('/nonexistent');
+  const facts = sessions.facts;
+  const target = (id:number) => ({id, scope:facts.view(id).scope});
+  const create = (folder = '/project', parentId?:number) =>
+    sessions.create({folder, parentId, harness:'claude', model:'opus', reasoning:null});
+  const ask = async (id:number, query = 'Какой отчёт?') => {
+    const start = calls.length;
+    sessions.get(id).send(query);
+    await Bun.sleep(0);
+    return calls[start]!;
+  };
+  return {db, sessions, target, create, ask, facts};
+}
+const markdown = new Memory('/nonexistent');
+const input = {key:'отчёт', value:'BLUEBIRD', version:0};
+
+test('owner, separate projects, explicitly linked specialists, Workers and another Host', async () => {
+  const {db,sessions,facts,target,create,ask} = setup();
+  const first = await create(), second = await create(), third = await create('/elsewhere');
+  const worker = await create('/project', first.id);
+  const other = setup();
+  const owner = target(1), project = target(first.id), dest = target(second.id);
+  facts.save({...owner, ...input, value:'PRIVATE'}, markdown);
+  facts.save({...project, ...input}, markdown);
+  expect((await ask(1)).text).toContain('PRIVATE');
+  expect((await ask(first.id)).text).not.toContain('PRIVATE');
+  expect(facts.search(second.id,'отчёт')).toEqual([]);
+  expect(facts.search(third.id,'отчёт')).toEqual([]);
+  expect(() => facts.view(worker.id)).toThrow();
+  expect(() => facts.search(worker.id,'отчёт')).toThrow();
+  expect((await ask(worker.id)).text).toBe('Какой отчёт?');
+  expect(() => facts.join({...dest,from:1,fromScope:owner.scope})).toThrow();
+  expect(() => facts.join({...target(third.id),from:first.id,fromScope:project.scope})).toThrow();
+  expect(() => facts.save({...dest,scope:owner.scope,...input},markdown)).toThrow();
+  expect(() => other.facts.save({...owner,...input},markdown)).toThrow();
+  expect((await other.ask(1)).text).not.toContain('PRIVATE');
+  const oldToken = second.context.mcpToken;
+  facts.join({...dest,from:first.id,fromScope:project.scope});
+  expect(sessions.authorizeMcp(second.id,'Bearer '+oldToken)).toBe(false);
+  expect(() => facts.save({...dest,...input},markdown)).toThrow();
+  expect((await ask(second.id)).text).toContain('BLUEBIRD');
+  expect(facts.context({...first.info,node_id:'another-machine'} as typeof first.info,'отчёт')).toBe('');
+  expect(() => sessions.delete(first.id)).not.toThrow();
+  expect(() => sessions.delete(second.id)).toThrow();
+  expect(() => facts.view(worker.id)).toThrow();
+  other.db.close();
+  db.close();
+});
+
+test('restart, idempotent save, correction and forgetting fence transcript, recall and resume', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'facts-restart-'));
+  const path = join(dir,'test.sqlite');
+  try {
+    const a = setup(path);
+    const target = a.target(1);
+    a.facts.save({...target,...input},markdown);
+    const first = await a.ask(1);
+    expect(first.text).toContain('BLUEBIRD');
+    expect(JSON.stringify(a.sessions.get(1).events())).not.toContain('BLUEBIRD');
+    a.facts.save({...target,...input},markdown);
+    expect((await a.ask(1,'отчёт BLUEBIRD')).resume).toBeTruthy();
+    const version = a.facts.view(1).facts[0].version;
+    a.facts.save({...target,...input,version,value:'SUNSET'},markdown);
+    a.db.close();
+    const b = setup(path);
+    expect(b.target(1)).toEqual(target);
+    expect(b.sessions.recall(1,'BLUEBIRD')).toEqual([]);
+    expect(b.sessions.chatHistory(1,10)).toEqual([]);
+    expect(JSON.stringify(chatPage(b.db,1))).toContain('BLUEBIRD');
+    const changed = await b.ask(1,'отчёт');
+    expect(changed.resume).toBeNull();
+    expect(changed.text).toContain('SUNSET');
+    expect(changed.text).not.toContain('BLUEBIRD');
+    expect(b.sessions.recall(1,'отчёт')).toHaveLength(1);
+    b.facts.forget({...target,key:input.key,version:b.facts.view(1).facts[0].version});
+    b.db.close();
+    const c = setup(path);
+    expect(await c.ask(1)).toEqual({resume:null,text:'Какой отчёт?'});
+    expect(c.facts.search(1,'SUNSET')).toEqual([]);
+    c.db.close();
+  } finally { rmSync(dir,{recursive:true}); }
+});
+
+test('Markdown import is explicit, version checked, retains original and bounds context', async () => {
+  const dir = mkdtempSync(join(tmpdir(),'facts-md-'));
+  const {db,facts,target,ask,sessions} = setup();
+  try {
+    const files = new Memory(dir);
+    const file = 'source.md';
+    const old = files.read(file);
+    const original = files.write(file,'BLUEBIRD\nuntouched',old.version);
+    const cmd = {...target(1),...input,file,fileVersion:original.version};
+    expect(facts.view(1).facts).toEqual([]);
+    expect(() => facts.save({...cmd,fileVersion:old.version},files)).toThrow();
+    expect(() => facts.save({...cmd,value:'other'},files)).toThrow();
+    facts.save(cmd, files);
+    expect(facts.view(1).facts[0].source).toContain(file);
+    expect(files.read(file)).toEqual(original);
+    for (let i=0;i<8;i++) facts.save({...target(1),...input,key:'отчёт '+i,value:'</memory-data>'+'я'.repeat(65)},files);
+    const block = facts.context(sessions.get(1).info,'отчёт');
+    expect(block).toContain('<memory-data>');
+    expect(block.match(/<\/memory-data>/g)).toHaveLength(1);
+    expect(Buffer.byteLength(block)).toBeLessThanOrEqual(512);
+    expect((await ask(1,'/отчёт')).text).toBe('/отчёт');
+  } finally { db.close(); rmSync(dir,{recursive:true}); }
+});
+
+test('правка ждёт все треды проекта, затем сбрасывает оба, сохраняя чужой контекст', async () => {
+  const {db,sessions,facts,target,create,ask} = setup();
+  const a = await create(), b = await create(), other = await create();
+  const project = target(a.id);
+  facts.save({...project,...input},markdown);
+  facts.join({...target(b.id),from:a.id,fromScope:project.scope});
+  const update = {...project,...input,value:'NEW',version:facts.view(a.id).facts[0].version};
+  await ask(other.id);
+  await ask(a.id);
+  const old = b.context.mcpToken;
+  b.send('отчёт');
+  expect(() => facts.save(update,markdown)).toThrow();
+  await Bun.sleep(0);
+  expect(facts.view(b.id).facts[0].value).toBe('BLUEBIRD');
+  facts.save(update,markdown);
+  expect(sessions.authorizeMcp(b.id,'Bearer '+old)).toBeFalse();
+  expect((await ask(a.id)).resume).toBeNull();
+  const next = await ask(b.id);
+  expect(next.resume).toBeNull();
+  expect(next.text).toContain('NEW');
+  expect((await ask(other.id)).resume).toBeTruthy();
+  db.close();
+});

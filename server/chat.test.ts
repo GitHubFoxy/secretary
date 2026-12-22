@@ -6,6 +6,7 @@ test('события обоих harness превращаются в сообще
   expect(chatMessage({ type: 'result', result: 'ответ', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
   expect(chatMessage({ method: 'item/completed', params: { item: { type: 'agentMessage', text: 'ответ' } } })).toEqual({ kind: 'agent', text: 'ответ' });
   expect(chatMessage({ type: 'result', result: 'NO_REPLY' })).toBeNull();
+  expect(chatMessage({ method: 'item/completed', params: { item: { type: 'agentMessage', phase: 'final_answer', text: ' \n NO_REPLY\t' } } })).toBeNull();
   expect(chatMessage({ type: 'assistant', message: {} })).toBeNull();
   expect(chatMessage({ type: 'user', message: { content: reportText({ id: 7, harness: 'codex', folder: '/p/x' }, 'готово') } }))
     .toEqual({ kind: 'report', text: 'готово', report: { id: 7, harness: 'codex', folder: '/p/x' } });

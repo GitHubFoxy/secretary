@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   import { harnesses, modelLabel } from '../agents.js';
   let { valid = $bindable(true), remoteHarnesses = null, harness = $bindable(), model = $bindable(), reasoning = $bindable(), current = null } = $props();
@@ -8,7 +10,7 @@
   let available = $state(harnesses.map(h => h.value));
   $effect(() => {
     if (remoteHarnesses) return;
-    fetch('/harnesses').then(r => r.json()).then(
+    hostFetch('/harnesses').then(r => r.json()).then(
       result => { if (Array.isArray(result.harnesses) && result.harnesses.length) available = result.harnesses; },
       () => {},
     );
@@ -17,6 +19,7 @@
   $effect(() => { valid = (remoteHarnesses ?? available).includes(harness) && !!model?.trim() && !loading; });
   // Сессия может хранить псевдоним Claude Code («opus»): он остаётся значением своей модели в списке.
   const matches = m => m.id === model || m.aliases?.includes(model);
+  const missingRemoteModel = $derived(remoteHarnesses && details.length && model?.trim() && !details.some(matches));
   let levels = $derived(details.find(matches)?.supportedReasoningEfforts.map(e => e.reasoningEffort) ?? []);
   let loading = $state(false);
   let loadError = $state('');
@@ -29,14 +32,21 @@
     details = [];
     loadError = '';
     try {
-      const response = await fetch(`/model-details?harness=${name}`);
-      if (!response.ok) throw new Error(await response.text());
+      const response = await hostFetch(`/model-details?harness=${name}`);
+      if (!response.ok) {
+        if (id === requestId) loadError = `Не удалось получить список моделей с Host (HTTP ${response.status}).`;
+        return;
+      }
       const list = await response.json();
       if (id !== requestId) return;
+      if (!list.length) {
+        loadError = 'Host вернул пустой список моделей.';
+        return;
+      }
       details = list;
-      if (list.length && !list.some(matches)) model = list[0].id;
-    } catch (error) {
-      if (id === requestId) loadError = `Не удалось загрузить модели: ${error.message || error}`;
+      if (!list.some(matches) && (!remoteHarnesses || !model?.trim())) model = list[0].id;
+    } catch {
+      if (id === requestId) loadError = 'Не удалось получить список моделей с Host. Проверьте соединение.';
     } finally {
       if (id === requestId) loading = false;
     }
@@ -70,7 +80,7 @@
     <div class="flex items-center justify-between gap-2 px-3.5 py-2">
       <label for="picker-model" class="shrink-0 text-xs text-neutral-400">Модель</label>
       <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
-        {#if remoteHarnesses && !loading && !details.length}
+        {#if remoteHarnesses && loadError}
           <input id="picker-model" class="field min-w-0" placeholder="ID модели" bind:value={model} />
         {:else}
         <select
@@ -79,6 +89,7 @@
           bind:value={model}
           disabled={!details.length}
         >
+          {#if missingRemoteModel}<option value={model}>{model}</option>{/if}
           {#each details as m (m.id)}<option class="bg-neutral-900 text-neutral-100" value={matches(m) ? model : m.id}>{modelLabel(m.id)}</option>{/each}
         </select>
         {/if}
@@ -108,5 +119,17 @@
     </div>
   </div>
 
-  {#if loadError}<p role="alert" class="text-xs text-red-400">{loadError}</p>{/if}
+  {#if loading}
+    <p role="status" class="text-xs text-neutral-400">Загружаем список моделей с Host…</p>
+  {:else if missingRemoteModel}
+    <p role="status" class="break-words text-sm text-amber-300">Модели «{model}» нет в каталоге Host. Проверьте её доступность на выбранной машине или выберите другую модель.</p>
+  {:else if loadError}
+    <div role="alert" class="space-y-2 break-words text-sm text-amber-300">
+      <p>{loadError}</p>
+      {#if remoteHarnesses}
+        <p>Введите ID модели, доступной на выбранной машине, или запросите список ещё раз.</p>
+      {/if}
+      <button type="button" class="btn-ghost w-full" onclick={() => loadModels(harness)}>Повторить загрузку списка моделей</button>
+    </div>
+  {/if}
 </div>

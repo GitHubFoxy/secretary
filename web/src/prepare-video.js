@@ -9,7 +9,7 @@ function event(target, success, failure = 'error') {
   });
 }
 
-export async function prepareVideo(file, interval) {
+export async function prepareVideo(file, interval, hostFetch) {
   const video = document.createElement('video');
   const url = URL.createObjectURL(file);
   video.preload = 'auto'; video.muted = true; video.src = url;
@@ -29,7 +29,7 @@ export async function prepareVideo(file, interval) {
       canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
       frames.push({...await frameFromCanvas(canvas), video:{seconds, time}});
     }
-    return await finishVideo(file, frames, seconds, interval);
+    return await finishVideo(file, frames, seconds, interval, hostFetch);
   } finally { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); }
 }
 
@@ -45,7 +45,7 @@ export async function frameFromCanvas(canvas) {
   return {type:'image/webp', data};
 }
 
-export async function finishVideo(file, frames, seconds, interval) {
+export async function finishVideo(file, frames, seconds, interval, hostFetch) {
     let wav;
     try { wav = await wavFromRecording([file]); } catch (error) {
       if (error.name !== 'EncodingError') throw error;
@@ -53,7 +53,7 @@ export async function finishVideo(file, frames, seconds, interval) {
     // Кадры полезны и без слов: музыка, тишина или сбой распознавания не мешают отправить видео.
     let transcript = '';
     if (wav) {
-      const response = await fetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav});
+      const response = await hostFetch('/voice', {method:'POST', headers:{'Content-Type':'audio/wav'}, body:wav});
       transcript = response.ok ? (await response.json()).text : `не удалась (${await response.text()})`;
     }
     return {frames, file, description:`[Видео ${duration(seconds)}. Кадры по порядку: ${frames.map((_, i) => `${i + 1} — ${duration(i * interval)}`).join(', ')}]${transcript ? `\nРасшифровка звука: ${transcript}` : ''}`};
