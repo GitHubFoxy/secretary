@@ -30,7 +30,14 @@ export class VoiceTools {
     private display:(value:string)=>void) {}
 
   schemas() {
-    const tools = this.dispatcher.schemas().filter(t=>allowed.has(t.name));
+    const tools = this.dispatcher.schemas().filter(t=>allowed.has(t.name)).map(tool=>{
+      if (tool.name !== 'send' && tool.name !== 'read') return tool;
+      const {properties,...schema} = tool.inputSchema;
+      if (tool.name === 'send') return {...tool,inputSchema:{...schema,required:['id','message'],
+        properties:{id:properties.id,message:properties.message}}};
+      const {raw,...visible} = properties;
+      return {...tool,inputSchema:{...schema,properties:visible}};
+    });
     return [...tools,{name:'delivery',description:'Проверить отправку последнего сообщения',
       inputSchema:{type:'object',properties:{id:{type:'integer',description:'Номер специалиста'}},required:[]}}];
   }

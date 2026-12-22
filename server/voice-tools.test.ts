@@ -91,3 +91,21 @@ test('приватные результаты доступны только на
     expect(response).not.toContain('sessions');
   } finally {await f.close();}
 });
+
+test('формы звонка поддерживают все доступные схемы MCP, включая камеру, без запрещённых полей',async()=>{
+  const {availableTools,fieldsFor,toolDecision} = await import('../web/src/live-tools.js');
+  const f = fixture();
+  try {
+    const tools = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),
+      createDispatcher(f.sessions,{cameraFrame:async()=>'/tmp/frame'}),()=>{});
+    const schemas = tools.schemas();
+    expect(schemas.map(s=>s.name)).toContain('camera_frame');
+    expect(availableTools(schemas)).toEqual(schemas);
+    const send = schemas.find(t=>t.name==='send')!;
+    expect(fieldsFor(send).map(field=>field.key).sort()).toEqual(['id','message']);
+    const read = schemas.find(t=>t.name==='read')!;
+    expect(fieldsFor(read).some(field=>field.key==='raw')).toBeFalse();
+    const delivery = schemas.find(t=>t.name==='delivery')!;
+    expect(toolDecision(delivery,fieldsFor(delivery),{},[])).toEqual({action:'tool',name:'delivery',args:{}});
+  } finally {await f.close();}
+});

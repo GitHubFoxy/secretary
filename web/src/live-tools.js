@@ -4,14 +4,13 @@ export const toolLabels = {
   schedule_list: 'Показать расписания', schedule_add: 'Создать расписание',
   schedule_remove: 'Удалить расписание', note_list: 'Показать заметки',
   note_get: 'Прочитать заметку', note_save: 'Сохранить заметку',
-  send_file: 'Отправить файл', camera: 'Запросить кадр камеры',
+  send_file: 'Отправить файл', camera_frame: 'Запросить кадр камеры',
   delivery: 'Запросить квитанцию по последней отправке',
 };
 
 const labels = {
   id: 'Идентификатор', session_id: 'Номер треда', message: 'Сообщение', text: 'Текст',
   query: 'Поисковый запрос', limit: 'Количество сообщений', hidden: 'Только скрытые',
-  immediate: 'Прервать текущий ход и отправить сразу', raw: 'Полные события',
   cron: 'Повторять (cron, время сервера)', at: 'Однократно (ISO 8601 с часовым поясом)',
   title: 'Заголовок', content: 'Содержание', body: 'Текст заметки', name: 'Название',
   path: 'Путь к файлу', caption: 'Подпись', note_id: 'Номер заметки',
@@ -28,10 +27,10 @@ export function availableTools(tools = []) {
 
 export function fieldsFor({name, inputSchema: schema}) {
   return Object.entries(schema.properties)
-    .filter(([key]) => name !== 'send' || ['id', 'message', 'text', 'immediate'].includes(key))
+    .filter(([key]) => name !== 'send' || ['id', 'message', 'text'].includes(key))
     .map(([key, spec]) => ({
       ...spec, key, label: Object.hasOwn(labels, key) ? labels[key] : key,
-      thread: name === 'send' && key === 'id',
+      thread: ['send','read','stop'].includes(name) && key === 'id',
       required: schema.required?.includes(key) || (name === 'send' && key === 'id'),
     }));
 }

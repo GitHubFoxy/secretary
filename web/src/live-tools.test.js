@@ -7,10 +7,10 @@ const schema = (name, properties = {}, required = []) => ({name, inputSchema:{pr
 const send = schema('send', {id:number, message:string, immediate:{type:'boolean'}, folder:string}, ['message']);
 const decide = (tool, values) => toolDecision(tool, fieldsFor(tool), values, [{id:7}]);
 
-test('send требует точного совпадения треда и сохраняет текст и false', () => {
+test('send требует точного совпадения треда и исключает прерывание', () => {
   for (const id of [undefined, 1, '7', 8]) expect(decide(send, {id, message:'Тест'})).toBeNull();
   const args = {id:7, message:' Тест\n', immediate:false};
-  expect(decide(send, args)).toEqual({action:'tool', name:'send', args});
+  expect(decide(send, args)).toEqual({action:'tool', name:'send', args:{id:7,message:args.message}});
   expect(decide(send, {id:7, message:' '})).toBeNull();
 });
 
@@ -21,7 +21,7 @@ test('предложения с секретами и параметрами с�
 });
 
 test('вызовы без параметров не переносят значения из другой формы', () => {
-  for (const name of ['list','schedule_list','note_list','camera','delivery'])
+  for (const name of ['list','schedule_list','note_list','camera_frame','delivery'])
     expect(decide(schema(name), {id:7})).toEqual({action:'tool', name, args:{}});
 });
 

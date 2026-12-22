@@ -16,6 +16,7 @@
   const tasks = proposal.tasks ?? [];
   const targets = proposal.threads ?? [];
   const threads = targets.filter(item => item.id !== 1);
+  const specialists = threads.filter(item => !item.live);
   let thread = $state(1);
   let dialog;
   const tools = availableTools(proposal.tools);
@@ -25,7 +26,7 @@
   let values = $state(suggested ? safeArgs(proposal.tool.args, fieldsFor(suggested)) : {});
   const tool = $derived(tools.find(t => action === 'tool:' + t.name));
   const fields = $derived(tool ? fieldsFor(tool) : []);
-  const decision = $derived(toolDecision(tool, fields, values, targets));
+  const decision = $derived(toolDecision(tool, fields, values, specialists));
   let text = $state(proposal.tool && !proposal.preview ? '' : proposal.text ?? '');
   let task = $state(tasks.find(t => t.id === proposal.task)?.id);
   function needsTask(value) { return ['followup', 'cancel', 'status'].includes(value); }
@@ -55,10 +56,10 @@
 <dialog bind:this={dialog} aria-labelledby="proposal-title" aria-describedby="proposal-sharing"
   oncancel={reject} onkeydown={event => event.stopPropagation()}
   class="accent-neutral-100 **:focus-visible:outline-white m-auto max-h-[90dvh] w-[min(24rem,92vw)] overflow-auto rounded-2xl bg-neutral-900 p-4 text-sm text-white backdrop:bg-black/60 [color-scheme:dark]">
-  <h2 id="proposal-title" class="text-base font-semibold">Предложение GPT-Live</h2>
-  <p id="proposal-sharing" class="mt-1 text-neutral-300">Secretary передаёт в GPT-Live данные подтверждённого запроса и его статус. Отчёты приходят без звука. Чтобы обсудить результат, спросите о нём GPT-Live.</p>
+  <h2 id="proposal-title" class="text-base font-semibold">Подтверждение действия</h2>
+  <p id="proposal-sharing" class="mt-1 text-neutral-300">Голосовой сервис получит статус действия. Отчёты приходят без звука.</p>
   {#if proposal.preview}
-    <p class="mt-3">В GPT-Live уйдут следующие данные. При изменении текста потребуется повторное подтверждение.</p>
+    <p class="mt-3">Голосовому сервису будут переданы следующие данные. При изменении текста потребуется повторное подтверждение.</p>
     <pre class="my-3 max-h-[45dvh] overflow-auto whitespace-pre-wrap break-all rounded-lg bg-black p-3 text-xs">{proposal.preview}</pre>
   {:else}
   <label>Действие
@@ -85,7 +86,7 @@
           {#if field.thread}
             <select bind:value={values[key]}>
               <option disabled value={undefined}>Выберите тред</option>
-              {#each targets as target}
+              {#each specialists as target}
                 <option value={target.id}>#{target.id} · {target.name} {target.folder ?? ''} {target.node ?? ''}</option>
               {/each}
             </select>
@@ -139,11 +140,11 @@
   {/if}
   <div role="status" class="mt-2 text-sm text-neutral-200">
     {#if action === 'report'}
-      После подтверждения Secretary передаст последний отчёт в GPT-Live для обсуждения.
+      После подтверждения Secretary передаст последний отчёт голосовому сервису для обсуждения.
     {:else if action === 'status'}
-      GPT-Live получит статус и до 2000 символов готового ответа. В нём могут быть личные данные.
+      Голосовой сервис получит статус и до 2000 символов готового ответа. В нём могут быть личные данные.
     {:else if action === 'context'}
-      После подтверждения Secretary передаст в GPT-Live недавний контекст чата. В нём могут быть личные данные.
+      После подтверждения Secretary передаст голосовому сервису недавний контекст чата. В нём могут быть личные данные.
     {:else if action === 'secretary' && thread === 1}
       Сообщение попадёт в обычный чат Secretary. Доступны поиск, напоминания, работа с файлами и другие инструменты.
     {/if}
@@ -158,7 +159,7 @@
   <div class="mt-4 flex gap-2">
     <button class="bg-neutral-700" onclick={reject}>Отклонить</button>
     <button class="bg-neutral-100 text-black disabled:opacity-40" disabled={!valid}
-      onclick={confirmProposal}>{proposal.preview ? 'Передать в GPT-Live' : ['status','context','report'].includes(action) ? 'Проверить данные' : 'Подтвердить'}</button>
+      onclick={confirmProposal}>{proposal.preview ? 'Передать голосовому сервису' : ['status','context','report'].includes(action) ? 'Проверить данные' : 'Подтвердить'}</button>
   </div>
 </dialog>
 

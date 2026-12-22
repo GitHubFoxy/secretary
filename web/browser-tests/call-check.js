@@ -132,7 +132,27 @@ async function check(sheet, width, scenario) {
     return;
   }
   if (scenario) {
-    const dialog = page.getByRole('dialog', {name:'Предложение GPT-Live'});
+    const dialog = page.getByRole('dialog', {name:'Подтверждение действия'});
+    if (scenario === 'delivery' || scenario === 'direct') {
+      const tool = scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Тест'}};
+      const inputSchema = tool.name === 'send'
+        ? {properties:{id:{type:'number'},message:{type:'string'}},required:['id','message']}
+        : {properties:{id:{type:'integer'}},required:[]};
+      send({...stream,kind:'proposal',token:'exact',action:'tool',tasks:[],tool,tools:[{name:tool.name,inputSchema}],
+        threads:[{id:1},{id:2,name:'Тестовый специалист'},{id:3,live:true}]});
+      await dialog.waitFor();
+      if (tool.name==='send') assert.equal(await dialog.getByRole('combobox',{name:/^Тред/}).locator('option').count(),2);
+      assert.equal(messages.length,0);
+      await dialog.getByRole('button',{name:'Подтвердить'}).click();
+      await dialog.waitFor({state:'hidden'});
+      await Promise.race([decided.promise,page.waitForTimeout(3000)]);
+      assert.equal(messages.length,1);
+      const {requestId,...decision} = messages[0];
+      assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'exact',action:'tool',...tool});
+      assert.deepEqual(errors,[]);
+      await page.close();
+      return;
+    }
     send({...stream,kind:'proposal',token:'abc',action:'start',tasks:[],text:'Привет!',
       threads:[{id:1},{id:2,name:'Studio',folder:'/studio',node:'remote'}]});
     await dialog.waitFor();
@@ -301,7 +321,7 @@ async function check(sheet, width, scenario) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
-  for (const scenario of ['delegate','send','cancel','disconnect']) await check(true, 320, scenario);
+  for (const scenario of ['direct','delivery','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
