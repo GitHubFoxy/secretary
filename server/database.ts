@@ -83,6 +83,9 @@ export function openDatabase(path: string) {
   db.run(`CREATE TEMP VIEW chat_replies AS
     SELECT r.* FROM secretary_replies r WHERE NOT EXISTS (
       SELECT 1 FROM call_turns c WHERE c.session_id = r.session_id AND c.event_id = r.cursor
+    ) AND NOT EXISTS (
+      SELECT 1 FROM events e WHERE e.rowid = r.cursor AND e.session_id = r.session_id
+        AND json_extract(e.json, '$.callId') IS NOT NULL
     )`);
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;

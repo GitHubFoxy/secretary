@@ -130,7 +130,7 @@ export function createReplyNotifications({request, open, native}) {
       queueMicrotask(() => {
         if (current !== session) return;
         for (const command of outstanding)
-          if (unconfirmed.get(command.cursor) === command) transmit(session, command);
+          if (unconfirmed.get(readKey(command)) === command) transmit(session, command);
       });
     }
     const click = pendingClick;
@@ -291,30 +291,35 @@ export function createReplyNotifications({request, open, native}) {
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
     else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
       if (msg.replyHost && msg.replyHost !== current.host) return;
-      confirm(current, msg.cursor);
-      current.read?.(msg.cursor);
+      confirm(current, msg);
+      if ((msg.sessionId ?? 1) === 1) current.read?.(msg.cursor);
     }
   }
 
-  function confirm(session, cursor) {
-    clearTimeout(session.retries.get(cursor));
-    session.retries.delete(cursor);
-    unconfirmed.delete(cursor);
-    session.confirmed.add(cursor);
+  function readKey({sessionId = 1, cursor}) {
+    return `${sessionId}:${cursor}`;
+  }
+
+  function confirm(session, command) {
+    const key = readKey(command);
+    clearTimeout(session.retries.get(key));
+    session.retries.delete(key);
+    unconfirmed.delete(key);
+    session.confirmed.add(key);
     if (session.confirmed.size > 512) session.confirmed.delete(session.confirmed.values().next().value);
   }
 
   async function transmit(session, command, delay = 1000) {
     try {
       await request(command);
-      if (current === session) confirm(session, command.cursor);
+      if (current === session) confirm(session, command);
     } catch (error) {
-      const {cursor} = command;
-      if (current !== session || unconfirmed.get(cursor) !== command || error?.disconnected) return;
-      if (!error?.uncertain) return unconfirmed.delete(cursor);
-      session.retries.set(cursor, setTimeout(() => {
-        session.retries.delete(cursor);
-        if (current === session && unconfirmed.get(cursor) === command)
+      const key = readKey(command);
+      if (current !== session || unconfirmed.get(key) !== command || error?.disconnected) return;
+      if (!error?.uncertain) return unconfirmed.delete(key);
+      session.retries.set(key, setTimeout(() => {
+        session.retries.delete(key);
+        if (current === session && unconfirmed.get(key) === command)
           transmit(session, command, Math.min(30000, delay * 2));
       }, delay));
     }
@@ -322,14 +327,16 @@ export function createReplyNotifications({request, open, native}) {
 
   async function seen(cursor, sessionId) {
     if (!current?.host || !valid(cursor) || !cursor) return;
-    if (current.confirmed.has(cursor) || unconfirmed.has(cursor)) return;
+    if (!current.readSync && sessionId != null && sessionId !== 1) return;
     const command = {type:'replySeen', cursor};
     if (current.readSync) {
       if (!valid(sessionId) || !sessionId) return;
       Object.assign(command, {sessionId, replyHost:current.host});
-      unconfirmed.set(cursor, command);
     }
-    current.read?.(cursor);
+    const key = readKey(command);
+    if (current.confirmed.has(key) || unconfirmed.has(key)) return;
+    if (current.readSync) unconfirmed.set(key, command);
+    if ((command.sessionId ?? 1) === 1) current.read?.(cursor);
     await transmit(current, command);
   }
 

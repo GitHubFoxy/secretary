@@ -100,6 +100,7 @@ test('два устройства разделяют прочтение, пос�
     const chat = record('в чате');
     const calls = Array.from({length:5}, () => record('в звонке', 'call'));
     const last = calls.at(-1)!;
+    history.query('DELETE FROM call_turns WHERE event_id = ?').run(last);
     history.close();
 
     const restored = connect(await start(), tokens[0]);

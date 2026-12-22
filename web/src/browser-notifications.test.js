@@ -517,3 +517,16 @@ test('сверка после отката сохраняет прочтение
   await tick();
   expect(records.get(name).ids).toEqual([13]);
 });
+
+test('чтение в другом треде не снимает карточку Secretary с тем же курсором', async () => {
+  const c = client();
+  c.receive({...hello(10), readSync:true});
+  c.receive(live(11));
+  await tick();
+  c.receive({type:'replySeen', cursor:11, sessionId:3});
+  await c.seen(11, 4);
+  expect(shown[0].closed).toBeUndefined();
+  await c.seen(11, 1);
+  expect(commands.map(command => command.sessionId)).toEqual([4, 1]);
+  expect(shown[0].closed).toBe(true);
+});
