@@ -52,6 +52,27 @@ export function playback(context, changed) {
   };
 }
 
+export function resumeAudio(context) {
+  if (context?.state !== 'suspended' && context?.state !== 'interrupted') return;
+  context.resume().catch(error => {
+    if (context.state !== 'closed') console.warn('Не удалось возобновить звук', error.name);
+  });
+}
+
+export function watchCallAudio(page, view, recover) {
+  function restore() {
+    if (!page.hidden) recover();
+  }
+  page.addEventListener('visibilitychange', restore);
+  page.addEventListener('pointerup', restore, true);
+  view.addEventListener('focus', restore);
+  return () => {
+    page.removeEventListener('visibilitychange', restore);
+    page.removeEventListener('pointerup', restore, true);
+    view.removeEventListener('focus', restore);
+  };
+}
+
 // PCM chunks are scheduled against one audio clock, so consecutive chunks play in order.
 export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, onPlaying = () => {}) {
   let context, output, carry = null, active = false;
@@ -59,14 +80,14 @@ export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, on
   function unlock() {
     context ||= new AudioContextImpl();
     output ||= playback(context, changed);
-    if (context.state === 'suspended') context.resume();
+    resumeAudio(context);
   }
   function stop() {
     active = false; carry = null;
     output?.stop(); changed();
   }
   return {
-    unlock, stop,
+    unlock, stop, recover() { if (active || output?.playing) resumeAudio(context); },
     pause(value) { output?.pause(value); },
     start() { stop(); active = true; changed(); },
     done() { active = false; changed(); },

@@ -1,4 +1,4 @@
-import { playback } from './speech.js';
+import { playback, resumeAudio, watchCallAudio } from './speech.js';
 import { VAD, microphoneFrame, initialVoiceActivity } from './voice-vad.js';
 
 export const rate = 24000;
@@ -14,6 +14,7 @@ export function realtimeCall(api, context, update, fail) {
   let turnId, finished;
   let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
+  const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
   const output = playback(context, () => {
     echoUntil = context.currentTime + 0.2;
     confirm();
@@ -138,6 +139,7 @@ export function realtimeCall(api, context, update, fail) {
     stop() {
       if (closed) return;
       closed = true;
+      unwatch?.();
       cancel();
       api.stop(event);
     },
