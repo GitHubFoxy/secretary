@@ -1,44 +1,29 @@
 <script>
   import CallModel from './CallModel.svelte';
-  import { savedRoute, saveRoute, directModels, supportsVoice } from '../call-route.js';
+  import { savedRoute, saveRoute, supportsRoute } from '../call-route.js';
+  import { callCatalog } from '../call-catalog.svelte.js';
 
-  let {session, realtime, onchangeModel, callActive, connected = true} = $props();
+  let {realtime, callActive, connected = true} = $props();
+  const catalog = callCatalog(() => connected && realtime);
   let route = $state(savedRoute());
-  let catalog = $state([]), checked = $state(false), catalogError = $state(false);
   let storageError = $state(false);
 
+  // The call can change the stored model while the profile remains mounted.
   $effect(() => {
-    const api = realtime;
-    let stale = false;
-    catalog = [];
-    checked = catalogError = false;
-    if (!connected) return;
-    async function refresh() {
-      try {
-        const list = directModels(await api.models());
-        if (!stale) catalog = list;
-      } catch {
-        if (!stale) catalogError = true;
-      } finally {
-        if (!stale) checked = true;
-      }
-    }
-    refresh();
-    return () => { stale = true; };
+    if (!callActive) route = savedRoute();
   });
 
   function choose(id, voice) {
-    if (callActive || (id && !supportsVoice(catalog, id, voice))) return;
+    if (callActive || !supportsRoute(catalog(), id, voice)) return;
     storageError = !saveRoute(id, voice);
     if (!storageError) route = {id, voice};
   }
 </script>
 
 {#if callActive}
-  <p role="status" class="text-sm text-neutral-100">Идёт звонок. Изменить настройки можно после его завершения.</p>
+  <p role="status" class="text-sm text-neutral-100">Идёт звонок. Модель можно сменить в окне звонка между фразами.</p>
 {/if}
-<CallModel {session} {connected} readOnly={callActive} busy={session.status === 'running'}
-  {onchangeModel} {catalog} {checked} {catalogError} model={route.id} voice={route.voice} onchoose={choose} />
+<CallModel {connected} locked={callActive} {realtime} catalog={catalog()} model={route.id} voice={route.voice} onchoose={choose} />
 {#if storageError}
   <p role="alert" class="text-sm text-neutral-200">Не удалось сохранить режим и голос на этом устройстве.</p>
 {/if}
