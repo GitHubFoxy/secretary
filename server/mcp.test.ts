@@ -69,7 +69,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'auto_skill', 'memory_search', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'camera_frame', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'memory_search', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'camera_frame', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -787,15 +787,15 @@ test('голосовой ход ограничивает инструменты 
   const names = async () => (await p.rpc(1, 'tools/list')).body.result.tools.map((t:any) => t.name);
   const chat = await names();
   const turn = p.say();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toEqual(['memory_search', 'call_task']);
   turn.start();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
-  for (const name of chat.filter((name:string) => !['auto_skill', 'memory_search', 'call_task'].includes(name))) {
+  expect(await names()).toEqual(['memory_search', 'call_task']);
+  for (const name of chat.filter((name:string) => !['memory_search', 'call_task'].includes(name))) {
     expect(await p.callTool(1, name)).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
   }
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toEqual(['memory_search', 'call_task']);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
   turn.answer('ок');
@@ -821,7 +821,7 @@ test('экспериментальный чат и звонок не насле�
   const voice = p.say();
   voice.start();
   expect(p.sessions.authorizeMcp(1, 'Bearer ' + chat.options.mcpToken)).toBe(false);
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toEqual(['memory_search', 'call_task']);
   expect(voice.options.systemPrompt).not.toContain('reply_to_user');
   expect((await p.callTool(1, 'reply_to_user', {text:'скрытый ответ'})).isError).toBe(true);
   voice.answer('ок');
@@ -970,50 +970,14 @@ test('memory_search выбирает область по токену, не пр
   expect((await env.callTool(1,'factForget',{id:1,scope,key:'отчёт',version:1})).isError).toBeTrue();
 });
 
-test('только разные сообщения владельца обучают, чат и звонок получают утверждённую процедуру', async () => {
+test('звонок не принимает ручные и автоматические предложения', async () => {
   await using p = await phone();
-  const facts = p.sessions.facts;
-  const target = {id:1, scope:facts.view(1).scope};
-  facts.decide({...target, action:'enable', revision:0, version:0});
-  const correction = 'Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество';
-  const text = 'Сводка выполненных за вчера\nA | готово | 2026-05-10T09:00Z | –';
-  const send = (input:string, id = crypto.randomUUID(), owner = true) =>
-    p.parent.send(input, [], false, false, undefined, [], id, undefined, false, owner);
-  const key = crypto.randomUUID();
-  for (const [input,owner] of [[text,false],[correction,true],[text,true],[correction,true]] as const) {
-    send(input, input === text && owner ? key : crypto.randomUUID(),owner);
-    p.calls.at(-1)!.start();
-    p.calls.at(-1)!.answer('ок');
-    await flush();
-  }
-  send(text,key);
-  expect(facts.skills.view().versions).toHaveLength(0);
-  for (const input of [text.replace('A |','B |'),correction]) {
-    send(input);
-    p.calls.at(-1)!.start();
-    p.calls.at(-1)!.answer('ок');
-    await flush();
-  }
-  expect((await p.callTool(1,'autoSkillDecision',{action:'approve'})).isError).toBe(true);
-  facts.decide({...target, action:'approve', revision:2, version:1});
-  send(text);
-  const chat = p.calls.at(-1)!;
-  expect(chat.text).toContain('уточни даты');
-  expect(chat.options.resumeId).toBeNull();
-  expect((await p.callTool(1,'skill_propose')).isError).toBe(true);
-  chat.start();
-  expect((await p.callTool(1,'auto_skill')).data.version).toBe(1);
-  chat.answer('ок');
-  await flush();
-  expect(p.sessions.authorizeMcp(1, 'Bearer ' + chat.options.mcpToken)).toBe(false);
-  const voice = p.say(crypto.randomUUID(), text);
-  expect((await p.callTool(1,'memory_search',{query:'x'})).isError).toBe(true);
-  voice.start();
-  expect((await p.callTool(1,'auto_skill')).data.version).toBe(1);
-  expect((await p.callTool(1,'memory_search',{query:'x'})).data).toEqual([]);
-  p.voice.close(p.socket);
-  expect((await p.callTool(1,'auto_skill')).isError).toBe(true);
-  voice.answer('ок');
+  const turn = p.say(crypto.randomUUID(),'Считай только готовые по дате завершения');
+  turn.start();
+  for (const args of [{auto:{}}, {name:'test',content:'x',reason:'y'}])
+    expect((await p.callTool(1,'skill_propose',args)).isError).toBe(true);
+  expect((await p.callTool(1,'auto_skill',{})).isError).toBe(true);
+  turn.answer('ок');
   await flush();
 });
 

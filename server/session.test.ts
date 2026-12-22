@@ -2671,37 +2671,6 @@ for (const kind of ['user', 'cancelled', 'uncertain']) {
   });
 }
 
-test('сбой записи автонавыка не блокирует следующий ход Secretary', async () => {
-  const { db, calls, sessions } = setup();
-  const session = sessions.get(1);
-  sessions.facts.skills.decide('enable', 0, 0);
-  const correction = 'Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество';
-  const send = (text: string) => session.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
-  const summary = (id: string) => 'Сводка выполненных за вчера\n' + id + ' | готово | 2026-05-10T09:00Z | –';
-  for (const text of [summary('A'), correction, summary('B')]) {
-    send(text);
-    calls.at(-1)!.start();
-    calls.at(-1)!.answer('ОК');
-    await tick();
-  }
-  const errors = spyOn(console, 'error').mockImplementation(() => {});
-  try {
-    db.exec("CREATE TRIGGER broken BEFORE INSERT ON summary_versions BEGIN SELECT RAISE(ABORT,'disk'); END");
-    send(correction);
-    calls[3].start();
-    session.send('следом');
-    calls[3].answer('Поправка принята');
-    await tick();
-    expect(errors).toHaveBeenCalledTimes(1);
-  } finally { errors.mockRestore(); }
-  expect(calls[4]?.text).toBe('следом');
-  calls[4].start();
-  calls[4].answer('ответ');
-  await tick();
-  expect(session.info.status).toBe('idle');
-  expect(pending(db)).toBe(0);
-  expect(sessions.facts.skills.view().versions).toEqual([]);
-});
 
 for (const reason of ['offline', 'missing harness']) test('Node сразу показывает отменяемую очередь: '+reason, async () => {
   const {create, node, sessions, published, calls} = machines();

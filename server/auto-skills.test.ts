@@ -11,14 +11,23 @@ afterAll(() => {
 const correction = 'Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество';
 const request = 'Сводка выполненных за вчера\nA | готово | 2026-05-10T09:00Z | –';
 
+const auto = {v:1,basis:'completed_at',state:'done_only',order:'by_id',missing:'separate',check:'count_and_ids'};
+
+function complete(skills:AutoSkills, text:string, now = Date.now(), candidate = auto) {
+  const pilot = skills.begin({requestId:crypto.randomUUID(),text},now);
+  if (!pilot) return;
+  pilot.proposal?.submit({auto:candidate});
+  skills.finish(pilot, 'Ответ', 1, now);
+}
+
 test('две поправки, проверка версии, отказ, улучшение, повторное применение, откат и отключение', () => {
   const db = new Database(':memory:');
   const skills = new AutoSkills(db);
-  const example = (id: string, text: string) => {
-    skills.finish(request.replace('A |',id + ' |'));
-    skills.finish(text);
+  const example = (id: string, text: string, candidate = auto) => {
+    complete(skills, request.replace('A |',id + ' |'));
+    complete(skills, text, Date.now(), candidate);
   };
-  const twice = (text: string) => { example('A',text); example('B',text); };
+  const twice = (text: string, candidate = auto) => { example('A',text,candidate); example('B',text,candidate); };
   twice(correction);
   expect(skills.view().versions).toEqual([]);
   skills.decide('enable', 0, 0);
@@ -38,13 +47,13 @@ test('две поправки, проверка версии, отказ, улу
   twice(correction);
   expect(skills.view().versions).toHaveLength(1);
   const improved = correction.replace('номеру','времени завершения').replace('отдельно','уточняй');
-  twice(improved);
+  twice(improved,{...auto,order:'by_completion',missing:'ask'});
   skills.decide('reject', 2, 4);
   expect(() => skills.decide('restore', 2, 5)).toThrow();
-  twice(improved);
+  twice(improved,{...auto,order:'by_completion',missing:'ask'});
   expect(skills.run(request)?.version).toBe(1);
   expect(skills.view().versions).toHaveLength(1);
-  twice(improved.replace('номера и количество','количество').replace('сверь','проверь'));
+  twice(improved.replace('номера и количество','количество').replace('сверь','проверь'),{...auto,order:'by_completion',missing:'ask',check:'count'});
   skills.decide('approve', 3, 6);
   expect(skills.run(request)?.instruction).toContain('уточни даты');
   skills.decide('restore', 1, 7);
@@ -65,22 +74,21 @@ test('наличие камеры не заменяет разрешение у�
 test('пример #170, граница UTC, неизвестная дата, дубликаты, истечение окна и неуспешный ход', () => {
   const db = new Database(':memory:');
   const skills = new AutoSkills(db);
-  process.env.TZ = 'UTC';
   const input = `Сводка выполненных за вчера
 B | готово | 2026-05-10T09:00Z | 2026-05-11T09:00Z
 A | готово | 2026-05-11T09:00Z | 2026-05-12T00:00Z
 C | готово | 2026-05-10T10:00Z | –`;
   skills.decide('enable', 0, 0);
-  skills.finish(input, 0);
-  skills.finish(correction, 1800001);
-  skills.finish(input);
-  skills.finish();
-  skills.finish(correction);
-  skills.finish(request);
-  skills.finish(correction);
+  complete(skills, input, 0);
+  complete(skills, correction, 1800001);
+  complete(skills, input);
+  skills.begin();
+  complete(skills, correction);
+  complete(skills, request);
+  complete(skills, correction);
   expect(skills.view().versions).toHaveLength(0);
-  skills.finish(input);
-  skills.finish(correction);
+  complete(skills, input);
+  complete(skills, correction);
   skills.decide('approve',1,2);
   expect(skills.run(input, undefined, Date.parse('2026-05-12T12:00Z'))?.control)
     .toEqual({ids:['B'], count:1, separate:['C']});
@@ -94,8 +102,8 @@ function fixture() {
   const skills = new AutoSkills(db);
   skills.decide('enable', 0, 0);
   function example(id: string, time: number, delay = 0) {
-    skills.finish(request.replace('A |', id + ' |'), time);
-    skills.finish(correction, time + delay);
+    complete(skills, request.replace('A |', id + ' |'), time);
+    complete(skills, correction, time + delay);
   }
   return {db, skills, example};
 }
@@ -115,8 +123,8 @@ test('30 суток с первого сигнала, повтор списка 
   const ttl = 30 * 86_400_000;
   example('A', 0);
   const restarted = new AutoSkills(db);
-  restarted.finish(request.replace('09:00Z','10:00:00.000+01:00'), ttl - 1);
-  restarted.finish(correction, ttl - 1);
+  complete(restarted, request.replace('09:00Z','10:00:00.000+01:00'), ttl - 1);
+  complete(restarted, correction, ttl - 1);
   example('B', ttl);
   expect(skills.view().versions).toHaveLength(0);
   example('C', 2 * ttl - 1);
@@ -129,8 +137,8 @@ test('digest различает регистр, игнорирует поряд�
   const row = request.split('\n')[1];
   const other = row.replace('A |','B |');
   function correct(first: string, second: string) {
-    skills.finish(['Сводка выполненных за вчера', first, second].join('\n'));
-    skills.finish(correction);
+    complete(skills, ['Сводка выполненных за вчера', first, second].join('\n'));
+    complete(skills, correction);
   }
   correct(row, other);
   correct(other, row.replace('09:00Z','11:00:00.000+02:00'));
@@ -189,13 +197,13 @@ test('отказ сохраняется после перезапуска, др�
   skills.decide('reject', 1, 2);
   const restarted = new AutoSkills(db);
   for (const id of ['C','D']) {
-    restarted.finish(request.replace('A |',id + ' |'));
-    restarted.finish(correction);
+    complete(restarted, request.replace('A |',id + ' |'));
+    complete(restarted, correction);
   }
   expect(restarted.view().versions).toHaveLength(0);
   for (const id of ['E','F']) {
-    restarted.finish(request.replace('A |',id + ' |'));
-    restarted.finish(correction.replace('номеру','времени завершения'));
+    complete(restarted, request.replace('A |',id + ' |'));
+    complete(restarted, correction.replace('номеру','времени завершения'),Date.now(),{...auto,order:'by_completion'});
   }
   restarted.decide('approve', 2, 4);
   process.env.TZ = 'UTC';

@@ -7,7 +7,15 @@ const valid = (name: string) => {
 };
 const hash = (s: string | null) => createHash('sha256').update(JSON.stringify(s)).digest('hex');
 export class Skills {
-  constructor(private root: string, private emit: (session: number, event: object) => void = () => {}) {}
+  constructor(private root: string, private emit: (session: number, event: object) => void = () => {},
+    private summaryEnabled: () => boolean = () => false) {}
+
+  private writable(name: string) {
+    valid(name);
+    if ((name === 'day-summary' || name === 'summary-completed-period') && this.summaryEnabled())
+      throw new Error('Имя защищено пилотом сводок');
+  }
+
   private file(name: string) { return `${this.root}/skills/${valid(name)}/SKILL.md`; }
   private proposal(id: string) {
     if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Некорректный id');
@@ -16,7 +24,7 @@ export class Skills {
   list() { const dir = `${this.root}/skills`; return existsSync(dir) ? readdirSync(dir).filter(n => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(n) && existsSync(this.file(n))) : []; }
   read(name: string) { const file = this.file(name); return existsSync(file) ? readFileSync(file, 'utf8') : null; }
   propose(session: number, name: string, content: string, reason: string) {
-    valid(name);
+    this.writable(name);
     if (typeof content !== 'string' || !content.trim() || typeof reason !== 'string' || !reason.trim()) throw new Error('Укажите содержимое и причину');
     const before = this.read(name), id = randomUUID();
     const proposal = { id, session, name, content, reason, base: hash(before) };
@@ -27,7 +35,9 @@ export class Skills {
   }
   private load(id: string) { return JSON.parse(readFileSync(this.proposal(id), 'utf8')); }
   approve(id: string) {
-    const p = this.load(id), previous = this.read(p.name);
+    const p = this.load(id);
+    this.writable(p.name);
+    const previous = this.read(p.name);
     if (hash(previous) !== p.base) throw new Error('Skill изменился после предложения; предложите новую версию');
     const file = this.file(p.name);
     mkdirSync(`${this.root}/skills/${p.name}/versions`, { recursive: true });
@@ -60,6 +70,7 @@ export class Skills {
     this.approve(proposal.id);
   }
   delete(name: string) {
+    this.writable(name);
     if (existsSync(new URL(`./skills/${valid(name)}/SKILL.md`, import.meta.url))) throw new Error('Встроенный skill нельзя удалить');
     if (this.read(name) === null) throw new Error('Skill не найден');
     rmSync(`${this.root}/skills/${valid(name)}`, { recursive: true });

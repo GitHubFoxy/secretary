@@ -1,0 +1,245 @@
+import { spyOn, expect, test } from 'bun:test';
+import { openDatabase } from './database';
+import { Sessions } from './sessions';
+import { serveMcp } from './mcp';
+import { chatTranscript } from './chat';
+import { VoiceContext } from './voice-context';
+import type { SummaryTurn, Turn } from './harness';
+
+const correction = 'Считай только готовые по дате завершения, без даты уточняй, по номеру, сверь номера и количество';
+const auto = {v:1,basis:'completed_at',state:'done_only',missing:'ask',order:'by_id',check:'count_and_ids'};
+const task = (id:string) => 'Сводка выполненных за вчера\n' + id + ' | готово | 2026-05-10T09:00Z | –';
+
+function fixture(supported = true, model?: SummaryTurn) {
+  const db = openDatabase(':memory:');
+  const normal:string[] = [];
+  const adapter: Turn = async (options,text) => {
+    normal.push(text);
+    options.onDispatching();
+    options.onAccepted();
+    options.onEvent({type:'result',result:'Обычный ответ'});
+    return true;
+  };
+  type Call = {options:Parameters<SummaryTurn>[0]; text:string; resolve:(text:string)=>void; reject:(reason:Error)=>void};
+  const calls:Call[] = [];
+  if (supported) adapter.isolatedSummary = (options,text) => new Promise((resolve,reject) => {
+    calls.push({options,text,resolve,reject});
+  });
+  if (model) adapter.isolatedSummary = model;
+  const sessions = new Sessions(db,{turns:{claude:adapter},onEvent(){},onChange(){},checkModel:async()=>{}});
+  sessions.load('/nonexistent');
+  const server = serveMcp(sessions,{port:0,root:'/nonexistent',listModels:async()=>[]});
+  const parent = sessions.get(1);
+  const skills = sessions.facts.skills;
+  skills.decide('enable',0,0);
+  const send = (text:string, id = crypto.randomUUID(), voice = false, immediate = false, owner = true) =>
+    parent.send(text,[],immediate,voice,undefined,[],id,undefined,false,owner);
+  const begin = (text:string, accept = true) => {
+    const count = calls.length;
+    send(text);
+    expect(calls.length).toBe(count + 1);
+    const call = calls.at(-1)!;
+    call.options.onDispatching();
+    if (accept) call.options.onAccepted();
+    return call;
+  };
+  const finish = async (call:Call,answer = 'Не понял') => {
+    call.resolve(answer);
+    await Bun.sleep(0);
+    expect(parent.busy).toBe(false);
+  };
+  const headers = (token:string) => ({authorization:'Bearer '+token,'content-type':'application/json'});
+  const rpc = async (token:string, name?:string, args:unknown = {auto}) => {
+    const response = await fetch(server.url+'mcp/1',{method:'POST',headers:headers(token),
+      body:JSON.stringify({id:1,method:name ? 'tools/call' : 'tools/list',params:{name,arguments:args}})});
+    if (response.status !== 200) return {status:response.status};
+    return (await response.json() as any).result;
+  };
+  return {sessions,db,server,parent,skills,normal,calls,send,begin,finish,rpc,headers,
+    [Symbol.dispose]() {server.stop(true); db.close();}};
+}
+
+test('две пары с «Не понял» без MCP не создают сигнал, включая первый пример', async () => {
+  using f = fixture();
+  for (const id of ['A','B','C']) {
+    await f.finish(f.begin(task(id)));
+    const fix = f.begin(correction);
+    if (id === 'C') expect((await f.rpc(fix.options.mcpToken,'skill_propose')).isError).toBeFalsy();
+    await f.finish(fix);
+    expect(f.skills.view().versions).toHaveLength(0);
+  }
+});
+
+test('HTTP MCP на принятой поправке, изоляция от обычного чата и отдельное одобрение', async () => {
+  using f = fixture();
+  const ordinary = f.parent.context.mcpToken!;
+  f.send('Посторонняя история');
+  await Bun.sleep(0);
+  expect((await f.rpc(ordinary,'skill_propose',{auto,name:'x',content:'x',reason:'x'})).isError).toBe(true);
+  for (const id of ['A','B']) {
+    const input = f.begin(task(id));
+    const token = input.options.mcpToken;
+    expect(token).not.toBe(ordinary);
+    expect(input.options).not.toHaveProperty('folder');
+    expect(input.options).not.toHaveProperty('resumeId');
+    expect(input.options.systemPrompt).not.toContain('Посторонняя');
+    expect((await f.rpc(token)).tools).toEqual([]);
+    expect((await f.rpc(ordinary)).status).toBe(401);
+    expect((await f.rpc(token,'skill_propose')).isError).toBe(true);
+    await f.finish(input,'Ответ '+id);
+    const fix = f.begin(correction,false);
+    const current = fix.options.mcpToken;
+    expect(fix.options.systemPrompt).toContain('Ответ '+id);
+    expect(fix.options.systemPrompt).not.toContain('Посторонняя');
+    expect((await f.rpc(token)).status).toBe(401);
+    const listed = (await f.rpc(current)).tools;
+    expect(listed.map((s:any)=>s.name)).toEqual(['skill_propose']);
+    expect(listed[0].inputSchema).toMatchObject({additionalProperties:false,required:['auto'],properties:{auto:{additionalProperties:false}}});
+    expect((await f.rpc(current,'skill_propose')).isError).toBe(true);
+    fix.options.onAccepted();
+    for (const name of ['send','memory_search','recall','reply_to_user','auto_skill','autoSkillDecision'])
+      expect((await f.rpc(current,name)).isError).toBe(true);
+    expect((await f.rpc(current,'skill_propose',{name:'manual',content:'x',reason:'x'})).isError).toBe(true);
+    for (let i=0;i<2;i++) expect((await f.rpc(current,'skill_propose')).isError).toBeFalsy();
+    expect(f.skills.view().versions).toHaveLength(0);
+    await f.finish(fix,'Поправка принята');
+    expect((await f.rpc(current)).status).toBe(401);
+  }
+  expect(f.skills.view().versions).toMatchObject([{state:'pending',missing:'ask'}]);
+  expect(f.skills.run(task('C'))).toBeNull();
+  f.skills.decide('approve',1,2);
+  const next = f.begin(task('C'));
+  expect(next.options.systemPrompt).toContain('уточни даты');
+  expect(next.text).toBe(task('C'));
+  await f.finish(next);
+  expect(chatTranscript(f.db,1)).not.toContain('Поправка принята');
+  expect(new VoiceContext(f.db).context()).not.toContain('Поправка принята');
+  expect(JSON.stringify(f.parent.events())).not.toContain('Контроль Host');
+  expect(f.normal).toHaveLength(1);
+});
+
+test('конфликт, прерывание, ошибка адаптера и запоздалый MCP не фиксируют кандидата', async () => {
+  using f = fixture();
+  for (const mode of ['conflict','interrupt','error','late','valid']) {
+    await f.finish(f.begin(task(mode)));
+    const call = f.begin(correction);
+    const token = call.options.mcpToken;
+    if (mode !== 'late') expect((await f.rpc(token,'skill_propose')).isError).toBeFalsy();
+    if (mode === 'conflict') {
+      expect((await f.rpc(token,'skill_propose',{auto:{...auto,missing:'separate'}})).isError).toBe(true);
+      expect((await f.rpc(token,'skill_propose')).isError).toBe(true);
+    }
+    if (mode === 'interrupt') {
+      f.parent.interrupt();
+      expect((await f.rpc(token)).status).toBe(401);
+    }
+    if (mode === 'late') {
+      let stream!:ReadableStreamDefaultController;
+      const body = new ReadableStream({start(controller){stream=controller;}});
+      const result = f.server.fetch(new Request(f.server.url+'mcp/1',{method:'POST',body,headers:{...f.headers(token),host:f.server.url.host}}));
+      await f.finish(call);
+      stream.enqueue(Buffer.from(JSON.stringify({id:1,method:'tools/call',params:{name:'skill_propose',arguments:{auto}}})));
+      stream.close();
+      expect((await result).status).toBe(401);
+    } else if (mode === 'error') {
+      call.reject(new Error('Ошибка стенда'));
+      await Bun.sleep(0);
+    } else await f.finish(call);
+    expect(f.skills.view().versions).toHaveLength(0);
+  }
+});
+
+test('неподдерживаемый адаптер, голос, immediate, иной источник и повтор квитанции не обучают', async () => {
+  for (const supported of [false,true]) {
+    using f = fixture(supported);
+    for (const [voice,immediate,owner] of [[true,false,true],[false,true,true],[false,false,false]] as const) {
+      const id = crypto.randomUUID();
+      f.send(task('A'),id,voice,immediate,owner);
+      await Bun.sleep(0);
+      f.send(task('A'),id,voice,immediate,owner);
+      f.send(correction);
+      await Bun.sleep(0);
+    }
+    if (!supported) {
+      f.send(task('B'));
+      await Bun.sleep(0);
+      f.send(correction);
+      await Bun.sleep(0);
+    } else {
+      await f.finish(f.begin(task('C')));
+      f.send(correction,crypto.randomUUID(),true);
+      await Bun.sleep(0);
+      f.send(correction);
+      await Bun.sleep(0);
+    }
+    expect(f.calls).toHaveLength(supported ? 1 : 0);
+    expect(f.skills.view().versions).toEqual([]);
+    expect((await f.rpc(f.parent.context.mcpToken!,'skill_propose')).isError).toBe(true);
+  }
+});
+
+test('сценарный адаптер делает HTTP-вызов на поправке и не видит обычных инструментов экспериментального режима', async () => {
+  const results:unknown[] = [];
+  const model:SummaryTurn = async (options,text) => {
+    options.onDispatching();
+    options.onAccepted();
+    if (text === correction) {
+      const result = await f.rpc(options.mcpToken,'skill_propose',{auto});
+      results.push(result.content[0].text);
+    }
+    return 'Готово';
+  };
+  using f = fixture(true,model);
+  f.sessions.setExperimentalMode(true);
+  for (const text of [task('X'),correction,task('Y'),correction]) {
+    f.send(text);
+    while (f.parent.busy) await Bun.sleep(0);
+  }
+  expect(results).toEqual(['{"accepted":true}','{"accepted":true}']);
+  expect(f.normal).toHaveLength(0);
+  expect(f.skills.view().versions).toMatchObject([{state:'pending',missing:'ask'}]);
+});
+
+test('принятие во время разбора тела не легализует ранний запрос. Отзыв до ответа закрывает доступ', async () => {
+  using f = fixture();
+  await f.finish(f.begin(task('A')));
+  const fix = f.begin(correction,false);
+  const token = fix.options.mcpToken;
+  let stream!:ReadableStreamDefaultController;
+  const body = new ReadableStream({start(controller){stream=controller;}});
+  const result = f.server.fetch(new Request(f.server.url+'mcp/1',{method:'POST',body,headers:{...f.headers(token),host:f.server.url.host}}));
+  fix.options.onAccepted();
+  stream.enqueue(Buffer.from(JSON.stringify({id:1,method:'tools/call',params:{name:'skill_propose',arguments:{auto}}})));
+  stream.close();
+  expect((await (await result).json() as any).result.isError).toBe(true);
+  f.skills.decide('disable',0,1);
+  expect((await f.rpc(token,'skill_propose')).isError).toBe(true);
+  await f.finish(fix,'Поздний ответ');
+  expect(JSON.stringify(f.parent.events())).not.toContain('Поздний ответ');
+  expect(f.skills.view().versions).toEqual([]);
+});
+
+test('сбой записи автонавыка не блокирует следующий ход Secretary', async () => {
+  using f = fixture();
+  for (const id of ['A','B']) {
+    await f.finish(f.begin(task(id)), 'Ответ '+id);
+    const fix = f.begin(correction);
+    expect((await f.rpc(fix.options.mcpToken,'skill_propose')).isError).toBeFalsy();
+    if (id === 'A') {
+      await f.finish(fix,'Поправка принята');
+      continue;
+    }
+    f.db.exec("CREATE TRIGGER broken BEFORE INSERT ON summary_versions BEGIN SELECT RAISE(ABORT,'disk'); END");
+    const errors = spyOn(console,'error').mockImplementation(()=>{});
+    try {
+      f.send('следом');
+      await f.finish(fix,'Поправка принята');
+      expect(errors).toHaveBeenCalledWith('Не удалось сохранить результат обучения автонавыка');
+    } finally { errors.mockRestore(); }
+  }
+  expect(f.normal).toHaveLength(1);
+  expect(f.normal[0]).toContain('следом');
+  expect(f.parent.info.status).toBe('idle');
+  expect(f.db.query('SELECT count(*) AS n FROM pending_messages').get()).toEqual({n:0});
+  expect(f.skills.view().versions).toEqual([]);
+});
