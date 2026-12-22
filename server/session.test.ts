@@ -112,25 +112,36 @@ for (const completed of [true, false]) {
 }
 
 test('sendQueued не делает старый отчёт последним ни до, ни после его доставки', async () => {
-  const {db, calls, sessions} = setup();
+  const {db, calls, sessions, create} = setup();
   const secretary = sessions.get(1);
   const voice = new VoiceContext(db);
-  const agent = {id:3, harness:'claude', folder:'/private'};
+  const child = await create({parentId:1});
   secretary.send('ход');
   calls[0].start();
-  secretary.send(reportText(agent, 'A'));
-  secretary.send(reportText(agent, 'B'));
-  secretary.sendQueued(secretary.queue.list()[1].id);
-  calls[0].end(false);
+  for (const answer of ['A', 'B']) {
+    child.send('задача');
+    const call = calls.at(-1)!;
+    call.start();
+    call.answer(answer);
+    await tick();
+  }
+  const [,b] = secretary.queue.list();
+  secretary.sendQueued(b.id);
+  expect(calls[0].options.interrupt.aborted).toBeFalse();
+  calls[0].answer('готово');
   await tick();
-  calls[1].start();
-  expect(secretary.queue.list()).toMatchObject([{text:reportText(agent, 'A'), reportText:'A'}]);
-  expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
-  calls[1].answer('ok');
+  calls[3].fail(new Error('SESSION_WORKTREE_MISSING'));
   await tick();
-  calls[2].start();
-  expect(voice.latestReport()).toBe('Отчёт #3: B');
-  calls[2].answer('ok');
+  secretary.sendQueued(b.id);
+  calls[4].start();
+  expect(secretary.queue.list()).toMatchObject([{text:reportText(child.info, 'A'), reportText:'A'}]);
+  expect(voice.publicReport(secretary.queue.list())).toBe(`Отчёт #${child.id}: B`);
+  calls[4].answer('ok');
+  await tick();
+  expect(calls[5].text).toContain(reportText(child.info, 'A'));
+  calls[5].start();
+  expect(voice.latestReport()).toBe(`Отчёт #${child.id}: B`);
+  calls[5].answer('ok');
   await tick();
 });
 
@@ -478,6 +489,9 @@ test('лимит создаёт событие, отчёт родителю и �
   const at = Math.floor(reset / 1000) * 1000;
   expect(child.events().filter(e => e.type === 'usage_limit')).toEqual([{type:'usage_limit', resetsAt:at}]);
   expect(calls[1].text).toContain(`[report #${child.id} codex /tmp] Упёрся в лимит подписки`);
+  expect(sessions.get(1).queue.list()[0].report?.id).toBe(child.id);
+  calls[1].start();
+  expect(chatPage(db, 1).messages.at(-1)).toMatchObject({kind:'report', report:{id:child.id}});
   const restored = new Sessions(db, {turns:{claude: async () => true, codex: async () => true}, checkModel:async () => {}, onEvent() {}, onChange() {}});
   restored.load('/home/u/.secretary');
   const schedules = restored.schedules.list([child.id]);
@@ -2810,3 +2824,35 @@ test('повтор уточнения не обходит задержку и д
   expect(s.deliveryStatus(queueId)).toBe('accepted');
   expect(history(s)).toEqual(['user поправка']);
 });
+for (const kind of ['user', 'cancelled', 'uncertain']) {
+  test(`текст Owner без clientMessageId остаётся обычным после перезапуска: ${kind}`, () => {
+    const {db, sessions} = setup();
+    const text = '[report #7 codex /tmp] ответ';
+    const voice = new VoiceContext(db);
+    const original = sessions.get(1);
+    original.send(text);
+    const restored = setup(db);
+    const session = restored.sessions.get(1);
+    for (const queue of [original.queue.list(), session.queue.list()]) {
+      expect(queue).toMatchObject([{text}]);
+      expect(queue[0].clientMessageId).toBeUndefined();
+      expect(queue[0].report).toBeUndefined();
+      expect(voice.latestReport(queue)).toBe('');
+    }
+    restored.sessions.resumePending();
+    const [call] = restored.calls;
+    expect(call.text).toBe(text);
+    if (kind === 'cancelled') session.interrupt();
+    if (kind === 'user') call.start();
+    if (kind === 'uncertain') {
+      call.options.onDispatching();
+      setup(db);
+    }
+    const message = chatPage(db, 1).messages.at(-1);
+    expect(message).toMatchObject({kind, text});
+    expect(message).not.toHaveProperty('report');
+    expect(message).not.toHaveProperty('clientMessageId');
+    expect(voice.latestReport()).toBe('');
+    if (kind === 'user') expect(voice.context()).toContain('Владелец: ' + text);
+  });
+}

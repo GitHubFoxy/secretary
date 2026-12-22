@@ -29,8 +29,8 @@ export type AgentSettings = { harness: string; model: string; reasoning: string 
 export type Child = { id: number; harness: string; folder: string };
 
 // Старые клиенты сами снимают заголовок с text в очереди и при отмене.
-export function chatReport(source: { clientMessageId?: string; callId?: string }, text: string) {
-  if (source.clientMessageId || source.callId || typeof text !== 'string') return;
+export function chatReport(source: { plainMessage?: boolean; clientMessageId?: string; callId?: string }, text: string) {
+  if (source.plainMessage || source.clientMessageId || source.callId || typeof text !== 'string') return;
   const match = reportPattern.exec(text);
   if (!match) return;
   const [, id, harness, folder, answer] = match;

@@ -250,7 +250,7 @@ export class Session {
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
-      clientMessageId, callId, mode,
+      plainMessage:true, clientMessageId, callId, mode,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
