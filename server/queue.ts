@@ -155,8 +155,10 @@ export class MessageQueue {
     this.resolve([this.waiting(id, active)], item => ({ type: 'cancelled', byOwner: true, text: item.text, images: item.images, files: item.files }));
   }
 
-  promote(id: unknown, active: Message[]) {
+  promote(id: unknown, active: Message[], interrupted: boolean) {
     const item = this.waiting(id, active);
+    // A delayed retry click must not reorder a new turn or reset its retry deadline.
+    if (item.mode && (!interrupted || item.retrying)) return;
     this.db.query("UPDATE pending_messages SET urgent = 1, launch_failures = 0, images = json_remove(images, '$.retryAt') WHERE id = ?").run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => priority(a) - priority(b) || a.id - b.id);

@@ -1615,7 +1615,8 @@ test('срочный отчёт через Worker и Specialist не смеши�
   const speech = () => published.filter(event => event.type.startsWith('speech_')).map(event => event.type);
   expect(speech()).toEqual(['speech_start']);
   expect(calls[0].options.interrupt.aborted).toBe(false);
-  secretary.sendQueued(secretary.queue.list()[0].id);
+  // Recreate a previously promoted report in a legacy mixed queue.
+  secretary.queue.promote(secretary.queue.list()[0].id, [], true);
   secretary.send('вопрос', [], true, true, () => {});
   calls[0].end(false); await tick();
   expect(calls[3].text).toBe(`[report #${specialist.id} claude /tmp] готово`);
@@ -2687,8 +2688,12 @@ test('запоздалый ручной повтор поручения не п�
   const s = await create();
   s.send('новый ход');
   calls[0].start();
+  const later = s.sendDelegated('позже', 'follow_up');
   const {queueId} = s.sendDelegated('поправка', 'steer');
+  const pending = s.queue.list();
+  s.sendQueued(later.queueId);
   s.sendQueued(queueId);
+  expect(s.queue.list()).toEqual(pending);
   expect(calls[0].options.interrupt.aborted).toBe(false);
   expect(s.deliveryStatus(queueId)).toBe('queued');
 });
@@ -2773,4 +2778,26 @@ test('старый клиент получает заголовок, новый 
     expect(chatMessage({type:'cancelled', text})).toBeNull();
     expect(chatMessage({type:'user', message:{content:text}})).toBeNull();
   }
+});
+
+test('повтор уточнения не обходит задержку и доступен после остановки отправки', async () => {
+  const {create, calls} = setup();
+  const s = await create();
+  const {queueId} = s.sendDelegated('поправка', 'steer');
+  calls[0].fail(new Error('EAGAIN'));
+  await tick();
+  s.sendQueued(queueId);
+  expect(calls).toHaveLength(1);
+  expect(s.queue.list()[0]).toMatchObject({retrying:true, urgent:false});
+  await Bun.sleep(2200);
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING'));
+  await tick();
+  expect(s.info.status).toBe('interrupted');
+  s.sendQueued(queueId);
+  expect(calls[2].text).toBe('поправка');
+  calls[2].start();
+  calls[2].answer('готово');
+  await tick();
+  expect(s.deliveryStatus(queueId)).toBe('accepted');
+  expect(history(s)).toEqual(['user поправка']);
 });

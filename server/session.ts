@@ -294,11 +294,11 @@ export class Session {
 
   sendQueued(id: unknown) {
     this.requireAccess();
-    const manual = this.queue.promote(id, this.turn?.items ?? []);
+    const manual = this.queue.promote(id, this.turn?.items ?? [], !this.turn && this.info.status === 'interrupted');
+    if (!manual) return;
     this.stopped = false;
     if (this.retry) void this.next({ manual });
-    // A delayed retry click must not interrupt a new turn.
-    else this.startOrInterrupt(!manual.mode || !this.turn);
+    else this.startOrInterrupt(true);
   }
 
   private startOrInterrupt(urgent: boolean) {
