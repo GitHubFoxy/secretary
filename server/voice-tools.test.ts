@@ -166,3 +166,24 @@ test('расписание из звонка не принимает скрыт�
     expect(f.sessions.schedules.list([s.id])).toHaveLength(1);
   } finally { await f.close(); }
 });
+
+test('голосовой диспетчер перепроверяет видимость расписания при удалении',async()=>{
+  const f = fixture();
+  try {
+    const s = await f.sessions.create({harness:'claude',folder:'/tmp',model:'opus',reasoning:null,parentId:1});
+    const dispatcher = createDispatcher(f.sessions);
+    const add = (session_id:number)=>dispatcher.execute('schedule_add',{session_id,message:'проверка',cron:'0 9 * * *'});
+    const {id} = await add(s.id);
+    const own = await add(1);
+    const ids = async()=> (await dispatcher.execute('schedule_list',{})).map((row:{id:number})=>row.id);
+    expect(await ids()).toEqual([id,own.id]);
+    s.setHidden(true);
+    expect(await ids()).toEqual([own.id]);
+    await expect(dispatcher.execute('schedule_remove',{id})).rejects.toThrow('Расписание не найдено');
+    await expect(add(s.id)).rejects.toThrow();
+    expect(f.sessions.schedules.list([s.id]).map(r=>r.id)).toEqual([id]);
+    s.setHidden(false);
+    await dispatcher.execute('schedule_remove',{id});
+    expect(await ids()).toEqual([own.id]);
+  } finally {await f.close();}
+});

@@ -429,8 +429,9 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   async function execute(name: string, args: Record<string, unknown>): Promise<any> {
     const folder = secretary.info.folder;
     // CallTasks creates private sessions under the Secretary folder, also on custom Hosts.
+    const voiceSchedule = name.startsWith('schedule_') && (transport === 'internal' || !!secretary.callSource);
     const allowed = isSecretary ? sessions.list()
-      .filter(s => s.id === SECRETARY_ID || (isSpecialist(s) && !s.internal && !s.folder.startsWith(folder + '/call-')))
+      .filter(s => s.id === SECRETARY_ID || ((!voiceSchedule || !s.hidden) && isSpecialist(s) && !s.internal && !s.folder.startsWith(folder + '/call-')))
       .map(s => s.id) : [callerId, SECRETARY_ID];
 
     function resolveTarget(id: unknown, allowSelf = false) {
