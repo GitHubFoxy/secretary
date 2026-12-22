@@ -212,7 +212,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[], commit: () => void, summaryPilot = false) {
-    this.resolve(batch, item => ({ ...(summaryPilot && {summaryPilot:true}), type: item.system ? 'system' : 'user', delegated: item.delegated || undefined, callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
+    this.resolve(batch, item => ({ ...(summaryPilot && {summaryPilot:true}), type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {

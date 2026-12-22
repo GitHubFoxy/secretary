@@ -50,7 +50,7 @@ export class Schedules {
       EXISTS(SELECT 1 FROM schedules WHERE session_id IN tree AND next_run IS NOT NULL)
         OR EXISTS(SELECT 1 FROM pending_messages WHERE session_id IN tree) AS queued`).get(sessionId) as {running:number;queued:number};
   }
-  add(sessionId: number, text: unknown, cron: unknown, at: unknown, now = Date.now()) {
+  add(sessionId: number, text: unknown, cron: unknown, at: unknown, now = Date.now(), delegated = false) {
     this.sessions.get(sessionId).requireAccess();
     if (this.cancelled(sessionId)) throw new Error('Поручение отменено');
     if (typeof text !== 'string' || !text.trim()) throw new Error('Укажите текст');
@@ -64,10 +64,10 @@ export class Schedules {
       next = Date.parse(at);
       if (!Number.isFinite(next) || next <= now) throw new Error('Время должно быть в будущем');
     }
-    const result = this.db.query('INSERT INTO schedules (session_id, text, cron, next_run) VALUES (?, ?, ?, ?)').run(sessionId, text.trim(), typeof cron === 'string' ? cron : null, next);
+    const result = this.db.query('INSERT INTO schedules (session_id, text, cron, next_run, delegated) VALUES (?, ?, ?, ?, ?)').run(sessionId, text.trim(), typeof cron === 'string' ? cron : null, next, Number(delegated));
     return { id: Number(result.lastInsertRowid), next_run: new Date(next).toISOString() };
   }
-  list(ids: number[]) { return (this.db.query('SELECT * FROM schedules ORDER BY id').all() as Schedule[]).filter(row => ids.includes(row.session_id)); }
+  list(ids: number[]) { return (this.db.query('SELECT id, session_id, text, cron, next_run, last_run FROM schedules ORDER BY id').all() as Schedule[]).filter(row => ids.includes(row.session_id)); }
   remove(id: unknown, ids: number[]) {
     if (!Number.isSafeInteger(id)) throw new Error('Некорректный id');
     const row = this.db.query('SELECT * FROM schedules WHERE id = ?').get(id) as Schedule | null;
@@ -79,7 +79,7 @@ export class Schedules {
     this.db.query('UPDATE schedules SET next_run = NULL WHERE session_id = ?').run(sessionId);
   }
   tick(now = Date.now()) {
-    const due = this.db.query('SELECT * FROM schedules WHERE next_run <= ? ORDER BY next_run, id').all(now) as Schedule[];
+    const due = this.db.query('SELECT * FROM schedules WHERE next_run <= ? ORDER BY next_run, id').all(now) as (Schedule & {delegated: number})[];
     for (const row of due) {
       // Dispatching an earlier row can synchronously cancel another due task.
       if (!this.db.query('SELECT 1 FROM schedules WHERE id = ? AND next_run = ?').get(row.id, row.next_run)) continue;
@@ -96,7 +96,7 @@ export class Schedules {
       session.enqueueScheduled(`[по расписанию] ${row.text}\nЗапланировано: ${new Date(row.next_run!).toISOString()}`, () => {
         if (row.cron) this.db.query('UPDATE schedules SET next_run = ?, last_run = ? WHERE id = ?').run(next, row.next_run, row.id);
         else this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
-      });
+      }, row.delegated === 1);
     }
   }
 }

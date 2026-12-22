@@ -357,13 +357,14 @@ export class Sessions {
       this.options.onEvent(session, event, cursor);
       if (event.type === 'status') this.options.onChange();
     });
-    session.onUsageLimit = ({ resetsAt }, source, recipient) => {
+    session.onUsageLimit = ({ resetsAt, delegated }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
-      this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
+      this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился',
+        undefined, new Date(at).toISOString(), now, delegated);
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reportId) => {
