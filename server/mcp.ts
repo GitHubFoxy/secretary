@@ -46,7 +46,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const owner = source?.speechTarget?.owner;
       const {cameraFrame, ...rest} = options;
       const dispatcher = dispatcherFor(sessions, callerId, {
-        ...rest, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
+        ...rest, device: owner, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
       }, { reauthorize });
       if (msg.method === 'tools/list') return ok({ tools: changed() ? [] : dispatcher.schemas() });
       if (msg.method === 'tools/call') {

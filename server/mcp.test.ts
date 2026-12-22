@@ -1,3 +1,4 @@
+import { AndroidActions } from './android';
 import { chatPage } from './chat';
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -35,7 +36,8 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     onChange() {},
   });
   sessions.load(root);
-  const server = serveMcp(sessions, {
+  const android = new AndroidActions();
+  const server = serveMcp(sessions, { android,
     port: 0, cameraFrame,
     root,
     previewBase,
@@ -59,7 +61,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     const content = res.body.result.content[0].text;
     return { isError: !!res.body.result.isError, data: res.body.result.isError ? content : JSON.parse(content) };
   };
-  return { db, events, delivered, server, sessions, calls, rpc, callTool };
+  return { db, events, delivered, server, sessions, calls, rpc, callTool, android };
 }
 
 const servers: ReturnType<typeof serveMcp>[] = [];
@@ -1654,4 +1656,18 @@ for (const state of ['cancelled','uncertain']) test('повтор send с UUID �
   const status = state === 'cancelled' ? 'отправка отменена' : 'доставка не подтверждена';
   expect(delivered.at(-1)?.text).toBe('Специалист #'+mac.id+' — '+status+'.');
   expect(calls.filter(c => c.text === 'ping')).toHaveLength(state === 'cancelled' ? 0 : 1);
+});
+
+test('HTTP MCP голосового хода выбирает только телефон звонка', async () => {
+  await using p = await phone();
+  const capabilities = async () => (await p.callTool(1, 'android_action', {action:'capabilities'})).data;
+  p.android.register(() => {}, ['telegram']);
+  expect((await capabilities()).installed).toEqual(['telegram']);
+  const turn = p.say();
+  turn.start();
+  expect(await capabilities()).toMatchObject({available:false, installed:[]});
+  p.android.register(p.socket, ['youtube']);
+  expect(await capabilities()).toMatchObject({available:true, installed:['youtube']});
+  turn.answer('ок');
+  await flush();
 });
