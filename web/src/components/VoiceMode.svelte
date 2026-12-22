@@ -21,9 +21,9 @@
   let cameraRequest = 0;
   const hasMedia = !!navigator.mediaDevices?.getUserMedia;
   let audio, autostarted = $state(false), disposed = false;
-  const saved = savedRoute();
+  let route = $state.raw(savedRoute());
   const catalog = callCatalog(() => connected && realtime);
-  let model = $state.raw(saved.id), voice = $state(saved.voice);
+  const {id:model, voice} = $derived(route);
   let storageWarning = $state(false), phase = $state(''), latency = $state(null);
   let live, microphone, vad, inPhrase = $state(false);
   const checked = $derived(!model ? (catalog().cascadeReady || catalog().directReady) : model.mode === 'cascade' ? catalog().cascadeReady : catalog().directReady);
@@ -31,13 +31,12 @@
   const routeBusy = $derived(!connected || starting || inPhrase || !!phase || !checked);
   const talking = $derived(phase === 'Озвучиваю');
 
-  function choose(id, nextVoice) {
-    if (routeBusy || live?.streaming || !supportsRoute(catalog(), id, nextVoice)) return;
+  function choose(next) {
+    if (routeBusy || live?.streaming || !supportsRoute(catalog(), next.id, next.voice)) return;
     const resume = listening || !model;
     finish();
-    model = id;
-    voice = nextVoice;
-    storageWarning = !saveRoute(model, voice);
+    route = next;
+    storageWarning = !saveRoute(route);
     hint = '';
     if (resume) listen();
   }
@@ -256,7 +255,7 @@
       {/if}
       {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
       {#if !nativeOnly && checked}
-        <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {model} {voice} onchoose={choose} />
+        <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
       {/if}
       {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
       {#if connected && model && unavailable && checked}

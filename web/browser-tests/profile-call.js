@@ -1,9 +1,10 @@
+import '/src/app.css';
 import {mount} from 'svelte';
 import Profile from '/src/components/ProfileScreen.svelte';
 import VoiceMode from '/src/components/VoiceMode.svelte';
 import {savedRoute} from '/src/call-route.js';
 
-window.savedRoute = savedRoute;
+window.savedRoute = () => { const {id, voice} = savedRoute(); return {id, voice}; };
 window.previews = [];
 window.starts = [];
 window.frames = 0;
@@ -15,9 +16,9 @@ else window.SecretaryCallAudio = {postMessage(action) {
 }};
 const options = (...ids) => ids.map(id => ({id, name:id}));
 const realtime = {
-  models:async () => location.search.includes('cascadeOnly') ? [] : [{id:'openai/gpt-live-1', voices:['default','B']}],
+  models:async () => location.search.includes('cascadeOnly') ? [] : [{id:'gpt-realtime-mini', voices:['marin','cedar']}],
   catalog:async () => ({
-    asr:options('first','second'), llm:options('one','two'),
+    asr:location.search.includes('missingAsr') ? options('first') : options('first','second'), llm:options('one','two'),
     tts:[{id:'cloud', voices:['a']}, {id:'other', voices:['b','c']}],
   }),
   preview:async (tts, voice) => {
