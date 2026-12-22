@@ -320,7 +320,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
         }
         if (args.raw === true) {
-          return target.events(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
+          return target.eventsForMcp(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
         return sessions.chatHistory(target.id, limit).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },

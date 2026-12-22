@@ -1,8 +1,8 @@
 import { spyOn, expect, test } from 'bun:test';
-import { openDatabase } from './database';
+import { openDatabase, writeEvent } from './database';
 import { Sessions } from './sessions';
 import { serveMcp } from './mcp';
-import { chatTranscript } from './chat';
+import { chatPage, chatTranscript } from './chat';
 import { VoiceContext } from './voice-context';
 import type { SummaryTurn, Turn } from './harness';
 
@@ -244,4 +244,47 @@ test('сбой записи автонавыка не блокирует сле�
   expect(f.parent.info.status).toBe('idle');
   expect(f.db.query('SELECT count(*) AS n FROM pending_messages').get()).toEqual({n:0});
   expect(f.skills.view().versions).toEqual([]);
+});
+
+test('recall исключает сводку и ответ до ограничения выдачи, история владельца сохраняет оба', async () => {
+  using f = fixture();
+  f.send('ОбщийМаяк обычная переписка');
+  await Bun.sleep(0);
+  await f.finish(f.begin(task('PilotInput')), 'PilotAnswer');
+  await f.finish(f.begin(correction), 'PilotCorrection');
+  const owner = JSON.stringify(chatPage(f.db,1).messages);
+  expect(owner).toContain('PilotInput');
+  expect(owner).toContain('PilotAnswer');
+  expect(owner).toContain('PilotCorrection');
+  const voice = new VoiceContext(f.db);
+  for (const context of [chatTranscript(f.db,1), voice.context(), voice.publicContext(), voice.resumeContext()])
+    expect(context).not.toMatch(/PilotInput|PilotAnswer|PilotCorrection|без даты уточняй/);
+  for (let i=0; i<10; i++) writeEvent(f.db,1,{type:'result',summaryPilot:true,result:'ОбщийМаяк'});
+  const search = async (query:string) => {
+    const result = await f.rpc(f.parent.context.mcpToken!, 'recall', {query});
+    return JSON.parse(result.content[0].text);
+  };
+  expect(await search('PilotInput')).toEqual([]);
+  expect(await search('PilotAnswer')).toEqual([]);
+  expect(await search('PilotCorrection')).toEqual([]);
+  expect(await search('уточняй')).toEqual([]);
+  expect((await search('ОбщийМаяк')).map((row:any)=>row.text)).toEqual(['ОбщийМаяк обычная переписка']);
+});
+
+test('read исключает события пилота до LIMIT, включая raw, и сохраняет порядок обычных событий', async () => {
+  using f = fixture();
+  await f.finish(f.begin(task('PilotInput')), 'PilotAnswer');
+  const read = async (raw:boolean, limit:number) => {
+    const result = await f.rpc(f.parent.context.mcpToken!, 'read', {id:1,raw,limit});
+    return JSON.parse(result.content[0].text);
+  };
+  for (const raw of [false,true]) {
+    const history = JSON.stringify(await read(raw,100));
+    expect(history).not.toContain('PilotInput');
+    expect(history).not.toContain('PilotAnswer');
+  }
+  writeEvent(f.db,1,{type:'result',result:'первый'});
+  writeEvent(f.db,1,{type:'result',summaryPilot:true,result:'скрытый'});
+  writeEvent(f.db,1,{type:'result',result:'второй'});
+  expect((await read(true,2)).map((e:any)=>e.result)).toEqual(['первый','второй']);
 });

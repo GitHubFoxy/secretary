@@ -11,6 +11,7 @@ import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { outsideSummaryPilot } from './search';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -241,6 +242,15 @@ export class Session {
   clearResume() { this.row.harness_session_id = null; }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
+  eventsForMcp(limit: number, after: number) {
+    const rows = this.db.query<{json:string}, [number, number, number]>(`
+      SELECT json FROM events
+      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot}
+      ORDER BY rowid DESC LIMIT ?
+    `).all(this.id, after, limit);
+    return rows.reverse().map(row => JSON.parse(row.json));
+  }
+
   events(limit?: number, after = 0) {
     const rows = limit === undefined
       ? this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id)
