@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { Nodes } from '../server/nodes';
 import { spawnHarness } from '../server/harness';
 import { validFolder } from '../web/src/thread-form.js';
@@ -99,22 +99,28 @@ if (mode === '--probe') {
 async function checkStop(home: string) {
   // Independent of the Host handshake. The grandchild expires even if stop misses it.
   const stop = new AbortController();
-  const tool = "setInterval(()=>require('fs').appendFileSync('beat','.'),100);setTimeout(()=>process.exit(),10000)";
-  const parent = `Bun.spawn([process.execPath,'-e',${JSON.stringify(tool)}],{stdio:['ignore','ignore','ignore']});setTimeout(()=>process.exit(),12000)`;
-  console.log({bunFound:!!Bun.which(process.execPath,{cwd:home}), absoluteDrive:home[1] === ':'});
-  const run = spawnHarness([process.execPath, '-e', parent], home, {
+  await Bun.write(join(home, 'tool.js'), `
+    setInterval(() => require('fs').appendFileSync('beat', '.'), 100);
+    setTimeout(() => process.exit(), 10000);
+  `);
+  await Bun.write(join(home, 'parent.js'), `
+    if (process.cwd() !== process.env.HOME) throw Error('Wrong cwd');
+    Bun.spawn([process.execPath, 'tool.js'], {stdio:['ignore','inherit','inherit']});
+    setTimeout(() => process.exit(), 12000);
+  `);
+  const run = spawnHarness([process.execPath, 'parent.js'], home, {
     stop: stop.signal, interrupt: new AbortController().signal,
   });
-  const beat = Bun.file(join(home, 'beat'));
+  const beat = join(home, 'beat');
   try {
-    for (let i = 0; i < 50 && !await beat.exists(); i++) await Bun.sleep(100);
-    if (!await beat.exists() || run.child.exitCode !== null) throw Error('CLI не готов');
+    for (let i = 0; i < 50 && !existsSync(beat); i++) await Bun.sleep(100);
+    if (!existsSync(beat) || run.child.exitCode !== null) throw Error('CLI не готов');
     stop.abort();
     await Promise.race([run.child.exited, Bun.sleep(1500)]);
     const exited = run.child.exitCode !== null || run.child.signalCode !== null;
-    const before = await beat.text();
+    const before = readFileSync(beat,'utf8');
     await Bun.sleep(1000);
-    const continued = before !== await beat.text();
+    const continued = before !== readFileSync(beat,'utf8');
     console.log({ exited, continued });
     if (!exited || continued) process.exitCode = 1;
   } finally { await run.close(); }
