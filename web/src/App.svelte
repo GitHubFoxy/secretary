@@ -599,8 +599,9 @@
   async function submit(immediate = false, video = null) {
     if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
     const attachments = remote ? [] : images;
-    if (!video && !message.trim() && !attachments.length) return;
-    if (!video && message.trim() === '/compact') {
+    const text = video ? '' : message.trim();
+    if (!video && !text && !attachments.length) return;
+    if (text === '/compact') {
       if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
       if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
       if (current?.status === 'running') { error = 'Сессия работает'; return; }
@@ -608,11 +609,11 @@
       try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
       return;
     }
-    if (!video && !attachments.length && current.secretary && android.handle(message)) {
+    if (!video && !attachments.length && current.secretary && android.handle(text)) {
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
     }
-    const sent = video ? {id:crypto.randomUUID(), sessionId:video.id, text:'', images:[video], immediate} : {id:crypto.randomUUID(), sessionId:selected, text:message, images:attachments, immediate};
+    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:video ? [video] : attachments, immediate};
     if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); drafts.save(selected); }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     scrollRequest++;
@@ -703,7 +704,7 @@
           update({transcript});
         }
         if (item.timing) item.timing.recognized = performance.now();
-        const text = voiceText([item.text, transcript].filter(Boolean).join('\n\n'), item.seconds);
+        const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
           const sent = {images:item.images, text, immediate:false};
           try {

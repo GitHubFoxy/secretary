@@ -22,7 +22,6 @@
     aria-expanded={open}
     onclick={() => open = !open}
   >
-    <span aria-hidden="true">{open ? '▾' : '▸'}</span>
     <span>
       {title} · {m.steps.length}
       {#if m.failed}<span class="text-red-400"> · Есть ошибки</span>{/if}
