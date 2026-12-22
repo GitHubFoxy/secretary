@@ -32,13 +32,16 @@ export function serveMcp(sessions: Sessions, options: McpOptions = {}) {
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const nodeId = caller.node_id;
-      const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
-      const dispatcher = dispatcherFor(sessions, callerId, options, 'http');
-      if (msg.method === 'tools/list') return ok({ tools: changed ? [] : dispatcher.schemas() });
+      const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
+      const reauthorize = () => {
+        if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
+        if (changed()) throw new Error('Голосовой ход изменился');
+      };
+      const dispatcher = dispatcherFor(sessions, callerId, options, { reauthorize });
+      if (msg.method === 'tools/list') return ok({ tools: changed() ? [] : dispatcher.schemas() });
       if (msg.method === 'tools/call') {
         try {
-          if (changed)
-            throw new Error('Голосовой ход изменился');
+          reauthorize();
           return ok({ content: [{ type: 'text', text: JSON.stringify(await dispatcher.execute(msg.params.name, msg.params.arguments || {})) }] });
         }
         catch (error) {

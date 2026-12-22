@@ -274,6 +274,19 @@ test('Worker получает отдельный worktree от HEAD и удал�
     expect((await env.callTool(specialist, 'send', { name: 'W', message: 'x', folder: repo, worktree: true })).isError).toBe(true);
     const other = (await env.callTool(1, 'send', { name: 'S', folder: root, message: 'go' })).data.id;
     expect((await env.callTool(other, 'send', { name: 'W', message: 'x', worktree: true })).isError).toBe(true);
+    const before = git('worktree', 'list', '--porcelain');
+    const branches = git('branch', '--list');
+    const create = env.sessions.create.bind(env.sessions);
+    env.sessions.create = async settings => {
+      const child = await create(settings);
+      (env.sessions as any).tokens.set(specialist, 'rotated');
+      return child;
+    };
+    const stale = await env.callTool(specialist, 'send', { name: 'W', message: 'late', worktree: true });
+    expect(stale.isError).toBe(true);
+    expect(env.sessions.list().some(s => s.parent_id === specialist)).toBe(false);
+    expect(git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(git('branch', '--list')).toBe(branches);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -687,6 +700,39 @@ test('перезапуск при отмене не возобновляет Spe
   expect(() => calls.start(p.cmd, p.socket)).toThrow();
   restored.get(1).send('просьба', [], false, true, undefined, [], key, p.cmd.callId);
   expect(launched).toEqual([]);
+});
+
+test('HTTP send не запускает Specialist, если звонок закрыт во время создания', async () => {
+  await using p = await phone();
+  p.say().start();
+  const check = p.sessions.check.bind(p.sessions);
+  p.sessions.check = async (...args) => {
+    await check(...args);
+    p.voice.close(p.socket);
+  };
+  const result = await p.callTool(1, 'send', {name:'А', folder:'/tmp/a', message:'поздно'});
+  expect(result.isError).toBe(true);
+  expect(p.calls).toHaveLength(1);
+  expect(p.sessions.list()).toHaveLength(1);
+  expect(p.sessions.creatingChild(1)).toBe(false);
+});
+
+test('отказ HTTP send сохраняет работу, принятую созданной сессией из другого запроса', async () => {
+  await using p = await phone();
+  p.say().start();
+  const create = p.sessions.create.bind(p.sessions);
+  p.sessions.create = async settings => {
+    const child = await create(settings);
+    child.send('принятая задача');
+    p.calls[1].start();
+    p.voice.close(p.socket);
+    return child;
+  };
+  const result = await p.callTool(1, 'send', {name:'А', folder:'/tmp/a', message:'поздно'});
+  expect(result.isError).toBe(true);
+  expect(p.sessions.list()).toHaveLength(2);
+  expect(p.sessions.get(2).queue.length).toBe(0);
+  expect(p.calls[1].options.stop.aborted).toBe(false);
 });
 
 test('закрытие звонка во время проверки модели исключает поздний запуск', async () => {

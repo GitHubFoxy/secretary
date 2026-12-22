@@ -38,6 +38,7 @@ type ToolContext = {
   root: string;
   previewBase: string | undefined;
   cameraFrame?: () => Promise<string>;
+  recheckSend: () => void;
   resolveTarget: (id: unknown, allowSelf?: boolean) => ReturnType<Sessions['get']>;
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
@@ -147,7 +148,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         reasoning: { type: 'string', description: 'Уровень reasoning из list (по умолчанию — см. описание send)' },
       },
       ['message'],
-      async ({ sessions, callerId, root, resolveTarget, allowed }: ToolContext, args: any) => {
+      async ({ sessions, callerId, root, resolveTarget, allowed, recheckSend }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
         if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
           throw new Error('Машину можно выбрать только по имени node для нового Specialist');
@@ -197,17 +198,30 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           ? args.reasoning.trim()
           : (sameHarness && model === base.model ? base.reasoning : null);
         using reservation = sessions.reserveChild(callerId);
-        if (args.worktree === true) await sessions.check({ harness, model, reasoning });
+        if (args.worktree === true) {
+          await sessions.check({ harness, model, reasoning });
+          recheckSend();
+        }
         const worktree = args.worktree === true ? await createWorktree(folder) : null;
-        let child;
+        let child: ReturnType<Sessions['get']> | undefined;
         try {
+          if (worktree) recheckSend();
           const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
           child = await sessions.create(settings);
+          recheckSend();
+          if (sessions.get(child.id) !== child || child.info.parent_id !== callerId) throw new Error('Сессия изменилась');
           if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
           child.send(args.message);
         } catch (error) {
-          if (child) sessions.delete(child.id);
-          if (worktree) {
+          // Creation publishes the session before the await resumes. Another sender may already own its work.
+          if (child) {
+            const { id, info: row } = child;
+            if (!row || sessions.get(id) !== child || row.parent_id !== callerId ||
+                row.status !== 'idle' || child.queue.length || child.events(1).length ||
+                sessions.creatingChild(id) || sessions.list().some(s => s.parent_id === id)) throw error;
+            sessions.delete(id);
+          }
+          if (worktree && !sessions.list().some(s => s.folder === worktree.folder)) {
             try { await worktree.remove(); } catch (cleanup) { throw new Error(`${error}; не удалось удалить worktree ${worktree.folder}: ${cleanup}`); }
           }
           throw error;
@@ -381,7 +395,7 @@ export function createDispatcher(sessions: Sessions, options: McpOptions = {}) {
 export function dispatcherFor(sessions: Sessions, callerId: number, {
   listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl,
   onAppsChanged = () => {}, cameraFrame,
-}: McpOptions, transport: 'http' | 'internal') {
+}: McpOptions, transport: 'internal' | { reauthorize: () => void }) {
   const { sudo, secrets, skills } = sessions.approvals;
 
   const secretary = sessions.get(SECRETARY_ID);
@@ -406,7 +420,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId);
     // A restricted harness token can outlive the accepted utterance.
-    return transport === 'http' && isSecretary && sessions.voiceMcp && !secretary.callSource
+    return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task') : tools;
   }
 
@@ -427,9 +441,15 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       return target;
     }
 
+    function recheckSend() {
+      if (transport !== 'internal') transport.reauthorize();
+      sessions.get(callerId).requireAccess();
+      if (!definitions().some(tool => tool.name === 'send')) throw new Error('Нет доступа к send');
+    }
+
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, recheckSend, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(String(args.action))) onAppsChanged();
     return result;
   }
