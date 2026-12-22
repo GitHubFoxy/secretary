@@ -675,3 +675,52 @@ test('таймер диктовки после исчерпания лимита
     expect(runs).toEqual([]);
   } finally { bridge.close(); clock.restore(); }
 });
+
+for (const scenario of ['пауза','стоп','отмена','раннее делегирование','диктовка']) {
+  test('Native #543: '+scenario+' не выпускает ложный ответ и не мешает следующей реплике',async()=>{
+    const clock = liveTestClock();
+    const {bridge,events,turns,sent,calls} = toolFixture();
+    const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+    const audio = (delta:string)=>bridge.receive({type:'session.output_audio.delta',delta});
+    const transcript = (delta:string)=>bridge.receive({type:'session.output_transcript.delta',delta});
+    try {
+      say(scenario==='диктовка' ? 'В чат: Ты отправил?' : 'Ты отпра');
+      if (scenario==='раннее делегирование')
+        bridge.receive({type:'session.delegation.created',delegation:{id:'early',target:'client'}});
+      audio('premature');
+      if (scenario==='стоп') say('Стоп!');
+      if (scenario==='отмена') say('Отмена!');
+      clock.advance(2100);
+      if (scenario==='диктовка') {
+        expect(events[0]).toMatchObject({kind:'proposal',action:'secretary',text:'Ты отправил?'});
+        await bridge.decide({...events[0],action:'reject'});
+      } else expect(events).toEqual([]);
+      audio('tail');
+      transcript('Уже отправил');
+      say('Какая погода?');
+      if (scenario==='раннее делегирование')
+        bridge.receive({type:'session.delegation.created',delegation:{id:'early',target:'client'}});
+      audio('weather');
+      transcript('Тепло');
+      bridge.pause();
+      expect(events.filter(e=>e.kind==='liveAudio').map(e=>e.audio)).toEqual(['weather']);
+      expect(turns.filter(e=>e.type==='result').map(e=>e.result)).not.toContain('Уже отправил');
+      expect(turns.at(-1)?.result).toBe('Тепло');
+      expect([sent,calls]).toEqual([[],[]]);
+    } finally { bridge.close(); clock.restore(); }
+  });
+}
+
+test('Native #543: диктовка в две реплики без вопросительного знака остаётся черновиком',()=>{
+  const clock = liveTestClock();
+  const {bridge,events} = toolFixture();
+  try {
+    bridge.receive({type:'session.input_transcript.delta',delta:'В чат'});
+    clock.advance(2000);
+    bridge.receive({type:'session.input_transcript.delta',delta:'Ты отправил'});
+    bridge.receive({type:'session.output_audio.delta',delta:'premature'});
+    clock.advance(2000);
+    expect(events.map(e=>e.kind)).toEqual(['task','proposal']);
+    expect(events[1]).toMatchObject({action:'secretary',text:'Ты отправил'});
+  } finally { bridge.close(); clock.restore(); }
+});

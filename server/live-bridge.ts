@@ -7,6 +7,7 @@ import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-t
 
 const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
 const interrupt = /^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu;
+const cancel = /^отмена[.!?…\s]*$/iu;
 const inputGap = 2000;
 // Live may interleave the assistant's first packets with a partial word.
 // This only delays ambiguous output. Only asksDelivery can request a receipt.
@@ -63,7 +64,7 @@ export class LiveBridge {
   private report?: ReportPlayback;
   private seen = new Map<string,number|null>();
   private localReceipts = new Set<string>();
-  private receipt = false;
+  private suppression?: 'receipt' | 'dictation' | 'interrupted';
   private partial?: {packets:{type:string;delta:string}[]; size:number};
   private earlyDelegation?:string;
   private proposal?: Proposal;
@@ -104,7 +105,7 @@ export class LiveBridge {
   pause() {
     clearTimeout(this.quiet);
     this.stopWaiting();
-    this.receipt = false;
+    this.suppression = undefined;
     this.localReceipts.clear();
     this.partial = undefined;
     this.earlyDelegation = undefined;
@@ -202,7 +203,7 @@ export class LiveBridge {
     if (this.closed) return;
     if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string') this.finishDictation();
     if (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta') {
-      if (this.proposal || this.busy || this.receipt) return false;
+      if (this.proposal || this.busy || this.suppression) return false;
       if (this.partial) {
         // At most one input gap of 24 kHz PCM16 in base64, plus the transcript.
         if (typeof e.delta === 'string' && e.delta) {
@@ -212,7 +213,7 @@ export class LiveBridge {
         return false;
       }
     }
-    if (e.type === 'session.input_transcript.delta' && this.receipt && !this.input && !/[\p{L}\p{N}]/u.test(e.delta)) return false;
+    if (e.type === 'session.input_transcript.delta' && this.suppression && !this.input && !/[\p{L}\p{N}]/u.test(e.delta)) return false;
     if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) {
       // Native delegation may precede the end of the utterance.
       this.interruptAndroid();
@@ -250,38 +251,43 @@ export class LiveBridge {
     clearTimeout(this.quiet);
     this.quiet = undefined;
     if (this.isDictation(this.input)) {
-      this.receipt = false;
+      this.suppression = 'dictation';
       this.partial = undefined;
       this.quiet = setTimeout(()=>this.finishDictation(),inputGap);
       return;
     }
-    if ((this.partial || this.receipt) && interrupt.test(delta.trim())) this.input = delta;
-    if (!this.input.trim() || interrupt.test(this.input.trim())) {
-      this.partial = undefined;
-      this.earlyDelegation = undefined;
-      return;
-    }
-    // There is no response end marker. Keep suppressing the provider's tail
-    // even after confirmation or rejection, until the next user utterance.
-    this.receipt = asksDelivery(this.input);
-    if (this.receipt) this.partial = undefined;
+    if (!this.input.trim()) return;
+    const stopped = interrupt.test(delta.trim()) || cancel.test(delta.trim());
+    if (interrupt.test(this.input.trim()) || ((this.partial || this.suppression) && stopped))
+      return this.discardInput();
+
+    // Live has no response end marker. A new utterance releases the previous tail.
+    this.suppression = asksDelivery(this.input) ? 'receipt' : undefined;
+    if (this.suppression) this.partial = undefined;
     else if (possibleDelivery(this.input)) this.partial ??= {packets:[],size:0};
-    else if (this.partial && !this.earlyDelegation) return this.finishInput();
-    if (this.receipt || this.partial || this.earlyDelegation)
-      this.quiet = setTimeout(()=>this.finishInput(),inputGap);
+    else if (this.partial) {
+      // Only a continuation that rules out a receipt makes buffered speech safe.
+      const {packets} = this.partial;
+      this.partial = undefined;
+      if (!this.earlyDelegation) {
+        for (const packet of packets) this.receive(packet);
+      }
+    }
+    if (this.suppression || this.partial || this.earlyDelegation)
+      this.quiet = setTimeout(()=>{
+        this.quiet = undefined;
+        if (this.partial) return this.discardInput();
+        this.finishDelegation(this.earlyDelegation);
+      },inputGap);
   }
 
-  private finishInput() {
-    this.quiet = undefined;
-    const partial = this.partial;
+  private discardInput() {
+    this.suppression = 'interrupted';
+    if (this.earlyDelegation) this.seen.set(this.earlyDelegation,null);
     this.partial = undefined;
-    const id = this.earlyDelegation;
     this.earlyDelegation = undefined;
-    if (!id && !this.receipt) {
-      for (const packet of partial?.packets ?? []) this.receive(packet);
-      return;
-    }
-    this.finishDelegation(id);
+    this.input = this.question = '';
+    this.archive();
   }
 
   private finishDelegation(id?:string, dictation=false) {
@@ -308,28 +314,28 @@ export class LiveBridge {
 
   private delegate(id:string,asr?:string,local=false) {
     if (this.closed || typeof id !== 'string' || !id.trim() || id.includes('\0') || id.length > 200 || this.seen.has(id)) return;
+    if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
     // Even a complete verb can precede a later recipient number.
-    if (asr === undefined && (this.partial || (this.receipt && this.quiet && !/[?!.…]\s*$/u.test(this.input)))) {
+    if (asr === undefined && (this.partial || (this.suppression === 'receipt' && this.quiet && !/[?!.…]\s*$/u.test(this.input)))) {
       this.earlyDelegation ??= id;
       return;
     }
-    if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
     // A locally detected turn has no provider delegation to reply to.
     this.seen.set(id,local ? null : this.generation);
     const text = (asr ?? this.input).trim();
     if (asr === undefined) {
-      if (this.receipt && !text) return;
+      if (this.suppression && !text) return;
       clearTimeout(this.quiet);
       this.quiet = undefined;
       this.partial = undefined;
       this.earlyDelegation = undefined;
       this.input = this.question = '';
       this.archive();
-      if (this.receipt && !this.tools && asksDelivery(text))
+      if (this.suppression === 'receipt' && !this.tools)
         return this.send({kind:'task',message:'Проверка квитанции недоступна.'});
     }
     // A playback interruption is neither a task nor permission to cancel one.
-    if (interrupt.test(text) || (this.waiting && /^отмена[.!?…\s]*$/iu.test(text))) {
+    if (interrupt.test(text) || (this.waiting && cancel.test(text))) {
       this.stopWaiting();
       return;
     }
