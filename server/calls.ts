@@ -1,3 +1,4 @@
+import { hasCallTurns } from './chat';
 import type { Database } from 'bun:sqlite';
 import { writeEvent } from './database';
 import { SECRETARY_ID } from './session';
@@ -20,7 +21,7 @@ export class VoiceCalls {
   }
 
   private announce(callId: string, cursor: number, durationMs: number | null) {
-    this.publish({type:'message', sessionId:SECRETARY_ID, message:{kind:'call', callId, cursor, durationMs}});
+    this.publish({type:'message', sessionId:SECRETARY_ID, message:{kind:'call', callId, cursor, durationMs, hasTurns:hasCallTurns(this.db, SECRETARY_ID, callId)}});
   }
 
   start(cmd: Command, socket: Socket) {

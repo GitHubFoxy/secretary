@@ -362,8 +362,11 @@
       loadHistory(id, older, sync);
     }, delay);
   }
+  // Между страницами звонок может завершиться или получить первую реплику.
+  let callsDuringRead;
   async function loadHistory(id, older = false, sync = false) {
     const token = ++historyToken;
+    callsDuringRead = new Map();
     if (older) historyLoadingOlder = true;
     else historyLoading = true;
     try {
@@ -410,7 +413,8 @@
         historyRetryAttempt = 0;
       } else {
         const lastCursor = resumeCursor ?? history.at(-1)?.cursor;
-        const page = await connection.request({type:'read', id}, 15000);
+        const refreshCalls = history.filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
+        const page = await connection.request({type:'read', id, refreshCalls:refreshCalls.length ? refreshCalls : undefined}, 15000);
         if (token !== historyToken || selected !== id) return;
         // While reading an older row, bridge the gap left by a full page of new messages.
         let batch = page;
@@ -423,12 +427,16 @@
           pages.push(batch.messages.filter(m => m.cursor >= lastCursor));
         }
         resumeCursor = undefined;
-        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor);
+        const merged = mergeHistory(history, pages.reverse().flat(), lastCursor, page.refreshedCalls);
         history = merged.messages; setQueue(batch.queue);
         if (!merged.overlap) { historyHasMore = batch.hasMore; historyVersion++; }
         historyLoaded = true;
         historyRetryAttempt = 0;
       }
+      if (callsDuringRead.size) history = history.map(m => {
+        const change = m.kind === 'call' && callsDuringRead.get(m.callId);
+        return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
+      });
     } catch (err) {
       if (token !== historyToken || selected !== id) return;
       // Офлайн/разрыв: молча ждём переподключения (после hello обновим историю), лишних повторов нет.
@@ -436,6 +444,7 @@
       scheduleHistoryRetry(id, older, sync);
     }
     finally {
+      if (token === historyToken) callsDuringRead = undefined;
       // Во время паузы автоповтора спиннер остаётся: догрузка выглядит как обычная фоновая подгрузка.
       if (token === historyToken && !historyRetryTimer) {
         if (older) historyLoadingOlder = false;
@@ -640,9 +649,16 @@
       restoreSessionFromUrl();
     }
     if (msg.type === 'callChanged' && msg.sessionId === selected) {
-      history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, revision:(m.revision ?? 0) + 1} : m);
+      callsDuringRead?.set(msg.callId, {...callsDuringRead.get(msg.callId), hasTurns:true});
+      history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, hasTurns:true, revision:(m.revision ?? 0) + 1} : m);
     }
-    if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
+    if (msg.type === 'message' && msg.sessionId === selected) {
+      const m = msg.message;
+      if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
+        callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
+      }
+      history = receiveMessage(history, m);
+    }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
@@ -923,9 +939,12 @@
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
     ? resumedProgress.through : 0;
-  $: visibleHistory = resumeThrough ? history.filter(item =>
-    item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
-    !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind)) : history;
+  // Keep empty calls in history: callChanged may reveal the first turn after hangup.
+  $: visibleHistory = history.filter(item => {
+    if (item.kind === 'call' && item.hasTurns === false && (item.durationMs != null || item.interrupted)) return false;
+    return !resumeThrough || item.cursor <= (current.runningSince ?? 0) || item.cursor > resumeThrough ||
+      !['step', 'stepResult', 'stepEnd', 'writing', 'thinking'].includes(item.kind);
+  });
   $: progressText = showProgress && runningHere && (!resumeThrough || history.at(-1)?.cursor > resumeThrough) ? activityStatus(history, current?.runningSince) : '';
   // Queued messages are not accepted by the agent yet, so they come after history.
   // Общий индикатор хода прячем, пока есть неотправленное: иначе «В очереди» + «Пишет ответ…» спорят.

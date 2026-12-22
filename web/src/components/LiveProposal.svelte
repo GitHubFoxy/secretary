@@ -42,7 +42,7 @@
 
 <dialog bind:this={dialog} aria-labelledby="proposal-title" aria-describedby="proposal-sharing"
   oncancel={reject} onkeydown={event => event.stopPropagation()}
-  class="m-auto max-h-[90dvh] w-[min(24rem,92vw)] overflow-auto rounded-2xl bg-neutral-900 p-4 text-sm text-white backdrop:bg-black/60 [color-scheme:dark]">
+  class="accent-neutral-100 **:focus-visible:outline-white m-auto max-h-[90dvh] w-[min(24rem,92vw)] overflow-auto rounded-2xl bg-neutral-900 p-4 text-sm text-white backdrop:bg-black/60 [color-scheme:dark]">
   <h2 id="proposal-title" class="text-base font-semibold">Предложение GPT-Live</h2>
   <p id="proposal-sharing" class="mt-1 text-neutral-300">Secretary передаёт в GPT-Live данные подтверждённого запроса и его статус. Отчёты приходят без звука. Чтобы обсудить результат, спросите о нём GPT-Live.</p>
   {#if proposal.preview}
@@ -76,7 +76,7 @@
       </select>
     </label>
   {/if}
-  <div role="status" class="mt-2 text-sm text-amber-200">
+  <div role="status" class="mt-2 text-sm text-neutral-200">
     {#if action === 'report'}
       После подтверждения Secretary передаст последний отчёт в GPT-Live для обсуждения.
     {:else if action === 'status'}
@@ -95,7 +95,7 @@
   {/if}
   <div class="mt-4 flex gap-2">
     <button class="bg-neutral-700" onclick={reject}>Отклонить</button>
-    <button class="bg-teal-300 text-black disabled:opacity-40" disabled={!valid}
+    <button class="bg-neutral-100 text-black disabled:opacity-40" disabled={!valid}
       onclick={confirmProposal}>{proposal.preview ? 'Передать в GPT-Live' : ['status','context','report'].includes(action) ? 'Проверить данные' : 'Подтвердить'}</button>
   </div>
 </dialog>

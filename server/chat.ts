@@ -8,7 +8,7 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
-  | { kind: 'call'; callId: string; durationMs: number | null; interrupted?: boolean }
+  | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
@@ -251,6 +251,16 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   return null;
 }
 
+export function hasCallTurns(db: Database, sessionId: number, callId: string) {
+  return !!db.query("SELECT 1 FROM call_turns WHERE session_id = ? AND call_id = ? AND trim(text, char(9,10,13,32)) <> '' LIMIT 1").get(sessionId, callId);
+}
+
+function callState(db: Database, sessionId: number, callId: string) {
+  const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(callId) as {duration_ms:number|null; interrupted:number} | null;
+  if (!call) return;
+  return {callId, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, callId), ...(call.interrupted ? {interrupted:true} : {})};
+}
+
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
@@ -262,8 +272,8 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       if (view === 'context' && event.type === 'context_reset') return;
       if (view !== 'chat' && event.liveTranscript) continue;
       if (view === 'chat' && event.type === 'call_start') {
-        const call = db.query('SELECT duration_ms, interrupted FROM voice_calls WHERE id = ?').get(event.callId) as {duration_ms:number|null; interrupted:number};
-        yield {kind:'call' as const, callId:event.callId as string, durationMs:call.duration_ms, ...(call.interrupted && {interrupted:true}), cursor};
+        const call = callState(db, sessionId, event.callId);
+        if (call) yield {kind:'call' as const, ...call, cursor};
         continue;
       }
       const message = chatMessage(event, row.time, sessionId);
@@ -308,7 +318,16 @@ export function chatHistory(db: Database, sessionId: number, limit: number) {
   return recentMessages(db, sessionId, limit, 'transcript').map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number) {
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {
   const messages = recentMessages(db, sessionId, 21, 'chat', before);
-  return {messages: messages.slice(-20), hasMore: messages.length > 20};
+  // The first turn can arrive offline, long after call_start left the latest page.
+  const refreshedCalls = [];
+  if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
+    for (const id of new Set(refreshCalls)) {
+      if (typeof id !== 'string' || id.length !== 36) continue;
+      const state = callState(db, sessionId, id);
+      if (state) refreshedCalls.push(state);
+    }
+  }
+  return {messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
 }

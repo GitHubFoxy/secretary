@@ -53,7 +53,7 @@
 {#if !visible && saving}
   <p role="status" class="px-3 py-2">Сохраняю настройки речи…</p>
 {:else if !visible && !direct && error}
-  <p role="alert" class="px-3 py-2 text-amber-200">{error}</p>
+  <p role="alert" class="px-3 py-2 text-neutral-200">{error}</p>
 {/if}
 {#if visible}
   <div class="divide-y divide-white/10 px-3 pb-1">
@@ -64,7 +64,7 @@
         {@const current = group.options.find(option => option.id === group.selected)}
         {@const disabled = !connected || pending || (routeBusy && item.key === 'tts')}
         <label>{item.label}
-          <select class:text-amber-200={!current?.available}
+          <select class:text-neutral-200={!current?.available}
             disabled={disabled || !group.options.some(option => option.available)}
             value={group.selected} onchange={event => save(item, event.currentTarget)}>
             {#if !current}<option disabled value={group.selected}>Недоступно</option>{/if}
@@ -86,7 +86,7 @@
     {/each}
     {#if pending}<p role="status" class="py-1">{stack ? 'Сохраняю…' : 'Загружаю настройки речи…'}</p>{/if}
     {#if error}
-      <p role="alert" class="text-amber-200">{error} <button class="min-h-11 underline" onclick={() => load()}>Обновить</button></p>
+      <p role="alert" class="text-neutral-200">{error} <button class="min-h-11 underline" onclick={() => load()}>Обновить</button></p>
     {/if}
   </div>
 {/if}

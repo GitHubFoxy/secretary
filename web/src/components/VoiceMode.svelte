@@ -392,7 +392,7 @@
       {/if}
       {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
       {#if pendingAsr}<p>Новое распознавание — со следующей фразы</p>{/if}
-      {#if issue}<p role="alert" class="text-amber-200">{issue}</p>{/if}
+      {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
       {#if connected && unavailable && checked}
         <p role="alert">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
         {#if !nativeOnly}
@@ -418,11 +418,13 @@
 
 <style>
   .control { display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#ffffff14;color:white }
-  .control[aria-pressed=true] { background:#ffd58b;color:#211912 }
+  .control[aria-pressed=true] { background:#fafafa;color:#151515 }
   .control.mic {width:60px;height:60px}
-  .mic[aria-pressed=false] {background:#ff9684;color:#34150e}
-  .control:disabled,.camera button:disabled {background:#ffffff08;color:#858585;cursor:not-allowed;opacity:.62}
+  .mic[aria-pressed=false] {background:#383838;color:white;box-shadow:inset 0 0 0 2px #bbb}
+  button:focus-visible {outline:2px solid white;outline-offset:3px}
+  .camera button:focus-visible {outline-offset:-3px}
+  .control:disabled,.camera button:disabled {background:#ffffff08;color:#aaa;cursor:not-allowed}
   .camera {width:100%;border-radius:16px;overflow:hidden;background:#272727;display:flex;flex-wrap:wrap}
-  .camera video {width:100%;height:clamp(54px,12dvh,100px);object-fit:cover}
+  .camera video {width:100%;height:clamp(54px,12dvh,100px);object-fit:cover;filter:grayscale(1)}
   .camera button {width:50%;height:44px;display:grid;place-items:center;font-size:22px}
 </style>

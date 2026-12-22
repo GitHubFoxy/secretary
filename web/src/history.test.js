@@ -124,3 +124,19 @@ test('завершение звонка обновляет строку на м�
   expect(receiveMessage(updated, end)).toEqual([end, ...messages(3), other]);
   expect(mergeHistory(updated, [end, ...messages(3), other], 4).messages).toEqual(updated);
 });
+
+test('устаревшая страница не скрывает уже полученную позднюю реплику', () => {
+  const empty = {kind:'call', cursor:8, callId:'late', durationMs:0, hasTurns:false};
+  const real = {...empty, hasTurns:true, revision:1};
+  const after = mergeHistory([real], [empty], 8);
+  expect(after.messages).toEqual([real]);
+  expect(mergeHistory([empty], [real], 8).messages).toEqual([real]);
+});
+
+test('после реконнекта ранее пустой звонок до текущей страницы снова виден в исходном месте', () => {
+  const call = {kind:'call', cursor:1, callId:'late', durationMs:6000, hasTurns:false};
+  const page = messages(2,3,4);
+  const result = mergeHistory([call,...page], page, 4, [{callId:'late',durationMs:6000,hasTurns:true}]);
+  expect(result.overlap).toBe(true);
+  expect(result.messages).toEqual([{...call,hasTurns:true},...page]);
+});

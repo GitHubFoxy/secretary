@@ -13,7 +13,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, replies, replyHello } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
-import { chatPage, chatMessage, isCallTurn } from './chat';
+import { chatPage, chatMessage, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -81,7 +81,7 @@ const sessions = new Sessions(db, {
     const message = chatMessage(event, time, session.id);
     if (event.callId && event.type === 'agent_preview') return;
     if (message && isCallTurn(event, message)) {
-      if (message.kind === 'user' || message.kind === 'agent') publish({type:'callChanged', sessionId:session.id, callId:event.callId});
+      if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});
       return;
     }
     if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
@@ -141,7 +141,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: cmd => {
     const session = sessions.get(cmd.id);
-    return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined), queue: session.queue.list()};
+    return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
