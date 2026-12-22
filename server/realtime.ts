@@ -1,5 +1,5 @@
 import type { VoiceTools } from './voice-tools';
-import { pcmBytes, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
+import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
 import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
@@ -336,7 +336,12 @@ class Stream {
     } catch { this.close('Ошибка отправки в Realtime'); }
   }
 
-  audio(audio: string) {
+  private inputId?:string;
+
+  audio(audio: string, turnId?:string) {
+    if (turnId !== undefined && repeatedTurn(this.turnIds,turnId)) return;
+    if (!this.buffered) this.inputId = turnId;
+    if (this.inputId !== turnId) throw new Error('Аудио другой реплики');
     if (!this.ready) throw new Error('Realtime ещё не готов');
     if (this.closed) throw new Error('Realtime остановлен');
     const data = pcmBytes(audio);
@@ -389,16 +394,14 @@ class Stream {
 
   commit(turnId?: string) {
     if (this.bridge) throw new Error('В GPT-Live конец речи определяет сервер');
+    if (turnId !== undefined && repeatedTurn(this.turnIds,turnId)) return;
+    if (this.inputId !== undefined && this.inputId !== turnId) throw new Error('Некорректный turnId');
     if (!this.ready || this.buffered < bytesPerSecond / 10) throw new Error('Нужно минимум 100 мс аудио');
     if (this.current && !this.current.done && !this.current.cancelled) throw new Error('Ответ ещё не завершён');
     if (this.commits >= 120 || this.turns.length >= 8) throw new Error('Превышен лимит реплик');
     if (this.current && awaitingPlayback(this.current))
       throw new Error('Воспроизведение ещё не завершено');
-    if (turnId !== undefined) {
-      if (typeof turnId !== 'string' || !uuid.test(turnId) || this.turnIds.has(turnId))
-        throw new Error('Некорректный turnId');
-      this.turnIds.add(turnId);
-    }
+    if (turnId !== undefined) this.turnIds.add(turnId);
     this.commits++;
     this.buffered = 0;
     this.current = {turnId, outputBytes:0, cancelled:false, done:false};
@@ -448,7 +451,7 @@ class Stream {
       if (!final && turn.user === undefined) return;
       if (turn.user === undefined) turn.user = missingTranscript;
       if (turn.user) {
-        this.emit({type:'user', callId:this.callId, message:{content:turn.user}});
+        this.emit({type:'user', callId:this.callId, liveTranscript:true, message:{content:turn.user}});
         turn.user = '';
       }
       if (!final && !turn.done) return;
@@ -459,7 +462,7 @@ class Stream {
         if (!turn.turnId) result = '[Воспроизведение не подтверждено]';
         else if (!turn.played || !turn.completed) result = '[Ответ воспроизведён не полностью]';
       }
-      if (result) this.emit({type:'result', callId:this.callId, result});
+      if (result) this.emit({type:'result', callId:this.callId, liveTranscript:true, result});
       this.turns.shift();
     }
   }

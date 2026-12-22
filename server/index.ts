@@ -165,7 +165,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
-  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
+  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio, cmd.turnId),
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
   realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),
   realtimeCancel: (cmd, send) => realtime.stream(cmd, send).cancel(cmd.playedMs, cmd.turnId),

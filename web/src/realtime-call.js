@@ -102,14 +102,15 @@ export function realtimeCall(api, context, update, fail) {
     cascade:()=>cascade,
     onLevel:rms => update({rms}),
     speaking:() => output.playing || context.currentTime < echoUntil,
-    pause:output.pause, begin:cancel,
-    commit(lastVoice) {
+    pause:output.pause,
+    begin() { cancel(); return crypto.randomUUID(); },
+    commit(lastVoice, inputId) {
       pending = first = true;
       output.stop();
       ended = lastVoice;
       committed = performance.now();
       state();
-      turnId = crypto.randomUUID();
+      turnId = inputId;
       api.commit(turnId);
     },
   });
@@ -152,7 +153,7 @@ export function realtimeCall(api, context, update, fail) {
 }
 
 export function voiceInput(api, {cascade, onLevel, speaking, pause, begin, commit}) {
-  let captured = 0;
+  let captured = 0, inputId;
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
@@ -164,19 +165,19 @@ export function voiceInput(api, {cascade, onLevel, speaking, pause, begin, commi
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
       if (!vad.interrupt && !vad.accepted) return;
-      begin(echo, preroll.length * VAD.window);
+      inputId = begin(echo, preroll.length * VAD.window);
       streaming = true;
       captured = preroll.length - 1;
-      for (const chunk of preroll) api.audio(encode(chunk));
+      for (const chunk of preroll) api.audio(encode(chunk), inputId);
       preroll = [];
-    } else api.audio(encode(samples));
+    } else api.audio(encode(samples), inputId);
     // Include preroll and pauses, leaving two seconds for transport before ASR expires.
     captured++;
     const limit = cascade?.() ? captured * VAD.window >= 58000 : vad.speech >= 60000;
     if (vad.silence < VAD.silence && !limit) return;
     streaming = false;
     vad = initialVoiceActivity();
-    commit(lastVoice);
+    commit(lastVoice, inputId);
   }
 
   return {

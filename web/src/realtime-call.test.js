@@ -5,11 +5,11 @@ const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
 
 function mock(model = 'model') {
-  const turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
+  const packetIds = [], turns = [], played = [], sent = [], cancelled = [], sources = [], updates = [], errors = [];
   let receive, commits = 0;
   const api = {
     async start(model, voice, callback) { receive = callback; },
-    audio(data) { sent.push(atob(data)); },
+    audio(data,id) { packetIds.push(id); sent.push(atob(data)); },
     commit(id) { turns.push(id); commits++; },
     played(id) { played.push(id); },
     cancel(ms) { cancelled.push(ms); },
@@ -31,7 +31,7 @@ function mock(model = 'model') {
   const call = realtimeCall(api, context, change => updates.push(change), error => errors.push(error));
   call.start(model, 'voice');
   const feed = (frame, count) => { for (let i = 0; i < count; i++) call.frame(frame); };
-  return {turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
+  return {packetIds, turns, played, call, sent, cancelled, sources, updates, context, receive, feed, errors, get commits() { return commits; }};
 }
 
 test('PCM16 LE сохраняет тихое начало до подтверждения речи после короткой паузы', () => {
@@ -266,6 +266,7 @@ test('Cascade учитывает начало записи и паузы до л
     if (m.commits) break;
   }
   expect(m.commits).toBe(1);
+  expect([...new Set(m.packetIds)]).toEqual(m.turns);
   expect(m.sent.length * 25).toBeLessThan(60000);
   m.call.stop();
 });
