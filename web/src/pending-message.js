@@ -8,7 +8,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
     const key = 'pending:' + item.id;
     if (item.report) {
       reports.push({
-        key, kind:'report', text:item.text, report:item.report,
+        key, kind:'report', text:item.reportText ?? item.text, report:item.report,
         queueId:item.id, sendNow, caption:item.mode ? caption : null,
       });
       continue;
@@ -43,8 +43,9 @@ export function queuedCaption(urgent, delivering = false) {
 }
 
 // Срочные и уже отправляемые не дублируем: они и так идут следующими.
-export function shouldShowSendNow({ mode, urgent, delivering, sessionStatus } = {}) {
-  if (mode === 'steer' || mode === 'interrupt') return false;
+export function shouldShowSendNow({ mode, urgent, delivering, uncertain, sessionStatus } = {}) {
+  if (uncertain) return false;
+  if (mode) return sessionStatus === 'interrupted' && !delivering;
   return (!urgent || sessionStatus === 'interrupted') && !delivering;
 }
 

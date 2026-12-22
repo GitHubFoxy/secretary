@@ -177,7 +177,7 @@ async function scenario(browser, width) {
     await page.evaluate(() => window.lateScroll());
     await check(urgent, other);
     await shot('specialist');
-    const incoming = pendingReport(73, 'Повторный отчёт');
+    const incoming = { ...pendingReport(73, 'Повторный отчёт'), mode:'steer', text:'[report #2 codex /tmp] Повторный отчёт' };
     stage = 'Возврат в основной чат';
     await page.goBack();
     await rows.filter({ hasText: second.text }).waitFor();
@@ -186,6 +186,7 @@ async function scenario(browser, width) {
     queue(first, incoming, second);
     const incomingCard = history.filter({ hasText: 'Повторный отчёт' });
     await incomingCard.waitFor();
+    assert.doesNotMatch(await incomingCard.innerText(), /\[report #2/);
     assert.doesNotMatch(await panel.innerText(), /Повторный отчёт/);
     await incomingCard.getByRole('button', { name: sessions[1].name }).waitFor();
     await check(first, second);
@@ -240,6 +241,7 @@ async function scenario(browser, width) {
     queue(incoming);
     await panel.waitFor({ state: 'hidden' });
     await incomingCard.waitFor();
+    assert.doesNotMatch(await incomingCard.innerText(), /\[report #2/);
     await shot('report-only');
     stage = 'Отправка ожидающего отчёта';
     emit({ type: 'sessions', sessions: sessions.map(s => ({ ...s, status: 'interrupted' })) });
@@ -268,6 +270,7 @@ async function scenario(browser, width) {
     queue(steer, follow, interrupt);
     await rows.nth(0).getByText('Ждёт ближайшего шага').waitFor();
     await rows.nth(1).getByText('Ждёт окончания хода').waitFor();
+    assert.equal(await send(rows.nth(1)).count(), 0);
     await rows.nth(2).getByText('Ждёт прерывания хода').waitFor();
     assert.equal(await send(rows.first()).count(), 0);
     assert.equal(await send(rows.last()).count(), 0);
