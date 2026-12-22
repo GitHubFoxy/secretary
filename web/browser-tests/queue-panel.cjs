@@ -34,7 +34,7 @@ async function scenario(browser, width) {
   const press = button => touch ? button.tap() : button.click();
   const first = pending(31, 'Проверь план ' + 'и уточни сроки '.repeat(70) + 'x'.repeat(100) + ' конец задания');
   const second = pending(79, 'Сверь итоговую сумму');
-  const report = pending(52, '[report #2 codex /tmp] Проверка завершена');
+  const report = { ...pending(52, 'Проверка завершена'), report: specialist, mode: 'steer', delivering: false };
   const urgent = pending(91, 'Срочное поручение', true);
   const other = pending(98, 'Задача специалиста');
   const main = {
@@ -122,6 +122,9 @@ async function scenario(browser, width) {
     await history.filter({ hasText: 'История 20' }).waitFor();
     await check(first, second);
     await history.filter({ hasText: 'Проверка завершена' }).waitFor();
+    const card = history.filter({ hasText: report.text });
+    await card.getByText('Ждёт ближайшего шага').waitFor();
+    assert.equal(await send(card).count(), 0);
     await shot('initial');
     const preview = rows.first().locator('button[aria-expanded]');
     await press(preview);
@@ -146,8 +149,13 @@ async function scenario(browser, width) {
     await list.evaluate(el => { el.scrollTop = 0; });
     const latest = page.getByRole('button', { name: 'К последнему сообщению' });
     await latest.waitFor();
+    queue(first, { ...report, delivering: true }, second);
+    await card.getByText('Передаётся…').waitFor();
+    message({ kind: 'report', text: report.text, report: specialist, queueId: report.id });
+    await card.getByText('Передаётся…').waitFor({ state: 'detached' });
+    assert.equal(await card.count(), 1);
+    assert.equal(await send(card).count(), 0);
     queue(first, second);
-    message({ kind: 'report', text: 'Проверка завершена', report: specialist });
     const link = history.getByRole('button', { name: sessions[1].name });
     await link.waitFor();
     await check(first, second);
@@ -165,7 +173,7 @@ async function scenario(browser, width) {
     await page.evaluate(() => window.lateScroll());
     await check(urgent, other);
     await shot('specialist');
-    const incoming = pending(73, '[report #2 codex /tmp] Повторный отчёт');
+    const incoming = { ...pending(73, 'Повторный отчёт'), report: specialist };
     stage = 'Возврат в основной чат';
     await page.goBack();
     await rows.filter({ hasText: second.text }).waitFor();
@@ -216,9 +224,11 @@ async function scenario(browser, width) {
     const offline = pending(109, 'Добавлено без связи');
     stage = 'Переподключение';
     await socket.close();
-    main.queue.push(offline);
+    main.queue.push(offline, report);
     await rows.filter({ hasText: offline.text }).waitFor();
     await check(first, offline);
+    assert.equal(await card.count(), 1);
+    assert.equal(await send(card).count(), 0);
     assert.equal(await delivered.count(), 1);
     assert.equal(await page.getByText(second.text, { exact: true }).count(), 1);
     assert.equal(sent.length, 1);
@@ -238,7 +248,7 @@ async function scenario(browser, width) {
     await send(incomingCard).waitFor({state:"visible"});
     emit({type:"sessions", sessions});
     await send(incomingCard).waitFor({ state: 'detached' });
-    queue({ ...pending(74, '[report #2 codex /tmp] Отчёт в доставке'), delivering: true });
+    queue({ ...report, id: 74, text: 'Отчёт в доставке', delivering: true });
     const inFlight = history.filter({ hasText: 'Отчёт в доставке' });
     await inFlight.waitFor();
     assert.equal(await send(inFlight).count(), 0);
@@ -247,6 +257,23 @@ async function scenario(browser, width) {
     await history.filter({ hasText: 'Повторный отчёт' }).waitFor();
     assert.equal(await send(history).count(), 0);
     assert.equal(await delivered.count(), 1);
+    stage = 'Режимы доставки во время хода';
+    const steer = { ...pending(81, 'Уточнение'), mode: 'steer', delivering: false };
+    const follow = { ...steer, id: 82, mode: 'follow_up' };
+    const interrupt = { ...pending(83, 'Смена задачи'), mode: 'interrupt', delivering: false };
+    queue(steer, follow, interrupt);
+    await rows.nth(0).getByText('Ждёт ближайшего шага').waitFor();
+    await rows.nth(1).getByText('Ждёт окончания хода').waitFor();
+    await rows.nth(2).getByText('Ждёт прерывания хода').waitFor();
+    assert.equal(await send(rows.first()).count(), 0);
+    assert.equal(await send(rows.last()).count(), 0);
+    await shot('modes');
+    queue({ ...steer, delivering: true }, follow, interrupt);
+    await rows.first().getByText('Передаётся…').waitFor();
+    message({ kind: 'user', text: steer.text, queueId: steer.id });
+    await rows.first().getByText('Ждёт окончания хода').waitFor();
+    assert.equal(await rows.filter({ hasText: steer.text }).count(), 1);
+    assert.equal(await history.filter({ hasText: steer.text }).count(), 1);
     assert.deepEqual(errors, []);
     console.log(width, 'OK');
   } catch (error) {

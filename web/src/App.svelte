@@ -946,7 +946,10 @@
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
-  $: pending = splitQueue(queue.filter(item => !item.callId && !accepted.has(item.clientMessageId)), current?.status, failedIds);
+  $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
+  $: pending = splitQueue(queue.filter(item =>
+    !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
+  ), current?.status, failedIds);
   $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
