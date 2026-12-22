@@ -165,6 +165,44 @@ async function run(browser) {
       for (const t of texts) assert.equal(await page.getByText('OK-' + t, { exact: true }).count(), 1);
       assert.equal(await page.getByLabel('Остановить текущий ход').count(), 0);
     }
+
+    const [active, urgent] = experimental ? ['L2', 'M2'] : ['L', 'M'];
+    const gate = home + '/after';
+    fs.writeFileSync(gate, '');
+    fs.writeFileSync(home + '/trace', '');
+    sent.length = accepted.length = 0;
+    await input.fill(active);
+    await input.press('Enter');
+    await until(() => accepted.length === 1);
+    await input.fill(urgent);
+    const interrupt = page.getByRole('button', { name: 'Прервать и отправить', exact: true });
+    const decisions = [];
+    for (const confirm of [false, true]) {
+      page.once('dialog', async dialog => {
+        decisions.push(dialog.type());
+        if (confirm) await dialog.accept();
+        else await dialog.dismiss();
+      });
+      await interrupt.click();
+      if (!confirm) {
+        assert.equal(await input.inputValue(), urgent);
+        assert.equal(sent.length, 1);
+        assert.equal(trace().trim(), 'stdin ' + active);
+      }
+    }
+    assert.deepEqual(decisions, ['confirm', 'confirm']);
+    await until(() => accepted.length === 2);
+    assert.deepEqual(sent.map(m => [m.text, m.immediate]), [[active, false], [urgent, true]]);
+    assert.deepEqual(accepted.map(m => m.clientMessageId), sent.map(m => m.clientMessageId));
+    fs.unlinkSync(gate);
+    await page.getByText('OK-' + urgent, { exact: true }).waitFor();
+    await until(() => sql('select status from sessions where id=1') === 'idle');
+    assert.deepEqual(trace().trim().split('\n'), [
+      'stdin ' + active, 'interrupt ' + active, 'stdin ' + urgent,
+      ...(experimental ? ['reply_to_user ' + urgent] : []), 'result ' + urgent,
+    ]);
+    assert.deepEqual(queue, []);
+    console.log('explicit interrupt', trace().trim());
   }
 }
 (async () => {
