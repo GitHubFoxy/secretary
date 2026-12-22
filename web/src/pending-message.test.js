@@ -71,6 +71,27 @@ test('во время задержки до автоматического по�
   expect(waiting[0]).toMatchObject({sendNow:false,caption:'Автоматический повтор…'});
 });
 
+test('сбой записи квитанции не обещает доставку и не предлагает повтор', () => {
+  const item = {id: 42, mode:'steer', text:'поправка', delivering:true, uncertain:true};
+  const {waiting} = splitQueue([item], 'interrupted');
+  expect(waiting[0].caption).toContain('Нет подтверждения доставки');
+  expect(waiting[0].sendNow).toBe(false);
+});
+
+test.each(['follow_up','steer','interrupt'])('ручной повтор %s доступен только при остановленной доставке', mode => {
+  const item = {mode, id:7, text:'Задание'};
+  expect(splitQueue([item], 'running').waiting[0].sendNow).toBe(false);
+  expect(splitQueue([item], 'interrupted').waiting[0].sendNow).toBe(true);
+  for (const flag of ['retrying', 'delivering', 'uncertain']) {
+    expect(splitQueue([{...item, [flag]:true}], 'interrupted').waiting[0].sendNow).toBe(false);
+  }
+});
+
+test('ожидающий отчёт использует текст сервера и допускает ручной повтор после сбоя', () => {
+  const report = {mode:'steer', id:8, report:{id:5}, text:'[report #5 codex /tmp] Ответ', reportText:'Ответ'};
+  expect(splitQueue([report], 'interrupted').reports[0]).toMatchObject({queueId:8, text:'Ответ', sendNow:true});
+});
+
 test('очередь сохраняет пустое тело и вложенный префикс, поддерживает отсутствие reportText', () => {
   const text = '[report #7 codex /tmp] ответ';
   for (const reportText of ['', null, undefined, '[report #8 codex /nested] ответ']) {
