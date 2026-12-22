@@ -51,7 +51,7 @@ export class TurnInbox {
         })]);
       } catch {
         if (this.dispatched) {
-          this.queue.drop([item], 'delivery_uncertain');
+          this.queue.uncertain(item);
           this.closed = true;
           return;
         }
@@ -69,7 +69,7 @@ export class TurnInbox {
     }).catch(error => {
       // A failed receipt write must not send an accepted instruction a second time.
       this.closed = true;
-      if (this.queue.has(item) && this.dispatched) this.queue.drop([item], 'delivery_uncertain');
+      if (this.queue.has(item) && this.dispatched) this.queue.uncertain(item);
       console.error('Steer receipt failed', error);
     }).finally(() => {
       this.dispatched = undefined;

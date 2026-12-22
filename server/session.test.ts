@@ -2624,3 +2624,61 @@ test('запоздалый ручной повтор поручения не п�
   expect(calls[0].options.interrupt.aborted).toBe(false);
   expect(s.deliveryStatus(queueId)).toBe('queued');
 });
+
+test.each(['таймер', 'перезапуск'])('steer не вытесняет ещё не запущенный ход при EAGAIN (%s)', async source => {
+  const first = setup();
+  const session = await first.create();
+  session.send('исходное задание');
+  session.sendDelegated('позже', 'follow_up');
+  session.sendDelegated('уточнение', 'steer');
+  first.calls[0].fail(new Error('EAGAIN'));
+  await tick();
+  const run = source === 'таймер' ? first : setup(Database.deserialize(first.db.serialize()));
+  if (run === first) await Bun.sleep(2200);
+  else {
+    session.stop();
+    run.sessions.resumePending();
+  }
+  const offset = run === first ? 1 : 0;
+  for (const [index, text] of ['исходное задание', 'уточнение', 'позже'].entries()) {
+    const call = run.calls[offset + index];
+    expect(call?.text).toBe(text);
+    call.start();
+    call.answer('готово');
+    await tick();
+  }
+  expect(run.sessions.get(session.id).queue.length).toBe(0);
+});
+
+test('steer не отправляется повторно после сбоя записи обеих квитанций', async () => {
+  const { db, calls, create } = setup();
+  const session = await create();
+  session.send('начало');
+  calls[0].start();
+  const seen: string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const key = crypto.randomUUID();
+  const { queueId } = session.sendDelegated('поправка', 'steer', key);
+  db.run(`CREATE TRIGGER reject_receipt BEFORE DELETE ON pending_messages
+    WHEN OLD.id = ${queueId} BEGIN SELECT RAISE(ABORT,'disk full'); END`);
+  await tick();
+  db.run('DROP TRIGGER reject_receipt');
+  calls[0].answer('готово');
+  await tick();
+  session.send('следующее');
+  expect(seen).toEqual(['поправка']);
+  expect(calls.map(call => call.text)).toEqual(['начало', 'следующее']);
+  expect(session.sendDelegated('поправка', 'steer', key).delivery).toBe('uncertain');
+  expect(() => session.sendQueued(queueId)).toThrow();
+  calls[1].start();
+  calls[1].answer('готово');
+  await tick();
+  const restored = setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  expect(restored.calls).toHaveLength(0);
+  expect(restored.sessions.get(session.id).deliveryStatus(queueId)).toBe('uncertain');
+});

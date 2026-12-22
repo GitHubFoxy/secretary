@@ -23,6 +23,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
 }
 
 function pendingCaption(item, status, retry, failedIds) {
+  if (item.uncertain) return 'Нет подтверждения доставки. Проверьте результат';
   if (item.retrying) return 'Автоматический повтор…';
   if (retry) return failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена';
   if (item.mode && item.delivering) return 'Передаётся…';

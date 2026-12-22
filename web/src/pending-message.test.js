@@ -70,3 +70,10 @@ test('во время задержки до автоматического по�
   const {waiting} = splitQueue([{id:1,text:'задача',retrying:true}], 'interrupted');
   expect(waiting[0]).toMatchObject({sendNow:false,caption:'Автоматический повтор…'});
 });
+
+test('сбой записи квитанции не обещает доставку и не предлагает повтор', () => {
+  const item = {id: 42, mode:'steer', text:'поправка', delivering:true, uncertain:true};
+  const {waiting} = splitQueue([item], 'interrupted');
+  expect(waiting[0].caption).toContain('Нет подтверждения доставки');
+  expect(waiting[0].sendNow).toBe(false);
+});

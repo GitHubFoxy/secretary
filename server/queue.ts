@@ -11,7 +11,7 @@ function priority(item: Message) {
   return item.urgent ? 0 : item.mode === 'steer' ? 1 : 2;
 }
 
-export type Message = { mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry';
@@ -135,7 +135,7 @@ export class MessageQueue {
   }
 
   private waiting(id: unknown, active: Message[]) {
-    const item = this.items.find(item => item.id === id && this.visible(item) && !item.delivering && !active.includes(item));
+    const item = this.items.find(item => item.id === id && this.visible(item) && !item.uncertain && !item.delivering && !active.includes(item));
     if (!item) throw new Error('Сообщение уже отправляется или отсутствует в очереди');
     return item;
   }
@@ -153,12 +153,20 @@ export class MessageQueue {
   }
 
   peek() {
-    const first = this.items[0];
-    if (!first?.urgent || first.callReport) return this.items.slice(0, 1);
+    const available = this.items.filter(item => !item.uncertain);
+    const first = available[0];
+    if (!first?.urgent || first.callReport) {
+      // A clarification received during launch belongs after the still-unaccepted task.
+      if (first?.mode === 'steer') {
+        const retry = available.find(item => item.id < first.id && retryDelay(this.launchFailures(item)) !== undefined);
+        if (retry) return [retry];
+      }
+      return available.slice(0, 1);
+    }
     // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
-    const boundary = this.items.findIndex(item =>
+    const boundary = available.findIndex(item =>
       item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
-    return this.items.slice(0, boundary < 0 ? this.items.length : boundary);
+    return available.slice(0, boundary < 0 ? this.items.length : boundary);
   }
 
   notSent(item: Message) {
@@ -168,6 +176,7 @@ export class MessageQueue {
 
   status(id: number) {
     const item = this.items.find(m => m.id === id);
+    if (item?.uncertain) return 'uncertain';
     if (item) return item.delivering ? 'dispatching' : 'queued';
     const row = this.db.query<{type:string}, [number,number]>(
       "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
@@ -190,8 +199,19 @@ export class MessageQueue {
     return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }), { afterCommit });
   }
 
+  uncertain(item: Message) {
+    try {
+      this.drop([item], 'delivery_uncertain');
+    } catch (error) {
+      // Keep the durable in_flight marker for startup recovery. Never dispatch this row again.
+      item.uncertain = true;
+      console.error('Cannot persist uncertain delivery', error);
+      this.publishQueue();
+    }
+  }
+
   dropAll(outcome: (item: Message) => Unsent, afterCommit: (() => void)[]) {
-    this.drop(this.items, outcome, afterCommit);
+    this.drop(this.items, item => item.uncertain ? 'delivery_uncertain' : outcome(item), afterCommit);
   }
 
   // The Session is being deleted together with its history: no events.
