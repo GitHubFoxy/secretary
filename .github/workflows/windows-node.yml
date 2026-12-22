@@ -1,7 +1,5 @@
 name: Multiple Machines
 on:
-  push:
-    branches: [test/windows-node-ci]
   pull_request:
     paths:
       - '.github/workflows/windows-node.yml'
