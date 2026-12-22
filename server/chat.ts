@@ -51,7 +51,7 @@ export function agentAnswer(event: any): string | null {
 }
 
 export function visibleAnswer(text: string | null | undefined): text is string {
-  return !!text && !text.startsWith('NO_REPLY');
+  return !!text && !text.trimStart().startsWith('NO_REPLY');
 }
 
 export function ownerReplyText(input: unknown) {
