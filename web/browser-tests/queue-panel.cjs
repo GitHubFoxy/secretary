@@ -21,7 +21,7 @@ function pending(id, text, urgent = false) {
 }
 
 function pendingReport(id, text) {
-  return { ...pending(id, text), report: specialist, delivering: false };
+  return { ...pending(id, '[report #2 codex /tmp] ' + text), reportText: text, report: specialist, delivering: false };
 }
 
 async function scenario(browser, width) {
@@ -242,10 +242,17 @@ async function scenario(browser, width) {
     await send(incomingCard).waitFor({state:"visible"});
     emit({type:"sessions", sessions});
     await send(incomingCard).waitFor({ state: 'detached' });
-    queue({ ...pendingReport(74, 'Отчёт в доставке'), delivering: true });
+    const flight = pendingReport(74, '[report #9 codex /nested] Отчёт в доставке');
+    queue({ ...flight, delivering: true });
     const inFlight = history.filter({ hasText: 'Отчёт в доставке' });
     await inFlight.waitFor();
     assert.equal(await send(inFlight).count(), 0);
+    assert.ok((await inFlight.innerText()).includes(flight.reportText));
+    message({ kind: 'cancelled', queueId: flight.id, report: specialist, text: flight.text,
+      reportText: flight.reportText, images: [] });
+    await history.filter({ hasText: 'Отправка отменена' }).waitFor();
+    assert.equal(await inFlight.count(), 1);
+    assert.ok(!(await inFlight.innerText()).includes('[report #2 codex /tmp]'));
     queue();
     message({ kind: 'report', report: specialist, text: 'Повторный отчёт' });
     await history.filter({ hasText: 'Повторный отчёт' }).waitFor();

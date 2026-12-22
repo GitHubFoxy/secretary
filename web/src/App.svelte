@@ -643,7 +643,12 @@
     if (msg.type === 'callChanged' && msg.sessionId === selected) {
       history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, hasTurns:true, revision:(m.revision ?? 0) + 1} : m);
     }
-    if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
+    if (msg.type === 'message' && msg.sessionId === selected) {
+      history = receiveMessage(history, msg.message);
+      // Отмена приходит раньше обновлённой очереди.
+      const { report, queueId } = msg.message;
+      if (report && queueId != null) setQueue(queue.filter(item => item.id !== queueId));
+    }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;

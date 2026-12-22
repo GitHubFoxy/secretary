@@ -9,7 +9,7 @@ import type { FileAttachment } from './files';
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -28,12 +28,13 @@ export type AgentSettings = { harness: string; model: string; reasoning: string 
 
 export type Child = { id: number; harness: string; folder: string };
 
+// Старые клиенты сами снимают заголовок с text в очереди и при отмене.
 export function chatReport(source: { clientMessageId?: string; callId?: string }, text: string) {
   if (source.clientMessageId || source.callId || typeof text !== 'string') return;
   const match = reportPattern.exec(text);
   if (!match) return;
   const [, id, harness, folder, answer] = match;
-  return { report: { id: Number(id), harness, folder }, text: answer };
+  return { report: { id: Number(id), harness, folder }, reportText: answer };
 }
 
 export function reportText(child: Child, answer: string) {
@@ -250,12 +251,23 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
   if (event?.type === 'user') {
     const text = typeof event.message?.content === 'string' ? event.message.content : '';
     const report = chatReport(event, text);
-    if (report) return { kind: 'report', ...report };
+    if (report) {
+      const { reportText: answer, ...author } = report;
+      return { kind: 'report', ...author, text: answer };
+    }
     return text || images.length || files.length ? { kind: 'user', ...clientId, text, images, ...(files.length ? {files} : {}) } : null;
   }
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
-  if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain')
-    return event.text || images.length || files.length ? { kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain', ...clientId, ...(event.byOwner ? {byOwner:true} : {}), text: event.text || '', ...chatReport(event, event.text), images, ...(files.length ? {files} : {}) } : null;
+  if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
+    if (!event.text && !images.length && !files.length) return null;
+    const report = chatReport(event, event.text);
+    return {
+      kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
+      text: event.text || '', images, ...(files.length ? {files} : {}),
+      ...(report && { ...report, queueId: event.queueId }),
+    };
+  }
   return null;
 }
 

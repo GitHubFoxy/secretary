@@ -4,7 +4,7 @@ import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Message } from './queue';
 import { SECRETARY_ID } from './session';
 
-type Pending = (Pick<Message,'text'|'clientMessageId'|'callId'|'id'> & { report?: Child })[];
+type Pending = (Pick<Message,'text'|'clientMessageId'|'callId'|'id'> & { report?: Child; reportText?: string })[];
 const budget = 6000;
 
 // Reject the entire message before truncation, including multiline credentials.
@@ -37,7 +37,7 @@ export class VoiceContext {
   private *events(pending: Pending) {
     for (const item of pending) {
       const event = {type:'user', queueId:item.id, clientMessageId:item.clientMessageId, callId:item.callId, message:{content:item.text}};
-      const message = item.report ? {kind:'report' as const, report:item.report, text:item.text} : chatMessage(event);
+      const message = item.report ? {kind:'report' as const, report:item.report, text:item.reportText ?? item.text} : chatMessage(event);
       yield {event, message};
     }
     using rows = this.db.prepare<{json:string}, [number]>(

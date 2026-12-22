@@ -7,7 +7,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
     const key = 'pending:' + item.id;
     if (item.report) {
       reports.push({
-        key, kind:'report', text:item.text, report:item.report,
+        key, kind:'report', text:item.reportText ?? item.text, report:item.report,
         queueId:sendNow ? item.id : null,
       });
       continue;

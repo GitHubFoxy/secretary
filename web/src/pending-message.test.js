@@ -70,3 +70,12 @@ test('во время задержки до автоматического по�
   const {waiting} = splitQueue([{id:1,text:'задача',retrying:true}], 'interrupted');
   expect(waiting[0]).toMatchObject({sendNow:false,caption:'Автоматический повтор…'});
 });
+
+test('очередь сохраняет пустое тело и вложенный префикс, поддерживает отсутствие reportText', () => {
+  const text = '[report #7 codex /tmp] ответ';
+  for (const reportText of ['', null, undefined, '[report #8 codex /nested] ответ']) {
+    const item = {id:1, report:{id:7}, text, reportText};
+    const [card] = splitQueue([item]).reports;
+    expect(card.text).toBe(reportText ?? text);
+  }
+});

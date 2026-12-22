@@ -124,7 +124,7 @@ test('sendQueued не делает старый отчёт последним н
   calls[0].end(false);
   await tick();
   calls[1].start();
-  expect(secretary.queue.list().map(item => item.text)).toEqual(['A']);
+  expect(secretary.queue.list()).toMatchObject([{text:reportText(agent, 'A'), reportText:'A'}]);
   expect(voice.publicReport(secretary.queue.list())).toBe('Отчёт #3: B');
   calls[1].answer('ok');
   await tick();
@@ -2436,7 +2436,7 @@ test('очередь и отмена различают старый отчёт 
   const queue = sessions.get(1).queue;
   const text = '[report #7 codex /tmp/demo folder] первая\nвторая';
   const report = { id:7, harness:'codex', folder:'/tmp/demo folder' };
-  const expected = { report, text:'первая\nвторая' };
+  const expected = { report, text, reportText:'первая\nвторая' };
   const legacy = queue.add(text, [], false);
   const owner = queue.add(text, [], false, false, undefined, [], {clientMessageId:crypto.randomUUID()});
   const [a, b] = queue.list();
@@ -2444,11 +2444,34 @@ test('очередь и отмена различают старый отчёт 
   expect(b.text).toBe(text);
   expect(b.report).toBeUndefined();
   expect(legacy.text).toBe(text);
-  expect(chatMessage({type:'user', message:{content:text}})).toMatchObject({kind:'report', ...expected});
+  expect(chatMessage({type:'user', message:{content:text}})).toMatchObject({kind:'report', report, text:expected.reportText});
   queue.cancel(legacy.id, []);
   queue.cancel(owner.id, []);
   const [first, second] = published.filter(e => e.type === 'cancelled').map(e => chatMessage(e));
-  expect(first).toMatchObject({kind:'cancelled', byOwner:true, ...expected});
+  expect(first).toMatchObject({kind:'cancelled', byOwner:true, queueId:legacy.id, ...expected});
   expect(second).toEqual({kind:'cancelled', byOwner:true, text, images:[], clientMessageId:owner.clientMessageId});
   expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
+});
+
+test('старый клиент получает заголовок, новый — тело без потери вложенного отчёта', () => {
+  const { sessions, db } = setup();
+  const queue = sessions.get(1).queue;
+  const report = {id:7, harness:'codex', folder:'/tmp'};
+  for (const answer of ['[report #8 codex /nested] ответ', '']) {
+    const text = reportText(report, answer);
+    const item = queue.add(text, [], false);
+    const [queued] = queue.list();
+    expect(queued).toMatchObject({text, report, reportText:answer});
+    if (answer) expect(new VoiceContext(db).latestReport([queued])).toBe('Отчёт #7: ' + answer);
+    for (const type of ['cancelled', 'delivery_uncertain']) {
+      const message = chatMessage({type, queueId:item.id, text});
+      expect(message).toMatchObject({text, report, reportText:answer, queueId:item.id});
+      expect(chatMessage({type:'user', message:{content:message?.text}})).toEqual({kind:'report', report, text:answer});
+    }
+    queue.cancel(item.id, []);
+  }
+  for (const text of ['', null, undefined]) {
+    expect(chatMessage({type:'cancelled', text})).toBeNull();
+    expect(chatMessage({type:'user', message:{content:text}})).toBeNull();
+  }
 });
