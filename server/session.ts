@@ -135,7 +135,7 @@ export class Session {
   currentSkill() {
     const item = this.acceptedItem;
     if (this.id !== SECRETARY_ID || !item?.ownerInput) throw new Error('Нет принятой реплики владельца');
-    return this.facts.skills.run(item.text, undefined, this.turn!.startedAt);
+    return this.facts.skills.run(item.text, undefined, item.receivedAt ?? this.turn!.startedAt);
   }
 
   get acceptedItem() {
@@ -567,7 +567,7 @@ export class Session {
     try {
       // Several urgent messages go as one turn but stay separate in history.
       const skill = this.id === SECRETARY_ID && items.length === 1 && items[0].ownerInput
-        ? this.facts.skills.run(items[0].text, undefined, turn.startedAt) : null;
+        ? this.facts.skills.run(items[0].text, undefined, items[0].receivedAt ?? turn.startedAt) : null;
       const procedure = skill ? `Правило владельца для этой сводки: ${skill.instruction} Контроль Host ${JSON.stringify(skill.control)}\n\n` : '';
       const memory = compact ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       memoryEvents.input = procedure + memory;

@@ -11,7 +11,7 @@ function priority(item: Message) {
   return item.urgent ? 0 : item.mode === 'steer' ? 1 : 2;
 }
 
-export type Message = { ownerInput?: boolean; delegated?: boolean; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { receivedAt?: number; ownerInput?: boolean; delegated?: boolean; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
@@ -53,7 +53,7 @@ export class MessageQueue {
       if (!row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerInput:saved.ownerInput === true, delegated: saved.delegated === true, plainMessage:saved.plainMessage, mode:saved.mode, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { ownerInput:saved.ownerInput === true, delegated: saved.delegated === true, plainMessage:saved.plainMessage, mode:saved.mode, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -69,7 +69,7 @@ export class MessageQueue {
   }
 
   list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delegated, delivering, ...item }) =>
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delegated, receivedAt, delivering, ...item }) =>
       ({...item, ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
@@ -138,12 +138,13 @@ export class MessageQueue {
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { ownerInput, delegated = false, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { ownerInput?: boolean; delegated?: boolean; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+    const receivedAt = Date.now();
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, ownerInput, delegated, plainMessage, system, callReport, callId, mode}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, receivedAt, ownerInput, delegated, plainMessage, system, callReport, callId, mode}), voice ? 1 : 0);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
-    const item: Message = { ownerInput, delegated, plainMessage, mode, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
+    const item: Message = { ownerInput, delegated, plainMessage, mode, receivedAt, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
     const before = this.items.findIndex(m => priority(m) > priority(item));
     this.items.splice(before < 0 ? this.items.length : before, 0, item);
     return item;
