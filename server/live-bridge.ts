@@ -321,6 +321,10 @@ export function audible(pcm:Buffer) {
 
 // Live streams audio before its transcript and has no per-answer end marker.
 // Keep at most one short reading. Suppress any tail until the user speaks again.
+export function spokenReport(source:string) {
+  return source.replace(/^Отчёт #\d+:\s*/, '');
+}
+
 class ReportPlayback {
   private frames:string[] = [];
   private bytes = 0;
@@ -356,7 +360,7 @@ class ReportPlayback {
   private wait() {
     clearTimeout(this.timer);
     this.timer = setTimeout(()=> {
-      const expected = this.source.replace(/^Отчёт #\d+:\s*/, '');
+      const expected = spokenReport(this.source);
       const normalize = (s:string)=>s.trim().replace(/\s+/gu,' ').normalize('NFC');
       const text = normalize(expected);
       const spoken = normalize(this.transcript);

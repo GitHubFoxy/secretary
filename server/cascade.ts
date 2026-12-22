@@ -1,5 +1,5 @@
 import type { VoiceTools } from './voice-tools';
-import { LiveBridge, type Decision } from './live-bridge';
+import { LiveBridge, spokenReport, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
 import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT } from './persona';
@@ -197,7 +197,7 @@ export class Cascade {
     if (content.startsWith('{')) {
       const value = JSON.parse(content);
       archived = value.action === 'report' || (!value.action && value.task && !value.result);
-      if (typeof value.data === 'string') text = value.data;
+      if (typeof value.data === 'string') text = value.action === 'report' ? spokenReport(value.data) : value.data;
       else if (value.result) text = value.result;
       else if (value.task) text = 'Поручение №'+value.task+'. Статус доступен в чате.';
       else return;

@@ -1,3 +1,4 @@
+import type { LiveChat } from './live-chat';
 import { expect, test } from 'bun:test';
 import { openDatabase, writeEvent } from './database';
 import { VoiceCalls } from './calls';
@@ -9,7 +10,7 @@ import type { LiveTasks } from './live-tasks';
 const packet = Buffer.alloc(1200,5).toString('base64');
 const tick = () => Bun.sleep(0);
 
-function setup(overrides:Partial<Providers>={}) {
+function setup(overrides:Partial<Providers>={},chat?:LiveChat) {
   const db = openDatabase(':memory:');
   const calls = new VoiceCalls(db,()=>{});
   const events:any[] = [], requests:any[] = [], spoken:string[] = [], packets:string[] = [];
@@ -32,7 +33,7 @@ function setup(overrides:Partial<Providers>={}) {
   const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),
     model:{mode:'cascade' as const,asr:'asr',tts:'tts',llm:'llm'},voice:'a'};
   const tasks = {list:()=>[{id:77}]} as unknown as LiveTasks;
-  const rt = new Realtime(calls,e=>writeEvent(db,1,e),{},()=>{throw new Error('unexpected native');},tasks,undefined,providers);
+  const rt = new Realtime(calls,e=>writeEvent(db,1,e),{},()=>{throw new Error('unexpected native');},tasks,chat,providers);
   calls.start(cmd,owner);
   const start = () => {
     rt.start(cmd,owner);
@@ -135,5 +136,26 @@ test('смена модели в том же звонке не позволяе�
     expect(f.counts()).toEqual([2,2]);
     next.audio(packet); next.commit(crypto.randomUUID()); await tick();
     expect(f.requests[1]).toHaveLength(2);
+  } finally {f.close();}
+});
+
+test('Cascade читает только явно запрошенный отчёт после сверки предпросмотра, без служебного заголовка',async()=>{
+  const chat = {threads:()=>[],read:()=>'Отчёт #43: Файл сохранён.'} as unknown as LiveChat;
+  const f = setup({
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>'Прочитай отчёт'}),
+    async generateCloud(_,__,___,delta){delta('Предварительная фраза'); return 'delegate';},
+  }, chat);
+  try {
+    const s = f.start();
+    s.audio(packet); s.commit(crypto.randomUUID()); await tick();
+    const approve = async()=>{
+      const proposal = f.events.findLast(e=>e.kind==='proposal');
+      expect(proposal.action).toBe('report');
+      await s.decision({token:proposal.token,action:'report',task:proposal.task,text:''});
+    };
+    await approve();
+    expect(f.spoken).toEqual([]);
+    await approve();
+    expect(f.spoken).toEqual(['Файл сохранён.']);
   } finally {f.close();}
 });
