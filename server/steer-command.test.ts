@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './database';
 import { Sessions } from './sessions';
+import { serveMcp } from './mcp';
 import { codexTurn } from './codex';
 
 async function until(condition: () => boolean | Promise<boolean>) {
@@ -27,21 +28,35 @@ test('уточнение и отчёт во время команды, неза�
     turns:{codex:codexTurn}, checkModel: async () => {}, onChange() {},
     onEvent(_, event) { if (event.type === 'speech_start') speech.push(event); },
   });
+  sessions.load(root);
+  const server = serveMcp(sessions, {port:0, root, listModels:async () => []});
+  async function tool(caller: number, name: string, args: object) {
+    const response = await fetch(new URL('mcp/' + caller, server.url), {
+      method:'POST',
+      headers:{'content-type':'application/json', authorization:'Bearer ' + sessions.get(caller).context.mcpToken},
+      body:JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/call', params:{name, arguments:args}}),
+    });
+    const {result} = await response.json();
+    expect(result.isError).not.toBe(true);
+    return JSON.parse(result.content[0].text);
+  }
   const steps = async () => Bun.file(join(folder, 'steps.log')).text().catch(() => '');
   try {
-    sessions.load(root);
     const settings = {harness:'codex', model:'test', reasoning:null};
     const s = await sessions.create({...settings,folder});
     const w = await sessions.create({...settings,folder:worker,parentId:s.id});
-    s.send('долгая команда');
+    await tool(1,'delegate',{id:s.id, task:'долгая команда'});
     await until(async () => (await steps()).includes('running'));
-    s.sendDelegated('новое задание','follow_up');
+    const later = await tool(1,'send',{id:s.id, message:'новое задание', mode:'follow_up'});
+    expect(later.delivery).toBe('queued');
     const key = crypto.randomUUID();
-    const receipt = s.sendDelegated('уточнение','steer',key);
-    w.send('проверить');
+    const note = {id:s.id, message:'уточнение', mode:'steer', clientMessageId:key};
+    const receipt = await tool(1,'send',note);
+    await tool(s.id,'send',{id:w.id, message:'проверить', mode:'follow_up'});
     await until(async () => (await steps()).includes('steer [report'));
     await until(() => s.deliveryStatus(receipt.queueId) === 'accepted');
-    expect(s.sendDelegated('уточнение','steer',key).delivery).toBe('accepted');
+    expect(await tool(1,'send',note)).toMatchObject({queueId:receipt.queueId, delivery:'accepted'});
+    expect((await tool(1,'read',{id:s.id, queueId:receipt.queueId})).delivery).toBe('accepted');
     expect(await steps()).not.toContain('новое задание');
     writeFileSync(join(folder,'release'), '');
     await until(() => s.info.status === 'idle');
@@ -52,6 +67,7 @@ test('уточнение и отчёт во время команды, неза�
     expect(s.queue.length).toBe(0);
     expect(speech).toEqual([]);
   } finally {
+    server.stop(true);
     process.env.PATH = path;
     rmSync(root, {force:true,recursive:true});
     db.close();
