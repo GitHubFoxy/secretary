@@ -31,6 +31,7 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 
 type ActiveTurn = {
   items: Message[];
+  delegated: boolean;
   interrupt: AbortController;
   stop: AbortController;
   delivery: 'waiting' | 'dispatched' | 'accepted';
@@ -71,8 +72,7 @@ export class Session {
 
   private reportRecipient(turn: ActiveTurn) {
     if (this.row.parent_id) return this.row.parent_id;
-    if (turn.items.length && turn.items.every(item => item.delegated) && isSpecialist(this.row) && !isInternal(this.row))
-      return SECRETARY_ID;
+    if (turn.delegated) return SECRETARY_ID;
   }
 
   private saveReport(turn: ActiveTurn, answer: string) {
@@ -89,7 +89,7 @@ export class Session {
   private deleted = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onComplete?: (answer: string, source?: string, reply?: ActiveTurn['reply'], reportId?: string) => void;
-  onUsageLimit?: (limit: { resetsAt?: number }, source?: string, recipient?: number) => void;
+  onUsageLimit?: (limit: { resetsAt?: number; delegated: boolean }, source?: string, recipient?: number) => void;
 
   constructor(
     private db: Database,
@@ -343,10 +343,10 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit?: () => void) {
+  enqueueScheduled(text: string, commit?: () => void, delegated = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
-    this.queue.add(text, [], false, false, undefined, [], { commit });
+    this.queue.add(text, [], false, false, undefined, [], { commit, delegated });
     this.stopped = false;
     this.startOrInterrupt(false);
   }
@@ -354,12 +354,11 @@ export class Session {
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      const accepted = this.db.query('DELETE FROM active_turns WHERE session_id = ?').run(this.id).changes;
+      const accepted = this.db.query<{delegated: number}, [number]>(
+        'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
+      ).get(this.id);
       if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
-      // The checkpoint and accepted user events commit together. Never infer delegation from text.
-      const last = this.db.query(`SELECT json_extract(json, '$.delegated') AS delegated FROM events
-        WHERE session_id = ? AND json_extract(json, '$.type') = 'user' ORDER BY rowid DESC LIMIT 1`).get(this.id) as {delegated: number} | null;
-      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, delegated: last?.delegated === 1 });
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, delegated: accepted.delegated === 1 });
     })();
   }
 
@@ -463,7 +462,9 @@ export class Session {
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }
-    const turn: ActiveTurn = this.turn = { items, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const delegated = this.row.parent_id === null && isSpecialist(this.row) && !isInternal(this.row)
+      && items.length > 0 && items.every(item => item.delegated);
+    const turn: ActiveTurn = this.turn = { items, delegated, interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
@@ -513,7 +514,8 @@ export class Session {
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.queue.accept(items, () => {
             if (items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
-              this.db.query('INSERT OR REPLACE INTO active_turns VALUES (?)').run(this.id);
+              this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
+                .run(this.id, Number(turn.delegated));
           });
           turn.delivery = 'accepted';
         },
@@ -614,7 +616,7 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.(turn.limit, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.({ ...turn.limit, delegated: turn.delegated }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.

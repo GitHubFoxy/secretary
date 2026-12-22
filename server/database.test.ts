@@ -164,3 +164,23 @@ test('миграция версии 2 связывает FTS rowid с исход
     expect(recall(db, 2, 'сохранённый')).toEqual([]);
   } finally { db.close(); }
 });
+
+test('старые активные ходы и расписания не получают маршрут в Secretary при обновлении', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-upgrade-'));
+  try {
+    const path = join(dir, 'old.sqlite');
+    const old = new Database(path);
+    old.exec(`
+      CREATE TABLE active_turns (session_id INTEGER PRIMARY KEY);
+      INSERT INTO active_turns VALUES (2);
+      CREATE TABLE schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL,
+        text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER);
+      INSERT INTO schedules VALUES (1, 2, 'личное', NULL, 123, NULL);
+    `);
+    old.close();
+    const db = openDatabase(path);
+    expect(db.query('SELECT session_id, delegated FROM active_turns').values()).toEqual([[2, 0]]);
+    expect(db.query('SELECT text, next_run, delegated FROM schedules').values()).toEqual([['личное', 123, 0]]);
+    db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

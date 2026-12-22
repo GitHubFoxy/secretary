@@ -2751,3 +2751,57 @@ test('после восстановления активного локальн�
   await tick();
   expect(restored.calls[1].text).toContain('] pong');
 });
+
+for (const delegated of [true, false]) test('событие агента не меняет маршрут после рестарта, delegated=' + delegated, async () => {
+  const {db, sessions, create, calls} = setup();
+  const thread = await create();
+  if (delegated) sessions.sendToSpecialist(thread.id, 'ping', {delegated:true});
+  else thread.send('личное');
+  calls[0].start();
+  calls[0].options.onEvent({type:'user', ...(!delegated && {delegated:true}),
+    message:{role:'user', content:[{type:'tool_result', content:'ok'}]}});
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(delegated ? 2 : 1);
+  if (delegated) expect(restored.calls[1].text).toContain('] ответ');
+});
+
+test('после лимита только продолжение поручения на Mac возвращает отчёт, даже с одинаковыми расписаниями', async () => {
+  const {db, sessions, create, calls, node} = machines();
+  const mac = await create({nodeId:node.id});
+  sessions.sendToSpecialist(mac.id, 'ping', {delegated:true});
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', is_error:true, result:'Rate limit reached'});
+  calls[0].end(false);
+  await tick();
+  expect(calls[1].text).toContain('Упёрся в лимит');
+  calls[1].start();
+  calls[1].answer('NO_REPLY');
+  await tick();
+  const [resume] = sessions.schedules.list([mac.id]);
+  sessions.schedules.add(mac.id, resume.text, undefined, new Date(resume.next_run!).toISOString());
+  const offline = machines(db);
+  offline.node.online = false;
+  offline.sessions.schedules.tick(resume.next_run!);
+  expect(offline.sessions.get(mac.id).queue.length).toBe(2);
+  const online = machines(db);
+  online.sessions.resumePending();
+  online.calls[0].start();
+  online.calls[0].answer('pong');
+  await tick();
+  expect(online.calls[2]?.text).toContain('] pong');
+  online.calls[2].start();
+  online.calls[2].answer('NO_REPLY');
+  online.calls[1].start();
+  online.calls[1].answer('личное');
+  await tick();
+  expect(online.calls).toHaveLength(3);
+  const last = machines(db);
+  last.sessions.resumePending();
+  expect(last.calls).toHaveLength(0);
+  expect(last.sessions.chatHistory(1, 20).filter(m => m.kind === 'report').map(m => m.text))
+    .toEqual([expect.stringContaining('Упёрся в лимит'), 'pong']);
+});
