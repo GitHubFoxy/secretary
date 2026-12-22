@@ -253,7 +253,7 @@
   // Поле растёт вместе с текстом; больше максимальной высоты (max-h в разметке) прокручивается.
   function fit() {
     area.style.height = 'auto';
-    area.style.height = area.scrollHeight + 'px';
+    if (value.trim()) area.style.height = area.scrollHeight + 'px';
   }
   $effect(() => { void value; if (area) fit(); });
   // Высота зависит и от ширины: при запуске из кэша поле может появиться раньше, чем у него есть ширина.
@@ -336,7 +336,13 @@
   });
   function paste(e) {
     const files = clipboardImages(e.clipboardData);
-    if (files.length) { e.preventDefault(); add(files); }
+    if (files.length) { e.preventDefault(); add(files); return; }
+    if (value.trim()) return;
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text || (!value && text === text.trim())) return;
+    e.preventDefault();
+    area.setRangeText(text.trim(), 0, area.value.length, 'end');
+    area.dispatchEvent(new Event('input', {bubbles:true}));
   }
 
   let canSubmit = $derived(!disabled && !finishing && (comment
