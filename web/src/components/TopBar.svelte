@@ -1,15 +1,17 @@
 <script>
   import Icon from './Icon.svelte';
   let { title, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  const plural = new Intl.PluralRules('ru');
+  const agents = {one:'агент', few:'агента', many:'агентов'};
 </script>
 
-<header class="flex items-center gap-1 sm:gap-2 border-b border-neutral-900 px-2 py-1.5">
+<header class="flex items-center gap-0 min-[380px]:gap-1 sm:gap-2 border-b border-neutral-900 px-1 min-[380px]:px-2 py-1.5">
   <button class="icon-btn" aria-label="Список сессий" onclick={onmenu}>
     <Icon name="menu" />
   </button>
   <div class="min-w-0 flex-1 px-1">
     <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
-    <p role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex h-4 items-center gap-1.5 whitespace-nowrap text-xs">
+    <p role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex h-4 items-center gap-1 whitespace-nowrap text-[11px] min-[380px]:text-xs">
       {#if machine}
         <span class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
       {:else if connected}
@@ -19,8 +21,11 @@
         <span class="truncate text-amber-400">{reconnecting ? 'Нет связи · Переподключение…' : 'Нет связи'}</span>
       {/if}
       {#if machine && ready && status === "running"}<span class="shrink-0">Работает</span>{/if}
-      {#if working && onworking}
-        <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-label="{working} working..." aria-haspopup="dialog" onclick={onworking}>{working}{#if machine}<span class="hidden sm:inline">working...</span>{:else} working...{/if}<Icon name="chevron" class="size-3.5" /></button>
+      {#if working > 0 && onworking}
+        <span aria-hidden="true" class="text-neutral-500">·</span>
+        <button class="-my-1 flex shrink-0 items-center gap-0.5 py-1 text-neutral-300 hover:text-white" aria-haspopup="dialog" onclick={onworking}>
+          {working} {agents[plural.select(working)]}<Icon name="chevron" class="size-3.5" />
+        </button>
       {/if}
     </p>
   </div>

@@ -189,7 +189,7 @@ test('Машина в шапке открывает полный путь без
         host.running(session.id);
         const running = header.getByText('Работает',{exact:true});
         await running.waitFor();
-        const counter = header.getByRole('button',{name:'1 working...'});
+        const counter = header.getByRole('button',{name:'1 агент'});
         await counter.waitFor();
         const work = await running.boundingBox();
         assert(work.x+work.width <= (await counter.boundingBox()).x);

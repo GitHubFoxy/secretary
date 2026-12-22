@@ -66,7 +66,8 @@ async function check(browser, width) {
   await page.goto('http://localhost/');
   const press = button => mobile ? button.tap() : button.click();
   const header = page.locator('header');
-  const counter = n => header.getByRole('button', { name: n + ' working...', exact: true });
+  const forms = {1:'агент',2:'агента',5:'агентов',7:'агентов',8:'агентов',11:'агентов',21:'агент',60:'агентов'};
+  const counter = n => header.getByRole('button', { name: n + ' ' + forms[n], exact: true });
   const dialog = page.getByRole('dialog', {name:'Сейчас работают', exact:true});
   const row = name => dialog.getByRole('button', {name:new RegExp('^' + name)});
   const closed = () => dialog.waitFor({state:'hidden'});
@@ -77,6 +78,23 @@ async function check(browser, width) {
   const input = page.locator('textarea:visible');
   await chat.getByText('Сообщение 30', {exact:true}).waitFor();
   assert.equal(await counter(8).count(), 1, await header.innerText());
+  for (const n of [0,1,2,5,7,11,21]) {
+    const list = sessions(n);
+    list[0].status = 'idle';
+    broadcast({type:'sessions',sessions:list});
+    const status = header.getByRole('status', {name:'Связь с Host установлена'});
+    await status.getByText('На связи', {exact:true}).waitFor();
+    if (n) await counter(n).waitFor();
+    assert.equal((await status.innerText()).replace(/\s+/g,' ').trim(), n ? 'На связи · ' + n + ' ' + forms[n] : 'На связи');
+    assert(await status.evaluate(el => el.scrollWidth <= el.clientWidth && [...el.children].every(c => c.scrollWidth <= c.clientWidth)));
+    if (n === 7) {
+      await shot('seven');
+      await press(counter(n));
+      await dialog.waitFor();
+      await press(dialog.getByRole('button',{name:/Закрыть/i}));
+      await closed();
+    }
+  }
   update(2);
   await counter(2).waitFor();
   const chevron = counter(2).locator('svg[aria-hidden="true"]');
@@ -150,7 +168,7 @@ async function check(browser, width) {
   await shot('empty');
   await press(close);
   await closed();
-  assert.equal(await header.locator('button').filter({hasText:/working/}).count(), 0);
+  assert.equal(await header.locator('button[aria-haspopup=dialog]').filter({hasText:/агент/}).count(), 0);
   await preserved();
 
   update(8);
