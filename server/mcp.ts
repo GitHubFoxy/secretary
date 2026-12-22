@@ -5,7 +5,9 @@ import type { Sessions } from './sessions';
 
 export { createDispatcher, issueUrl, toolsFor } from './mcp-dispatcher';
 
-export function serveMcp(sessions: Sessions, options: McpOptions = {}) {
+export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFrame'> & {
+  cameraFrame?: (owner:(message:object)=>void)=>Promise<string>;
+} = {}) {
   const secretary = sessions.get(SECRETARY_ID);
   const server = Bun.serve({
     hostname: '127.0.0.1',
@@ -33,7 +35,11 @@ export function serveMcp(sessions: Sessions, options: McpOptions = {}) {
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const nodeId = caller.node_id;
       const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
-      const dispatcher = dispatcherFor(sessions, callerId, options, 'http');
+      const owner = source?.speechTarget?.owner;
+      const {cameraFrame, ...rest} = options;
+      const dispatcher = dispatcherFor(sessions, callerId, {
+        ...rest, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
+      }, 'http');
       if (msg.method === 'tools/list') return ok({ tools: changed ? [] : dispatcher.schemas() });
       if (msg.method === 'tools/call') {
         try {

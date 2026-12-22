@@ -149,6 +149,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       ['message'],
       async ({ sessions, callerId, root, resolveTarget, allowed }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
+        if (args.clientMessageId !== undefined && (!isSecretary || args.id === undefined))
+          throw new Error('clientMessageId поддерживается только для существующего Specialist');
         if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
           throw new Error('Машину можно выбрать только по имени node для нового Specialist');
         }

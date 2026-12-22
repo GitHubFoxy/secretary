@@ -13,7 +13,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = []) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -34,7 +34,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   });
   sessions.load(root);
   const server = serveMcp(sessions, {
-    port: 0,
+    port: 0, cameraFrame,
     root,
     previewBase,
     onAppsChanged,
@@ -482,7 +482,7 @@ test('MCP не ставит задание на отозванную Node по i
   expect(sessions.get(id).queue.length).toBe(1);
 });
 
-async function phone(playback?: Promise<void>) {
+async function phone(playback?: Promise<void>, cameraFrame?: (owner:(message:object)=>void)=>Promise<string>) {
   const root = await mkdtemp(join(tmpdir(), 'call-task-'));
   const audio: string[] = [];
   const starts: object[] = [];
@@ -495,7 +495,7 @@ async function phone(playback?: Promise<void>) {
     if (event.type === 'speech_start') { starts.push(event); target = event.speechTarget; speech.start(); }
     if (event.type === 'speech_event') speech.event(event.event);
     if (event.type === 'speech_end') speech.end(event.interrupted);
-  });
+  }, [], cameraFrame);
   const voice = new VoiceCalls(env.db, () => {});
   const socket = (msg:any) => { if (msg.type === 'speech_audio') audio.push(msg.data); };
   const cmd = {id:1, callId:crypto.randomUUID()};
@@ -1004,4 +1004,33 @@ test('Secretary читает все заметки, Specialist только св
   expect(await d.execute('note_get', {id:note.id})).toMatchObject({text:'проект',session_id:id});
   expect(await d.execute('note_list', {})).toHaveLength(2);
   await expect(d.execute('note_save', {id:note.id,text:'замена'})).rejects.toThrow();
+});
+
+test('HTTP MCP запрашивает кадр только у владельца принятой голосовой реплики',async()=>{
+  const owners:unknown[] = [];
+  await using p = await phone(undefined, async owner => { owners.push(owner); return '/tmp/frame'; });
+  const frame = () => p.callTool(1,'camera_frame');
+  expect((await frame()).isError).toBe(true);
+  const turn = p.say();
+  expect((await frame()).isError).toBe(true);
+  turn.start();
+  expect((await frame()).data).toEqual({path:'/tmp/frame'});
+  p.voice.close(p.socket);
+  expect((await frame()).isError).toBe(true);
+  expect(owners).toEqual([p.socket]);
+  turn.answer('ок');
+  await flush();
+});
+
+test('send не игнорирует UUID при создании или отправке Worker', async()=>{
+  const p = setup();
+  servers.push(p.server);
+  const create = {name:'Тест',folder:'/tmp',message:'задача'};
+  const clientMessageId = crypto.randomUUID();
+  expect((await p.callTool(1,'send',{...create,clientMessageId})).isError).toBe(true);
+  expect(p.sessions.list()).toHaveLength(1);
+  const specialist = (await p.callTool(1,'send',create)).data.id;
+  const worker = (await p.callTool(specialist,'send',{name:'Тест',message:'задача'})).data.id;
+  expect((await p.callTool(specialist,'send',{id:worker,message:'другое',clientMessageId})).isError).toBe(true);
+  expect(p.sessions.get(worker).queue.list().some(m=>m.text==='другое')).toBe(false);
 });

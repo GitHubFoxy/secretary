@@ -179,7 +179,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       throw new Error('Проверьте поручение');
     return liveTasks.run('start', 0, cmd.text.trim(), 'confirmed:' + cmd.key);
   },
-  callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
+  callEnd: (cmd, send) => { calls.end(cmd, send); camera.remove(send); stopRecognition(send); realtime.close(send); },
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
@@ -249,7 +249,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: () => camera.request() });
+serveMcp(sessions, { onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
