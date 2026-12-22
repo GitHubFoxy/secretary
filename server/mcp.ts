@@ -5,7 +5,7 @@ import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, upda
 import { storeFile } from './files';
 import { modelDetails } from './models';
 import { specialistModel } from './persona';
-import { isSpecialist, SECRETARY_ID } from './session';
+import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
 import type { Sessions } from './sessions';
 import { createWorktree } from './worktree';
 import type { Sudo } from './sudo';
@@ -25,6 +25,8 @@ function buildVersion() {
 
 type ModelList = (harness: string) => Promise<{ id: string; supportedReasoningEfforts: { reasoningEffort: string }[] }[]>;
 
+const deliveryModes = ['follow_up', 'steer', 'interrupt'] satisfies DeliveryMode[];
+const clientUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const remoteTools = new Set(['list', 'send', 'read', 'stop']);
 
 type ToolContext = {
@@ -117,7 +119,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       {
         message: { type: 'string', description: 'Текст задачи или сообщения' },
         id: { type: 'number', description: `id существующего ${target}` },
-        immediate: { type: 'boolean', description: 'Прервать текущий ход и отправить сразу (только с id)' },
+        mode: { type: 'string', enum: deliveryModes, description: 'follow_up — очередь (единственный режим создания), steer — уточнить текущий ход без прерывания, interrupt — прервать и отправить сразу. Явный mode возвращает queueId, mode и delivery.' },
+        clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре с id и mode. После обрыва повтори тот же запрос с тем же UUID. Повтор создания может породить дубль.' },
+        immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
         folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' },
         ...(isSecretary ? { node: { type: 'string', description: 'Имя Node из list для нового Specialist. Без node используется Host.' } } : {}),
@@ -129,6 +133,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       ['message'],
       async ({ sessions, callerId, root, resolveTarget }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
+        const { mode, immediate, clientMessageId } = args;
+        if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
+        if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
+        if (immediate !== undefined && (typeof immediate !== 'boolean' || mode !== undefined)) throw new Error('Укажите boolean immediate без mode');
+        if (args.id === undefined && (immediate || (mode !== undefined && mode !== 'follow_up'))) throw new Error('Создание допускает только follow_up');
+        if (clientMessageId !== undefined && (args.id === undefined || mode === undefined || typeof clientMessageId !== 'string' || !clientUuid.test(clientMessageId))) {
+          throw new Error('Для clientMessageId нужны UUID, id и mode');
+        }
         if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
           throw new Error('Машину можно выбрать только по имени node для нового Specialist');
         }
@@ -140,9 +152,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
-          if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { immediate: args.immediate === true });
+          if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { mode, immediate, clientMessageId });
           const target = resolveTarget(callerId, isSecretary, args.id);
-          target.send(args.message, undefined, args.immediate === true);
+          if (mode !== undefined) {
+            target.requireAccess();
+            const receipt = target.sendDelegated(args.message, mode, clientMessageId);
+            return { id: target.id, status: status(target), ...receipt };
+          }
+          target.send(args.message, undefined, immediate);
           return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
@@ -175,7 +192,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
           child = await sessions.create(settings);
           if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
-          child.send(args.message);
+          let receipt;
+          if (mode === undefined) child.send(args.message);
+          else receipt = child.sendDelegated(args.message, mode);
+          return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
           if (child) sessions.delete(child.id);
           if (worktree) {
@@ -183,7 +203,6 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           throw error;
         }
-        return { id: child.id, status: status(child), ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
       },
     ],
     [
@@ -191,12 +210,21 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       remote ? 'Прочитать текст сообщений своего Worker.' : `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
       {
         id: { type: 'number', description: `id ${target}` },
+        queueId: { type: 'integer', minimum: 1, description: 'Вместо истории вернуть delivery сообщения из send по id и queueId.' },
         limit: { type: 'number', description: 'Сколько сообщений вернуть (1–100, по умолчанию 10)' },
         ...(!remote ? { raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' } } : {}),
       },
       ['id'],
       async ({ sessions, callerId, resolveTarget }: ToolContext, args: any) => {
         const target = resolveTarget(callerId, isSecretary, args.id, isSecretary);
+        if (args.queueId !== undefined) {
+          const { queueId } = args;
+          if (!Number.isSafeInteger(args.id) || !Number.isSafeInteger(queueId) || queueId < 1 || args.raw || args.limit !== undefined) throw new Error('Укажите только id и положительный целый queueId');
+          target.requireAccess();
+          const delivery = target.deliveryStatus(queueId);
+          if (delivery === undefined) throw new Error('Квитанция не найдена');
+          return { id: target.id, queueId, delivery };
+        }
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
         if (remote) {
           if (args.raw) throw new Error('Сырые события недоступны');
@@ -357,6 +385,14 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
 
   async function call(callerId: number, isSecretary: boolean, tools: ReturnType<typeof toolDefinitions>, name: string, args: any) {
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
+    // Before #58 only Secretary had delegate(task). Keep it out of discovery.
+    if (name === 'delegate' && isSecretary) {
+      name = 'send';
+      if ('task' in args) {
+        if ('message' in args) throw new Error('Укажите task или message');
+        args = { ...args, message: args.task };
+      }
+    }
     const tool = tools.find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
     const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);

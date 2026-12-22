@@ -446,7 +446,10 @@ test('Node выбирается по имени только при создан
   for (const extra of [{ node: 'Linux' }, { node: null }, { nodeId: null }, { worktree: true }]) {
     expect((await callTool(spec, 'send', { name: 'w', message: 'go', ...extra })).isError).toBe(true);
   }
-  const id = (await callTool(spec, 'send', { name: 'w', message: 'go' })).data.id;
+  expect((await callTool(spec, 'delegate', { name: 'w', message: 'go' })).isError).toBe(true);
+  const { id, queueId } = (await callTool(spec, 'send', { name: 'w', message: 'go', mode: 'follow_up' })).data;
+  expect((await callTool(spec, 'read', { id, queueId })).data).toMatchObject({ id, queueId });
+  expect((await callTool(spec, 'read', { id, queueId, raw: true })).isError).toBe(true);
   expect(sessions.get(id).info).toMatchObject({ node_id: 'n1', folder: task.folder });
   expect((await rpc(id, 'tools/list')).status).toBe(401);
   calls[1].start();
@@ -454,6 +457,8 @@ test('Node выбирается по имени только при создан
   expect((await callTool(spec, 'read', { id, raw: true })).isError).toBe(true);
   expect((await callTool(spec, 'read', { id })).data).toEqual([{ kind: 'user', text: 'go' }]);
   const local = await create({ parentId: 1, folder: '/private', harness: 'claude', model: 'opus', reasoning: null });
+  expect((await callTool(spec, 'read', { id: local.id, queueId })).isError).toBe(true);
+  expect((await callTool(spec, 'send', { id: local.id, mode: 'interrupt', message: 'go' })).isError).toBe(true);
   const listed = (await callTool(spec, 'list')).data;
   expect(listed.sessions.map((s: any) => s.id)).toEqual([id]);
   expect(JSON.stringify(listed)).not.toContain('/private');
@@ -479,6 +484,7 @@ test('MCP не ставит задание на отозванную Node по i
   const { id } = (await callTool(1, 'send', { ...task, folder: '/work' })).data;
   nodes.pop();
   expect((await callTool(1, 'send', { id, message: 'again' })).isError).toBe(true);
+  expect((await callTool(1, 'delegate', { id, message: 'again', mode: 'follow_up' })).isError).toBe(true);
   expect(sessions.get(id).queue.length).toBe(1);
 });
 
@@ -647,7 +653,7 @@ test('после закрытия отчёт остаётся в чате, то�
   const next = p.say();
   next.start();
   expect((await p.task({action:'cancel', taskId})).isError).toBe(true);
-  for (const name of ['read', 'stop', 'send']) {
+  for (const name of ['read', 'stop', 'send', 'delegate']) {
     expect(await p.callTool(1, name, {id:taskId, message:'замена'})).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
   }
   expect(p.calls[1].options.stop.aborted).toBe(false);
@@ -954,4 +960,54 @@ test('после успешной отправки финал восстанав
   expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 2', 'часть 1']);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
+});
+
+test('send и старый delegate(task) сохраняют формат без mode, явный mode возвращает квитанцию', async () => {
+  const { server, callTool, rpc, calls } = setup();
+  servers.push(server);
+  const tools = (await rpc(1, 'tools/list')).body.result.tools;
+  const schema = tools.find((t: any) => t.name === 'send').inputSchema.properties;
+  expect(schema.mode.enum).toEqual(['follow_up', 'steer', 'interrupt']);
+  expect(schema.clientMessageId.format).toBe('uuid');
+  const spec = (await callTool(1, 'delegate', { name: 'S', folder: '/tmp', task: 'start' })).data;
+  expect(spec).toEqual({ id: expect.any(Number), status: 'running' });
+  expect(calls[0].text).toBe('start');
+  calls[0].start();
+  const id = spec.id;
+  expect((await callTool(1, 'send', { id, message: 'later', immediate: false })).data).toEqual({ id, status: 'queued' });
+  const request = { id, message: 'next', mode: 'follow_up', clientMessageId: crypto.randomUUID() };
+  const receipt = (await callTool(1, 'send', request)).data;
+  const { queueId } = receipt;
+  expect(receipt).toMatchObject({ id, mode: 'follow_up', queueId: expect.any(Number), delivery: 'queued' });
+  expect((await callTool(1, 'delegate', request)).data.queueId).toBe(queueId);
+  expect((await callTool(1, 'read', { id, queueId })).data).toEqual({ id, queueId, delivery: 'queued' });
+  expect((await callTool(1, 'send', { ...request, message: 'different' })).isError).toBe(true);
+  for (const mode of ['steer', 'interrupt']) {
+    expect((await callTool(1, 'send', { id, message: mode, mode })).data).toMatchObject({ id, mode, queueId: expect.any(Number) });
+    expect(calls[0].options.interrupt.aborted).toBe(mode === 'interrupt');
+  }
+});
+
+test('send проверяет параметры до создания, delegate не расширяет права', async () => {
+  const { server, callTool, calls } = setup();
+  servers.push(server);
+  const task = { name: 'S', folder: '/tmp', message: 'go' };
+  for (const extra of [{ mode: 'interrupt' }, { mode: 'steer' }, { immediate: true }, { mode: 'follow_up', clientMessageId: crypto.randomUUID() }]) {
+    expect((await callTool(1, 'send', { ...task, ...extra })).isError).toBe(true);
+  }
+  expect(calls).toHaveLength(0);
+  const { id, queueId } = (await callTool(1, 'send', { ...task, mode: 'follow_up' })).data;
+  expect(queueId).toBeGreaterThan(0);
+  for (const extra of [{ mode: null }, { mode: 'queue' }, { mode: ['steer'] }, { immediate: 1 }, { mode: 'interrupt', immediate: false },
+    { mode: 'follow_up', clientMessageId: 'bad' }, { clientMessageId: crypto.randomUUID() }]) {
+    expect((await callTool(1, 'send', { id, message: 'go', ...extra })).isError).toBe(true);
+  }
+  for (const value of [0, -1, 1.5, '1', null, Number.MAX_SAFE_INTEGER]) {
+    expect((await callTool(1, 'read', { id, queueId: value })).isError).toBe(true);
+  }
+  expect((await callTool(id, 'delegate', task)).isError).toBe(true);
+  const worker = (await callTool(id, 'send', task)).data.id;
+  expect((await callTool(1, 'delegate', { id: worker, message: 'go', mode: 'interrupt' })).isError).toBe(true);
+  expect((await callTool(id, 'read', { id: worker, queueId })).isError).toBe(true);
+  expect((await callTool(id, 'send', { id: worker, message: 'later', mode: 'follow_up' })).data.delivery).toBe('queued');
 });
