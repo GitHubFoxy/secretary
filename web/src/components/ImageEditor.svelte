@@ -8,7 +8,7 @@
   let pan = $state(false), saving = $state(false), error = $state('');
   let strokes = $state.raw([]);
   let active = $state.raw(null);
-  let last, closed = false;
+  let last, loadTimer, closed = false;
   const pointers = new Map();
 
   onMount(() => {
@@ -21,6 +21,7 @@
     load();
     return () => {
       closed = true;
+      clearTimeout(loadTimer);
       observer.disconnect();
       stage.removeEventListener('touchstart', preventSwipe);
       bitmap?.close();
@@ -29,9 +30,12 @@
   });
 
   async function load() {
+    loadTimer = setTimeout(() => {
+      error = 'Не удалось открыть изображение. Закройте редактор и попробуйте ещё раз.';
+    }, 15000);
     try {
       const image = await createImageBitmap(source, { imageOrientation: 'from-image' });
-      if (closed) return image.close();
+      if (closed || error) return image.close();
       bitmap = image;
       canvas.width = image.width;
       canvas.height = image.height;
@@ -42,6 +46,8 @@
       fit();
     } catch {
       error = 'Не удалось открыть изображение';
+    } finally {
+      clearTimeout(loadTimer);
     }
   }
 
@@ -60,8 +66,7 @@
 
   function fit() {
     if (!ctx || !stage.clientWidth || !stage.clientHeight) return;
-    if (active) redraw();
-    active = null;
+    finishStroke(false);
     pointers.clear();
     view = fitView(stage.clientWidth, stage.clientHeight, bitmap.width, bitmap.height);
   }
@@ -84,6 +89,7 @@
 
   function down(event) {
     if (!view || saving || event.button !== 0 || pointers.size >= 2) return;
+    error = '';
     stage.setPointerCapture(event.pointerId);
     const p = point(event);
     pointers.set(event.pointerId, p);
@@ -132,10 +138,15 @@
 
   function end(event) {
     if (!pointers.delete(event.pointerId) || !active) return;
-    if (event.type === 'pointerup') {
-      draw(imagePoint(view, point(event)));
-      strokes = [...strokes, active];
-    }
+    const completed = event.type === 'pointerup';
+    if (completed) draw(imagePoint(view, point(event)));
+    finishStroke(completed);
+  }
+
+  function finishStroke(completed) {
+    if (!active) return;
+    // При изменении размера окна или потере захвата сохраняем уже нарисованную линию.
+    if (completed || !active.dot) strokes = [...strokes, active];
     active = null;
     redraw();
   }
@@ -158,20 +169,31 @@
     oncancel();
   }
 
-  function save() {
+  async function save() {
+    if (closed || saving || active) return;
     if (!strokes.length) return cancel();
     saving = true;
     error = '';
-    canvas.toBlob(blob => {
+    let timer;
+    try {
+      const blob = await new Promise((resolve, reject) => {
+        timer = setTimeout(reject, 15000);
+        canvas.toBlob(resolve, 'image/png');
+      });
       if (closed) return;
-      if (!blob) {
-        saving = false;
-        error = 'Не удалось сохранить изображение';
+      if (!blob?.size) throw new Error();
+      if (blob.size > 100 * 1024 * 1024) {
+        error = 'После разметки файл превышает 100 МБ. Уберите часть штрихов или нажмите «Отмена», чтобы оставить исходник.';
         return;
       }
-      closed = true;
-      onsave(new File([blob], source.name.replace(/\.[^.]+$/, '') + '.png', { type: blob.type }));
-    }, 'image/png');
+      const name = (source.name || 'clipboard-image').replace(/\.[^.]+$/, '') + '.png';
+      await onsave(new File([blob], name, { type: 'image/png' }));
+    } catch {
+      error = 'Не удалось сохранить изображение. Рисунок остался на холсте. Нажмите «Готово» ещё раз.';
+    } finally {
+      clearTimeout(timer);
+      saving = false;
+    }
   }
 </script>
 
@@ -180,7 +202,7 @@
     <header>
       <button type="button" aria-label="Закрыть" onclick={cancel}>Отмена</button>
       <span>{source.name}</span>
-      <button type="button" class="done" disabled={saving || !!active} onclick={save}>{saving ? '…' : 'Готово'}</button>
+      <button type="button" class="done" aria-busy={saving} disabled={saving || !!active || !view} onclick={save}>{saving ? 'Сохраняю…' : 'Готово'}</button>
     </header>
     <div class="stage" bind:this={stage} role="application" aria-label="Холст"
       style:cursor={pan ? 'grab' : 'crosshair'}
@@ -227,9 +249,10 @@
   button:enabled:hover, button[aria-pressed=true] { background: #38383f; }
   button:disabled { opacity: .35; cursor: default; }
   .done, .done:enabled:hover { background: #fafafa; color: #18181b; font-weight: 600; padding: 0 16px; }
+  .done:disabled { opacity: .8; }
   .stage { position: relative; overflow: hidden; background: #09090b; min-height: 0; }
   canvas { position: absolute; top: 0; left: 0; max-width: none; background: repeating-conic-gradient(#29292e 0 25%, #222226 0 50%) 0 0 / 20px 20px; }
-  p { position: absolute; inset: 40% 0 auto; text-align: center; background: #18181bdd; padding: 10px; }
+  p { position: absolute; inset: 0 0 auto; pointer-events: none; text-align: center; background: #18181bdd; padding: 10px; }
   fieldset { margin: 0; border: 0; min-width: 0; padding: 9px 3px; }
   fieldset button { display: grid; place-items: center; padding: 0; width: 46px; font-size: 23px; }
   .percent { font-size: 12px; font-variant-numeric: tabular-nums; width: 54px; }

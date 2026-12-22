@@ -451,6 +451,7 @@ export class Session {
     const run = this.resolveTurn(this.row);
     if (!run) {
       if (compact) throw new Error('Машина или harness недоступны');
+      this.queue.publishQueue();
       if (this.info.status === 'running') this.setStatus('interrupted');
       return;
     }

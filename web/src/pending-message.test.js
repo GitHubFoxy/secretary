@@ -2,7 +2,7 @@ import { test, expect } from 'bun:test';
 import { splitQueue, queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
 
 test('обычное сообщение при ходе честно показывает, что ждёт конца ответа', () => {
-  expect(queuedCaption(false)).toBe('После текущего ответа');
+  expect(queuedCaption(false)).toBe('Ждёт завершения хода');
 });
 
 test('срочное сообщение идёт сразу и не получает дублирующую кнопку', () => {

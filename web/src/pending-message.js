@@ -26,7 +26,7 @@ export function splitQueue(items, status, failedIds = new Set()) {
 }
 
 export function queuedCaption(urgent, delivering = false) {
-  return urgent || delivering ? 'Отправляется…' : 'После текущего ответа';
+  return urgent || delivering ? 'Отправляется…' : 'Ждёт завершения хода';
 }
 
 // Срочные и уже отправляемые не дублируем: они и так идут следующими.
