@@ -206,9 +206,15 @@ export class Sessions {
       using reservation = parent ? this.reserveChild(parent.id) : null;
       await this.check(settings, nodeId);
       if (parent) this.get(parent.id).requireAccess();
-      const platform = nodeId === null ? process.platform : this.requireNode(nodeId).platform;
-      if (!validNodeFolder(settings.folder, platform)) throw new Error('Нужен абсолютный путь на выбранной машине');
-      folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
+      if (nodeId === null) {
+        if (/^(?:[a-z]:|\\|\/\/)/i.test(settings.folder) || settings.folder.includes('\0'))
+          throw new Error('Недопустимый путь на Host');
+        folder = hostPath(settings.folder);
+      } else {
+        if (!validNodeFolder(settings.folder, this.requireNode(nodeId).platform))
+          throw new Error('Нужен абсолютный путь на выбранной машине');
+        folder = settings.folder;
+      }
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
     }
