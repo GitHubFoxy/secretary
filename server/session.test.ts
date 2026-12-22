@@ -2147,6 +2147,42 @@ test('новая работа и расписание не обходят лим
   expect(calls[2].text).toBe('первая');
 });
 
+test('приостановленное срочное сообщение не блокирует steer при ручном запуске соседнего сообщения', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('A');
+  first.calls[0].start();
+  const urgent = worker.sendDelegated('U', 'interrupt');
+  const next = worker.sendDelegated('B', 'follow_up');
+  first.calls[0].end(false);
+  await tick();
+  expect(first.calls[1].text).toBe('U');
+  first.calls[1].fail(new Error('SESSION_WORKTREE_MISSING'));
+  await tick();
+
+  const restored = setup(Database.deserialize(first.db.serialize()));
+  restored.sessions.resumePending();
+  const session = restored.sessions.get(worker.id);
+  session.sendQueued(next.queueId);
+  const [call] = restored.calls;
+  expect(call.text).toBe('B');
+  call.start();
+  const seen: string[] = [];
+  call.options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const note = session.sendDelegated('C', 'steer');
+  await tick();
+  expect(seen).toEqual(['C']);
+  expect(session.deliveryStatus(note.queueId)).toBe('accepted');
+  call.answer('готово');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(session.queue.list().map(item => item.id)).toEqual([urgent.queueId]);
+});
+
 test('после перезапуска ручной повтор соседа не возобновляет исчерпанное срочное сообщение', async () => {
   const first = setup();
   const worker = await first.create();
