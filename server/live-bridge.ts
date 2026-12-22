@@ -1,5 +1,6 @@
 import { sensitive } from './voice-context';
 import type { LiveChat } from './live-chat';
+import { SECRETARY_ID } from './session-id';
 import { DIALOGUE_PROMPT } from './persona';
 import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
@@ -247,16 +248,20 @@ export class LiveBridge {
     if (action === 'tool' && (!this.tools || this.seen.get(p.id) !== this.generation ||
       typeof name !== 'string' || !name.trim() || !args || typeof args !== 'object' || Array.isArray(args)))
       throw new Error('Проверьте инструмент и параметры запроса');
-    if (action === 'secretary') {
-      const shown = p.threads.find(t=>t.id===thread);
-      const current = this.chat?.threads(this.tasks.list()).find(t=>t.id===thread);
-      if (!shown || !current || shown.folder !== current.folder || shown.node !== current.node || shown.live !== current.live)
+    if (action !== 'secretary' && thread !== undefined) throw new Error('Лишний адресат');
+    const targetedTool = action === 'tool' && (name === 'send' || name === 'read' || name === 'stop');
+    if (action === 'secretary' || targetedTool) {
+      const id = targetedTool ? args?.id : thread;
+      const shown = p.threads.find(t=>t.id===id);
+      const current = this.chat?.threads(this.tasks.list()).find(t=>t.id===id);
+      if (!shown || !current || shown.folder !== current.folder || shown.node !== current.node || shown.live !== current.live ||
+          (targetedTool && (id === SECRETARY_ID || current.live)))
         throw new Error('Адресат недоступен или изменился. Отклоните запрос и выберите тред заново.');
       if (current.live) {
         action = 'followup';
         task = current.id;
       }
-    } else if (thread !== undefined) throw new Error('Лишний адресат');
+    }
     if (!['reject','tool','start','status','followup','cancel','secretary','context','report'].includes(action) ||
       (['followup','status','cancel'].includes(action) && !p.ids.includes(task)) ||
       (['start','followup','secretary'].includes(action) && (typeof text !== 'string' || !text.trim() || text.length>4000)))

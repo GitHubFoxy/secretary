@@ -395,3 +395,38 @@ test('после паузы нельзя подменить обычное по�
   expect(calls).toEqual([]);
   bridge.close();
 });
+
+for (const name of ['send','read','stop']) test(name+' проверяет адресата из предпросмотра до передачи диспетчеру',async()=>{
+  const db = openDatabase(':memory:');
+  const target = {id:4,parent_id:1,folder:'/project',node_id:'mac',hidden:false};
+  const rows = [target,{...target,id:1,secretary:true},{...target,id:5}];
+  const chat = new LiveChat({list:()=>rows} as any,db);
+  const events:any[] = [], calls:any[] = [];
+  const tasks = {list:()=>[{id:5,name:'Звонок'}]};
+  const tools = {
+    schemas:()=>[{name}],
+    suggest:()=>undefined,
+    async execute(...args:any[]) { calls.push(args); return 'Принято'; },
+  };
+  const bridge = new LiveBridge(tasks as any,()=>{},e=>events.push(e),()=>{},chat,tools);
+  try {
+    bridge.offerRequest('request','Выбрать специалиста');
+    const {token} = events[0];
+    const decide = (id:number)=>bridge.decide({token,action:'tool',name,args:{id}});
+    rows.push({...target,id:6});
+    for (const id of [6,1,5]) await expect(decide(id)).rejects.toThrow();
+    target.node_id = 'linux';
+    await expect(decide(4)).rejects.toThrow();
+    target.node_id = 'mac';
+    target.folder = '/other';
+    await expect(decide(4)).rejects.toThrow();
+    target.folder = '/project';
+    target.hidden = true;
+    await expect(decide(4)).rejects.toThrow();
+    expect(calls).toEqual([]);
+    expect(events).toHaveLength(1);
+    target.hidden = false;
+    await decide(4);
+    expect(calls).toEqual([['request',name,{id:4}]]);
+  } finally { bridge.close(); db.close(); }
+});
