@@ -1061,7 +1061,7 @@ test('после успешной отправки финал восстанав
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
 });
 
-test('HTTP и внутренний Secretary разделяют схемы, права и квитанции отправки', async () => {
+test('HTTP и внутренний Secretary используют общие схемы и проверяют маршрут квитанций', async () => {
   const p = setup();
   servers.push(p.server);
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
@@ -1081,10 +1081,12 @@ test('HTTP и внутренний Secretary разделяют схемы, пр
   const args = {id, message:'очередь', clientMessageId:crypto.randomUUID()};
   const sent = await p.callTool(1, 'send', args);
   expect(sent.data.queueId).toBeGreaterThan(0);
-  expect(await d.execute('send', args)).toEqual(sent.data);
+  await expect(d.execute('send', args)).rejects.toThrow('уже использован');
+  expect((await p.callTool(1, 'send', args)).data).toEqual(sent.data);
   expect(p.sessions.get(id).queue.list().filter(m => m.id === sent.data.queueId)).toHaveLength(1);
   p.db.query('UPDATE message_receipts SET pending_id = NULL WHERE id = ?').run(args.clientMessageId);
-  expect(await d.execute('send', args)).toEqual({...sent.data, queueId:null});
+  await expect(d.execute('send', args)).rejects.toThrow('уже использован');
+  expect((await p.callTool(1, 'send', args)).data).toEqual({...sent.data, queueId:null});
   expect(p.sessions.get(id).queue.list().filter(m => m.clientMessageId === args.clientMessageId)).toHaveLength(1);
   await expect(d.execute('send', {...args, clientMessageId:'bad'})).rejects.toThrow();
   expect((await d.execute('send', {id, message:'без UUID'}))).not.toHaveProperty('queueId');
@@ -1750,3 +1752,25 @@ test('#206: старая квитанция без номера сообщени
   expect(delivered.map(m => m.text)).toEqual(['Специалист #'+target.id+' — доставка не подтверждена.']);
   expect(calls).toHaveLength(2);
 });
+
+for (const create of [true,false]) for (const voiceFirst of [true,false]) {
+  test('квитанция UUID привязана к маршруту отчёта, создание='+create+', голос первым='+voiceFirst, async () => {
+    const { sessions, server, calls, callTool } = setup();
+    servers.push(server);
+    const voice = createDispatcher(sessions);
+    const target = create ? {name:'Тест',folder:'/tmp',mode:'follow_up'} :
+      {id:(await sessions.create({folder:'/tmp',harness:'claude',model:'opus',reasoning:null,parentId:1})).id};
+    const args = {...target, message:'проверка', clientMessageId:crypto.randomUUID()};
+    const send = async (internal:boolean) => {
+      if (internal) return voice.execute('send', args);
+      const result = await callTool(1,'send',args);
+      if (result.isError) throw new Error(result.data);
+      return result.data;
+    };
+    const first = await send(voiceFirst);
+    expect(first.queueId).toBeGreaterThan(0);
+    await expect(send(!voiceFirst)).rejects.toThrow('уже использован');
+    expect((await send(voiceFirst)).queueId).toBe(first.queueId);
+    expect(calls).toHaveLength(1);
+  });
+}

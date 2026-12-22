@@ -227,7 +227,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         if (!folder) throw new Error('Укажите folder для нового Specialist');
         using reservation = sessions.reserveChild(callerId);
         if (clientMessageId) checkCreator(sessions, callerId, nodeId);
-        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args) : undefined;
+        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args, independentVoice) : undefined;
         if (creation?.replay) {
           const { id, queueId } = creation;
           const child = checkChild(sessions, callerId, id, destination);
