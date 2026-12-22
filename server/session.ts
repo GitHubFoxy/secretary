@@ -232,7 +232,7 @@ export class Session {
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     this.queue.add(text, images, urgent, voice, speechTarget, files, {
-      clientMessageId, callId,
+      plainMessage: true, clientMessageId, callId,
       commit: digest === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
@@ -336,7 +336,7 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit: () => void) {
+  enqueueScheduled(text: string, commit?: () => void) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
     this.queue.add(text, [], false, false, undefined, [], { commit });
