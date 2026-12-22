@@ -78,6 +78,8 @@ export function openDatabase(path: string) {
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
   db.run('CREATE INDEX IF NOT EXISTS replies_by_session ON secretary_replies(session_id, cursor)');
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
+  // Older builds notified Android about replies visible only in the call card. Keep the delivery cursor.
+  db.run('UPDATE secretary_replies SET seen=1 WHERE seen=0 AND session_id=1 AND cursor IN (SELECT event_id FROM call_turns WHERE session_id=1)');
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;
   END`);

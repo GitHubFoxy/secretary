@@ -2654,11 +2654,13 @@ test('миграция сохраняет квитанции Android и не п�
     for (const id of [1,1,2]) {
       old.query('INSERT INTO events VALUES (?, ?, ?)').run(id, JSON.stringify({type:'result', result:'архив'}), new Date().toISOString());
     }
-    old.exec('INSERT INTO secretary_replies VALUES (1,0),(2,1)');
+    old.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({type:'result', result:'озвучено', callId:'old-call'}), new Date().toISOString());
+    old.exec('INSERT INTO secretary_replies VALUES (1,0),(2,1),(4,0)');
     old.close();
     const db = openDatabase(path);
     expect(unreadCounts(db).counts).toEqual({1:1});
-    expect(replies(db, 0)).toEqual({items:[{cursor:1, text:'архив'}], through:2, hasMore:false});
+    expect(replies(db, 0)).toEqual({items:[{cursor:1, text:'архив'}], through:4, hasMore:false});
+    expect(db.query('SELECT text FROM call_turns WHERE event_id=4').get()).toEqual({text:'озвучено'});
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
