@@ -29,7 +29,7 @@ class Socket {
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
 }
 
-async function fixture() {
+async function fixture(tools?:ConstructorParameters<typeof Realtime>[7]) {
   const events:any[] = [], sockets:Socket[] = [], runs:string[] = [];
   const send = (e:object)=>events.push(e);
   const model = 'gpt-live-1';
@@ -44,7 +44,7 @@ async function fixture() {
   },{
     list:()=>[{id:1,name:'task'}],
     run(action:string) { runs.push(action); return {task:1,status:'running'}; },
-  } as unknown as LiveTasks);
+  } as unknown as LiveTasks,undefined,undefined,tools);
   await rt.start(cmd,send);
   const stream = rt.stream(cmd,send);
   const speak = ()=>{ stream.audio(voice); stream.audio(voice); };
@@ -354,4 +354,19 @@ scenario('самостоятельное закрытие провайдером
   expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(0);
   expect(ws.readyState).toBe(3);
   expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
+});
+
+test('повторный старт Native с теми же идентификаторами не принимает display старого потока',async()=>{
+  const displays:((value:string)=>void)[] = [];
+  const {rt,cmd,send,events} = await fixture((_,display)=>{
+    displays.push(display);
+    return {} as import('./voice-tools').VoiceTools;
+  });
+  try {
+    rt.close(send);
+    await rt.start(cmd,send);
+    displays[0]('private');
+    displays[1]('current');
+    expect(events.filter(e=>e.kind==='toolResult').map(e=>e.value)).toEqual(['current']);
+  } finally { rt.close(send); }
 });
