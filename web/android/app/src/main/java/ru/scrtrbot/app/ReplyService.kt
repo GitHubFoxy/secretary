@@ -161,7 +161,8 @@ class ReplyService : Service() {
                         if (text.isNotEmpty()) notifyReply(scope, "legacy-${UUID.randomUUID()}", text)
                     }
                 }
-                "replySeen" -> queue?.read(message.getLong("cursor"))
+                "replySeen" -> queue?.read(message.getLong("cursor"),
+                    if (message.has("sessionId")) message.optLong("sessionId", 0L) else 1L)
                 "reply", "error" -> {
                     if (requestId == null || message.optString("requestId") != requestId) return
                     if (message.getString("type") == "error") return disconnect(ws)

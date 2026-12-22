@@ -132,7 +132,8 @@ internal class ReplyQueue(
         drain(minDelay)
     }
 
-    fun read(cursor: Long) {
+    fun read(cursor: Long, sessionId: Long = 1L) {
+        if (sessionId != 1L) return
         if (cursor > position) suppressed.add(cursor)
         active.remove(cursor)
         cancel(cursor)

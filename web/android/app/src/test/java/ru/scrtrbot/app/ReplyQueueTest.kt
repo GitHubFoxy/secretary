@@ -20,6 +20,20 @@ class ReplyQueueTest {
         while (timers.isNotEmpty()) timers.removeFirst()()
     }
 
+    @Test fun otherThreadCannotSuppressOrCancelSecretaryReply() {
+        queue.start(0, 1)
+        queue.read(1, 3)
+        queue.page(listOf(Reply(1, "main")), 1, false)
+        flush()
+        queue.page(listOf(Reply(1, "main")), 1, false)
+        flush()
+        assertEquals(listOf(1L), shown)
+        queue.read(1, 3)
+        assertTrue(cancelled.isEmpty())
+        queue.read(1, 1)
+        assertEquals(listOf(1L), cancelled)
+    }
+
     @Test fun firstHelloSkipsHistoryAndCommitsOnlyAfterDelivery() {
         queue.start(null, 10)
         queue.live(Reply(10, "old"))
