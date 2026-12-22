@@ -108,7 +108,7 @@ export class CallTasks {
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
     if (!task.cancelled && !task.report && visibleAnswer(answer)) {
-      task.report = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), commit);
+      task.report = this.sessions.get(SECRETARY_ID).enqueueReport(reportText(session.info, answer), commit, true);
     } else commit?.();
     return true;
   }

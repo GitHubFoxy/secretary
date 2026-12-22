@@ -2538,3 +2538,78 @@ test('очередь и отмена различают старый отчёт 
   expect(second).toEqual({kind:'cancelled', byOwner:true, text, images:[], clientMessageId:owner.clientMessageId});
   expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
 });
+
+test('steer: долгий ход получает отчёт и уточнение без прерывания, follow_up ждёт', async () => {
+  const {sessions, calls, create, published, db} = setup();
+  const parent = sessions.get(1);
+  const child = await create({parentId:1});
+  parent.send('долгая команда');
+  calls[0].start();
+  const seen:string[] = [];
+  const ack = Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    seen.push(text);
+    return ack.promise;
+  });
+  const next = parent.sendDelegated('новое задание', 'follow_up');
+  child.send('анализ'); calls[1].start(); calls[1].answer('вывод');
+  await tick();
+  const report = parent.queue.list()[0];
+  expect(report.report?.id).toBe(child.id);
+  expect(report.mode).toBe('steer');
+  expect(parent.deliveryStatus(report.id)).toBe('dispatching');
+  const id = crypto.randomUUID();
+  const note = parent.sendDelegated('уточнение', 'steer', id);
+  expect(note.delivery).toBe('queued');
+  ack.resolve('accepted'); await tick();
+  expect(parent.sendDelegated('уточнение', 'steer', id)).toEqual({...note, delivery:'accepted'});
+  expect(seen).toEqual([reportText(child.info,'вывод'),'уточнение']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(calls).toHaveLength(2);
+  expect(parent.deliveryStatus(next.queueId)).toBe('queued');
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='report')).toMatchObject([{queueId:report.id}]);
+  expect(published.some(e=>e.type==='speech_start')).toBe(false);
+  calls[0].answer('готово'); await tick();
+  expect(calls[2].text).toBe('новое задание');
+});
+
+for (const fallback of ['unsupported','rejected','before dispatch']) {
+  test('steer: ближайший свободный ход без отмены — '+fallback, async () => {
+    const {calls,create}=setup();
+    const s=await create();
+    s.send('первый'); calls[0].start();
+    if (fallback !== 'unsupported') calls[0].options.onSteer!(async (_, dispatch) => {
+      if (fallback === 'before dispatch') throw new Error('закрыт');
+      dispatch();
+      return 'rejected';
+    });
+    s.sendDelegated('после','follow_up');
+    const {queueId}=s.sendDelegated('сначала','steer');
+    await tick();
+    expect(s.deliveryStatus(queueId)).toBe('queued');
+    expect(calls[0].options.interrupt.aborted).toBe(false);
+    calls[0].answer('готово');await tick();
+    expect(calls[1].text).toBe('сначала');
+    calls[1].start();calls[1].answer('учтено');await tick();
+    expect(calls[2].text).toBe('после');
+    expect(s.deliveryStatus(queueId)).toBe('accepted');
+  });
+}
+
+test('steer: обрыв между передачей и ACK не повторяет уточнение после перезапуска', async () => {
+  const {calls,create,db}=setup();
+  const s=await create();
+  s.send('первый'); calls[0].start();
+  const response=Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return response.promise;});
+  const key=crypto.randomUUID();
+  const {queueId}=s.sendDelegated('проверить','steer',key);
+  await tick();
+  const next=setup(new Database(db.serialize()));
+  const restored=next.sessions.get(s.id);
+  expect(restored.sendDelegated('проверить','steer',key).delivery).toBe('uncertain');
+  expect(restored.queue.list().some(item=>item.id===queueId)).toBe(false);
+  s.stop();response.resolve('accepted');await tick();
+  expect(s.deliveryStatus(queueId)).toBe('uncertain');
+});

@@ -49,7 +49,7 @@ export class ReportOutbox {
     if (!parent || !child || parent.revoked || child.revoked || this.schedules.cancelled(child.id)) return commit();
     const source = child.info;
     if (source.parent_id !== parent.id || parent.info.orphaned_worker) return commit();
-    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { commit });
-    else parent.enqueueScheduled(report.text, commit);
+    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { mode:'steer', commit });
+    else parent.enqueueReport(report.text, commit);
   }
 }

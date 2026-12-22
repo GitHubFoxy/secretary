@@ -5,7 +5,13 @@ import type { Image } from './images';
 import type { FileAttachment } from './files';
 
 export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; owner?: (message: object) => void};
-export type Message = { retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
+
+function priority(item: Message) {
+  return item.urgent ? 0 : item.mode === 'steer' ? 1 : 2;
+}
+
+export type Message = { mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry';
@@ -37,8 +43,9 @@ export class MessageQueue {
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
-      return { id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { mode:saved.mode, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
+    this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
     const inFlight = new Set(rows.filter(row => row.in_flight).map(row => row.id));
     this.drop(this.items.filter(item => inFlight.has(item.id)), 'delivery_uncertain');
@@ -115,19 +122,20 @@ export class MessageQueue {
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
-  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { system = false, callReport = false, commit, clientMessageId, callId }: { callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { mode, system = false, callReport = false, commit, clientMessageId, callId }: { mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callReport, callId}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, system, callReport, callId, mode}), voice ? 1 : 0);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
-    const item: Message = { id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
-    this.items.splice(urgent ? this.items.filter(m => m.urgent).length : this.items.length, 0, item);
+    const item: Message = { mode, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
+    const before = this.items.findIndex(m => priority(m) > priority(item));
+    this.items.splice(before < 0 ? this.items.length : before, 0, item);
     return item;
   }
 
   private waiting(id: unknown, active: Message[]) {
-    const item = this.items.find(item => item.id === id && this.visible(item) && !active.includes(item));
+    const item = this.items.find(item => item.id === id && this.visible(item) && !item.delivering && !active.includes(item));
     if (!item) throw new Error('Сообщение уже отправляется или отсутствует в очереди');
     return item;
   }
@@ -140,7 +148,7 @@ export class MessageQueue {
     const item = this.waiting(id, active);
     this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
     item.urgent = true;
-    this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);
+    this.items.sort((a, b) => priority(a) - priority(b) || a.id - b.id);
   }
 
   peek() {
@@ -150,6 +158,22 @@ export class MessageQueue {
     const boundary = this.items.findIndex(item =>
       item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
     return this.items.slice(0, boundary < 0 ? this.items.length : boundary);
+  }
+
+  notSent(item: Message) {
+    this.db.query('UPDATE pending_messages SET in_flight = 0 WHERE id = ?').run(item.id);
+    this.release([item]);
+  }
+
+  status(id: number) {
+    const item = this.items.find(m => m.id === id);
+    if (item) return item.delivering ? 'dispatching' : 'queued';
+    const row = this.db.query<{type:string}, [number,number]>(
+      "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
+    ).get(this.sessionId, id);
+    if (row?.type === 'user') return 'accepted';
+    if (row?.type === 'delivery_uncertain') return 'uncertain';
+    if (row?.type === 'cancelled') return 'cancelled';
   }
 
   inFlight(batch: Message[]) {
@@ -178,7 +202,7 @@ export class MessageQueue {
   private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
-    const events = live.map(item => ({ ...eventOf(item), queueId: item.id, clientMessageId: item.clientMessageId }));
+    const events = live.map(item => ({ ...eventOf(item), mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
     const time = new Date().toISOString();
     const cursors: number[] = [];
     this.db.transaction(() => {

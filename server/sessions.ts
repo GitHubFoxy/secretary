@@ -312,7 +312,7 @@ export class Sessions {
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
-      if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
+      if (info.parent_id) this.all.get(info.parent_id)?.sendDelegated(reportText(info, usageLimitText(resetsAt)), 'steer');
     };
     session.onComplete = (answer, source, reply, reportId) => {
       const discard = () => this.reports.discard(reportId);
