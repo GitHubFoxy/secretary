@@ -30,6 +30,8 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
+  delegations?: Map<number,string>;
+  answered?: boolean;
   items: Message[];
   interrupt: AbortController;
   stop: AbortController;
@@ -135,18 +137,38 @@ export class Session {
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (turn.replies.sent.has(text)) return { delivered: true };
-    const event = { type: 'owner_reply', text };
     turn.replies.pending = text;
+    this.commitOwnerReply(turn, text);
+    return { delivered: true };
+  }
+
+  private commitOwnerReply(turn: ActiveTurn, text: string) {
+    const event = { type: 'owner_reply', text };
     const cursor = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       this.db.query('INSERT INTO secretary_replies VALUES (?, 0)').run(cursor);
       return cursor;
     })();
-    turn.replies.pending = undefined;
-    turn.replies.sent.add(text);
+    if (turn.replies) {
+      turn.replies.pending = undefined;
+      turn.replies.sent.add(text);
+    }
     this.publish(event, cursor);
     if (turn.items.some(item => item.voice && item.speechTarget)) this.publish({type:'speech_event', event});
-    return { delivered: true };
+  }
+
+  // Bind the MCP result to the accepted owner turn before awaiting the request body.
+  delegationRecorder() {
+    const turn = this.turn;
+    if (this.id !== SECRETARY_ID || turn?.delivery !== 'accepted' ||
+        !turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return;
+    return (id: number, name: string | null, status: 'queued' | 'accepted' | 'error') => {
+      if (this.turn !== turn || turn.stop.signal.aborted || turn.interrupt.signal.aborted) return;
+      const label = name && /^[\p{L}\p{N} _-]{1,48}$/u.test(name) ? name : 'Специалист';
+      const target = id ? label + ' #' + id : 'Делегирование';
+      const state = status === 'error' ? 'ошибка отправки' : status === 'queued' ? 'в очереди' : 'принято сервером';
+      (turn.delegations ??= new Map()).set(id, target + ' — ' + state + '.');
+    };
   }
 
   get context() { return this.turn?.context ?? this.turnContext(this.info); }
@@ -520,6 +542,7 @@ export class Session {
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (!internal && answer?.final) turn.answered = true;
           if (answer && turn.replies) {
             turn.answer = answer.final;
             codexFinal = answer.codexFinal;
@@ -566,6 +589,11 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
+    if (turn.delegations?.size && !turn.answered && !turn.replies?.sent.size &&
+        !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
+      try { this.commitOwnerReply(turn, [...turn.delegations.values()].join(' ')); }
+      catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
+    }
     this.finish(turn, completed, failure);
   }
 

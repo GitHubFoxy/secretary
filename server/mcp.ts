@@ -381,6 +381,7 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const isSecretary = caller.id === SECRETARY_ID;
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
+      const record = isSecretary ? secretary.delegationRecorder() : undefined;
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
       const msg = await req.json();
@@ -399,9 +400,18 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
         try {
           if (changed)
             throw new Error('Голосовой ход изменился');
-          return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {})) }] });
+          const result = await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {});
+          if (record && msg.params.name === 'send') {
+            const {id, status} = result as {id:number; status:string};
+            record(id, sessions.list().find(s => s.id === id)?.name ?? null, status === 'queued' ? 'queued' : 'accepted');
+          }
+          return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
         catch (error) {
+          if (record && msg.params?.name === 'send') {
+            const id = msg.params.arguments?.id;
+            record(Number.isSafeInteger(id) && id > 0 ? id : 0, null, 'error');
+          }
           const text = nodeId === null ? String(error)
             : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';
           return ok({ isError: true, content: [{ type: 'text', text }] });

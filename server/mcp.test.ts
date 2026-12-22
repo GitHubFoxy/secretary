@@ -1,3 +1,4 @@
+import { chatPage } from './chat';
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -954,4 +955,73 @@ test('после успешной отправки финал восстанав
   expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 2', 'часть 1']);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
+});
+
+for (const mode of [false,true]) test('делегирование с NO_REPLY оставляет один ответ в истории, режим reply_to_user='+mode, async()=>{
+  const {db,sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const target = await sessions.create({folder:'/tmp',name:'Планировщик',parentId:1,harness:'claude',model:'opus',reasoning:null});
+  target.send('занят');
+  calls[0].start();
+  const main = sessions.get(1);
+  main.send('План геонапоминаний');
+  main.send('Иконку поменять. Дал');
+  for (const index of [1,2]) {
+    const turn = calls[index];
+    turn.start();
+    const response = await callTool(1,'send',{id:target.id,message:'скрытое поручение'});
+    expect(response.data.status).toBe('queued');
+    for (const [phase,text] of [['commentary','служебный комментарий'],['final_answer','NO_REPLY']]) {
+      turn.options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase,text}}});
+    }
+    turn.options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
+    turn.end(true);
+    await Bun.sleep(0);
+    expect(delivered).toHaveLength(index);
+  }
+  const visible = () => chatPage(db,1).messages.filter(m=>m.kind==='agent' && !m.progress);
+  const messages = visible();
+  expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Планировщик #'+target.id+' — в очереди.'));
+  expect(visible()).toEqual(messages);
+  expect(messages.map(m=>m.cursor)).toEqual(delivered.map(m=>m.cursor));
+  expect(new Set(messages.map(m=>m.cursor)).size).toBe(2);
+});
+
+for (const mode of [false,true]) test('делегирование не дублирует обычный ответ и не озвучивает тихий отчёт, reply_to_user='+mode, async()=>{
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('поручение');
+  calls[0].start();
+  const child = await callTool(1,'send',{name:'Тест',folder:'/tmp',message:'тест'});
+  if (mode) await callTool(1,'reply_to_user',{text:'Уже передал'});
+  calls[0].answer(mode?'NO_REPLY':'Уже передал');
+  await Bun.sleep(0);
+  main.enqueueScheduled('[report #2 claude /tmp] внутренний отчёт');
+  calls[2].start();
+  await callTool(1,'send',{id:child.data.id,message:'уточнение'});
+  calls[2].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered.map(m=>m.text)).toEqual(['Уже передал']);
+  expect(sessions.chatHistory(1,20).filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Уже передал']);
+});
+
+test('делегирование показывает принятие сервером или безопасную ошибку, не раскрывает аргументы', async()=>{
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.send('сделай');
+  calls[0].start();
+  const target = await callTool(1,'send',{name:'Тест',folder:'/tmp',message:'секретный текст'});
+  calls[0].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered[0]?.text).toBe('Тест #'+target.data.id+' — принято сервером.');
+  main.send('отправь ещё');
+  calls[2].start();
+  expect((await callTool(1,'send',{id:999,message:'секретный текст'})).isError).toBe(true);
+  calls[2].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered.map(m=>m.text)).toEqual(['Тест #'+target.data.id+' — принято сервером.', 'Специалист #999 — ошибка отправки.']);
 });
