@@ -339,6 +339,8 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
+  let readSync = false, unread = {};
+  $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
   const replies = createReplyNotifications({
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
@@ -488,6 +490,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'hello') {
       if (connected) return;
@@ -514,6 +517,7 @@
           message = '';
           reportState = new Map();
         }
+        unread = {};
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -523,6 +527,8 @@
       }
       if (requestedHost && requestedHost !== msg.replyHost) replyTarget = null;
       requestedHost = null;
+      readSync = msg.readSync === true;
+      if (!readSync) unread = {};
       replies.receive(msg);
       connected = true;
       optimisticMessages = msg.optimisticMessages === 1;
@@ -924,7 +930,7 @@
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
     onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
-  $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
+  $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
@@ -1024,7 +1030,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
+    <TopBar unread={unreadTotal} secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
@@ -1104,7 +1110,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingSecretary ? replies.seen : null}
+        <MessageList sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
@@ -1132,7 +1138,7 @@
     </div>
 
 
-    <SessionDrawer {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+    <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
   </div>
 {/if}
 </div>

@@ -64,6 +64,8 @@ export function createReplyNotifications({request, open, native}) {
   const cards = new Map();
   const timers = new Map();
   let lastHost, pendingClick, saveBaseline;
+  // Event cursors are unique within one Host database, including across threads.
+  const unconfirmed = new Map();
   const enabled = () => {
     try { saveBaseline?.(); } catch { /* Storage may be unavailable. */ }
   };
@@ -114,12 +116,17 @@ export function createReplyNotifications({request, open, native}) {
     timers.clear();
   }
 
-  function connect(host, maximum) {
+  function connect(host, maximum, readSync) {
     disconnect();
-    if (host !== lastHost) closeCards();
+    const changedHost = host !== lastHost;
+    if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host};
+    const session = current = {host, readSync, confirmed:new Set()};
+    if (!readSync || !host || changedHost) unconfirmed.clear();
+    else queueMicrotask(() => {
+      if (current === session) for (const command of unconfirmed.values()) transmit(session, command);
+    });
     const click = pendingClick;
     pendingClick = null;
     if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
@@ -255,15 +262,42 @@ export function createReplyNotifications({request, open, native}) {
     if (destroyed) return;
     if (msg.type === 'hello') {
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
-      connect(host, msg.replyCursor);
+      connect(host, msg.replyCursor, msg.readSync === true);
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
-    else if (msg.type === 'replySeen' && valid(msg.cursor)) current?.read?.(msg.cursor);
+    else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
+      if (msg.replyHost && msg.replyHost !== current.host) return;
+      confirm(current, msg.cursor);
+      current.read?.(msg.cursor);
+    }
   }
 
-  async function seen(cursor) {
+  function confirm(session, cursor) {
+    unconfirmed.delete(cursor);
+    session.confirmed.add(cursor);
+    if (session.confirmed.size > 512) session.confirmed.delete(session.confirmed.values().next().value);
+  }
+
+  async function transmit(session, command) {
+    try {
+      await request(command);
+      if (current === session) confirm(session, command.cursor);
+    } catch (error) {
+      // Only a transport failure can leave an accepted command without a reply.
+      if (current === session && !error?.disconnected && !error?.uncertain) unconfirmed.delete(command.cursor);
+    }
+  }
+
+  async function seen(cursor, sessionId) {
     if (!current?.host || !valid(cursor) || !cursor) return;
+    if (current.confirmed.has(cursor) || unconfirmed.has(cursor)) return;
+    const command = {type:'replySeen', cursor};
+    if (current.readSync) {
+      if (!valid(sessionId) || !sessionId) return;
+      Object.assign(command, {sessionId, replyHost:current.host});
+      unconfirmed.set(cursor, command);
+    }
     current.read?.(cursor);
-    try { await request({type:'replySeen', cursor}); } catch { /* Socket closed. */ }
+    await transmit(current, command);
   }
 
   function destroy() {

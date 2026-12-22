@@ -403,3 +403,46 @@ test.each(['A','B'])('повторное включение без сети со
   expect(commands).toEqual(host === 'A' ? [{type:'replies',after:4}] : []);
   expect(shown.map(x => x.body)).toEqual(host === 'A' ? ['Ответ 5'] : []);
 });
+
+test('чтение в треде подтверждается на том же Host после обрыва, без переноса на другой', async () => {
+  const calls = [];
+  const c = createReplyNotifications({native:true, request:async command => {
+    calls.push(command);
+    throw Object.assign(new Error(), {disconnected:true});
+  }});
+  clients.push(c);
+  const connect = name => c.receive({...hello(1, name), readSync:true});
+  connect('host');
+  await c.seen(8, 3);
+  c.disconnect();
+  connect('host');
+  await tick();
+  const receipt = {type:'replySeen', cursor:8, sessionId:3, replyHost:'host'};
+  expect(calls).toEqual([receipt, receipt]);
+  c.receive(receipt);
+  c.disconnect();
+  connect('host');
+  await tick();
+  expect(calls).toHaveLength(2);
+  await c.seen(9, 3);
+  c.disconnect();
+  connect('other');
+  await tick();
+  expect(calls).toHaveLength(3);
+});
+
+test('чтение одного ответа на двух вкладках закрывает уведомление и не подтверждает соседний', async () => {
+  const pc = client(), phone = client();
+  for (const c of [pc, phone]) c.receive({...hello(10), readSync:true});
+  phone.receive(live(11));
+  phone.receive(live(12));
+  await tick();
+  expect(shown).toHaveLength(2);
+  await pc.seen(11, 1);
+  expect(commands).toEqual([{type:'replySeen',cursor:11,sessionId:1,replyHost:'A'}]);
+  for (const c of [pc, phone]) c.receive(commands[0]);
+  expect(shown[0].closed).toBe(true);
+  expect(shown[1].closed).toBeUndefined();
+  await phone.seen(11, 1);
+  expect(commands).toHaveLength(1);
+});
