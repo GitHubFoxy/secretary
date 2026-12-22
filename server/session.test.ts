@@ -2101,6 +2101,29 @@ test('новая работа и расписание не обходят лим
   expect(calls[2].text).toBe('первая');
 });
 
+test('после перезапуска ручной повтор соседа не возобновляет исчерпанное срочное сообщение', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход');
+  first.calls[0].start();
+  worker.send('срочное', undefined, true);
+  worker.send('сосед');
+  first.calls[0].end(false); await tick();
+  const [urgent, neighbor] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [urgent.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const restored = next.sessions.get(worker.id);
+  restored.sendQueued(neighbor.id);
+  expect(next.calls[0].text).toBe('сосед');
+  next.calls[0].start(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  expect(restored.queue.list().map(item => item.id)).toEqual([urgent.id]);
+});
+
 test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
   const {create, calls, db} = setup();
   const worker = await create();
@@ -2111,8 +2134,7 @@ test('срочная группа сохраняет отдельный бюдж
   const [a,b] = worker.queue.list();
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
   calls[1].fail(new Error('CLI_MISSING')); await tick();
-  expect(worker.queue.launchFailures(a)).toBe(3);
-  expect(worker.queue.launchFailures(b)).toBe(1);
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
   worker.sendQueued(b.id);
   expect(calls[2].text).toBe('второе');
   worker.stop();
