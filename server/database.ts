@@ -54,6 +54,12 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
+  // Keep the deleted maximum so existing histories need no AUTOINCREMENT table rebuild.
+  db.run('CREATE TABLE IF NOT EXISTS deleted_event_max (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO deleted_event_max VALUES (1, 0)');
+  db.run(`CREATE TRIGGER IF NOT EXISTS remember_deleted_event AFTER DELETE ON events BEGIN
+    UPDATE deleted_event_max SET id = OLD.rowid WHERE id < OLD.rowid;
+  END`);
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
@@ -122,7 +128,11 @@ function saveCallTurn(db: Database, sessionId: number, id: number, event: unknow
 
 export function writeEvent(db: Database, sessionId: number, event: unknown, time = new Date().toISOString()) {
   return db.transaction(() => {
-    const id = Number(db.query('INSERT INTO events VALUES (?, ?, ?)').run(sessionId, JSON.stringify(event), time).lastInsertRowid);
+    const id = Number(db.query(`
+      INSERT INTO events(rowid, session_id, json, time)
+      SELECT max(id, coalesce((SELECT max(rowid) FROM events), 0)) + 1, ?, ?, ?
+      FROM deleted_event_max
+    `).run(sessionId, JSON.stringify(event), time).lastInsertRowid);
     saveCallTurn(db, sessionId, id, event);
     indexEvent(db, id, sessionId, event, time);
     return id;
