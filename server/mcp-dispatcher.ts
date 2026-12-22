@@ -347,7 +347,11 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
       async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
     ], ['android_action', 'По прямой просьбе владельца. Сначала capabilities. Для действия обязателен target. Нужны включённая служба специальных возможностей, /android on и разблокированный экран. Только verified подтверждает результат. Не повторяй при неопределённом исходе.', androidSchema, ['action'],
-      async ({android, device}: ToolContext, args: any) => android.run(args, device),
+      async ({android, device}: ToolContext, args: any) => {
+        // Only HTTP MCP may fall back to the sole registered phone.
+        if (independentVoice && !device) throw new Error('Нет устройства звонка');
+        return android.run(args, device);
+      },
     ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!cameraFrame) throw new Error('Неизвестный инструмент');

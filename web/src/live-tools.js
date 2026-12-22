@@ -1,4 +1,5 @@
 export const toolLabels = {
+  android_action: 'Действие на Android',
   list: 'Показать треды', send: 'Отправить сообщение в тред', read: 'Прочитать тред',
   memory_search: 'Найти в памяти', auto_skill: 'Применить навык сводки',
   stop: 'Остановить выполнение в треде', recall: 'Найти в истории',
