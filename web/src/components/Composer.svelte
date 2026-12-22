@@ -11,7 +11,7 @@
   import { duration, wavFromRecording } from '../voice.js';
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
-  // onsubmit(immediate): true — прервать идущий ход и отправить сразу (правая кнопка и Enter на ПК), false — добавить в очередь (левая кнопка во время хода).
+  // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
   let { oneditor, recordingActive = $bindable(false), remote = false, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
@@ -337,7 +337,7 @@
     : !failed && !!(value.trim() || images.length)));
   function submit() {
     if (!canSubmit || recording) return;
-    if (!comment) return track(onsubmit(running));
+    if (!comment) return track(onsubmit(false));
     const sent = {id:comment.id, key:crypto.randomUUID(), seconds:comment.seconds,
       wav:wavFromRecording([comment.blob]), images:photos, text:value};
     onvoice(sent);
@@ -443,11 +443,11 @@
         type="button"
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
         disabled={!canSubmit}
-        aria-label="Добавить в очередь"
-        title="Отправить после текущего хода"
-        onclick={() => track(onsubmit(false))}
+        aria-label="Прервать и отправить"
+        title="Прервать текущий ход и отправить сразу"
+        onclick={() => { if (confirm('Прервать текущий ход и отправить сообщение сразу?')) track(onsubmit(true)); }}
       >
-        <Icon name="queue" class="size-5" />
+        <Icon name="stop" class="size-5 text-red-400" />
       </button>
     {/if}
     {#if photos.length && !comment && !finishing}
@@ -459,8 +459,8 @@
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
       disabled={!canSubmit}
-      aria-label={comment ? 'Отправить фото с комментарием' : running ? 'Прервать и отправить' : 'Отправить'}
-      title={comment ? 'Отправить фото с комментарием' : running ? 'Прервать текущий ход и отправить сразу' : 'Отправить'}
+      aria-label={comment ? 'Отправить фото с комментарием' : running ? 'Добавить в очередь' : 'Отправить'}
+      title={comment ? 'Отправить фото с комментарием' : running ? 'Отправить после текущего хода' : 'Отправить'}
     >
       <Icon name="send" class="size-5" />
     </button>
