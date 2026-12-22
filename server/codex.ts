@@ -57,12 +57,13 @@ export const codexTurn: Turn = async (options, text, images) => {
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
-      if (message.method === 'turn/completed' && dispatched &&
-          (!message.params.threadId || message.params.threadId === threadId) &&
-          (!turnId || message.params.turn.id === turnId)) {
+      if (message.method === 'turn/completed') {
+        const { threadId: source, turn } = message.params;
+        if (!dispatched || (source != null && source !== threadId)) return;
+        if (!options.compact && (!turnId || turn.id !== turnId)) return;
         finished = true;
         disableSteer();
-        finish(message.params.turn.status === 'completed');
+        finish(turn.status === 'completed');
       }
       options.onEvent(message);
     },
@@ -114,10 +115,13 @@ export const codexTurn: Turn = async (options, text, images) => {
         if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
         const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] };
         onDispatching();
-        const ack = request('turn/steer', params);
+        const reply = request('turn/steer', params);
+        let timer!: Timer;
+        const timeout = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('delivery_uncertain: turn/steer ACK timeout')), harnessTiming.steerDeadlineMs);
+        });
+        const ack = Promise.race([reply, timeout]);
         pending.add(ack);
-        // Closing the process group also rejects pending RPCs if the CLI ignores an unknown method.
-        const timer = setTimeout(() => harness.close(), harnessTiming.steerDeadlineMs);
         try {
           const response = await ack;
           if (response?.turnId !== turnId) throw new Error('Codex не подтвердил turnId');
