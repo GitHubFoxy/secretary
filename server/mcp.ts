@@ -6,7 +6,8 @@ import { storeFile } from './files';
 import { modelDetails } from './models';
 import { specialistModel } from './persona';
 import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
-import type { Sessions } from './sessions';
+import { SessionCreationRejected, type Sessions } from './sessions';
+import { checkChild, checkCreator, reserveCreation } from './mcp-creation';
 import { createWorktree } from './worktree';
 import type { Sudo } from './sudo';
 import type { Secrets } from './secrets';
@@ -32,6 +33,7 @@ const remoteTools = new Set(['list', 'send', 'read', 'stop']);
 type ToolContext = {
   sessions: Sessions;
   callerId: number;
+  authorized: () => boolean;
   allowed: number[];
   sudo: Sudo;
   secrets: Secrets;
@@ -120,7 +122,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         message: { type: 'string', description: 'Текст задачи или сообщения' },
         id: { type: 'number', description: `id существующего ${target}` },
         mode: { type: 'string', enum: deliveryModes, description: 'follow_up — очередь (единственный режим создания), steer — уточнить текущий ход без прерывания, interrupt — прервать и отправить сразу. Явный mode возвращает queueId, mode и delivery.' },
-        clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре с id и mode. После обрыва повтори тот же запрос с тем же UUID. Повтор создания может породить дубль.' },
+        clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре с mode, в том числе при создании с follow_up. После обрыва повтори идентичный запрос с тем же UUID. Без ключа возможен дубль.' },
         immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
         folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' },
@@ -131,15 +133,15 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         reasoning: { type: 'string', description: 'Уровень reasoning из list (по умолчанию — см. описание send)' },
       },
       ['message'],
-      async ({ sessions, callerId, root, resolveTarget }: ToolContext, args: any) => {
+      async ({ sessions, callerId, root, resolveTarget, authorized }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
         const { mode, immediate, clientMessageId } = args;
         if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
         if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
         if (immediate !== undefined && (typeof immediate !== 'boolean' || mode !== undefined)) throw new Error('Укажите boolean immediate без mode');
         if (args.id === undefined && (immediate || (mode !== undefined && mode !== 'follow_up'))) throw new Error('Создание допускает только follow_up');
-        if (clientMessageId !== undefined && (args.id === undefined || mode === undefined || typeof clientMessageId !== 'string' || !clientUuid.test(clientMessageId))) {
-          throw new Error('Для clientMessageId нужны UUID, id и mode');
+        if (clientMessageId !== undefined && (mode === undefined || typeof clientMessageId !== 'string' || !clientUuid.test(clientMessageId))) {
+          throw new Error('Для clientMessageId нужны UUID v4 и mode');
         }
         if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
           throw new Error('Машину можно выбрать только по имени node для нового Specialist');
@@ -152,6 +154,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
+          if (clientMessageId && sessions['db'].query('SELECT 1 FROM mcp_creations WHERE id = ?').get(clientMessageId)) {
+            throw new Error('clientMessageId уже использован для создания');
+          }
           if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { mode, immediate, clientMessageId });
           const target = resolveTarget(callerId, isSecretary, args.id);
           if (mode !== undefined) {
@@ -185,22 +190,49 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           ? args.reasoning.trim()
           : (sameHarness && model === base.model ? base.reasoning : null);
         using reservation = sessions.reserveChild(callerId);
-        if (args.worktree === true) await sessions.check({ harness, model, reasoning });
-        const worktree = args.worktree === true ? await createWorktree(folder) : null;
+        const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
+        if (clientMessageId) checkCreator(sessions, callerId, nodeId);
+        const creation = clientMessageId ? reserveCreation(sessions['db'], callerId, clientMessageId, args, settings) : undefined;
+        if (creation?.replay) {
+          const { id, queueId } = creation;
+          const child = checkChild(sessions, callerId, id, destination);
+          const delivery = child.deliveryStatus(queueId);
+          if (!delivery) throw new Error('Результат доставки неизвестен. Проверьте историю');
+          const { folder, branch } = child.info;
+          return { id, status: status(child), queueId, mode, delivery, ...(args.worktree ? { folder, branch } : {}) };
+        }
+        let worktree;
+        let phase: 'prepare' | 'create' | 'send' = 'prepare';
         let child;
         try {
-          const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
-          child = await sessions.create(settings);
+          if (args.worktree === true) {
+            await sessions.check(settings);
+            worktree = await createWorktree(folder);
+          }
+          phase = 'create';
+          child = await sessions.create({ ...settings, folder: worktree?.folder ?? folder, branch: worktree?.branch });
+          if (creation) {
+            if (!authorized()) throw new Error('Права вызова изменились');
+            checkCreator(sessions, callerId, nodeId);
+            checkChild(sessions, callerId, child.id, destination);
+            creation.bind(child.id);
+          }
           if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
+          phase = 'send';
           let receipt;
           if (mode === undefined) child.send(args.message);
-          else receipt = child.sendDelegated(args.message, mode);
+          else receipt = child.sendDelegated(args.message, mode, clientMessageId);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
+          // A lost response from create or send does not prove that the operation failed.
+          if (creation && (phase === 'send' || (phase === 'create' && !child && !(error instanceof SessionCreationRejected)))) {
+            throw new Error('Результат создания неизвестен. Повторите с тем же UUID или проверьте list и read', { cause: error });
+          }
           if (child) sessions.delete(child.id);
           if (worktree) {
             try { await worktree.remove(); } catch (cleanup) { throw new Error(`${error}; не удалось удалить worktree ${worktree.folder}: ${cleanup}`); }
           }
+          creation?.release();
           throw error;
         }
       },
@@ -383,19 +415,20 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
     return target;
   }
 
-  async function call(callerId: number, isSecretary: boolean, tools: ReturnType<typeof toolDefinitions>, name: string, args: any) {
+  async function call(callerId: number, isSecretary: boolean, tools: ReturnType<typeof toolDefinitions>, name: string, args: any, authorized: () => boolean) {
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
     // Before #58 only Secretary had delegate(task). Keep it out of discovery.
     if (name === 'delegate' && isSecretary) {
       name = 'send';
       if ('task' in args) {
         if ('message' in args) throw new Error('Укажите task или message');
-        args = { ...args, message: args.task };
+        const { task, ...rest } = args;
+        args = { ...rest, message: task };
       }
     }
     const tool = tools.find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, authorized, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
     return result;
   }
@@ -435,7 +468,7 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
         try {
           if (changed)
             throw new Error('Голосовой ход изменился');
-          return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {})) }] });
+          return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {}, authorized)) }] });
         }
         catch (error) {
           const text = nodeId === null ? String(error)
