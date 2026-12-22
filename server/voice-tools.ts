@@ -52,19 +52,22 @@ export class VoiceTools {
 
   suggest(text:string) {
     const threads = this.chat.threads().filter(t=>t.id!==1);
-    const numbers = [...text.matchAll(/(?:#|№)\s*(\d+)/g)].map(m=>Number(m[1]));
-    const targets = threads.filter(t=>numbers.includes(t.id) || text.toLowerCase().includes(t.name.toLowerCase()));
-    const args = targets.length===1 ? {id:targets[0].id} : {};
+    const numbers = new Set([...text.matchAll(/(?:#|№)\s*(\d+)/g)].map(m=>Number(m[1])));
+    const named = threads.filter(t=>text.toLowerCase().includes(t.name.toLowerCase()));
+    const target = numbers.size === 1 ? threads.find(t=>numbers.has(t.id))
+      : numbers.size === 0 && named.length === 1 ? named[0] : undefined;
+    const args = target && named.every(t=>t.id===target.id) ? {id:target.id} : {};
+    const addressed = numbers.size > 0 || named.length > 0;
     if (asksDelivery(text))
-      return {name:'delivery',args};
-    if (/напиши|передай|отправь|сообщи/iu.test(text) && (targets.length || numbers.length))
+      return {name:'delivery',args,requiresTarget:addressed && !args.id};
+    if (/напиши|передай|отправь|сообщи/iu.test(text) && addressed)
       return {name:'send',args:{...args,message:text}};
     if (/список специалистов|кто доступен/iu.test(text)) return {name:'list',args:{}};
     if (/покажи расписание/iu.test(text)) return {name:'schedule_list',args:{}};
     if (/покажи заметки/iu.test(text)) return {name:'note_list',args:{}};
     if (/вспомни/iu.test(text)) return {name:'recall',args:{query:text.replace(/вспомни/iu,'').trim()}};
     if (/сделай снимок|кадр с камеры/iu.test(text)) return {name:'camera_frame',args:{}};
-    if (targets.length===1 && /прочитай|покажи переписку/iu.test(text)) return {name:'read',args};
+    if (addressed && /прочитай|покажи переписку/iu.test(text)) return {name:'read',args};
   }
 
   private delivery(target?:number,key?:string) {
@@ -82,6 +85,9 @@ export class VoiceTools {
         schema.required.some((k:string)=>args[k]===undefined)) throw new Error('Недоступная команда или параметры');
     if (args.id !== undefined && ['delivery','send','read','stop'].includes(name) &&
         (!Number.isSafeInteger(args.id) || Number(args.id)<1)) throw new Error('Проверьте номер');
+    if (name==='schedule_add' && args.session_id !== undefined &&
+        !this.chat.threads().some(t=>t.id===args.session_id && !t.live))
+      throw new Error('Тред для расписания недоступен');
     if (name==='delivery') return this.delivery(args.id as number|undefined);
     if (args.raw || args.immediate || args.clientMessageId) throw new Error('Недоступный параметр');
     const target = name==='send' ? args.id as number : null;

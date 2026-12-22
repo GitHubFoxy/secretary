@@ -46,3 +46,17 @@ test('расписание требует ровно один способ за�
   expect(decide(tool, {message:'Напомни'})).toBeNull();
   expect(decide(tool, {...args, at:'2026-01-01T10:00Z'})).toBeNull();
 });
+
+test('для расписания доступны только показанные треды',()=>{
+  const schedule = schema('schedule_add',{session_id:number,message:string,cron:string},['message']);
+  const args = {session_id:7,message:'Проверка',cron:'0 9 * * *'};
+  expect(decide(schedule,{...args,session_id:8})).toBeNull();
+  expect(decide(schedule,args).args).toEqual(args);
+});
+
+test('имя Secretary разрешено, явные секреты заблокированы',()=>{
+  const args = {id:7,message:'Проверь Secretary в /tmp/secretary'};
+  expect(safeArgs(args,fieldsFor(send))).toEqual(args);
+  expect(decide(send,args).args).toEqual(args);
+  expect(decide(send,{...args,message:'Secretary API_KEY=abc'})).toBeNull();
+});

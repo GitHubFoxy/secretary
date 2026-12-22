@@ -16,7 +16,7 @@ const labels = {
   path: 'Путь к файлу', caption: 'Подпись', note_id: 'Номер заметки',
 };
 
-const secret = /secret|password|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|bearer\s+|sk-[\w-]{12,}/i;
+const secret = /secret(?!ary)|password|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|bearer\s+|sk-[\w-]{12,}/i;
 
 export function availableTools(tools = []) {
   return tools.filter(({name, inputSchema: schema}) =>
@@ -30,7 +30,7 @@ export function fieldsFor({name, inputSchema: schema}) {
     .filter(([key]) => name !== 'send' || ['id', 'message', 'text'].includes(key))
     .map(([key, spec]) => ({
       ...spec, key, label: Object.hasOwn(labels, key) ? labels[key] : key,
-      thread: ['send','read','stop'].includes(name) && key === 'id',
+      thread: (['send','read','stop','delivery'].includes(name) && key === 'id') || (name === 'schedule_add' && key === 'session_id'),
       required: schema.required?.includes(key) || (name === 'send' && key === 'id'),
     }));
 }

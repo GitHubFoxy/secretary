@@ -120,3 +120,32 @@ test('формы звонка поддерживают все доступные
     expect(toolDecision(delivery,fieldsFor(delivery),{},[])).toEqual({action:'tool',name:'delivery',args:{}});
   } finally {await f.close();}
 });
+
+test('явный номер нельзя заменить именем другого специалиста', async()=>{
+  const f = fixture();
+  try {
+    const create = (name:string)=>f.sessions.create({harness:'claude',folder:'/tmp',name,model:'opus',reasoning:null,parentId:1});
+    const mentor = await create('Наставник');
+    const other = await create('Редактор');
+    for (const text of ['Передай №999 Наставник', 'Напиши #'+other.id+' Наставник', 'Передай №'+mentor.id+' и №999']) {
+      expect(f.tools.suggest(text)).toEqual({name:'send',args:{message:text}});
+    }
+    expect(f.tools.suggest('Передай №'+mentor.id+' Наставник')?.args.id).toBe(mentor.id);
+    expect(f.tools.suggest('Передай Наставник')?.args.id).toBe(mentor.id);
+    expect(f.tools.suggest('Ты отправил №999 Наставник?')).toMatchObject({name:'delivery',args:{},requiresTarget:true});
+  } finally { await f.close(); }
+});
+
+test('расписание из звонка не принимает скрытый тред',async()=>{
+  const f = fixture();
+  try {
+    const s = await f.sessions.create({harness:'claude',folder:'/tmp',model:'opus',reasoning:null,parentId:1});
+    const args = {session_id:s.id,message:'проверка',cron:'0 9 * * *'};
+    s.setHidden(true);
+    await expect(f.tools.execute('hidden','schedule_add',args)).rejects.toThrow();
+    expect(f.sessions.schedules.list([s.id])).toHaveLength(0);
+    s.setHidden(false);
+    await f.tools.execute('shown','schedule_add',args);
+    expect(f.sessions.schedules.list([s.id])).toHaveLength(1);
+  } finally { await f.close(); }
+});

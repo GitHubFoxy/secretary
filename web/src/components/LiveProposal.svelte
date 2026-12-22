@@ -26,7 +26,8 @@
   let values = $state(suggested ? safeArgs(proposal.tool.args, fieldsFor(suggested)) : {});
   const tool = $derived(tools.find(t => action === 'tool:' + t.name));
   const fields = $derived(tool ? fieldsFor(tool) : []);
-  const decision = $derived(toolDecision(tool, fields, values, specialists));
+  const decision = $derived(tool?.name === 'delivery' && proposal.tool?.requiresTarget && !values?.id
+    ? null : toolDecision(tool, fields, values, specialists));
   let text = $state(proposal.tool && !proposal.preview ? '' : proposal.text ?? '');
   let task = $state(tasks.find(t => t.id === proposal.task)?.id);
   function needsTask(value) { return ['followup', 'cancel', 'status'].includes(value); }
@@ -85,7 +86,13 @@
           {field.thread ? 'Тред' : field.label}{field.required ? ' *' : ''}
           {#if field.thread}
             <select bind:value={values[key]}>
-              <option disabled value={undefined}>Выберите тред</option>
+              {#if tool.name === 'schedule_add'}
+                <option value={undefined}>Secretary (по умолчанию)</option>
+              {:else if tool.name === 'delivery' && !proposal.tool?.requiresTarget}
+                <option value={undefined}>Последняя отправка в этом звонке</option>
+              {:else}
+                <option disabled value={undefined}>Выберите тред</option>
+              {/if}
               {#each specialists as target}
                 <option value={target.id}>#{target.id} · {target.name} {target.folder ?? ''} {target.node ?? ''}</option>
               {/each}

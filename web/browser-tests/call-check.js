@@ -134,15 +134,23 @@ async function check(sheet, width, scenario) {
   }
   if (scenario) {
     const dialog = page.getByRole('dialog', {name:'Подтверждение действия'});
-    if (scenario === 'delivery' || scenario === 'direct') {
-      const tool = scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Тест'}};
-      const inputSchema = tool.name === 'send'
+    if (['delivery','direct','schedule'].includes(scenario)) {
+      const tool = scenario === 'schedule' ? {name:'schedule_add',args:{message:'Secretary',cron:'0 9 * * *'}}
+        : scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Тест'}};
+      const inputSchema = tool.name === 'schedule_add'
+        ? {properties:{session_id:{type:'number'},message:{type:'string'},cron:{type:'string'}},required:['message']}
+        : tool.name === 'send'
         ? {properties:{id:{type:'number'},message:{type:'string'}},required:['id','message']}
         : {properties:{id:{type:'integer'}},required:[]};
       send({...stream,kind:'proposal',token:'exact',action:'tool',tasks:[],tool,tools:[{name:tool.name,inputSchema}],
         threads:[{id:1},{id:2,name:'Тестовый специалист'},{id:3,live:true}]});
       await dialog.waitFor();
-      if (tool.name==='send') assert.equal(await dialog.getByRole('combobox',{name:/^Тред/}).locator('option').count(),2);
+      const recipient = dialog.getByRole('combobox',{name:/^Тред/});
+      assert.equal(await recipient.locator('option').count(),2);
+      if (scenario === 'schedule') {
+        await recipient.selectOption({index:1});
+        tool.args.session_id = 2;
+      }
       assert.equal(messages.length,0);
       await dialog.getByRole('button',{name:'Подтвердить'}).click();
       await dialog.waitFor({state:'hidden'});
@@ -323,7 +331,7 @@ async function check(sheet, width, scenario) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
-  for (const scenario of ['direct','delivery','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
+  for (const scenario of ['direct','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
