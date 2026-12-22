@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { secretaryFolder } from './config';
 import { selectHarnesses } from './harnesses';
+import { adapters } from './adapters';
 import { nodeTurns } from './node-turns';
 
 const config = `${secretaryFolder}/node.json`;
@@ -58,8 +59,8 @@ async function pair(host: string, replace: boolean) {
   console.log(`Сопряжение завершено. Настройки сохранены в ${config}`);
 }
 
-async function connect(url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
-  const harnesses = selectHarnesses().filter(name => Bun.which(name));
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
+  const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
   let ready = false, closed = false, deadline = Date.now() + timeout;
@@ -76,7 +77,7 @@ async function connect(url: string, token: string, instance: string, claim: (id:
     if (Date.now() >= deadline || ws.readyState !== WebSocket.OPEN) return close();
     try { ws.send(JSON.stringify(frame)); } catch { close(); }
   }
-  const turns = nodeTurns(harnesses, claim, send);
+  const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
   ws.onopen = () => send({ type: 'hello', platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
@@ -128,7 +129,8 @@ async function run(db: Database) {
     const { signal } = controller;
     let backoff = 1000;
     while (!signal.aborted) {
-      if (await connect(url, token, instance, claim, signal)) backoff = 1000;
+      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
+      if (await connect(executors, url, token, instance, claim, signal)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;

@@ -5,6 +5,7 @@ import { harnessTiming, type Turn, type TurnOptions } from './harness';
 type Socket = { send(data:string):number; close(code?:number):void };
 type Active = {
   options: TurnOptions; seq:number; accepted:boolean; harness:string;
+  steering: ReturnType<typeof remoteSteering>;
   finish(ok:boolean, error?:string):void;
 };
 type Link = {
@@ -15,6 +16,46 @@ type Machine = {id:string; name:string; home:string; platform:string; harnesses:
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
 const clean = (value:unknown, max:number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+
+function remoteSteering(o:TurnOptions, write:(frame:object)=>void) {
+  let generation = 0;
+  const pending = new Map<string, (status:unknown)=>void>();
+  const cancelled = () => o.stop.aborted || o.interrupt.aborted;
+  function publish(seq:number) {
+    if (generation === seq) return;
+    generation = seq;
+    o.onSteer?.(seq ? async (text, onDispatching) => {
+      if (generation !== seq || cancelled()) return 'rejected';
+      const messageId = crypto.randomUUID();
+      return new Promise<'accepted'|'rejected'>((resolve,reject) => {
+        const settle = (status:unknown) => {
+          clearTimeout(timer);
+          pending.delete(messageId);
+          if (status === 'accepted' || status === 'rejected') resolve(status);
+          else reject(new Error('delivery_uncertain'));
+        };
+        const timer = setTimeout(() => settle(null), 30000);
+        pending.set(messageId,settle);
+        try {
+          onDispatching();
+        } catch (error) {
+          clearTimeout(timer);
+          pending.delete(messageId);
+          throw error;
+        }
+        write({type:'steer',generation:seq,messageId,text});
+      });
+    } : null);
+  }
+  return {
+    ready(seq:number) { if (!cancelled()) publish(seq); },
+    result(id:string,status:unknown) { pending.get(id)?.(status); },
+    close() {
+      for (const settle of pending.values()) settle(null);
+      publish(0);
+    },
+  };
+}
 
 export class Nodes {
   private codes = new Map<string,{name:string,expiresAt:number}>();
@@ -141,6 +182,12 @@ export class Nodes {
         case 'accepted':
           if (!turn.accepted) { o.onAccepted(); turn.accepted=true; }
           break;
+        case 'steerReady':
+          if (turn.accepted) turn.steering.ready(msg.ready === true ? msg.seq : 0);
+          break;
+        case 'steerResult':
+          turn.steering.result(msg.messageId,msg.status);
+          break;
         case 'sessionId':
           if (clean(msg.id,512)) o.onSessionId(msg.id);
           break;
@@ -183,7 +230,9 @@ export class Nodes {
       const turnId=crypto.randomUUID();
       const {folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt}=o;
       let deadline:ReturnType<typeof setTimeout> | undefined;
+      const steering=remoteSteering(o,frame=>this.write(link,{...frame,turnId}));
       const cancel=(type:'stop'|'interrupt')=>{
+        steering.close();
         // Heartbeats prove connectivity, not that the harness has stopped.
         deadline ??= setTimeout(()=>this.close(link), harnessTiming.interruptDeadlineMs);
         this.write(link,{type,turnId});
@@ -191,9 +240,10 @@ export class Nodes {
       const stop=()=>cancel('stop');
       const interrupt=()=>cancel('interrupt');
       o.onDispatching();
-      link.active.set(turnId,{seq:0,accepted:false,harness,options:o,finish(ok,error){
+      link.active.set(turnId,{steering,seq:0,accepted:false,harness,options:o,finish(ok,error){
         clearTimeout(deadline);
         link.active.delete(turnId);
+        steering.close();
         o.stop.removeEventListener('abort',stop);
         o.interrupt.removeEventListener('abort',interrupt);
         if (error) reject(new Error(error));
@@ -201,7 +251,7 @@ export class Nodes {
       }});
       o.stop.addEventListener('abort',stop);
       o.interrupt.addEventListener('abort',interrupt);
-      this.write(link,{type:'start',turnId,sessionId,harness,text,
+      this.write(link,{type:'start',steer:!!o.onSteer,turnId,sessionId,harness,text,
         options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
     });
   }
