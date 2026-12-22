@@ -82,7 +82,17 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
     await picker.selectOption('');
     assert.equal(await folder.inputValue(), '');
     assert(await button('Создать тред').isDisabled());
+    if (platform === 'win32') {
+      await page.route('**/model-details?harness=codex', route =>
+        route.fulfill({status:503, body:'PRIVATE-CATALOG-ERROR'}), {times:1});
+    }
     await picker.selectOption(laptop.id);
+    if (platform === 'win32') {
+      await page.getByPlaceholder('ID модели').waitFor();
+      assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE-CATALOG-ERROR/);
+      await activate(button('Повторить загрузку списка моделей'));
+      await page.locator('select#picker-model option[value="test"]').waitFor({state:'attached'});
+    }
     assert.equal(await folder.inputValue(), project);
     await activate(button('Создать тред'));
 

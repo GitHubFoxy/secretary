@@ -30,7 +30,10 @@
     loadError = '';
     try {
       const response = await fetch(`/model-details?harness=${name}`);
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        if (id === requestId) loadError = `Не удалось получить список моделей с Host (HTTP ${response.status}).`;
+        return;
+      }
       const list = await response.json();
       if (id !== requestId) return;
       if (!list.length) {
@@ -39,8 +42,8 @@
       }
       details = list;
       if (!list.some(matches)) model = list[0].id;
-    } catch (error) {
-      if (id === requestId) loadError = `Не удалось получить список моделей с Host: ${error.message || error}`;
+    } catch {
+      if (id === requestId) loadError = 'Не удалось получить список моделей с Host. Проверьте соединение.';
     } finally {
       if (id === requestId) loading = false;
     }
