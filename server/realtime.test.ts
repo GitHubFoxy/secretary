@@ -6,7 +6,7 @@ import { Realtime } from './realtime';
 const env = {SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/realtime', SECRETARY_REALTIME_KEY:'fixture', SECRETARY_REALTIME_MODEL:'gpt-realtime'};
 const audio = Buffer.alloc(4800).toString('base64');
 
-function fixture(settings = env) {
+function fixture(settings = env, cloud?:import('./cascade').Providers) {
   const db = openDatabase(':memory:');
   const calls = new VoiceCalls(db, () => {});
   const events: any[] = [];
@@ -23,7 +23,7 @@ function fixture(settings = env) {
     connections++;
     expect(url.searchParams.get('model')).toBe('gpt-realtime');
     return ws;
-  });
+  }, cloud ? {list:()=>[]} as unknown as import('./live-tasks').LiveTasks : undefined, undefined, cloud);
   const cmd = {id:1, callId:crypto.randomUUID(), streamId:crypto.randomUUID(), model:'gpt-realtime', voice:'marin'};
   calls.start(cmd, send);
   return {connections:() => connections, db, calls, events, send, sent, ws, receive, rt, cmd};
@@ -383,3 +383,38 @@ for (const early of [false, true]) {
     db.close();
   });
 }
+
+test('GA и Cascade используют одни идентификаторы реплик в пределах звонка', async()=>{
+  let recognized = 0;
+  const {rt, cmd, send, sent, ws, receive, db} = fixture(env, {
+    catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'l',name:'L'}],tts:[{id:'t',name:'T',voices:['v']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},async finish(){recognized++; return '';}}),
+    async generateCloud(){throw Error('unexpected LLM');},
+    async speakCloud(){throw Error('unexpected TTS');},
+  });
+  const cascade = async (id:string)=>{
+    const call = {...cmd,streamId:crypto.randomUUID(),model:{mode:'cascade' as const,asr:'a',llm:'l',tts:'t'},voice:'v'};
+    await rt.start(call,send);
+    const stream = rt.stream(call,send);
+    stream.audio(audio);
+    stream.commit(id);
+    await Bun.sleep(0);
+    rt.close(send);
+  };
+  try {
+    const prior = crypto.randomUUID(), next = crypto.randomUUID();
+    await cascade(prior);
+    expect(recognized).toBe(1);
+    const ready = rt.start(cmd,send);
+    ws.onopen!(new Event('open'));
+    receive('session.created'); receive('session.updated'); await ready;
+    const stream = rt.stream(cmd,send);
+    stream.audio(audio);
+    expect(()=>stream.commit(prior)).toThrow('turnId');
+    stream.commit(next);
+    rt.close(send);
+    await cascade(next);
+    expect(recognized).toBe(1);
+    expect(sent.filter(m=>m.type==='response.create')).toHaveLength(1);
+  } finally {rt.close(send);db.close();}
+});
