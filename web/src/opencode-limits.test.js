@@ -23,8 +23,9 @@ test('при двух блокирующих окнах rolling ждёт поз�
 test('неизвестный сброс блокирующего окна не обещает срок разблокировки', () => {
   const data = windows(100, 100);
   data[2].resetsAt = undefined;
-  expect(opencodeWindows(data, now)[0]).toMatchObject({ blockedBy: ['weekly', 'monthly'], effectivePercent: 100 });
-  expect(opencodeWindows(data, now)[0].effectiveResetsAt).toBeUndefined();
+  const rolling = opencodeWindows(data, now)[0];
+  expect(rolling).toMatchObject({ blockedBy: ['weekly', 'monthly'], effectivePercent: 100 });
+  expect(rolling.effectiveResetsAt).toBeUndefined();
 });
 
 test('исчерпанный rolling сохраняет фактический нулевой остаток и пояснение доступности', () => {
@@ -34,16 +35,13 @@ test('исчерпанный rolling сохраняет фактический �
   expect(opencodeWindows(data, now)[0]).toMatchObject({ percent: 100, blockedBy: ['weekly'], effectivePercent: 100 });
 });
 
-test('исчерпанный rolling со сбросом позже weekly задаёт общий поздний срок', () => {
+test.each([
+  ['поздний', '2026-12-07T00:00:00Z'],
+  ['неизвестный', undefined],
+])('при исчерпанном weekly %s сброс rolling определяет общий срок', (_, resetsAt) => {
   const data = windows(100, 16);
-  data[0] = { ...data[0], percent: 100, limited: true, resetsAt: '2026-12-07T00:00:00Z' };
-  expect(opencodeWindows(data, now)[0].effectiveResetsAt).toBe('2026-12-07T00:00:00Z');
-});
-
-test('неизвестный сброс rolling скрывает общий срок при исчерпанном weekly', () => {
-  const data = windows(100, 16);
-  data[0] = { ...data[0], percent: 100, limited: true, resetsAt: undefined };
-  expect(opencodeWindows(data, now)[0].effectiveResetsAt).toBeUndefined();
+  data[0] = { ...data[0], percent: 100, limited: true, resetsAt };
+  expect(opencodeWindows(data, now)[0].effectiveResetsAt).toBe(resetsAt);
 });
 
 test('истёкший limited weekly ожидает свежий ответ и не обещает срок', () => {
