@@ -1671,3 +1671,16 @@ test('HTTP MCP голосового хода выбирает только те�
   turn.answer('ок');
   await flush();
 });
+
+test('note_save обновляет открытые заметки только после успешной записи в своей сессии', async () => {
+  const p = setup();
+  servers.push(p.server);
+  const d = createDispatcher(p.sessions);
+  const {id} = await d.execute('send', {name:'А', folder:'/tmp/a', message:'старт'});
+  const own = await d.execute('note_save', {text:'личное'});
+  expect((await p.callTool(id, 'note_save', {id:own.id, text:'замена'})).isError).toBe(true);
+  expect((await p.callTool(id, 'note_save', {text:'проект'})).isError).toBe(false);
+  expect(p.events.filter((e:any) => e.type === 'notesChanged')).toEqual([
+    {type:'notesChanged', sessionId:1}, {type:'notesChanged', sessionId:id},
+  ]);
+});

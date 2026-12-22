@@ -1,3 +1,4 @@
+import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts } from './replies';
 import { CreationReceipts } from './mcp-creation';
@@ -30,7 +31,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
-  publish?: (event: ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
+  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -176,6 +177,11 @@ export class Sessions {
     for (const session of this.all.values()) {
       if (nodeId === undefined || session.info.node_id === nodeId) session.resumePending(true);
     }
+  }
+
+  saveNote(sessionId: number, id: unknown, text: unknown, title?: unknown) {
+    saveNote(this.db, sessionId, id, text, title);
+    this.options.publish?.({ type: 'notesChanged', sessionId });
   }
 
   get(id: unknown) {

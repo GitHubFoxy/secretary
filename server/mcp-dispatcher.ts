@@ -1,6 +1,6 @@
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
-import { listAllNotes, listNotes, saveNote } from './notes';
+import { listAllNotes, listNotes } from './notes';
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, secretaryFolder, previewUrl } from './config';
@@ -130,7 +130,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       id: { type: 'string' }, title: { type: 'string' }, text: { type: 'string' },
     }, ['text'],
       async ({ sessions, callerId }: ToolContext, { id = crypto.randomUUID(), text, title }: any) => {
-        saveNote(sessions.db, callerId, id, text, title);
+        sessions.saveNote(callerId, id, text, title);
         return { id };
       },
     ],
