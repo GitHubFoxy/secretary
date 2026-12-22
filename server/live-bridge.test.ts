@@ -434,7 +434,7 @@ for (const name of ['send','read','stop','delivery','schedule_add']) test(name+'
   const tasks = {list:()=>[{id:5,name:'Звонок'}]};
   const tools = {
     schemas:()=>[{name}],
-    suggest:()=>name==='delivery' ? {name,args:{},requiresTarget:true} : undefined,
+    suggest:(text:string)=>name==='delivery' ? {name,args:{},requiresTarget:text!=='Ты отправил?'} : undefined,
     async execute(...args:any[]) { calls.push(args); return 'Принято'; },
   };
   const bridge = new LiveBridge(tasks as any,()=>{},e=>events.push(e),()=>{},chat,tools);
@@ -460,6 +460,11 @@ for (const name of ['send','read','stop','delivery','schedule_add']) test(name+'
     target.hidden = false;
     await decide(4);
     expect(calls).toEqual([['request',name,params(4),expect.any(Function)]]);
+    if (name==='delivery') {
+      bridge.offerRequest('latest','Ты отправил?');
+      await bridge.decide({token:events.at(-1).token,action:'tool',name,args:{}});
+      expect(calls.slice(1)).toEqual([['latest',name,{},expect.any(Function)]]);
+    }
   } finally { bridge.close(); db.close(); }
 });
 
