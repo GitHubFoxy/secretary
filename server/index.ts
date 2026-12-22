@@ -177,11 +177,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),
-  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio),
+  realtimeAudio: (cmd, send) => realtime.stream(cmd, send).audio(cmd.audio, cmd.turnId),
   realtimeDiscard: (cmd, send) => {
     const stream = realtime.stream(cmd, send);
     if (!('discardInput' in stream)) throw new Error('Сброс доступен только в Cascade');
-    stream.discardInput();
+    stream.discardInput(cmd.turnId);
   },
   realtimeCommit: (cmd, send) => realtime.stream(cmd, send).commit(cmd.turnId),
   realtimePlayed: (cmd, send) => realtime.stream(cmd, send).played(cmd.turnId),

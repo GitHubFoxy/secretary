@@ -102,10 +102,10 @@ export function realtimeCall(api, context, update, fail) {
   }
 
   const input = voiceInput(api, {
-    overflow() {
+    overflow(inputId) {
       repeatRequested = true;
       update({task:'Реплика слишком длинная. Повторите короче.'});
-      api.discard();
+      api.discard(inputId);
     },
     cascade:()=>cascade,
     onLevel:rms => update({rms}),
@@ -117,14 +117,15 @@ export function realtimeCall(api, context, update, fail) {
         repeatRequested = false;
         update({task:''});
       }
+      return crypto.randomUUID();
     },
-    commit(lastVoice) {
+    commit(lastVoice, inputId) {
       pending = first = true;
       output.stop();
       ended = lastVoice;
       committed = performance.now();
       state();
-      turnId = crypto.randomUUID();
+      turnId = inputId;
       api.commit(turnId);
     },
   });
@@ -167,7 +168,7 @@ export function realtimeCall(api, context, update, fail) {
 }
 
 export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, begin, commit}) {
-  let captured = 0, discarding = false;
+  let captured = 0, inputId, discarding = false;
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
@@ -186,25 +187,25 @@ export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, be
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
       if (!vad.interrupt && !vad.accepted) return;
-      begin(echo, preroll.length * VAD.window);
+      inputId = begin(echo, preroll.length * VAD.window);
       streaming = true;
       captured = preroll.length - 1;
-      for (const chunk of preroll) api.audio(encode(chunk));
+      for (const chunk of preroll) api.audio(encode(chunk), inputId);
       preroll = [];
-    } else api.audio(encode(samples));
+    } else api.audio(encode(samples), inputId);
     // Include preroll and pauses, leaving two seconds for transport before ASR expires.
     captured++;
     if (vad.silence < VAD.silence) {
       if (cascade?.()) {
         if (captured * VAD.window < 58000) return;
         discarding = true;
-        return overflow();
+        return overflow(inputId);
       }
       if (vad.speech < 60000) return;
     }
     streaming = false;
     vad = initialVoiceActivity();
-    commit(lastVoice);
+    commit(lastVoice, inputId);
   }
 
   return {

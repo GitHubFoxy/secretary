@@ -8,6 +8,11 @@ import { sensitive } from './voice-context';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export function repeatedTurn(ids:Set<string>, id:string) {
+  if (typeof id !== 'string' || !uuid.test(id)) throw new Error('Некорректный turnId');
+  return ids.has(id);
+}
+
 export function pcmBytes(audio: string) {
   if (typeof audio !== 'string' || !audio.length || audio.length > 64000) throw new Error('Неверный размер аудио');
   const bytes = Buffer.from(audio, 'base64');
@@ -116,18 +121,24 @@ export class Cascade {
     input?.stop();
   }
 
-  audio(data:string) {
+  private inputId?:string;
+
+  audio(data:string,id?:string) {
+    if (id !== undefined && repeatedTurn(this.ids,id)) return;
     try {
       if (this.response && this.input) {
         this.cancelResponse();
         this.resetInput();
       }
+      if (!this.input && !this.discardUntilCommit) this.inputId = id;
+      if (id !== this.inputId) throw new Error('Аудио другой реплики');
       this.capture(data,pcmBytes(data).length);
     } catch { this.fail(); }
   }
 
-  discardInput() {
-    if (this.response) return;
+  discardInput(id:string) {
+    if (repeatedTurn(this.ids,id) || this.response || this.inputId !== id) return;
+    this.ids.add(id);
     this.resetInput();
     this.discardUntilCommit = false;
   }
@@ -170,12 +181,8 @@ export class Cascade {
   }
 
   commit(id:string) {
-    if (typeof id !== 'string' || !uuid.test(id))
-      throw new Error('Некорректный turnId');
-    if (this.ids.has(id)) {
-      if (!this.response) this.resetInput();
-      return;
-    }
+    if (repeatedTurn(this.ids,id)) return;
+    if (this.inputId !== undefined && this.inputId !== id) throw new Error('Некорректный turnId');
     if (this.discardUntilCommit) {
       this.discardUntilCommit = false;
       this.ids.add(id);
@@ -224,16 +231,20 @@ export class Cascade {
 
   private reply(content:string,recorded?:string) {
     // Only a live owner decision can authorize speech, never a timer or background report.
-    if (!this.deciding || this.closed || this.input || this.response) return;
+    if (!this.deciding || this.closed) return;
     let text = recorded ?? content;
     let archived = recorded !== undefined;
     if (!archived && content.startsWith('{')) {
       const value = JSON.parse(content);
       archived = value.action === 'report';
       if (typeof value.data === 'string') text = value.action === 'report' ? spokenReport(value.data) : value.data;
-      else if (value.task) text = taskLabel(value) + (value.result ? '. ' + value.result : '');
-      else return;
+      else if (value.task) {
+        text = taskLabel(value) + (value.result ? '. ' + value.result : '');
+        this.emit({type:'result',callId:this.callId,liveTranscript:true,result:text});
+        archived = true;
+      } else return;
     }
+    if (this.input || this.response) return;
     const r = this.begin(crypto.randomUUID());
     this.event({kind:'answer',turnId:r.id});
     this.speak(r,text,archived).catch(()=>{ if (this.response === r) this.fail(); });

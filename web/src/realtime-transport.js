@@ -60,8 +60,8 @@ export function realtimeTransport(request, current, onstop) {
         if (message.kind === 'answer' && accepted === true) active.turnId = message.turnId;
       }
     },
-    audio: audio => transmit('realtimeAudio', {audio}),
-    discard: () => transmit('realtimeDiscard'),
+    audio: (audio, turnId) => transmit('realtimeAudio', {audio, turnId}),
+    discard: turnId => transmit('realtimeDiscard', {turnId}),
     commit(turnId) {
       if (!stream?.started) return;
       stream.turnId = turnId;

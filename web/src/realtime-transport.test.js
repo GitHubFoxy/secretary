@@ -81,6 +81,8 @@ test('отклонённый answer не меняет адресата квит�
   const commands = [];
   const rt = realtimeTransport(async cmd=>{commands.push(cmd)},()=>call);
   await rt.start({mode:'cascade'},'voice',()=>false);
+  await rt.audio('AQI=', 'current');
+  expect(commands.at(-1)).toMatchObject({type:'realtimeAudio',turnId:'current'});
   await rt.commit('current');
   rt.event({callId:'a',streamId:commands.at(-1).streamId,kind:'answer',turnId:'old'});
   await rt.played('current');
