@@ -8,7 +8,7 @@
   let pan = $state(false), saving = $state(false), error = $state('');
   let strokes = $state.raw([]);
   let active = $state.raw(null);
-  let last, closed = false;
+  let last, loadTimer, closed = false;
   const pointers = new Map();
 
   onMount(() => {
@@ -21,6 +21,7 @@
     load();
     return () => {
       closed = true;
+      clearTimeout(loadTimer);
       observer.disconnect();
       stage.removeEventListener('touchstart', preventSwipe);
       bitmap?.close();
@@ -29,9 +30,12 @@
   });
 
   async function load() {
+    loadTimer = setTimeout(() => {
+      error = 'Не удалось открыть изображение. Закройте редактор и попробуйте ещё раз.';
+    }, 15000);
     try {
       const image = await createImageBitmap(source, { imageOrientation: 'from-image' });
-      if (closed) return image.close();
+      if (closed || error) return image.close();
       bitmap = image;
       canvas.width = image.width;
       canvas.height = image.height;
@@ -42,6 +46,8 @@
       fit();
     } catch {
       error = 'Не удалось открыть изображение';
+    } finally {
+      clearTimeout(loadTimer);
     }
   }
 

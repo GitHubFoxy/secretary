@@ -86,6 +86,31 @@ async function check(browser, mobile) {
   }
   await thumbnail[mobile ? 'tap' : 'click']();
   await canvas.waitFor();
+  if (!mobile) {
+    await page.getByText('Обработка…').waitFor({state:'hidden'});
+    await page.evaluate(() => {
+      const Worker = window.Worker;
+      window.Worker = class {
+        postMessage() {
+          window.Worker = Worker;
+          window.releasePreview = () => this.onmessage({data:{type:'image/webp', data:'delayed'}});
+        }
+        terminate() {}
+      };
+    });
+    await canvas.click();
+    await button('Готово').click();
+    await page.waitForFunction(() => !!window.releasePreview);
+    await button('Закрыть').click();
+    await canvas.waitFor({state:'detached'});
+    await thumbnail.click();
+    await canvas.waitFor();
+    await canvas.click();
+    await page.evaluate(() => window.releasePreview());
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert(await canvas.isVisible(), 'Запоздалая подготовка закрыла новый редактор');
+    await button('Отменить штрих').click();
+  }
   const box = await canvas.boundingBox();
   const x = box.x + box.width/2, y = box.y + box.height/2;
   if (mobile) {

@@ -282,11 +282,12 @@
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
   }
   async function saveEdit(file) {
-    const original = editing;
-    if (!original) return;
+    const edit = editing;
+    if (!edit) return;
+    const original = edit.image;
     const replacement = attachment(file);
     const result = await replacement.ready;
-    if (result.error || editing !== original || !images.some(item => item.ready === original.ready)) {
+    if (result.error || editing !== edit || !images.some(item => item.ready === original.ready)) {
       URL.revokeObjectURL(replacement.url);
       if (result.error) throw new Error(result.error);
       return;
@@ -369,7 +370,7 @@
 </script>
 
 {#if editing}
-  <ImageEditor source={editing.source} onsave={saveEdit} oncancel={() => editing = null} />
+  <ImageEditor source={editing.image.source} onsave={saveEdit} oncancel={() => editing = null} />
 {/if}
 {#if recording?.mode === 'video'}
   <VideoRecorderOverlay bind:preview {facing} locked={recording.locked} progress={(now - recording.started) / 60000} onflip={() => track(flipCamera())} />
@@ -387,7 +388,7 @@
     </div>
   {/if}
   {#if !remote}
-  <AttachmentStrip {images} onremove={remove} onretry={retry} onedit={image => editing = image} />
+  <AttachmentStrip {images} onremove={remove} onretry={retry} onedit={image => editing = {image}} />
   {#if comment && !recording}
     <div class="mx-auto mb-2 max-w-3xl rounded-xl bg-neutral-900 p-2 text-sm">
       <audio controls src={playback} aria-label="Голосовой комментарий" class="h-10 w-full"></audio>
