@@ -487,3 +487,33 @@ test.each([5,12])('запоздалый hello другой вкладки отл
   expect(shown).toHaveLength(maximum === 5 ? 2 : 1);
   expect(commands).toEqual([{type:'replyWatermark'}]);
 });
+
+test.each([10,12])('разрозненные отметки при through=10 и границе сервера %d',async maximum=>{
+  const name = 'browser-notifications:A';
+  records.set(name,{version:'',through:10,ids:[12]});
+  const c = createReplyNotifications({native:false,request:async command=>{
+    commands.push(command);
+    if (command.type==='replies') return page(12,[12]);
+    return hello(maximum);
+  }});
+  clients.push(c);
+  c.receive({...hello(10),readSync:true});
+  await tick();
+  c.receive(live(12));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(maximum===10 ? ['Ответ 12'] : []);
+  expect(commands[0]).toEqual({type:'replyWatermark'});
+});
+
+test('сверка после отката сохраняет прочтение другой вкладкой во время запроса',async()=>{
+  const name = 'browser-notifications:A';
+  records.set(name,{version:'',through:10,ids:[12]});
+  const c = createReplyNotifications({native:false,request:async()=>{
+    records.get(name).ids.push(13);
+    return hello(10);
+  }});
+  clients.push(c);
+  c.receive({...hello(10),readSync:true});
+  await tick();
+  expect(records.get(name).ids).toEqual([13]);
+});

@@ -197,24 +197,28 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     async function replay(version) {
+      let ahead;
       let after = await update(version, state => {
         state.through ??= maximum;
-        if (!readSync) {
+        if (readSync) {
+          ahead = new Set(state.ids.filter(id => id > maximum));
+        } else {
           state.through = Math.min(state.through, maximum);
           state.ids = state.ids.filter(id => id <= maximum);
         }
       });
       // A late hello can trail another tab. Only rewind after a fresh server
       // snapshot and only if no tab advanced the shared cursor meanwhile.
-      if (readSync && after > maximum && current === session) {
+      if (readSync && (after > maximum || ahead?.size) && current === session) {
         const snapshot = await request({type:'replyWatermark'});
         if (current !== session || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
         maximum = snapshot.replyCursor;
         latest = Math.max(latest, maximum);
-        if (after > maximum) after = await update(version, state => {
+        after = await update(version, state => {
           if (state.through !== after) return;
-          state.through = maximum;
-          state.ids = state.ids.filter(id => id <= maximum);
+          state.through = Math.min(state.through, maximum);
+          // Keep IDs added by another tab while the watermark request was in flight.
+          state.ids = state.ids.filter(id => id <= maximum || !ahead.has(id));
         });
       }
       if (current !== session || !valid(after)) return;
