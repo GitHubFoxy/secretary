@@ -1,7 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { createReplyNotifications } from './browser-notifications.js';
-  import { createStreamAsr } from './stream-asr.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
@@ -102,12 +101,6 @@
 
   const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
 
-  const streamAsr = createStreamAsr(async (command, timeout) => {
-    const call = activeCall;
-    if (!call || !await call.ready || activeCall !== call) throw new Error('Звонок прерван');
-    return connection.request({...command, id:call.id, callId:call.callId}, timeout);
-  });
-
   function startCall() {
     if (activeCall || !connected || !callSession) return;
     const callId = crypto.randomUUID(), id = callSession.id;
@@ -124,7 +117,6 @@
   function finishCall() {
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
-    streamAsr.stop();
     proposal = null;
     chatAction = null;
     delegated = null;
@@ -192,14 +184,6 @@
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
-  let smartTurn = true;
-  async function recordStart() {
-    if (callSession && connected) {
-      smartTurn = true;
-      const result = await command({type:'speechWarm'});
-      smartTurn = result?.smartTurn !== false;
-    }
-  }
   async function loadVideoInterval() {
     try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
@@ -912,12 +896,9 @@
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
-    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
-    running:false, processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
-    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
+    onstart:() => { startCall(); micPress(); },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
-    onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
