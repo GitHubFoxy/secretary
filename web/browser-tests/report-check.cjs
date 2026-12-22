@@ -47,7 +47,7 @@ async function checkReturn(browser, width, count) {
   const before = await position();
   let release;
   pending = new Promise(resolve => release = resolve);
-  await page.getByText('1 агент').tap();
+  await page.getByRole('button', {name:'1 агент', exact:true}).tap();
   await page.locator('dialog[open] li button').tap();
   await page.waitForURL(/session=2/);
   await page.goBack();

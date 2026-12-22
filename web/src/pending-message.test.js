@@ -91,3 +91,12 @@ test('ожидающий отчёт использует текст сервер
   const report = {mode:'steer', id:8, report:{id:5}, text:'[report #5 codex /tmp] Ответ', reportText:'Ответ'};
   expect(splitQueue([report], 'interrupted').reports[0]).toMatchObject({queueId:8, text:'Ответ', sendNow:true});
 });
+
+test('очередь сохраняет пустое тело и вложенный префикс, поддерживает отсутствие reportText', () => {
+  const text = '[report #7 codex /tmp] ответ';
+  for (const reportText of ['', null, undefined, '[report #8 codex /nested] ответ']) {
+    const item = {id:1, report:{id:7}, text, reportText};
+    const [card] = splitQueue([item]).reports;
+    expect(card.text).toBe(reportText ?? text);
+  }
+});
