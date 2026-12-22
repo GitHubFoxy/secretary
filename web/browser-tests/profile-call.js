@@ -14,7 +14,7 @@ window.SecretaryCallAudio = {postMessage(action) {
 }};
 const options = (...ids) => ids.map(id => ({id, name:id}));
 const realtime = {
-  models:async () => [{id:'openai/gpt-live-1', voices:['default','B']}],
+  models:async () => location.search.includes('cascadeOnly') ? [] : [{id:'openai/gpt-live-1', voices:['default','B']}],
   catalog:async () => ({
     asr:options('first','second'), llm:options('one','two'),
     tts:[{id:'cloud', voices:['a']}, {id:'other', voices:['b','c']}],
@@ -33,7 +33,7 @@ const realtime = {
   stop() {}, cancel() {},
 };
 const props = {connected:true, realtime};
-if (location.search === '?call') {
+if (location.search.startsWith('?call')) {
   navigator.mediaDevices.getUserMedia = async () => {
     const context = new AudioContext();
     const output = context.createMediaStreamDestination();

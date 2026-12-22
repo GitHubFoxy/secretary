@@ -27,7 +27,17 @@ try {
   const button = name => page.getByRole('button', {name, exact:true});
   const field = name => page.getByRole('combobox', {name, exact:true});
   const voice = field('Голос');
+  await page.setViewportSize({width:320,height:640});
+  await page.goto(url + '?call&cascadeOnly');
+  await button('Cascade').waitFor();
+  assert(await button('Native GPT-Live').isDisabled());
+  assert.deepEqual(await page.evaluate(() => starts), []);
+  await button('Cascade').click();
+  await page.getByText('Слушаю').waitFor();
+  assert.deepEqual(await page.evaluate(() => starts), [{model:{mode:'cascade',asr:'first',llm:'one',tts:'cloud'},voice:'a'}]);
+  await page.evaluate(() => localStorage.clear());
   await page.goto(url);
+  await button('Native GPT-Live').click();
   await page.getByText(/предпрослушивание недоступно/).waitFor();
   await voice.selectOption('B');
   await page.goto(url + '?active');
@@ -71,8 +81,20 @@ try {
   await page.waitForFunction(() => starts.length === 2);
   assert.deepEqual(await page.evaluate(() => starts[1]), {model:{...model,llm:'one'},voice:'b'});
   await page.getByText('Слушаю').waitFor();
+  await button('Native GPT-Live').click();
+  await page.waitForFunction(() => starts.length === 3);
+  assert.deepEqual(await page.evaluate(() => starts[2]), {model:'openai/gpt-live-1',voice:'default'});
+  await page.getByText('Слушаю').waitFor();
   await button('Завершить звонок').click();
   assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
+  await page.goto(url + '?call&cascadeOnly');
+  await page.getByText(/Сохранённая модель или голос недоступны/).waitFor();
+  assert.deepEqual(await page.evaluate(() => starts), []);
+  assert.deepEqual(await page.evaluate(() => savedRoute()), {id:'openai/gpt-live-1',voice:'default'});
+  await button('Cascade').click();
+  await button('Включить микрофон').click();
+  await page.getByText('Слушаю').waitFor();
+  assert.equal(await page.evaluate(() => starts[0].model.mode),'cascade');
   assert.deepEqual(writes, []);
 } finally {
   await browser.close();

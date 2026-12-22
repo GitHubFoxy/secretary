@@ -9,7 +9,7 @@ export function savedRoute() {
   if (nativeOnly) return {...nativeRoute};
   try {
     const raw = localStorage.getItem(key);
-    if (raw === null) return {...nativeRoute};
+    if (raw === null) return {id:'', voice:''};
     const route = JSON.parse(raw);
     const {id, voice} = route ?? {};
     if (typeof voice === 'string' && voice) {

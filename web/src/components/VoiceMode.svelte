@@ -26,14 +26,14 @@
   let model = $state.raw(saved.id), voice = $state(saved.voice);
   let storageWarning = $state(false), phase = $state(''), latency = $state(null);
   let live, microphone, vad, inPhrase = $state(false);
-  const checked = $derived(model.mode === 'cascade' ? catalog().cascadeReady : catalog().directReady);
+  const checked = $derived(!model ? (catalog().cascadeReady || catalog().directReady) : model.mode === 'cascade' ? catalog().cascadeReady : catalog().directReady);
   const unavailable = $derived(!supportsRoute(catalog(), model, voice));
   const routeBusy = $derived(!connected || starting || inPhrase || !!phase || !checked);
   const talking = $derived(phase === 'Озвучиваю');
 
   function choose(id, nextVoice) {
     if (routeBusy || live?.streaming || !supportsRoute(catalog(), id, nextVoice)) return;
-    const resume = listening;
+    const resume = listening || !model;
     finish();
     model = id;
     voice = nextVoice;
@@ -267,10 +267,10 @@
         <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {model} {voice} onchoose={choose} />
       {/if}
       {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
-      {#if connected && unavailable && checked}
+      {#if connected && model && unavailable && checked}
         <p role="alert">Сохранённая модель или голос недоступны. Микрофон выключен.</p>
         {#if !nativeOnly}
-          <p>Завершите звонок и проверьте настройки в профиле.</p>
+          <p>Выберите доступный режим или проверьте настройки в профиле.</p>
         {/if}
       {/if}
       {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}

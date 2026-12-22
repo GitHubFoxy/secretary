@@ -55,11 +55,11 @@
 {/snippet}
 
 <div class="grid gap-2 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
-  {#if !compact && !nativeOnly}
+  {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!cascade} disabled={disabled || !direct.length || (!cascade && available)}
+      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && available)}
         onclick={() => select('direct', direct[0].id)}>Native GPT-Live</button>
-      <button aria-pressed={cascade} disabled={disabled || !canCascade || (cascade && available)}
+      <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available)}
         onclick={enableCascade}>Cascade</button>
     </div>
     {#if !connected}<p>Нет подключения</p>
@@ -70,7 +70,9 @@
       {/if}
     {/if}
   {/if}
-  {#if ready}
+  {#if !model}
+    <p>{compact ? 'Выберите режим, чтобы включить микрофон.' : 'Выберите режим звонка.'}</p>
+  {:else if ready}
     {#if !compact && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
     {/if}

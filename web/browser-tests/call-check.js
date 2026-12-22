@@ -54,7 +54,7 @@ async function check(sheet, width, scenario) {
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       else if (['send','settings','callDelegate'].includes(cmd.type)) errors.push(cmd.type);
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[],
-        models:[{id:'openai/gpt-live-1', voices:['default']},{id:'mini', voices:['a']}]});
+        models:[{id:'openai/gpt-live-1', voices:['default']}]});
     });
     send({type:'hello'});
     publish();
@@ -102,6 +102,7 @@ async function check(sheet, width, scenario) {
   const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
+  await call.getByRole('button',{name:'Native GPT-Live',exact:true}).click();
   await mic.waitFor().catch(async error => { console.error(await call.innerText()); throw error; });
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
   const picker = call.getByRole('combobox', {name:'Native'});
@@ -284,8 +285,9 @@ async function check(sheet, width, scenario) {
     await expand.click();
     session.status = 'running';
     publish();
-    await picker.selectOption('mini');
-    assert.equal(await picker.inputValue(),'mini');
+    await picker.waitFor();
+    assert.equal(await picker.locator('option').count(),1);
+    assert.equal(await picker.inputValue(),'openai/gpt-live-1');
     await exit.click();
     await stopped();
     await model.selectOption('openai/gpt-live-1');

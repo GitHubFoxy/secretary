@@ -24,7 +24,7 @@ test('direct choice persists until explicit cascade selection, storage errors ar
     expect(saveRoute(id,'v')).toBe(true);
     expect(savedRoute()).toEqual({id,voice:'v'});
     saveRoute('', '');
-    expect(savedRoute()).toEqual({id:'openai/gpt-live-1',voice:'default'});
+    expect(savedRoute()).toEqual({id:'',voice:''});
     delete globalThis.localStorage;
     expect(saveRoute('m','a')).toBe(false);
   } finally {
