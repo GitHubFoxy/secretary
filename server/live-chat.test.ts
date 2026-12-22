@@ -31,7 +31,7 @@ test('прежнее поручение в .secretary можно явно доп
     for (let i=0;i<2;i++) {
       const events:any[] = [];
       const bridge = new LiveBridge(new LiveTasks(sessions,db),()=>{},e=>events.push(e),()=>{},chat);
-      bridge.offerRequest('same','В чат');
+      bridge.offerRequest('same','В чат: Только четверг');
       expect(events[0].threads.map((t:any)=>t.id)).toEqual([1,task]);
       await bridge.decide({...events[0],thread:task,text:'Только четверг'});
       bridge.close();

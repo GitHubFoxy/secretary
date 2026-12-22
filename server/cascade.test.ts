@@ -1,3 +1,4 @@
+import { dictationChat } from './test-fixtures/dictation';
 import type { LiveChat } from './live-chat';
 import { generateCloud } from './cloud-llm';
 import { voiceEnv } from './voice-env';
@@ -249,4 +250,30 @@ for (const [action,status,expected] of [
     f.rt.progress(77,'idle');
     expect(f.spoken).toHaveLength(1);
   } finally {f.close();}
+});
+
+for (const split of [false,true]) test('Cascade диктует без LLM, две реплики='+split,async()=>{
+  const target = dictationChat();
+  const lines = split ? ['Передай в чат.', 'Привет!'] : ['Передай в чат: Привет!'];
+  const f = setup({openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>lines.shift()!})},target.chat);
+  try {
+    const s = f.start();
+    while (lines.length) {
+      const id = crypto.randomUUID();
+      s.audio(packet);
+      s.commit(id);
+      await tick();
+      expect(f.requests).toEqual([]);
+      if (lines.length) expect(f.events.some(e=>e.kind==='proposal')).toBe(false);
+    }
+    const proposals = f.events.filter(e=>e.kind==='proposal');
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({action:'secretary',text:'Привет!'});
+    expect(target.sent).toEqual([]);
+    const decision = {...proposals[0],thread:1};
+    await s.decision(decision);
+    await expect(s.decision(decision)).rejects.toThrow();
+    await tick();
+    expect(target.sent).toEqual(['Привет!']);
+  } finally { f.close(); target.close(); }
 });

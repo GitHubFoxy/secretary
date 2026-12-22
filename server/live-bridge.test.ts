@@ -1,3 +1,4 @@
+import { liveTestClock } from './test-fixtures/live-test-clock';
 import { openDatabase } from './database';
 import { LiveChat } from './live-chat';
 import { VoiceTools } from './voice-tools';
@@ -394,4 +395,32 @@ test('после паузы нельзя подменить обычное по�
   await expect(bridge.decide({token,action:'tool',name:'receipt',args:{}})).rejects.toThrow();
   expect(calls).toEqual([]);
   bridge.close();
+});
+
+test('диктовка без делегирования не превращает текст в команду и сбрасывается при отмене, таймауте и паузе',async()=>{
+  const clock = liveTestClock();
+  const {bridge,say,delegate,events,runs,sent} = fixture();
+  try {
+    say('В чат.');
+    bridge.receive({type:'session.output_transcript.delta',delta:'Что передать?'});
+    say('Отмени задачу 43');
+    clock.advance(2000);
+    const draft = events.at(-1);
+    expect(draft).toMatchObject({kind:'proposal',action:'secretary',text:'Отмени задачу 43'});
+    await bridge.decide({...draft,action:'reject'});
+    expect(sent).toEqual([]);
+    for (const reset of ['stop','timeout','pause']) {
+      say('Передай в чат!');
+      clock.advance(2000);
+      if (reset==='stop') { say('Стоп'); clock.advance(2000); }
+      if (reset==='timeout') clock.advance(60000);
+      if (reset==='pause') bridge.pause();
+      say('Отмени задачу 43');
+      delegate(reset);
+      const proposal = events.at(-1);
+      expect(proposal.action).toBe('cancel');
+      await bridge.decide({...proposal,action:'reject'});
+    }
+    expect(runs).toEqual([]);
+  } finally { bridge.close(); clock.restore(); }
 });

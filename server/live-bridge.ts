@@ -4,6 +4,9 @@ import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT } from './persona';
 import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
+const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
+const interrupt = /^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu;
+const inputGap = 2000;
 const detailRequest = /подробн|детали/iu;
 
 const labels = {
@@ -49,11 +52,23 @@ export function liveStart(model:string, context = '') {
 // call owner can choose the operation, review the transcript and authorize it.
 export class LiveBridge {
   private report?: ReportPlayback;
-  private seen = new Map<string,number>();
+  private seen = new Map<string,number|null>();
   private proposal?: Proposal;
   private history = '';
   private role = '';
   private input = '';
+  private waiting?: ReturnType<typeof setTimeout>;
+  private quiet?: ReturnType<typeof setTimeout>;
+
+  isDictation(text:string) {
+    return this.waiting !== undefined || chatPrefix.test(text.trim());
+  }
+
+  private stopWaiting() {
+    clearTimeout(this.waiting);
+    this.waiting = undefined;
+  }
+
   private lastInput = 0;
   private closed = false;
   private expiry?: ReturnType<typeof setTimeout>;
@@ -74,6 +89,8 @@ export class LiveBridge {
   }
 
   pause() {
+    clearTimeout(this.quiet);
+    this.stopWaiting();
     this.generation++;
     // Ordinary assignments remain confirmable during the same call's idle shutdown.
     if (this.closed || this.proposal?.tool || this.proposal?.preview) {
@@ -155,6 +172,7 @@ export class LiveBridge {
 
   receive(e:any) {
     if (this.closed) return;
+    if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string') this.finishDictation();
     if ((this.proposal || this.busy) && (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta')) return;
     if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) {
       this.report?.stop();
@@ -174,9 +192,13 @@ export class LiveBridge {
       const role = user ? 'user' : 'assistant';
       if (role !== this.role || this.history.length > 8000) this.flush();
       if (user) {
-        if (this.role !== role || Date.now()-this.lastInput > 2000) this.input = '';
+        if (this.role !== role || Date.now()-this.lastInput > inputGap) this.input = '';
         this.lastInput = Date.now();
         this.input = (this.input + e.delta).slice(-4000);
+        // Live may answer without delegating and has no final transcript event.
+        clearTimeout(this.quiet);
+        if (this.isDictation(this.input))
+          this.quiet = setTimeout(()=>this.finishDictation(),inputGap);
       }
       this.role = role;
       this.history += e.delta;
@@ -187,27 +209,47 @@ export class LiveBridge {
     if (target === 'client') this.delegate(id);
   }
 
+  private finishDictation() {
+    if (this.input.trim() && this.isDictation(this.input))
+      this.delegate(crypto.randomUUID(),undefined,true);
+  }
+
   offerRequest(id:string,text:string) {
     if (typeof text === 'string') this.delegate(id,text);
   }
 
-  private delegate(id:string,asr?:string) {
+  private delegate(id:string,asr?:string,local=false) {
     if (this.closed || typeof id !== 'string' || !id.trim() || id.includes('\0') || id.length > 200 || this.seen.has(id)) return;
     if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
-    this.seen.set(id,this.generation);
+    // A locally detected turn has no provider delegation to reply to.
+    this.seen.set(id,local ? null : this.generation);
     const text = (asr ?? this.input).trim();
     if (asr === undefined) {
+      clearTimeout(this.quiet);
       this.input = this.question = '';
       this.archive();
     }
     // A playback interruption is neither a task nor permission to cancel one.
-    if (/^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu.test(text)) return;
+    if (interrupt.test(text) || (this.waiting && /^отмена[.!?…\s]*$/iu.test(text))) {
+      this.stopWaiting();
+      return;
+    }
     if (this.busy || this.proposal || !text || (asr === undefined && Date.now()-this.lastInput > 15000))
       return this.reply(id,'Ничего не принято. Дождись подтверждения предыдущего запроса или попроси повторить.');
+    if (this.isDictation(text)) {
+      this.stopWaiting();
+      const body = text.replace(chatPrefix,'');
+      if (!body) {
+        this.waiting = setTimeout(()=>this.stopWaiting(),60000);
+        this.send({kind:'task',message:'Продолжайте диктовать сообщение для чата.'});
+        return this.reply(id,'Попроси продиктовать сообщение. Ничего не отправлено.');
+      }
+      return this.offer(id,body,'secretary',0,this.tasks.list(),undefined,true);
+    }
     const tasks = this.tasks.list();
     const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(text) ? 'cancel'
       : asksDelivery(text) ? 'secretary'
-      : /памят|помнишь|запомни|вспомни|инструмент|^(?:передай\s+)?в чат(?!\p{L})/iu.test(text) ? 'secretary'
+      : /памят|помнишь|запомни|вспомни|инструмент/iu.test(text) ? 'secretary'
       : /отч[её]т/iu.test(text) ? 'report'
       : /истори[ияю]|контекст|предыдущ.*чат/iu.test(text) ? 'context'
       : /напомни|расписани|файл|вложени|фото|поиск|найди|в чат/iu.test(text) ? 'secretary'
@@ -219,11 +261,11 @@ export class LiveBridge {
     this.offer(id,text,action,task,tasks);
   }
 
-  private offer(id:string,text:string,action:string,task:number,tasks:ReturnType<LiveTasks['list']>,preview?:Preview) {
+  private offer(id:string,text:string,action:string,task:number,tasks:ReturnType<LiveTasks['list']>,preview?:Preview,dictation=false) {
     const token = crypto.randomUUID();
     const threads = this.chat?.threads(tasks) ?? [];
-    const tools = preview ? undefined : this.tools?.schemas();
-    const tool = preview ? undefined : this.tools?.suggest(text);
+    const tools = preview || dictation ? undefined : this.tools?.schemas();
+    const tool = preview || dictation ? undefined : this.tools?.suggest(text);
     this.proposal = {id,token,threads,tool:!!tool,ids:tasks.map(t=>t.id),preview};
     this.expiry = setTimeout(() => {
       if (this.proposal?.token !== token) return;

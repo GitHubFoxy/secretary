@@ -1,3 +1,4 @@
+import { dictationChat } from './test-fixtures/dictation';
 import {liveTestClock} from './test-fixtures/live-test-clock';
 import {expect, test} from 'bun:test';
 import {Realtime} from './realtime';
@@ -29,7 +30,7 @@ class Socket {
   start() { if (this.readyState === 0) this.readyState = 1; this.onopen(); this.receive('session.started'); }
 }
 
-async function fixture() {
+async function fixture(chat?:import('./live-chat').LiveChat) {
   const events:any[] = [], sockets:Socket[] = [], runs:string[] = [];
   const send = (e:object)=>events.push(e);
   const model = 'gpt-live-1';
@@ -42,9 +43,9 @@ async function fixture() {
     sockets.push(socket);
     return socket as unknown as WebSocket;
   },{
-    list:()=>[{id:1,name:'task'}],
+    list:()=>chat ? [] : [{id:1,name:'task'}],
     run(action:string) { runs.push(action); return {task:1,status:'running'}; },
-  } as unknown as LiveTasks);
+  } as unknown as LiveTasks,chat);
   await rt.start(cmd,send);
   const stream = rt.stream(cmd,send);
   const speak = ()=>{ stream.audio(voice); stream.audio(voice); };
@@ -354,4 +355,38 @@ scenario('самостоятельное закрытие провайдером
   expect(ws.sent.filter(e=>e.type==='session.close')).toHaveLength(0);
   expect(ws.readyState).toBe(3);
   expect(events.at(-1)).toMatchObject({kind:'error',closed:true});
+});
+
+for (const split of [false,true]) test('Native передаёт диктовку только после подтверждения, две реплики='+split,async()=>{
+  const clock = liveTestClock();
+  const target = dictationChat();
+  const f = await fixture(target.chat);
+  try {
+    f.speak();
+    const [ws] = f.sockets;
+    ws.start();
+    const say = (delta:string)=>ws.receive('session.input_transcript.delta',{delta});
+    const delegate = (id:string)=>ws.receive('session.delegation.created',{delegation:{id,target:'client'}});
+    say('Передай в');
+    say(split ? ' чат.' : ' чат: ');
+    if (split) {
+      delegate('prefix');
+      expect(f.events.some(e=>e.kind==='proposal')).toBe(false);
+    }
+    say('При');
+    say('вет!');
+    if (split) clock.advance(2100);
+    else delegate('body');
+    delegate('body');
+    const proposals = f.events.filter(e=>e.kind==='proposal');
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]).toMatchObject({action:'secretary',text:'Привет!'});
+    expect(target.sent).toEqual([]);
+    const decision = {...proposals[0],thread:1};
+    await f.stream.decision(decision);
+    await expect(f.stream.decision(decision)).rejects.toThrow();
+    await Bun.sleep(0);
+    expect(target.sent).toEqual(['Привет!']);
+    expect(f.runs).toEqual([]);
+  } finally { f.rt.close(f.send); target.close(); clock.restore(); }
 });

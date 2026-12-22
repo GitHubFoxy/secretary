@@ -193,6 +193,10 @@ export class Cascade {
     if (!user) return this.done(r);
     if (user.length > 4000) throw new Error();
     this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
+    if (this.bridge.isDictation(user)) {
+      this.done(r);
+      return this.bridge.offerRequest(r.id,user);
+    }
     if (/^(стоп|stop|замолчи)[.!?,…\s]*$/iu.test(user)) return this.done(r);
     r.user = user;
     let text = '';
