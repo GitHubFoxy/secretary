@@ -7,9 +7,10 @@ import { hostPath, secretaryFolder, previewUrl } from './config';
 import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
 import { storeFile } from './files';
 import { modelDetails } from './models';
-import { specialistModel } from './persona';
-import { isSpecialist, SECRETARY_ID } from './session';
-import type { Sessions } from './sessions';
+import { deliveryGuide, specialistModel } from './persona';
+import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
+import { SessionCreationRejected, type Sessions } from './sessions';
+import { checkChild, checkCreator } from './mcp-creation';
 import { createWorktree } from './worktree';
 import type { Sudo } from './sudo';
 import type { Secrets } from './secrets';
@@ -27,6 +28,9 @@ function buildVersion() {
 }
 
 type ModelList = (harness: string) => Promise<{ id: string; supportedReasoningEfforts: { reasoningEffort: string }[] }[]>;
+
+const deliveryModes = ['follow_up', 'steer', 'interrupt'] satisfies DeliveryMode[];
+const clientUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 export const remoteTools = new Set(['list', 'send', 'read', 'stop']);
 
@@ -155,8 +159,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       {
         message: { type: 'string', description: 'Текст задачи или сообщения' },
         id: { type: 'number', description: `id существующего ${target}` },
-        ...(isSecretary ? { clientMessageId: { type: 'string', format: 'uuid', description: 'UUIDv4 для повторной отправки того же сообщения с id' } } : {}),
-        immediate: { type: 'boolean', description: 'Прервать текущий ход и отправить сразу (только с id)' },
+        mode: { type: 'string', enum: deliveryModes, description: deliveryGuide + ' Явный mode возвращает queueId, mode и delivery.' },
+        clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре. Требует mode, кроме отправки существующему Specialist. После обрыва повтори идентичный запрос с тем же UUID. Без ключа возможен дубль.' },
+        immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
         folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' },
         ...(isSecretary ? { node: { type: 'string', description: 'Имя Node из list для нового Specialist. Без node используется Host.' } } : {}),
@@ -168,8 +173,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       ['message'],
       async ({ sessions, callerId, root, resolveTarget, allowed, recheckSend }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
-        if (args.clientMessageId !== undefined && (!isSecretary || args.id === undefined))
-          throw new Error('clientMessageId поддерживается только для существующего Specialist');
+        const { mode, immediate, clientMessageId } = args;
+        if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
+        if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
+        if (immediate !== undefined && (typeof immediate !== 'boolean' || mode !== undefined)) throw new Error('Укажите boolean immediate без mode');
+        if (args.id === undefined && (immediate || (mode !== undefined && mode !== 'follow_up'))) throw new Error('Создание допускает только follow_up');
+        if (clientMessageId !== undefined && ((mode === undefined && (!isSecretary || args.id === undefined)) || typeof clientMessageId !== 'string' || !clientUuid.test(clientMessageId))) {
+          throw new Error('Для clientMessageId нужны UUID v4 и mode');
+        }
         if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
           throw new Error('Машину можно выбрать только по имени node для нового Specialist');
         }
@@ -181,18 +192,25 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
+          if (clientMessageId && sessions.creations.has(clientMessageId)) {
+            throw new Error('clientMessageId уже использован для создания');
+          }
           if (isSecretary) {
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
-            const { clientMessageId } = args;
-            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, immediate: args.immediate === true, clientMessageId });
-            if (clientMessageId === undefined) return result;
+            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, mode, immediate, clientMessageId });
+            if (mode !== undefined || clientMessageId === undefined) return result;
             const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
               'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
             ).get(clientMessageId, result.id);
             return { ...result, queueId: receipt?.pending_id ?? null };
           }
           const target = resolveTarget(args.id);
-          target.send(args.message, undefined, args.immediate === true);
+          if (mode !== undefined) {
+            target.requireAccess();
+            const receipt = target.sendDelegated(args.message, mode, clientMessageId);
+            return { id: target.id, status: status(target), ...receipt };
+          }
+          target.send(args.message, undefined, immediate);
           return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
@@ -207,32 +225,58 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           ? args.folder.trim()
           : (isSecretary ? '' : caller.folder);
         if (!folder) throw new Error('Укажите folder для нового Specialist');
-        const base = (isSecretary && specialistModel(root)) || caller;
-        const harness = typeof args.harness === 'string' && args.harness.trim() ? args.harness.trim() : base.harness;
-        const sameHarness = harness === base.harness;
-        const model = typeof args.model === 'string' && args.model.trim()
-          ? args.model.trim()
-          : (sameHarness ? base.model : '');
-        if (!model) throw new Error('При смене harness укажите model из list');
-        const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
-          ? args.reasoning.trim()
-          : (sameHarness && model === base.model ? base.reasoning : null);
         using reservation = sessions.reserveChild(callerId);
-        if (args.worktree === true) {
-          await sessions.check({ harness, model, reasoning });
-          recheckSend();
+        if (clientMessageId) checkCreator(sessions, callerId, nodeId);
+        const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args) : undefined;
+        if (creation?.replay) {
+          const { id, queueId } = creation;
+          const child = checkChild(sessions, callerId, id, destination);
+          const delivery = child.deliveryStatus(queueId);
+          if (!delivery) throw new Error('Результат доставки неизвестен. Проверьте историю');
+          const { folder, branch } = child.info;
+          return { id, status: status(child), queueId, mode, delivery, ...(args.worktree ? { folder, branch } : {}) };
         }
-        const worktree = args.worktree === true ? await createWorktree(folder) : null;
+        let worktree: Awaited<ReturnType<typeof createWorktree>> | null = null;
+        let phase: 'prepare' | 'create' | 'send' = 'prepare';
         let child: ReturnType<Sessions['get']> | undefined;
         try {
-          if (worktree) recheckSend();
-          const settings = { nodeId: destination, harness, model, reasoning, folder: worktree?.folder ?? folder, branch: worktree?.branch, parentId: callerId, name: args.name.trim() };
-          child = await sessions.create(settings);
+          const base = (isSecretary && specialistModel(root)) || caller;
+          const harness = typeof args.harness === 'string' && args.harness.trim() ? args.harness.trim() : base.harness;
+          const sameHarness = harness === base.harness;
+          const model = typeof args.model === 'string' && args.model.trim()
+            ? args.model.trim()
+            : (sameHarness ? base.model : '');
+          if (!model) throw new Error('При смене harness укажите model из list');
+          const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
+            ? args.reasoning.trim()
+            : (sameHarness && model === base.model ? base.reasoning : null);
+          const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
+          if (args.worktree === true) {
+            await sessions.check(settings);
+            recheckSend();
+            worktree = await createWorktree(folder);
+            recheckSend();
+          }
+          phase = 'create';
+          child = await sessions.create({ ...settings, folder: worktree?.folder ?? folder, branch: worktree?.branch });
           recheckSend();
           if (sessions.get(child.id) !== child || child.info.parent_id !== callerId) throw new Error('Сессия изменилась');
           if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
-          child.send(args.message);
+          if (creation) {
+            checkCreator(sessions, callerId, nodeId);
+            checkChild(sessions, callerId, child.id, destination);
+            creation.bind(child.id);
+          }
+          phase = 'send';
+          let receipt;
+          if (mode === undefined) child.send(args.message);
+          else receipt = child.sendDelegated(args.message, mode, clientMessageId);
+          return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
+          // A lost response from create or send does not prove that the operation failed.
+          if (creation && (phase === 'send' || (phase === 'create' && !child && !(error instanceof SessionCreationRejected)))) {
+            throw new Error('Результат создания неизвестен. Повторите с тем же UUID или проверьте list и read', { cause: error });
+          }
           // Creation publishes the session before the await resumes. Another sender may already own its work.
           if (child) {
             const { id, info: row } = child;
@@ -244,9 +288,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           if (worktree && !sessions.list().some(s => s.folder === worktree.folder)) {
             try { await worktree.remove(); } catch (cleanup) { throw new Error(`${error}; не удалось удалить worktree ${worktree.folder}: ${cleanup}`); }
           }
+          creation?.release();
           throw error;
         }
-        return { id: child.id, status: status(child), ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
       },
     ],
     [
@@ -254,12 +298,21 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       remote ? 'Прочитать текст сообщений своего Worker.' : `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
       {
         id: { type: 'number', description: `id ${target}` },
+        queueId: { type: 'integer', minimum: 1, description: 'Вместо истории вернуть delivery сообщения из send по id и queueId.' },
         limit: { type: 'number', description: 'Сколько сообщений вернуть (1–100, по умолчанию 10)' },
         ...(!remote ? { raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' } } : {}),
       },
       ['id'],
       async ({ sessions, callerId, resolveTarget }: ToolContext, args: any) => {
         const target = resolveTarget(args.id, isSecretary);
+        if (args.queueId !== undefined) {
+          const { queueId } = args;
+          if (!Number.isSafeInteger(args.id) || !Number.isSafeInteger(queueId) || queueId < 1 || args.raw || args.limit !== undefined) throw new Error('Укажите только id и положительный целый queueId');
+          target.requireAccess();
+          const delivery = target.deliveryStatus(queueId);
+          if (delivery === undefined) throw new Error('Квитанция не найдена');
+          return { id: target.id, queueId, delivery };
+        }
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
         if (remote) {
           if (args.raw) throw new Error('Сырые события недоступны');
@@ -486,6 +539,15 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       if (!definitions().some(tool => tool.name === 'send')) throw new Error('Нет доступа к send');
     }
 
+    // Before #58 only Secretary had delegate(task). Keep it out of discovery.
+    if (name === 'delegate' && isSecretary && transport !== 'internal') {
+      name = 'send';
+      if ('task' in args) {
+        if ('message' in args) throw new Error('Укажите task или message');
+        const { task, ...rest } = args;
+        args = { ...rest, message: task };
+      }
+    }
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
     const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels }, args);

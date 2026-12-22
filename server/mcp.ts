@@ -50,17 +50,18 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       }, { reauthorize });
       if (msg.method === 'tools/list') return ok({ tools: changed() ? [] : dispatcher.schemas() });
       if (msg.method === 'tools/call') {
+        const delegation = msg.params?.name === 'send' || msg.params?.name === 'delegate';
         try {
           reauthorize();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
-          if (record && msg.params.name === 'send') {
+          if (record && delegation) {
             const {id, status} = result as {id:number; status:string};
             record(id, status === 'queued' ? 'queued' : 'accepted');
           }
           return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
         catch (error) {
-          if (record && msg.params?.name === 'send') {
+          if (record && delegation) {
             const id = msg.params.arguments?.id;
             record(Number.isSafeInteger(id) && id > 0 ? id : 0, 'error');
           }
