@@ -70,7 +70,7 @@ export class Sessions {
     return row.id === SECRETARY_ID || isSpecialist(row);
   }
 
-  constructor(private db: Database, private options: Options) {
+  constructor(readonly db: Database, private options: Options) {
     this.schedules = new Schedules(db, this);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
     if (options.nodes) options.nodes.onRevoke = id => {

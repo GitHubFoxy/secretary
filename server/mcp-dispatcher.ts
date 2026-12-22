@@ -107,7 +107,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       id: { type: 'string' }, title: { type: 'string' }, text: { type: 'string' },
     }, ['text'],
       async ({ sessions, callerId }: ToolContext, { id = crypto.randomUUID(), text, title }: any) => {
-        saveNote(database(sessions), callerId, id, text, title);
+        saveNote(sessions.db, callerId, id, text, title);
         return { id };
       },
     ],
@@ -165,7 +165,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             const { clientMessageId } = args;
             const result = sessions.sendToSpecialist(args.id, args.message, { immediate: args.immediate === true, clientMessageId });
             if (clientMessageId === undefined) return result;
-            const receipt = database(sessions).query<{ pending_id: number | null }, [string, number]>(
+            const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
               'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
             ).get(clientMessageId, result.id);
             return { ...result, queueId: receipt?.pending_id ?? null };
@@ -359,13 +359,9 @@ export function toolsFor(isSecretary: boolean, harnesses: string[], replies = fa
   return schemas(toolDefinitions(isSecretary, harnesses, replies));
 }
 
-// Use the Host connection, including when Sessions runs against an in-memory database.
-function database(sessions: Sessions) {
-  return sessions['db'];
-}
 
 function visibleNotes(sessions: Sessions, callerId: number) {
-  const db = database(sessions);
+  const db = sessions.db;
   return (callerId === SECRETARY_ID ? listAllNotes(db) : listNotes(db, callerId)) as { id: string }[];
 }
 

@@ -1,3 +1,5 @@
+import { createDispatcher } from './mcp';
+import { VoiceTools } from './voice-tools';
 import {liveTestClock} from './test-fixtures/live-test-clock';
 import { setSpecialistModel } from './persona';
 import { chatTranscript } from './chat';
@@ -202,7 +204,8 @@ test('GPT-Live → подтверждение владельца → насто�
   }
 });
 
-for (const mode of ['native','cascade']) test(mode+' — текстовый ход, голосовое поручение и уточнение после закрытия звонка', async()=>{
+for (const mode of ['native','cascade']) for (const direct of [true,false])
+test(mode+(direct?' — #543, прямое обращение к специалисту при занятом чате':' — текстовый ход, голосовое поручение и уточнение после закрытия звонка'), async()=>{
   const root = mkdtempSync(join(tmpdir(),'parallel-call-'));
   const db = openDatabase(':memory:');
   const turns:{options:TurnOptions;text:string;finish:(answer:string)=>void}[] = [];
@@ -222,14 +225,16 @@ for (const mode of ['native','cascade']) test(mode+' — текстовый хо
   const tasks = new LiveTasks(sessions, db);
   const events:any[] = [], provider:string[] = [];
   const owner = (e:object)=>events.push(e);
-  const question = 'Проверь календарь';
+  const target = direct ? await sessions.create({parentId:1,folder:root,harness:'claude',name:'Тестовый наставник',model:'opus',reasoning:null}) : undefined;
+  const question = target ? 'Передай специалисту №'+target.id+' тестовый вопрос' : 'Проверь календарь';
+  const chat = new LiveChat(sessions,db);
   const native = 'openai/gpt-live-1';
   const ws = {readyState:1,bufferedAmount:0,send:(s:string)=>provider.push(s),
     close(){ws.onclose!(new CloseEvent('close'));}} as unknown as WebSocket;
   const receive = (type:string,fields={})=>ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type,...fields})}));
   const rt = new Realtime(calls,e=>sessions.get(1).emit(e),{
     SECRETARY_REALTIME_MODEL:native,SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/live/sessions',SECRETARY_REALTIME_KEY:'test',
-  },()=>ws,tasks,new LiveChat(sessions,db),{
+  },()=>ws,tasks,chat,{
     catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'b',name:'B'}],tts:[{id:'c',name:'C',voices:['default']}]}),
     openAsr:()=>({ready:Promise.resolve(),audio(){},finish:async()=>question,stop(){}}),
     async generateCloud(_,messages,_signal,delta) {
@@ -238,7 +243,7 @@ for (const mode of ['native','cascade']) test(mode+' — текстовый хо
       return 'delegate';
     },
     async speakCloud(_,voice,text,_signal,emit){provider.push(text);emit('AQA=');},
-  });
+  },(_,display)=>new VoiceTools(db,chat,createDispatcher(sessions),display));
   try {
     const secretary = sessions.get(1);
     secretary.send('Вопрос из чата');
@@ -266,11 +271,27 @@ for (const mode of ['native','cascade']) test(mode+' — текстовый хо
     expect(provider.join('')).not.toContain('Вопрос из чата');
     expect(provider.join('')).not.toContain('Уже сделано');
     expect(tasks.list()).toHaveLength(0);
-    await stream.decision(proposal);
-    await expect(stream.decision(proposal)).rejects.toThrow();
+    const decision = direct ? {token:proposal.token,action:'tool',...proposal.tool} : proposal;
+    await stream.decision(decision);
+    await expect(stream.decision(decision)).rejects.toThrow();
     expect(turns[1].text).toContain(question);
     expect(turns[0].options.stop.aborted).toBeFalse();
     expect(calls.transcript(cmd).messages.filter(m=>m.text===question)).toHaveLength(1);
+    if (target) {
+      expect(proposal.tool).toMatchObject({name:'send',args:{id:target.id}});
+      expect(tasks.list()).toHaveLength(0);
+      expect(turns).toHaveLength(2);
+      expect(provider.join('')).toContain('принял сообщение');
+      turns[1].finish('Блокер: нет доступа к тестовой системе');
+      await Bun.sleep(10);
+      expect(provider.join('')).not.toContain('тестовой системе');
+      expect(turns[0].options.stop.aborted).toBeFalse();
+      turns[0].finish('Ответ в чате');
+      await Bun.sleep(10);
+      rt.close(owner); calls.close(owner);
+      if (mode==='native') receive('session.closed',{usage:{seconds:1}});
+      return;
+    }
     const [task] = tasks.list();
     sessions.get(task.id).send('Только среда');
     turns[0].finish('Ответ в чате');
