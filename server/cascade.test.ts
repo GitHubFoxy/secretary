@@ -74,6 +74,22 @@ test('облачный звонок без сети при старте и от�
   } finally {f.close();}
 });
 
+test('сброс незаконченной реплики не отправляет её и сохраняет контекст звонка', async()=>{
+  const f = setup();
+  try {
+    const s = f.start();
+    if (!('discardInput' in s)) throw new Error('Нет сброса ASR');
+    const id = crypto.randomUUID();
+    s.audio(packet); s.commit(id); await tick(); s.played(id);
+    s.audio(packet);
+    s.discardInput();
+    expect(f.counts()).toEqual([2,2]);
+    expect(f.requests).toHaveLength(1);
+    s.audio(packet); s.commit(crypto.randomUUID()); await tick();
+    expect(f.requests[1].slice(1).map((m:any)=>m.content)).toEqual(['Как дела?','Всё хорошо.','Как дела?']);
+  } finally {f.close();}
+});
+
 test('прерванная генерация и поздние события прежней модели не попадают в новый поток',async()=>{
   const wait = Promise.withResolvers<void>();
   let old:AbortSignal|undefined;

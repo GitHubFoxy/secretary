@@ -126,6 +126,12 @@ export class Cascade {
     } catch { this.fail(); }
   }
 
+  discardInput() {
+    if (this.response) return;
+    this.resetInput();
+    this.discardUntilCommit = false;
+  }
+
   private tooLong() {
     this.resetInput();
     this.discardUntilCommit = true;
