@@ -281,13 +281,19 @@
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
   }
-  function saveEdit(file) {
+  async function saveEdit(file) {
     const original = editing;
-    editing = null;
-    if (!original || !images.some(item => item.ready === original.ready)) return;
-    if (file.size > 100 * 1024 * 1024) { imageError = 'После разметки файл превышает 100 МБ. Сохранён исходник.'; return; }
+    if (!original) return;
     const replacement = attachment(file);
+    const result = await replacement.ready;
+    if (result.error || editing !== original || !images.some(item => item.ready === original.ready)) {
+      URL.revokeObjectURL(replacement.url);
+      if (result.error) throw new Error(result.error);
+      return;
+    }
+    replacement.processing = false;
     images = images.map(item => item.ready === original.ready ? replacement : item);
+    editing = null;
     URL.revokeObjectURL(original.url);
     imageError = '';
   }

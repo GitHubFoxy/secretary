@@ -13,6 +13,7 @@ async function check(browser, mobile) {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   let remote, attempts = 0;
+  const uploaded = [];
   const otherSent = Promise.withResolvers();
   const drafts = new Map(), sent = [];
   const voiceSent = Promise.withResolvers();
@@ -21,7 +22,10 @@ async function check(browser, mobile) {
     if (url.pathname === '/voice' && new URL(page.url()).searchParams.get('session') === '2')
       return route.fulfill({json:{text:'Запись второго чата'}});
     if (url.pathname === '/voice') return route.fulfill(++attempts === 1 ? {status:503,body:'Повторите распознавание'} : {json:{text:'Мой комментарий'}});
-    if (url.pathname === '/files') return route.fulfill({json:{id:'photo'}});
+    if (url.pathname === '/files') {
+      uploaded.push({name:url.searchParams.get('name'), png:route.request().postDataBuffer().toString('base64')});
+      return route.fulfill({json:{id:'photo'}});
+    }
     if (url.pathname !== '/' && !url.pathname.startsWith('/assets/') && url.pathname !== '/build-version.json') return route.fulfill({json:{}});
     if (url.pathname === '/') return route.fulfill({
       path:path.join(process.argv[2], 'index.html'),
@@ -49,13 +53,14 @@ async function check(browser, mobile) {
   const area = page.locator('#message');
   const button = label => page.getByRole('button', {name:label, exact:true});
   const mic = button('Голосовое сообщение');
+  const comment = button('Записать комментарий к фото');
   await page.waitForSelector('#message:not(:disabled)');
-  const paste = () => area.evaluate(t => {
+  const paste = () => area.evaluate((t, name) => {
     const data = new DataTransfer();
     const png = document.createElement('canvas').toDataURL().split(',')[1];
-    data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], 'photo.png', {type:'image/png'}));
+    data.items.add(new File([Uint8Array.from(atob(png), c => c.charCodeAt(0))], name, {type:'image/png'}));
     t.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data}));
-  });
+  }, mobile ? 'clipboard-image' : 'photo.png');
   await area.fill('Моя подпись');
   await paste();
   const thumbnail = button('Разметить изображение');
@@ -81,8 +86,56 @@ async function check(browser, mobile) {
   }
   await thumbnail[mobile ? 'tap' : 'click']();
   await canvas.waitFor();
-  await canvas[mobile ? 'tap' : 'click']();
-  await button('Готово')[mobile ? 'tap' : 'click']();
+  const box = await canvas.boundingBox();
+  const x = box.x + box.width/2, y = box.y + box.height/2;
+  if (mobile) {
+    const touch = await page.context().newCDPSession(page);
+    await touch.send('Input.dispatchTouchEvent', {type:'touchStart',touchPoints:[{x:x-30,y}]});
+    await touch.send('Input.dispatchTouchEvent', {type:'touchMove',touchPoints:[{x:x+30,y}]});
+    await touch.send('Input.dispatchTouchEvent', {type:'touchCancel',touchPoints:[]});
+    await touch.detach();
+  } else {
+    await page.mouse.move(x-30,y);
+    await page.mouse.down();
+    await page.mouse.move(x+30,y);
+    await page.mouse.up();
+  }
+  const done = button('Готово');
+  if (mobile) {
+    await page.evaluate(() => {
+      const original = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = callback => {
+        HTMLCanvasElement.prototype.toBlob = original;
+        window.latePng = () => callback(new Blob(['stale']));
+      };
+    });
+    await done.tap();
+    await page.getByText('Сохраняю…').waitFor();
+    await page.locator('dialog').getByText(/Не удалось сохранить/).waitFor({timeout:20000});
+    await page.evaluate(() => window.latePng());
+  }
+  await page.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function () {
+      HTMLCanvasElement.prototype.toBlob = original;
+      throw new Error('PNG export failed');
+    };
+  });
+  await done.click();
+  await page.locator('dialog').getByText(/Не удалось сохранить/).waitFor();
+  assert(await button('Отменить штрих').isEnabled());
+  await page.evaluate(() => {
+    const Worker = window.Worker;
+    window.Worker = class {
+      constructor() {
+        window.Worker = Worker;
+        throw new Error('preview unavailable');
+      }
+    };
+  });
+  await done.click();
+  await page.locator('dialog').getByText(/Не удалось сохранить/).waitFor();
+  await done[mobile ? 'tap' : 'click']();
   await canvas.waitFor({state:'detached'});
   assert.equal(await area.inputValue(), 'Моя подпись');
   const red = await button('Разметить изображение').locator('img').evaluate(async image => {
@@ -92,6 +145,11 @@ async function check(browser, mobile) {
     return ctx.getImageData(150,75,1,1).data[0];
   });
   assert(red > 220);
+  await thumbnail.click({position:{x:10,y:74}});
+  await canvas.waitFor();
+  assert.equal(await button('Перо').getAttribute('aria-pressed'), 'true');
+  await button('Закрыть').click();
+  await canvas.waitFor({state:'detached'});
   const finish = button('Отправить голосовое сообщение');
   const switchChat = async id => {
     await page.evaluate(id => {
@@ -122,7 +180,7 @@ async function check(browser, mobile) {
       };
     });
   });
-  await mic.click();
+  await comment.click();
   await page.waitForFunction(() => !!window.rejectOld);
   await switchChat(2);
   await mic.click();
@@ -134,25 +192,38 @@ async function check(browser, mobile) {
   await switchChat(1);
   await thumbnail.waitFor();
   await page.waitForFunction(() => document.querySelector('#message')?.value === 'Моя подпись');
-  await mic.click();
-  await finish.waitFor();
+  await comment.click();
+  const finishComment = button('Завершить запись');
+  await finishComment.waitFor();
   await page.waitForTimeout(1000);
+  await finishComment.click();
+  await button('Отправить фото с комментарием').click();
   remote.send(JSON.stringify({type:'draftChanged',sessionId:1,from:'second',text:'Другой черновик'}));
-  await page.waitForTimeout(100);
-  await finish.click();
   await button('Повторить').waitFor();
   assert.equal(await area.inputValue(), 'Другой черновик');
-  await area.fill('');
-  let warning;
-  page.once('dialog', async dialog => { warning = dialog.message(); await dialog.dismiss(); });
-  await button('Вернуть без записи').click();
-  assert.match(warning, /запись/i);
+  assert(await button('Отменить').isVisible());
   await button('Повторить').click();
   await Promise.race([voiceSent.promise, new Promise((_, reject) => setTimeout(() => reject(Error('Нет повтора')), 5000).unref())]);
   assert.equal(attempts, 2);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].images.length, 1);
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploaded[0].name, mobile ? 'clipboard-image.png' : 'photo.png');
+  for (const data of [uploaded[0].png, sent[0].images[0].data]) {
+    const pixel = await page.evaluate(async data => {
+      const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes]));
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      return Array.from(ctx.getImageData(150,75,1,1).data);
+    }, data);
+    assert(pixel[0] > pixel[1] + 60 && pixel[3] > 0, String(pixel));
+  }
   assert.match(sent[0].text, /Моя подпись\n\nМой комментарий/);
+  await paste();
+  await page.getByRole('button', {name:/Удалить вложение/}).click();
+  assert.equal(await thumbnail.count(), 0);
+  assert.equal(await canvas.count(), 0);
   assert.deepEqual(errors, []);
   await page.close();
 }
