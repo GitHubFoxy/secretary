@@ -2702,11 +2702,12 @@ test.each(['таймер', 'перезапуск'])('steer не вытесняе
   first.calls[0].fail(new Error('EAGAIN'));
   await tick();
   const run = source === 'таймер' ? first : setup(Database.deserialize(first.db.serialize()));
-  if (run === first) await Bun.sleep(2200);
-  else {
+  if (run !== first) {
     session.stop();
     run.sessions.resumePending();
+    expect(run.calls).toHaveLength(0);
   }
+  await Bun.sleep(2200);
   const offset = run === first ? 1 : 0;
   for (const [index, text] of ['исходное задание', 'уточнение', 'позже'].entries()) {
     const call = run.calls[offset + index];
