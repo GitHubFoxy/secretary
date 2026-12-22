@@ -36,11 +36,31 @@ createInterface({ input: process.stdin }).on('line', line => {
     busy = '';
     return;
   }
+  if (method === 'turn/steer') {
+    appendFileSync('steer.log', JSON.stringify(params) + '\n');
+    const text = params.input[0].text;
+    const complete = () => send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: busy, status: 'completed' } } });
+    const ack = () => send({ id, result: { turnId: busy } });
+    if (text === 'STUCK') return;
+    if (text === 'EOF') return process.exit(1);
+    if (text === 'LATE') { complete(); return setTimeout(ack, 30); }
+    if (text === 'SILENT') return complete();
+    if (text === 'OLD') return send({ id, error: { code: -32601, message: 'Method not found' } });
+    if (text === 'STALE') return send({ id, error: { code: -32602, message: 'turn mismatch' } });
+    if (text === 'ERROR') send({ id, error: { code: -32603, message: 'Internal error' } });
+    else if (text === 'WRONG') send({ id, result: { turnId: 'other' } });
+    else ack();
+    return complete();
+  }
   if (method === 'turn/start') {
     const text: string = params.input[0].text;
     appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model, summary:params.summary }) + '\n');
     if (text.includes('HANG')) return;
     const turn = { id: 'turn-1' };
+    if (text === 'FAST') {
+      const completed = { method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } };
+      return process.stdout.write(JSON.stringify({ id, result: { turn } }) + '\n' + JSON.stringify(completed) + '\n');
+    }
     send({ id, result: { turn } });
     if (text.includes('LONG')) { busy = turn.id; return; }
     send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: `ANSWER ${text}` } } });
