@@ -1,6 +1,6 @@
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
-import { onAbort, readJsonLines, spawnHarness, type Turn } from './harness';
+import { harnessTiming, onAbort, readJsonLines, spawnHarness, type Turn } from './harness';
 import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
@@ -40,6 +40,16 @@ export const codexTurn: Turn = async (options, text, images) => {
   if (options.interrupt.aborted || options.stop.aborted) return false;
   const harness = spawnHarness(args, options.folder, options, env);
   let dispatched = false;
+  let threadId: string;
+  let turnId: string | undefined;
+  let finished = false;
+  let steering = false;
+  const pending = new Set<Promise<unknown>>();
+  function disableSteer() {
+    if (!steering) return;
+    steering = false;
+    options.onSteer?.(null);
+  }
   let finish!: (value: boolean) => void;
   const completed = new Promise<boolean>(resolve => { finish = resolve; });
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
@@ -47,8 +57,14 @@ export const codexTurn: Turn = async (options, text, images) => {
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
+      if (message.method === 'turn/completed' && dispatched &&
+          (!message.params.threadId || message.params.threadId === threadId) &&
+          (!turnId || message.params.turn.id === turnId)) {
+        finished = true;
+        disableSteer();
+        finish(message.params.turn.status === 'completed');
+      }
       options.onEvent(message);
-      if (message.method === 'turn/completed') finish(message.params.turn.status === 'completed');
     },
   });
   const result = Promise.race([completed, done.then(() => false)]);
@@ -62,28 +78,70 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: true, developerInstructions })
       : await request('thread/start', start);
-    options.onSessionId(thread.thread.id);
+    threadId = thread.thread.id;
+    options.onSessionId(threadId);
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.compact) {
       dispatched = true;
       options.onDispatching();
-      await request('thread/compact/start', { threadId: thread.thread.id }, options.onAccepted);
+      await request('thread/compact/start', { threadId }, options.onAccepted);
       return await result;
     }
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
     const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     if (options.interrupt.aborted || options.stop.aborted) return false;
-    const turn: TurnStartParams = { threadId: thread.thread.id, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
+    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
     dispatched = true;
     options.onDispatching();
-    const started = await request('turn/start', turn, options.onAccepted);
-    onAbort(options.interrupt, () => { request('turn/interrupt', { threadId: thread.thread.id, turnId: started.turn.id }).catch(() => {}); });
+    await request('turn/start', turn, started => {
+      turnId = started.turn.id;
+      if (started.turn.status && started.turn.status !== 'inProgress') {
+        finished = true;
+        finish(started.turn.status === 'completed');
+      }
+      options.onAccepted();
+    });
+    onAbort(options.interrupt, () => {
+      disableSteer();
+      request('turn/interrupt', { threadId, turnId }).catch(() => {});
+    });
+    onAbort(options.stop, disableSteer);
+    const active = !finished && !options.interrupt.aborted && !options.stop.aborted;
+    if (options.onSteer && active && typeof turnId === 'string' && turnId) {
+      steering = true;
+      options.onSteer(async (text, onDispatching) => {
+        if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
+        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] };
+        onDispatching();
+        const ack = request('turn/steer', params);
+        pending.add(ack);
+        // Closing the process group also rejects pending RPCs if the CLI ignores an unknown method.
+        const timer = setTimeout(() => harness.close(), harnessTiming.steerDeadlineMs);
+        try {
+          const response = await ack;
+          if (response?.turnId !== turnId) throw new Error('Codex не подтвердил turnId');
+          return 'accepted';
+        } catch (error) {
+          const code = error instanceof Error ? (error.cause as { code?: number })?.code : undefined;
+          disableSteer();
+          // Older CLIs may not implement the method. Invalid parameters include a stale expectedTurnId.
+          if (code === -32601 || code === -32602 || code === -32600) return 'rejected';
+          throw error;
+        } finally {
+          clearTimeout(timer);
+          pending.delete(ack);
+        }
+      });
+    }
     return await result;
   } catch (error) {
     if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
     throw error;
   } finally {
+    disableSteer();
+    // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
+    await Promise.allSettled(pending);
     await harness.close();
     await done;
   }
