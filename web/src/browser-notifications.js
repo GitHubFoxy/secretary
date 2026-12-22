@@ -215,9 +215,8 @@ export function createReplyNotifications({request, open, native}) {
         maximum = snapshot.replyCursor;
         latest = Math.max(latest, maximum);
         after = await update(version, state => {
-          if (state.through !== after) return;
-          state.through = Math.min(state.through, maximum);
-          // Keep IDs added by another tab while the watermark request was in flight.
+          if (state.through === after) state.through = Math.min(state.through, maximum);
+          // Prune stale IDs independently of cursor advancement, preserving new marks.
           state.ids = state.ids.filter(id => id <= maximum || !ahead.has(id));
         });
       }

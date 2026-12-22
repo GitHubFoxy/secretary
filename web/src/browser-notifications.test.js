@@ -530,3 +530,22 @@ test('чтение в другом треде не снимает карточк
   expect(commands.map(command => command.sessionId)).toEqual([4, 1]);
   expect(shown[0].closed).toBe(true);
 });
+
+test('новая граница другой вкладки не мешает убрать старый ID при откате базы', async () => {
+  const name = 'browser-notifications:A';
+  records.set(name, {version:'', through:10, ids:[12]});
+  const c = createReplyNotifications({native:false, request:async command => {
+    commands.push(command);
+    // Another tab advanced the cursor and read 13 after the server took its snapshot.
+    records.set(name, {version:'', through:11, ids:[12,13]});
+    return hello(10);
+  }});
+  clients.push(c);
+  c.receive({...hello(10), readSync:true});
+  await tick();
+  expect(commands).toEqual([{type:'replyWatermark'}]);
+  expect(records.get(name)).toEqual({version:'', through:11, ids:[13]});
+  for (const cursor of [11,12,12,13]) c.receive(live(cursor));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 12']);
+});
