@@ -187,17 +187,14 @@ test('Машина в шапке открывает полный путь без
       await activate(dialog.getByRole('button',{name:'Закрыть'}));
       await dialog.waitFor({state:'hidden'});
       const running = header.getByText(session.node_id ? 'Работает' : 'Работаю…',{exact:true});
-      for (const n of [1,7,11]) {
+      for (const n of [1,5,11]) {
         host.running(session.id, n);
-        const counter = header.getByRole('button',{name:n === 1 ? '1 агент' : n + ' агентов',exact:true});
-        await counter.waitFor();
         await running.waitFor();
         assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
         if (session.node_id) assert((await header.getByText(/MacBook Air/).boundingBox()).width > 20);
         const work = await running.boundingBox();
-        const count = await counter.boundingBox();
-        assert(work.x + work.width <= count.x || work.y + work.height <= count.y);
-        assert(count.x + count.width <= (await button.boundingBox()).x, JSON.stringify({width,n,work,count,machine:await button.boundingBox()}));
+        assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 1);
+        assert(work.x + work.width <= (await button.boundingBox()).x);
         assert((await header.boundingBox()).height <= 60);
         await shot(n === 1 ? 'running' : 'running-' + n);
       }
