@@ -26,6 +26,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const isSecretary = caller.id === SECRETARY_ID;
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
+      const nodeId = caller.node_id;
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
       const msg = await req.json();
@@ -33,18 +34,20 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.id === undefined) return new Response(null, { status: 202 });
       const ok = (result: unknown) => Response.json({ jsonrpc: '2.0', id: msg.id, result });
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
-      const nodeId = caller.node_id;
-      const changed = isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
+      const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
+      const reauthorize = () => {
+        if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
+        if (changed()) throw new Error('Голосовой ход изменился');
+      };
       const owner = source?.speechTarget?.owner;
       const {cameraFrame, ...rest} = options;
       const dispatcher = dispatcherFor(sessions, callerId, {
         ...rest, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
-      }, 'http');
-      if (msg.method === 'tools/list') return ok({ tools: changed ? [] : dispatcher.schemas() });
+      }, { reauthorize });
+      if (msg.method === 'tools/list') return ok({ tools: changed() ? [] : dispatcher.schemas() });
       if (msg.method === 'tools/call') {
         try {
-          if (changed)
-            throw new Error('Голосовой ход изменился');
+          reauthorize();
           return ok({ content: [{ type: 'text', text: JSON.stringify(await dispatcher.execute(msg.params.name, msg.params.arguments || {})) }] });
         }
         catch (error) {
