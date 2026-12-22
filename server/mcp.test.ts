@@ -1714,3 +1714,39 @@ test('independentVoice не передаёт ответ в #1 и не прини
   expect(calls[2].text).toContain('] итог поручения');
   expect(target.info.parent_id).toBe(1);
 });
+for (const mode of ['follow_up', undefined]) test('#206: чужое сообщение в очереди не меняет квитанцию принятого UUID, mode='+mode, async () => {
+  const { sessions, server, calls, callTool, delivered } = setup();
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  const args = { id:target.id, message:'первое', mode, clientMessageId:crypto.randomUUID() };
+  const first = await callTool(1, 'send', args);
+  calls[0].start();
+  target.send('второе');
+  sessions.get(1).send('повтори');
+  calls[1].start();
+  const replay = await callTool(1, 'send', args);
+  expect(replay.data.queueId).toBe(first.data.queueId);
+  expect((await callTool(1, 'read', {id:target.id, queueId:first.data.queueId})).data.delivery).toBe('accepted');
+  calls[1].answer('NO_REPLY');
+  await flush();
+  expect(delivered.map(m => m.text)).toEqual(['Специалист #'+target.id+' — принято сервером.']);
+  expect(target.queue.list().map(m => m.text)).toEqual(['второе']);
+});
+
+test('#206: старая квитанция без номера сообщения не наследует состояние треда', async () => {
+  const { sessions, db, server, calls, callTool, delivered } = setup();
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  const args = { id:target.id, message:'первое', clientMessageId:crypto.randomUUID() };
+  await callTool(1, 'send', args);
+  calls[0].start();
+  db.query('UPDATE message_receipts SET pending_id = NULL WHERE id = ?').run(args.clientMessageId);
+  sessions.get(1).send('повтори');
+  calls[1].start();
+  const replay = await callTool(1, 'send', args);
+  expect(replay.data.queueId).toBeNull();
+  calls[1].answer('NO_REPLY');
+  await flush();
+  expect(delivered.map(m => m.text)).toEqual(['Специалист #'+target.id+' — доставка не подтверждена.']);
+  expect(calls).toHaveLength(2);
+});
