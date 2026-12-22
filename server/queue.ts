@@ -7,6 +7,8 @@ export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; 
 export type Message = { retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
+export type Selection = 'next' | 'resume' | 'retry';
+
 const retryDelays = [2000, 10000];
 const legacyInterrupted = -2;
 const permanentFailure = -1;
@@ -80,18 +82,14 @@ export class MessageQueue {
     return row.launch_failures;
   }
 
-  canRetry() {
-    return this.peek().every(item => retryDelay(this.launchFailures(item)) !== undefined);
-  }
-
-  select(resuming: boolean) {
+  select(mode: Selection) {
     const batch = this.peek();
     // A schedule, a new message or completion of a different turn cannot renew a spent budget.
     const eligible = batch.filter(item => {
       const failures = this.launchFailures(item) ?? 0;
-      if (failures > 0) return retryDelay(failures) !== undefined;
+      if (mode === 'retry' || failures > 0) return retryDelay(failures) !== undefined;
       if (failures === legacyInterrupted) return false;
-      return failures === 0 || !item.urgent || resuming;
+      return failures === 0 || !item.urgent || mode === 'resume';
     });
     // Never combine a one-shot recovery instruction with a new owner turn.
     return eligible[0]?.system ? eligible.slice(0, 1) : eligible.filter(item => !item.system);

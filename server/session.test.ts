@@ -2124,6 +2124,67 @@ test('после перезапуска ручной повтор соседа �
   expect(restored.queue.list().map(item => item.id)).toEqual([urgent.id]);
 });
 
+test.each(['таймер', 'перезапуск'])('автоповтор срочной группы выбирает только второе сообщение (%s)', async source => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход'); first.calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  first.calls[0].end(false); await tick();
+  const [a, b] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [a.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
+
+  const run = source === 'перезапуск' ? setup(Database.deserialize(first.db.serialize())) : first;
+  if (run === first) await Bun.sleep(2200);
+  else {
+    worker.stop();
+    run.sessions.resumePending();
+  }
+  const active = run.sessions.get(worker.id);
+  const retries = run.calls.slice(run === first ? 2 : 0);
+  expect(retries.map(call => call.text)).toEqual(['второе']);
+  retries[0].start(); retries[0].answer('готово'); await tick();
+  run.sessions.resumePending();
+  expect(active.queue.list().map(item => item.id)).toEqual([a.id]);
+  expect(run.calls.at(-1)).toBe(retries[0]);
+  active.sendQueued(a.id);
+  expect(run.calls.at(-1)!.text).toBe('первое');
+  active.stop();
+});
+
+test.each(['постоянный отказ', 'старое сообщение без счётчика'])('сосед остаётся в очереди после автоповтора и рестарта (%s)', async reason => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('отказ', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.send('повтор', undefined, true);
+  calls[2].fail(new Error('CLI_MISSING')); await tick();
+  if (reason === 'старое сообщение без счётчика') {
+    db.run('UPDATE pending_messages SET launch_failures=NULL WHERE id=?', [worker.queue.list()[0].id]);
+  }
+  const next = setup(Database.deserialize(db.serialize()));
+  worker.stop();
+  next.sessions.resumePending();
+  expect(next.calls.map(call => call.text)).toEqual(['повтор']);
+  next.calls[0].options.onDispatching();
+  const crash = setup(Database.deserialize(next.db.serialize()));
+  crash.sessions.resumePending();
+  expect(crash.calls).toHaveLength(0);
+  expect(history(crash.sessions.get(worker.id))).toContain('delivery_uncertain повтор');
+  next.calls[0].options.onAccepted(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  const again = setup(next.db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+  const restored = again.sessions.get(worker.id);
+  restored.sendQueued(restored.queue.list()[0].id);
+  expect(again.calls.map(call => call.text)).toEqual(['отказ']);
+});
+
 test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
   const {create, calls, db} = setup();
   const worker = await create();
