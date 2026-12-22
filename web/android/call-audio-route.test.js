@@ -92,3 +92,16 @@ test('старый APK управляет громкостью только в C
   connect(true)();
   expect(events.slice(4)).toEqual(['new:start','new:stop']);
 });
+
+test('после pagehide звук ждёт новое подтверждение аудиофокуса', () => {
+  const {view, events, receive, close} = call();
+  receive('ready');
+  view.dispatchEvent(new Event('pagehide'));
+  receive('ready');
+  view.dispatchEvent(new Event('pageshow'));
+  view.dispatchEvent(new Event('focus'));
+  expect(events).toEqual(['start', true, 'resume', false, 'stop', 'start']);
+  receive('ready');
+  expect(events.slice(-2)).toEqual([true, 'resume']);
+  close();
+});

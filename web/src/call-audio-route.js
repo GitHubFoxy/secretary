@@ -24,6 +24,7 @@ export function watchCallAudioRoute({recover, onFocus, cascade = false}, view = 
   function stop() {
     if (!active) return;
     active = false;
+    if (focus === 'ready') onFocus(false);
     focus = undefined;
     bridge.postMessage('stop');
   }
