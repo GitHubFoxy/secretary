@@ -87,16 +87,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return skills.propose(callerId, args.name, args.content, args.reason);
       },
     ],
-    ...(independentVoice ? [[
-      'auto_skill', 'Применить одобренную процедуру к указанной сводке.', {text:{type:'string'}}, ['text'],
-      async ({sessions}: ToolContext, args: any) => {
+    ...(isSecretary ? [[
+      'auto_skill', 'Применить одобренный навык к текущей реплике. Для отдельной голосовой сессии укажите текст сводки.', {text:{type:'string'}}, [],
+      async ({sessions, callerId}: ToolContext, args: any) => {
+        if (!independentVoice) return sessions.get(callerId).currentSkill();
         if (typeof args.text !== 'string' || args.text.length > 16000) throw new Error('Проверьте текст сводки');
         return sessions.facts.skills.run(args.text);
-      },
-    ]] : isSecretary ? [[
-      'auto_skill', 'Проверить и получить утверждённую процедуру для текущей реплики.', {}, [],
-      async ({sessions, callerId}: ToolContext) => {
-        return sessions.get(callerId).currentSkill();
       },
     ]] : []),
     ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],

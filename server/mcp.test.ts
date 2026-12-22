@@ -46,7 +46,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions.get(callerId).replyToken ?? (sessions as any).tokens.get(callerId)}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions.get(callerId).context.mcpToken}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
@@ -502,7 +502,7 @@ async function phone(playback?: Promise<void>) {
   const parent = env.sessions.get(1);
   voice.start(cmd, socket);
   function say(key = crypto.randomUUID(), text = 'просьба') {
-    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId);
+    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId, false, true);
     return env.calls.at(-1)!;
   }
   return {...env, root, audio, starts, speech, cmd, voice, socket, say, parent,

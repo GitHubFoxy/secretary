@@ -35,6 +35,7 @@ export class VoiceTools {
       const {properties,...schema} = tool.inputSchema;
       if (tool.name === 'send') return {...tool,inputSchema:{...schema,required:['id','message'],
         properties:{id:properties.id,message:properties.message}}};
+      if (tool.name==='auto_skill') return {...tool,inputSchema:{...schema,required:['text']}};
       const {raw,...visible} = properties;
       return {...tool,inputSchema:{...schema,properties:visible}};
     });
