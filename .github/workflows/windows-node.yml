@@ -1,0 +1,31 @@
+name: Windows Node
+on:
+  push:
+    branches: [test/windows-node-ci]
+  pull_request:
+    paths:
+      - '.github/workflows/windows-node.yml'
+      - 'scripts/windows-node-smoke.ts'
+      - 'server/node*.ts'
+      - 'server/harness.ts'
+      - 'web/src/thread-form.js'
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+      - name: Pair on loopback and stop a test process tree
+        shell: pwsh
+        run: |
+          $bun = (Get-Command bun).Source
+          $sandbox = New-Item -ItemType Directory -Path 'test home'
+          $env:HOME = $env:USERPROFILE = $sandbox.FullName
+          & $bun scripts/windows-node-smoke.ts --windows
