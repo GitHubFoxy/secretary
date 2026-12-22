@@ -24,6 +24,12 @@ function retryDelay(failures: number | null) {
   return failures !== null && failures > 0 ? retryDelays[failures - 1] : undefined;
 }
 
+function canLaunch(item: Message, failures: number | null, mode: Selection) {
+  if (mode === 'retry' || (failures ?? 0) > 0) return retryDelay(failures) !== undefined;
+  if (failures === legacyInterrupted) return false;
+  return !failures || !item.urgent || mode === 'resume';
+}
+
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
 // A message waits here, may go in flight to a harness, and leaves exactly once: as a `user` event when the harness
 // accepted it, as `cancelled` when the harness never saw it, or as `delivery_uncertain` when it may have.
@@ -100,11 +106,8 @@ export class MessageQueue {
 
   select(mode: Selection) {
     if (typeof mode === 'object') return { items: [mode.manual], delay: 0 };
-    const eligible = this.peek().map(item => ({ item, ...this.launchState(item) })).filter(({item, failures}) => {
-      if (mode === 'retry' || (failures ?? 0) > 0) return retryDelay(failures) !== undefined;
-      if (failures === legacyInterrupted) return false;
-      return !failures || !item.urgent || mode === 'resume';
-    });
+    const eligible = this.peek().map(item => ({ item, ...this.launchState(item) }))
+      .filter(({ item, failures }) => canLaunch(item, failures, mode));
     // Never combine a one-shot recovery instruction with a new owner turn.
     const group = eligible[0]?.item.system ? eligible.slice(0, 1) : eligible.filter(entry => !entry.item.system);
     const deadline = group.reduce((latest, entry) => Math.max(latest, entry.retryAt ?? 0), 0);
@@ -166,8 +169,11 @@ export class MessageQueue {
     return item;
   }
 
-  peek() {
-    const available = this.available;
+  peek(forTurn: 'next' | 'steer' = 'next') {
+    // A manually started turn can leave paused urgent messages ahead of its clarifications.
+    const available = forTurn === 'steer'
+      ? this.available.filter(item => !item.urgent || canLaunch(item, this.launchState(item).failures, 'next'))
+      : this.available;
     const first = available[0];
     if (!first?.urgent || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.

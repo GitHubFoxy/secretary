@@ -36,7 +36,7 @@ export class TurnInbox {
     const channel = this.channel;
     this.sending = Promise.resolve().then(async () => {
       // A steer left over from an earlier turn must go first.
-      if (this.closed || item.urgent || this.queue.peek()[0] !== item) return;
+      if (this.closed || item.urgent || this.queue.peek('steer')[0] !== item) return;
       this.queue.begin([item]);
       let result: 'accepted' | 'rejected' | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
