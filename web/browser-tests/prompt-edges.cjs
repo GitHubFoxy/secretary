@@ -14,11 +14,12 @@ async function check(browser,width) {
       return route.fulfill({json:{}});
     return route.fulfill({path:path.join(process.argv[2], pathname === '/' ? 'index.html' : pathname)});
   });
+  const step = {kind:'step',cursor:1,tool:'Read',calls:[{id:'0000000000000001',tool:'Read'}]};
   await page.routeWebSocket('**/ws', ws => {
     ws.onMessage(data => {
       const c = JSON.parse(data);
       if (c.type === 'send') { sent.push(c.text); delivered.resolve(); }
-      ws.send(JSON.stringify({type:'reply',requestId:c.requestId,text:'',messages:[{kind:'step',cursor:1,tool:'Read'}],queue:[],hasMore:false}));
+      ws.send(JSON.stringify({type:'reply',requestId:c.requestId,text:'',messages:[step],queue:[],hasMore:false}));
     });
     ws.send(JSON.stringify({type:'hello'}));
     ws.send(JSON.stringify({type:'sessions',sessions:[{id:1,secretary:true,folder:'/tmp',status:'idle',harness:'codex'}]}));
@@ -31,14 +32,21 @@ async function check(browser,width) {
     if (process.env.PROMPT_SHOTS) await page.screenshot({path:path.join(process.env.PROMPT_SHOTS,width+'-'+name+'.png')});
   };
   const header = page.getByRole('button',{name:/Ход завершён/}).first();
-  await header.waitFor();
-  for (const expanded of [false,true]) {
-    assert.equal(await header.getAttribute('aria-expanded'),String(expanded));
-    assert.doesNotMatch(await header.textContent(),/[▸▾]/);
-    await shot(expanded ? 'expanded' : 'collapsed');
-    await header.click();
+  async function inspect(name, selector) {
+    await header.waitFor();
+    const content = header.locator('..').locator(selector);
+    for (const expanded of [false,true]) {
+      assert.equal(await header.getAttribute('aria-expanded'),String(expanded));
+      assert.doesNotMatch(await header.textContent(),/[▸▾]/);
+      assert.equal(await content.isVisible(), expanded);
+      if (expanded) assert.ok((await content.innerText()).trim());
+      await shot(name + (expanded ? 'expanded' : 'collapsed'));
+      await header.click();
+    }
+    assert.equal(await header.getAttribute('aria-expanded'),'false');
+    assert.equal(await content.isVisible(),false);
   }
-  assert.equal(await header.getAttribute('aria-expanded'),'false');
+  await inspect('', 'ol[aria-label="Шаги"] li');
   const paste = async text => {
     await page.evaluate(value=>navigator.clipboard.writeText(value),text);
     await area.press('Control+v');
