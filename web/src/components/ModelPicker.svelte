@@ -17,6 +17,7 @@
   $effect(() => { valid = (remoteHarnesses ?? available).includes(harness) && !!model?.trim() && !loading; });
   // Сессия может хранить псевдоним Claude Code («opus»): он остаётся значением своей модели в списке.
   const matches = m => m.id === model || m.aliases?.includes(model);
+  const missingRemoteModel = $derived(remoteHarnesses && details.length && model?.trim() && !details.some(matches));
   let levels = $derived(details.find(matches)?.supportedReasoningEfforts.map(e => e.reasoningEffort) ?? []);
   let loading = $state(false);
   let loadError = $state('');
@@ -41,7 +42,7 @@
         return;
       }
       details = list;
-      if (!list.some(matches)) model = list[0].id;
+      if (!list.some(matches) && (!remoteHarnesses || !model?.trim())) model = list[0].id;
     } catch {
       if (id === requestId) loadError = 'Не удалось получить список моделей с Host. Проверьте соединение.';
     } finally {
@@ -86,6 +87,7 @@
           bind:value={model}
           disabled={!details.length}
         >
+          {#if missingRemoteModel}<option value={model}>{model}</option>{/if}
           {#each details as m (m.id)}<option class="bg-neutral-900 text-neutral-100" value={matches(m) ? model : m.id}>{modelLabel(m.id)}</option>{/each}
         </select>
         {/if}
@@ -117,6 +119,8 @@
 
   {#if loading}
     <p role="status" class="text-xs text-neutral-400">Загружаем список моделей с Host…</p>
+  {:else if missingRemoteModel}
+    <p role="status" class="break-words text-sm text-amber-300">Модели «{model}» нет в каталоге Host. Проверьте её доступность на выбранной машине или выберите другую модель.</p>
   {:else if loadError}
     <div role="alert" class="space-y-2 break-words text-sm text-amber-300">
       <p>{loadError}</p>
