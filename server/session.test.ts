@@ -19,7 +19,7 @@ import { Sessions } from './sessions';
 
 type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
-function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"]) {
+function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
@@ -34,7 +34,8 @@ function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secre
     nodes: nodes?.(turn),
     turns: { claude: turn, codex: turn, opencode: turn, agy: turn },
     checkModel: async (_, model) => { if (model === 'bad') throw new Error('Unsupported model'); },
-    onEvent: (_, event) => published.push(event),
+    publish,
+    onEvent: (_, event) => { published.push(event); return publish?.(event); },
     onChange() {},
   });
   sessions.load(folder);
@@ -3488,4 +3489,84 @@ test('отчёт Worker ждёт конца independentVoice и обрабаты
   await tick();
   expect(calls).toHaveLength(4);
   expect(calls[3].text).toContain('] итог Specialist');
+});
+
+function publicationTest(publish: (event: any) => void) {
+  const env = setup(undefined, undefined, undefined, publish);
+  const main = env.sessions.get(1);
+  async function answer(text: string) {
+    main.send('вопрос');
+    const call = env.calls.at(-1)!;
+    call.start();
+    call.answer(text);
+    await tick();
+    expect(main.info.status).toBe('idle');
+    return replyHello(env.db).replyCursor;
+  }
+  return {...env, main, answer};
+}
+
+for (const failure of ['unreadCounts', 'B']) test('сбой рассылки не прерывает ход и не повторяет отправленное: '+failure, async () => {
+  const sent: string[] = [];
+  let broken = true;
+  const counts: number[] = [];
+  const {db, sessions, answer} = publicationTest(event => {
+    if (broken && (event.type === failure || (event.type === 'secretary_reply' && event.text === failure)))
+      throw new Error('publish failed');
+    if (event.type === 'unreadCounts') counts.push(event.counts[1]);
+    if (event.type === 'secretary_reply') sent.push(event.text);
+  });
+  db.exec("CREATE TEMP TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  await answer('A');
+  await answer('B');
+  db.exec('DROP TRIGGER broken');
+  sessions.setExperimentalMode(failure === 'unreadCounts');
+  await answer('C');
+  expect(sent).toEqual(failure === 'B' ? ['A'] : ['A','B','C']);
+  broken = false;
+  if (failure === 'unreadCounts') await answer('NO_REPLY');
+  expect(counts).toEqual([3]);
+  await answer('D');
+  expect(sent).toEqual(['A','B','C','D']);
+});
+
+test('после отложенного сбоя тихий ход пропускает прочитанное и удалённое', async () => {
+  const sent: string[] = [];
+  let broken = true;
+  const {db, sessions, answer} = publicationTest(event => {
+    if (event.type !== 'secretary_reply') return;
+    if (broken) return Promise.reject(new Error('async publish failed'));
+    sent.push(event.text);
+  });
+  const read = await answer('прочитано');
+  const removed = await answer('удалено');
+  await answer('осталось');
+  sessions.replySeen(read);
+  db.query('DELETE FROM events WHERE rowid = ?').run(removed);
+  broken = false;
+  await answer('NO_REPLY');
+  expect(sent).toEqual(['осталось']);
+});
+
+test('сбой публикации раннего прочтения не отменяет квитанции двух клиентов', async () => {
+  const seen: number[] = [];
+  let broken = true;
+  const {db, calls, sessions, published, main, answer} = publicationTest(event => {
+    if (event.type !== 'replySeen') return;
+    if (broken) throw new Error('receipt failed');
+    seen.push(event.cursor);
+  });
+  main.send('вопрос');
+  calls[0].start();
+  calls[0].options.onEvent({type:'result', result:'ответ'});
+  const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+  const receipts = [sessions.replySeen(cursor), sessions.replySeen(cursor)];
+  calls[0].end(true);
+  expect(await Promise.all(receipts)).toEqual([true, true]);
+  await tick();
+  broken = false;
+  await answer('NO_REPLY');
+  await answer('NO_REPLY');
+  expect(seen).toEqual([cursor]);
+  expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
 });

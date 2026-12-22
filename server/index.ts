@@ -75,10 +75,10 @@ const sessions = new Sessions(db, {
   checkModel: checkReasoning,
   onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
-  onEvent(session, event, cursor) {
+  onEvent(session, event, cursor, queuedAt) {
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
-    if (event.type === 'secretary_reply' && cursor === undefined) { void publishUnread(db, event, publish); return; }
+    if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }

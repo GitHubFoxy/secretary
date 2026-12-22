@@ -756,6 +756,8 @@ export class Session {
           turn.reply = undefined;
           console.error('Reply registration failed', error);
         }
+      } else if (completed && !turn.reply && !turn.replies?.sent.size && !turn.userInterrupt && !turn.stop.signal.aborted) {
+        this.onReplies?.([]);
       }
       if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});

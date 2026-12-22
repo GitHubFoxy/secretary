@@ -1,6 +1,6 @@
 import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
-import { restoreReplies, replyHello, unreadCounts } from './replies';
+import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
@@ -29,7 +29,7 @@ type Options = {
   };
   turns: Record<string, Turn>;
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
-  onEvent: (session: Session, event: any, cursor?: number) => void;
+  onEvent: (session: Session, event: any, cursor?: number, queuedAt?: number) => void;
   onChange: () => void;
   publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
@@ -82,8 +82,9 @@ export class Sessions {
       const result = this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
       if (!result.changes) throw new Error('Не удалось сохранить прочтение');
     })();
-    this.options.publish?.({type:'replySeen', cursor, sessionId});
-    this.options.publish?.(unreadCounts(this.db));
+    this.pendingSeen.set(cursor, sessionId);
+    this.countsChanged = true;
+    this.publishReadState();
     return true;
   }
 
@@ -329,6 +330,39 @@ export class Sessions {
     };
   }
 
+  private pendingSeen = new Map<number, number>();
+  private countsChanged = false;
+  private pendingNotifications = new Map<number, number>();
+  private sending = Promise.resolve();
+
+  private publishReadState() {
+    try {
+      if (this.countsChanged) this.options.publish?.(unreadCounts(this.db));
+      this.countsChanged = false;
+    } catch (error) { console.error('Unread counts failed', error); }
+    for (const [cursor, sessionId] of this.pendingSeen) {
+      try {
+        if (this.db.query('SELECT 1 FROM chat_replies WHERE cursor = ? AND session_id = ? AND seen = 1').get(cursor, sessionId))
+          this.options.publish?.({type:'replySeen', cursor, sessionId});
+        this.pendingSeen.delete(cursor);
+      } catch (error) { console.error('Read receipt failed', error); }
+    }
+  }
+
+  private publishReplies(cursors: number[]) {
+    this.publishReadState();
+    // A later cursor must never overtake a failed or still delayed notification.
+    const queuedAt = performance.now();
+    this.sending = this.sending.then(async () => {
+      for (const cursor of cursors) this.pendingNotifications.set(cursor, queuedAt);
+      for (const [cursor, since] of this.pendingNotifications) {
+        const item = unreadReply(this.db, cursor);
+        if (item) await this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item}, undefined, since);
+        this.pendingNotifications.delete(cursor);
+      }
+    }).catch(error => console.error('Reply notification failed', error));
+  }
+
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
@@ -350,14 +384,16 @@ export class Sessions {
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));
     this.all.set(session.id, session);
-    session.onReplies = ({registered, notifications}) => {
-      if (registered.some(reply => !reply.seen)) this.options.publish?.(unreadCounts(this.db));
+    session.onReplies = registered => {
+      const cursors = [];
       for (const {cursor, sessionId, seen} of registered) {
-        if (seen) this.options.publish?.({type:'replySeen', cursor, sessionId});
+        if (seen) this.pendingSeen.set(cursor, sessionId);
+        else {
+          this.countsChanged = true;
+          if (sessionId === SECRETARY_ID) cursors.push(cursor);
+        }
       }
-      for (const item of notifications) {
-        this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item});
-      }
+      this.publishReplies(cursors);
     };
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);

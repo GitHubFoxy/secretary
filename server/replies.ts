@@ -31,9 +31,11 @@ export function replies(db: Database, after: number) {
 }
 
 // A visible chat can acknowledge the message while another device is waiting for its notification.
-export async function publishUnread(db: Database, event: {type: 'secretary_reply'; cursor: number; text: string}, publish: (message: object) => void) {
-  await Bun.sleep(750);
-  if (db.query('SELECT 1 FROM chat_replies WHERE cursor = ? AND session_id = ? AND seen = 0').get(event.cursor, SECRETARY_ID)) publish(event);
+export async function publishUnread(db: Database, event: {type: 'secretary_reply'; cursor: number; text: string}, publish: (message: object) => void, queuedAt = performance.now()) {
+  // The read window runs concurrently for the whole batch, even though sends are ordered.
+  const remaining = 750 - (performance.now() - queuedAt);
+  if (remaining > 0) await Bun.sleep(remaining);
+  if (db.query('SELECT 1 FROM chat_replies WHERE cursor = ? AND session_id = ? AND seen = 0').get(event.cursor, SECRETARY_ID)) return publish(event);
 }
 
 // A final event alone is not proof that the harness accepted and completed the turn.
@@ -65,14 +67,14 @@ export function flushReplies(db: Database, direct?: Reply) {
       registered.push({cursor, sessionId, seen:Number(seen)});
     }
     // SQLite does not guarantee RETURNING order. Clients advance their cursor on each notification.
-    const notifications = [];
-    for (const {cursor, sessionId, seen} of registered.sort((a, b) => a.cursor - b.cursor)) {
-      if (seen || sessionId !== SECRETARY_ID) continue;
-      const row = db.query('SELECT json FROM events WHERE rowid = ? AND session_id = ?').get(cursor, sessionId) as {json:string};
-      notifications.push(replyItem({cursor, json:row.json}));
-    }
-    return {registered, notifications};
+    return registered.sort((a, b) => a.cursor - b.cursor);
   })();
+}
+
+export function unreadReply(db: Database, cursor: number) {
+  const row = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
+    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number; json:string} | null;
+  return row && replyItem(row);
 }
 
 export function confirmReply(db: Database, reply: Reply) {
