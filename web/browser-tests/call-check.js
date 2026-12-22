@@ -1,4 +1,5 @@
 // PLAYWRIGHT=/path/to/playwright-core/index.mjs node web/browser-tests/call-check.js /tmp/call-build
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { preview } from 'vite';
 const server = await preview({build:{outDir:process.argv[2]},preview:{host:'127.0.0.1',port:5187,strictPort:true}});
@@ -29,8 +30,8 @@ async function checkSignal(page) {
 }
 
 async function check(sheet, width, scenario) {
-  const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(15000);
+  const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, hasTouch:scenario === 'hangup' && width < 600, serviceWorkers:'block'});
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
@@ -98,7 +99,7 @@ async function check(sheet, width, scenario) {
   const call = page.getByRole('region', {name:'Звонок', exact:true});
   const expand = button('Secretary · Раскрыть в приложении');
   const panel = button('Secretary · Вернуться к панели');
-  const exit = button('Выйти из звонка');
+  const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
   await mic.waitFor().catch(async error => { console.error(await call.innerText()); throw error; });
@@ -106,6 +107,30 @@ async function check(sheet, width, scenario) {
   const picker = call.getByRole('combobox', {name:'Native'});
   const {callId,streamId} = await started.promise;
   const stream = {type:'realtime',callId,streamId};
+  if (scenario === 'hangup') {
+    await visible('Слушаю');
+    await exit.waitFor();
+    await exit.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
+    const rect = await exit.boundingBox();
+    const microphone = await mic.boundingBox();
+    assert(rect.height >= 48 && rect.width >= 200);
+    assert(rect.x >= 12 && rect.x + rect.width <= width - 12);
+    assert(rect.y >= microphone.y + microphone.height + 8);
+    assert(page.viewportSize().height - rect.y - rect.height >= 12);
+    assert.equal(await exit.locator('svg[aria-hidden=true]').count(), 1);
+    assert(await page.evaluate(() => tracks.some(t => t.kind === 'audio' && t.readyState === 'live')));
+    if (process.env.CALL_SHOTS) await page.screenshot({path:join(process.env.CALL_SHOTS, 'hangup-' + width + '.png')});
+    if (width < 600) await exit.tap();
+    else await exit.click();
+    await call.waitFor({state:'hidden'});
+    await stopped();
+    assert.deepEqual(calls.map(c => c.type), ['callStart', 'callEnd']);
+    assert.equal(calls[0].callId, calls[1].callId);
+    assert.deepEqual(errors, []);
+    console.log(width, 'hangup OK', rect);
+    await page.close();
+    return;
+  }
   if (scenario) {
     const dialog = page.getByRole('dialog', {name:'Предложение GPT-Live'});
     send({...stream,kind:'proposal',token:'abc',action:'start',tasks:[],text:'Привет!',
@@ -277,6 +302,7 @@ async function check(sheet, width, scenario) {
 }
 try {
   for (const scenario of ['delegate','send','cancel','disconnect']) await check(true, 320, scenario);
+  for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
     await check(false, width);
     await check(true, width);

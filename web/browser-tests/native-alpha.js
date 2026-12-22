@@ -78,7 +78,7 @@ try {
       assert.equal(await button('Перейти на каскад').count(),0);
       assert.equal(await page.evaluate(()=>tracks.length),0);
     }
-    await button('Выйти из звонка').click();
+    await button('Завершить звонок').click();
     await button('Позвонить').waitFor();
     assert(await page.evaluate(()=>tracks.every(t=>t.readyState==="ended")));
     assert.deepEqual(starts,available?[model]:[]);
