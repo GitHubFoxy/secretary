@@ -263,6 +263,48 @@ test('сбой запуска оставляет сообщение в очер�
   expect(history(s)).toEqual(['user a', 'delivery_uncertain b', 'user c']);
 });
 
+for (const restart of [false, true]) {
+  test(`сводка за вчера опирается на приём до полуночи ${restart ? 'после перезапуска' : 'в живой очереди'}`, async () => {
+    const before = setup();
+    const skills = before.sessions.facts.skills;
+    skills.decide('enable', 0, 0);
+    const title = 'Сводка выполненных за вчера';
+    const row = (id: string, day: number) =>
+      `${id} | готово | 2026-05-01T00:00Z | ${new Date(2026, 4, day, 12).toISOString()}`;
+    for (const id of ['A', 'B']) {
+      skills.finish(title + '\n' + row(id, 10));
+      skills.finish('Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество');
+    }
+    skills.decide('approve', 1, 2);
+    const clock = spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 12, 23, 59).getTime());
+    try {
+      const session = before.sessions.get(1);
+      session.send('занято');
+      before.calls[0].options.onDispatching();
+      session.send([title, row('C', 11), row('D', 12)].join('\n'), [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+      expect(before.calls).toHaveLength(1);
+      clock.mockReturnValue(new Date(2026, 4, 13, 0, 1).getTime());
+      const after = restart ? setup(before.db) : before;
+      if (restart) after.sessions.resumePending();
+      else {
+        before.calls[0].options.onAccepted();
+        before.calls[0].answer('готово');
+        await tick();
+      }
+      const call = after.calls.at(-1)!;
+      const expected = {ids:['C'], count:1, separate:[]};
+      expect(call.text).toContain('Контроль Host ' + JSON.stringify(expected));
+      call.start();
+      expect(after.sessions.get(1).currentSkill()?.control).toEqual(expected);
+      call.answer('готово');
+      await tick();
+    } finally {
+      clock.mockRestore();
+      before.db.close();
+    }
+  });
+}
+
 test('очередь переживает перезапуск, отправленное до падения не повторяется', async () => {
   const before = setup();
   const s = await before.create();

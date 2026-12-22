@@ -5,7 +5,7 @@ import type { Image } from './images';
 import type { FileAttachment } from './files';
 
 export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; owner?: (message: object) => void};
-export type Message = { ownerInput?: boolean; plainMessage?: boolean; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { receivedAt?: number; ownerInput?: boolean; plainMessage?: boolean; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
@@ -41,7 +41,7 @@ export class MessageQueue {
       if (!row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { id: row.id, ownerInput: saved.ownerInput === true, plainMessage: saved.plainMessage, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { id: row.id, receivedAt: saved.receivedAt, ownerInput: saved.ownerInput === true, plainMessage: saved.plainMessage, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
     const inFlight = new Set(rows.filter(row => row.in_flight).map(row => row.id));
@@ -55,7 +55,7 @@ export class MessageQueue {
   }
 
   list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delivering, ...item }) =>
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delivering, receivedAt, ...item }) =>
       ({...item, ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
@@ -127,12 +127,13 @@ export class MessageQueue {
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { ownerInput, plainMessage, system = false, callReport = false, commit, clientMessageId, callId }: { ownerInput?: boolean; plainMessage?: boolean; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+    const receivedAt = Date.now();
     const saved = this.db.transaction(() => {
-      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, ownerInput, plainMessage, system, callReport, callId}), voice ? 1 : 0);
+      const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({images, files, receivedAt, ownerInput, plainMessage, system, callReport, callId}), voice ? 1 : 0);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
-    const item: Message = { id: Number(saved.lastInsertRowid), ownerInput, plainMessage, callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
+    const item: Message = { id: Number(saved.lastInsertRowid), receivedAt, ownerInput, plainMessage, callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
     this.items.splice(urgent ? this.items.filter(m => m.urgent).length : this.items.length, 0, item);
     return item;
   }
