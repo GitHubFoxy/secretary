@@ -140,7 +140,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return session.info.status;
         }
         if (args.id !== undefined) {
-          if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { immediate: args.immediate === true });
+          if (isSecretary) return sessions.sendToSpecialist(args.id, args.message, { delegated: true, immediate: args.immediate === true });
           const target = resolveTarget(callerId, isSecretary, args.id);
           target.send(args.message, undefined, args.immediate === true);
           return { id: target.id, status: status(target) };

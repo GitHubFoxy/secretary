@@ -149,14 +149,14 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false }: { clientMessageId?: string; immediate?: boolean } = {}) {
+  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false }: { clientMessageId?: string; immediate?: boolean; delegated?: boolean } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
-    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId);
+    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, delegated && row.parent_id === null);
     return { id: target.id, status: target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status };
   }
 
@@ -305,14 +305,14 @@ export class Sessions {
       }
       if (event.type === 'status') this.options.onChange();
     });
-    session.onUsageLimit = ({ resetsAt }, source) => {
+    session.onUsageLimit = ({ resetsAt }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
-      if (info.parent_id) this.all.get(info.parent_id)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
+      if (recipient) this.all.get(recipient)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reply, reportId) => {
       const discard = () => this.reports.discard(reportId);
