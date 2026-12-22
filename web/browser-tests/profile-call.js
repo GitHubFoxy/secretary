@@ -32,10 +32,17 @@ const realtime = {
   },
   audio() { frames++; },
   commit(turnId) { window.turnId = turnId; },
+  played(id) { window.playedId = id; },
   stop() {}, cancel() {},
 };
 const props = {connected:true, realtime};
 if (location.search.startsWith('?call')) {
+  window.pcmStarts = 0;
+  const start = AudioBufferSourceNode.prototype.start;
+  AudioBufferSourceNode.prototype.start = function(...args) {
+    start.apply(this, args);
+    pcmStarts++;
+  };
   navigator.mediaDevices.getUserMedia = async () => {
     if (location.search.includes('deny')) throw new DOMException('Denied','NotAllowedError');
     const context = new AudioContext();
