@@ -27,7 +27,7 @@ export type TurnOptions = {
 };
 export type Turn = (options: TurnOptions, text: string, images: Image[]) => Promise<boolean>;
 
-export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000 };
+export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000, remoteSteerDeadlineMs: 15_000 };
 
 export function onAbort(signal: AbortSignal, callback: () => void) {
   if (signal.aborted) callback();

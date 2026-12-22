@@ -1,4 +1,4 @@
-import type { Steer } from './harness';
+import { harnessTiming, type Steer } from './harness';
 import type { Message, MessageQueue } from './queue';
 
 // Owned by one turn. Only items received during that turn may use its live channel.
@@ -41,7 +41,7 @@ export class TurnInbox {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const deadline = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Нет подтверждения уточнения')), 15_000);
+          timer = setTimeout(() => reject(new Error('Нет подтверждения уточнения')), harnessTiming.remoteSteerDeadlineMs);
         });
         result = await Promise.race([deadline, channel(item.text, () => {
           if (this.closed || !this.queue.has(item) || this.channel !== channel || this.dispatched)

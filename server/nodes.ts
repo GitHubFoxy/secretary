@@ -34,7 +34,7 @@ function remoteSteering(o:TurnOptions, write:(frame:object)=>void) {
           if (status === 'accepted' || status === 'rejected') resolve(status);
           else reject(new Error('delivery_uncertain'));
         };
-        const timer = setTimeout(() => settle(null), 30000);
+        const timer = setTimeout(() => settle(null), harnessTiming.remoteSteerDeadlineMs);
         pending.set(messageId,settle);
         try {
           onDispatching();
