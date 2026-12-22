@@ -121,6 +121,19 @@ test('формы звонка поддерживают все доступные
   } finally {await f.close();}
 });
 
+test('имя адресата совпадает целиком, включая знаки в имени', async()=>{
+  const f = fixture();
+  try {
+    const create = (name:string)=>f.sessions.create({harness:'claude',folder:'/tmp',name,model:'opus',reasoning:null,parentId:1});
+    const bot = await create('Бот');
+    const qa = await create('QA (ПК)');
+    for (const phrase of ['Напиши про работу', 'Напиши Ботаник', 'Передай Бот2', 'Передай QA ПК'])
+      expect(f.tools.suggest(phrase)).toBeUndefined();
+    expect(f.tools.suggest('Передай бОТ, проверь работу')?.args.id).toBe(bot.id);
+    expect(f.tools.suggest('Напиши «QA (ПК)»')?.args.id).toBe(qa.id);
+  } finally { await f.close(); }
+});
+
 test('явный номер нельзя заменить именем другого специалиста', async()=>{
   const f = fixture();
   try {

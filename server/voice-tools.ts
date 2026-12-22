@@ -54,7 +54,8 @@ export class VoiceTools {
   suggest(text:string) {
     const threads = this.chat.threads().filter(t=>t.id!==1);
     const numbers = new Set([...text.matchAll(/(?:#|№)\s*(\d+)/g)].map(m=>Number(m[1])));
-    const named = threads.filter(t=>text.toLowerCase().includes(t.name.toLowerCase()));
+    const word = String.raw`[\p{L}\p{M}\p{N}_]`;
+    const named = threads.filter(t=>new RegExp(`(?<!${word})${RegExp.escape(t.name)}(?!${word})`, 'iu').test(text));
     const target = numbers.size === 1 ? threads.find(t=>numbers.has(t.id))
       : numbers.size === 0 && named.length === 1 ? named[0] : undefined;
     const args = target && named.every(t=>t.id===target.id) ? {id:target.id} : {};
