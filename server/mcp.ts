@@ -1,3 +1,4 @@
+import { AndroidActions, androidSchema } from './android';
 import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, mcpPort, secretaryFolder, previewUrl } from './config';
@@ -36,6 +37,7 @@ type ToolContext = {
   skills: Skills;
   root: string;
   previewBase: string | undefined;
+  android: AndroidActions;
   cameraFrame: () => Promise<string>;
   resolveTarget: (callerId: number, isSecretary: boolean, id: unknown, allowSelf?: boolean) => ReturnType<Sessions['get']>;
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
@@ -300,6 +302,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       'Только в голосовом ходе Secretary. Запусти одно фоновое поручение по реплике (start, message). Сохрани числовой taskId для status, update (новое полное задание в message) или cancel в том же звонке. Результат придёт отчётом.',
       {action:{type:'string', enum:['start','status','update','cancel']}, message:{type:'string', minLength:1}, taskId:{type:'integer', minimum:1}}, ['action'],
       async ({sessions}: ToolContext, args: any) => sessions.callTasks.run(args),
+    ], ['android_action', 'По прямой просьбе владельца. Сначала capabilities. Для действия обязателен target. Нужны включённая служба специальных возможностей, /android on и разблокированный экран. Только verified подтверждает результат. Не повторяй при неопределённом исходе.', androidSchema, ['action'],
+      async ({android}: ToolContext, args: any) => android.run(args),
     ], ['camera_frame', 'Получить кадр включённой камеры Voice Call по просьбе владельца. Возвращает путь к файлу.', {}, [],
       async ({ cameraFrame }: ToolContext, args: any) => {
         if (!isSecretary) throw new Error('Неизвестный инструмент');
@@ -330,7 +334,7 @@ export function toolsFor(isSecretary: boolean, harnesses: string[], replies = fa
   return schemas(toolDefinitions(isSecretary, harnesses, replies));
 }
 
-export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
+export function serveMcp(sessions: Sessions, { port = mcpPort, android = new AndroidActions(), listModels = modelDetails as ModelList, root = secretaryFolder, previewBase = previewUrl, onAppsChanged = () => {}, cameraFrame = async (): Promise<string> => { throw new Error('Камера не включена'); } } = {}) {
   const { sudo, secrets, skills } = sessions.approvals;
 
   const secretary = sessions.get(SECRETARY_ID);
@@ -359,7 +363,7 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
     const allowed = isSecretary ? sessions.list().filter(s => s.id === SECRETARY_ID || isSpecialist(s)).map(s => s.id) : [callerId, SECRETARY_ID];
     const tool = tools.find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, cameraFrame, resolveTarget, availableModels }, args);
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, cameraFrame, resolveTarget, availableModels }, args);
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(args.action)) onAppsChanged();
     return result;
   }

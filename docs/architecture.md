@@ -35,6 +35,8 @@ Svelte 5 + Vite + Tailwind, без SvelteKit, код на JavaScript. Клиен
 
 Android-приложение — оболочка Capacitor, которая загружает `https://app.scrtrbot.ru` ([ADR 0004](adr/0004-capacitor-loads-the-site.md)). Поэтому новая версия интерфейса доходит до телефона без переустановки: `bun run --cwd web build` публикует сборку, а открытые клиенты проверяют `build-version.json` и перезагружаются, когда пользователь ничего не набирает. Нативная часть (`MainActivity.kt`) нужна для роли системного помощника: приложение открывается удержанием кнопки Power.
 
+[Действия Android](android-actions.md) используют один обработчик `AndroidActions` для быстрых команд и инструмента MCP `android_action`. Доступ включается отдельно для каждого соединения.
+
 ### Сервер (`server/`)
 
 Один процесс Bun без npm-зависимостей ([ADR 0002](adr/0002-bun-without-dependencies.md)).
