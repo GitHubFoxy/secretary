@@ -51,7 +51,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
-const calls = new VoiceCalls(db, publish);
+const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
 let speechOwner: ((message: object) => void) | undefined;
@@ -179,7 +179,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       throw new Error('Проверьте поручение');
     return liveTasks.run('start', 0, cmd.text.trim(), 'confirmed:' + cmd.key);
   },
-  callEnd: (cmd, send) => { calls.end(cmd, send); camera.remove(send); stopRecognition(send); realtime.close(send); },
+  callEnd: (cmd, send) => { calls.end(cmd, send); stopRecognition(send); realtime.close(send); },
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
