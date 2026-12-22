@@ -13,7 +13,7 @@ function sessions(count) {
       id:3+i, parent_id:1, name:'Неактивный ' + i, status,
     })),
     ...Array.from({length:Math.max(count, names.length)}, (_, i) => ({
-      id:6+i, parent_id:i === 0 ? null : i === 2 ? 1 : 6, hidden:i === 7,
+      id:6+i, parent_id:i === 0 ? null : i === 2 ? 1 : 6, hidden:i === 7, node_id:i === 0 ? 'mac' : null, folder:'/project',
       name:names[i] || 'Задача ' + (i+1), status:i < count ? 'running' : 'idle',
     })),
   ].map(s => ({harness:'codex', model:'test', status:'running', ...s}));
@@ -63,6 +63,7 @@ async function check(browser, width) {
     broadcast = send;
     send({type:'hello', replyHost:'sheet', replyCursor:0});
     update = count => send({type:'sessions', sessions:sessions(count)});
+    send({type:'nodes', nodes:[{id:'mac', name:'MacBook Air', online:true, platform:'darwin', home:'/Users/dev', harnesses:['codex']}]});
     update(8);
   });
   await page.goto('http://localhost/');
@@ -210,19 +211,25 @@ async function check(browser, width) {
   await closed();
   await preserved();
 
-  await open();
-  await press(row(names[1]));
-  await closed();
-  await chat.getByText('Чат 7', {exact:true}).waitFor();
-  await header.getByText(names[1], {exact:true}).waitFor();
-  assert.equal(await input.inputValue(), '');
-  assert.equal(await photo.count(), 0);
-  await shot('worker');
-  await page.goBack();
-  await chat.getByText('Сообщение 30', {exact:true}).waitFor();
-  await header.getByText('Secretary', {exact:true}).waitFor();
-  await preserved();
-  await photo.waitFor();
+  for (const [i, state] of [[1,'worker'], [2,'specialist'], [0,'macbook']]) {
+    await open();
+    await press(row(names[i]));
+    await closed();
+    await chat.getByText('Чат ' + (6+i), {exact:true}).waitFor();
+    await header.getByText(names[i], {exact:true}).waitFor();
+    assert.equal(await counter(8).count(), 0, await header.innerText());
+    await header.getByText(i === 0 ? 'Работает' : 'Работаю…', {exact:true}).waitFor();
+    if (i === 0) await header.getByText('MacBook Air · В сети').waitFor();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await photo.count(), 0);
+    await shot(state);
+    await page.goBack();
+    await chat.getByText('Сообщение 30', {exact:true}).waitFor();
+    await header.getByText('Secretary', {exact:true}).waitFor();
+    await counter(8).waitFor();
+    await preserved();
+    await photo.waitFor();
+  }
   await shot('return');
 
   await chat.evaluate(el => el.scrollTop = el.scrollHeight);

@@ -119,14 +119,14 @@ test('поисковый индекс перестраивается при см
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
 
-test('удаление события очищает поиск, даже если rowid используется повторно', () => {
+test('удаление всех событий очищает поиск и не освобождает rowid', () => {
   const db = openDatabase(':memory:');
   try {
     const id = writeEvent(db, 2, {type:'result', result:'удалённый факт'});
     expect(recall(db, 2, 'удалённый')).toHaveLength(1);
     db.query('DELETE FROM events WHERE session_id = ?').run(2);
     expect(recall(db, 2, 'удалённый')).toEqual([]);
-    expect(writeEvent(db, 2, {type:'result', result:'новый факт'})).toBe(id);
+    expect(writeEvent(db, 2, {type:'result', result:'новый факт'})).toBeGreaterThan(id);
     expect(recall(db, 2, 'новый')).toHaveLength(1);
     expect(recall(db, 2, 'удалённый')).toEqual([]);
   } finally { db.close(); }
@@ -163,4 +163,26 @@ test('миграция версии 2 связывает FTS rowid с исход
     db.query('DELETE FROM events WHERE rowid = ?').run(id);
     expect(recall(db, 2, 'сохранённый')).toEqual([]);
   } finally { db.close(); }
+});
+
+test('после удаления конца старой истории и перезапуска rowid растёт между сессиями', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-event-id-'));
+  const path = join(dir, 'db');
+  try {
+    const old = new Database(path);
+    old.run('CREATE TABLE events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)');
+    old.run(`INSERT INTO events(rowid, session_id, json, time) VALUES
+      (7, 1, '{"type":"result","result":"архив"}', ''),
+      (42, 2, '{}', ''), (43, 2, '{}', '')`);
+    old.close();
+    let db = openDatabase(path);
+    db.run('DELETE FROM events WHERE session_id = 2');
+    db.close();
+    db = openDatabase(path);
+    try {
+      expect(db.query('SELECT rowid FROM events').all()).toEqual([{ rowid: 7 }]);
+      expect(recall(db, 1, 'архив')).toHaveLength(1);
+      expect(writeEvent(db, 3, { type: 'status' })).toBeGreaterThan(43);
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

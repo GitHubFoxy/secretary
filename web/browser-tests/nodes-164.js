@@ -6,7 +6,6 @@ import { chromium } from 'playwright-core';
 
 const dist = process.argv[2];
 const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
-const project = '/home/dev/project';
 
 async function mockHost(page, extra = [], machine = laptop, messages = []) {
   const commands = [];
@@ -50,8 +49,10 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
   }};
 }
 
-for (const mobile of [false, true]) {
-  test(`#164 Chromium ${mobile ? 'mobile' : 'desktop'}`, async t => {
+for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
+  const machine = platform === 'win32' ? {...laptop, platform, home:'D:\\Users\\Demo'} : laptop;
+  const project = platform === 'win32' ? 'D:\\Users\\Demo\\My Project' : '/home/dev/project';
+  test(`#164 Chromium ${platform} ${mobile ? 'mobile' : 'desktop'}`, async t => {
     const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
     t.after(() => browser.close());
     const page = await browser.newPage({
@@ -62,7 +63,7 @@ for (const mobile of [false, true]) {
     const activate = locator => mobile ? locator.tap() : locator.click();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    const host = await mockHost(page);
+    const host = await mockHost(page, [], machine);
     const button = name => page.getByRole('button', {name, exact:true});
     await page.goto('https://host.test/');
     await activate(button('Список сессий'));
@@ -75,11 +76,23 @@ for (const mobile of [false, true]) {
     assert.equal(await picker.inputValue(), laptop.id);
     assert.equal(await folder.inputValue(), '');
     assert(await button('Создать тред').isDisabled());
+    await folder.fill(platform === 'win32' ? '/home/dev' : 'D:\\Users\\Demo');
+    assert(await button('Создать тред').isDisabled());
     await folder.fill(project);
     await picker.selectOption('');
     assert.equal(await folder.inputValue(), '');
     assert(await button('Создать тред').isDisabled());
+    if (platform === 'win32') {
+      await page.route('**/model-details?harness=codex', route =>
+        route.fulfill({status:503, body:'PRIVATE-CATALOG-ERROR'}), {times:1});
+    }
     await picker.selectOption(laptop.id);
+    if (platform === 'win32') {
+      await page.getByPlaceholder('ID модели').waitFor();
+      assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE-CATALOG-ERROR/);
+      await activate(button('Повторить загрузку списка моделей'));
+      await page.locator('select#picker-model option[value="test"]').waitFor({state:'attached'});
+    }
     assert.equal(await folder.inputValue(), project);
     await activate(button('Создать тред'));
 
@@ -187,17 +200,14 @@ test('Машина в шапке открывает полный путь без
       await activate(dialog.getByRole('button',{name:'Закрыть'}));
       await dialog.waitFor({state:'hidden'});
       const running = header.getByText(session.node_id ? 'Работает' : 'Работаю…',{exact:true});
-      for (const n of [1,7,11]) {
+      for (const n of [1,5,11]) {
         host.running(session.id, n);
-        const counter = header.getByRole('button',{name:n === 1 ? '1 агент' : n + ' агентов',exact:true});
-        await counter.waitFor();
         await running.waitFor();
         assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
         if (session.node_id) assert((await header.getByText(/MacBook Air/).boundingBox()).width > 20);
         const work = await running.boundingBox();
-        const count = await counter.boundingBox();
-        assert(work.x + work.width <= count.x || work.y + work.height <= count.y);
-        assert(count.x + count.width <= (await button.boundingBox()).x, JSON.stringify({width,n,work,count,machine:await button.boundingBox()}));
+        assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 1);
+        assert(work.x + work.width <= (await button.boundingBox()).x);
         assert((await header.boundingBox()).height <= 60);
         await shot(n === 1 ? 'running' : 'running-' + n);
       }

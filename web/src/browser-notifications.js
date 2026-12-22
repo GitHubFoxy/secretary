@@ -64,6 +64,8 @@ export function createReplyNotifications({request, open, native}) {
   const cards = new Map();
   const timers = new Map();
   let lastHost, pendingClick, saveBaseline;
+  // Event cursors are unique within one Host database, including across threads.
+  const unconfirmed = new Map();
   const enabled = () => {
     try { saveBaseline?.(); } catch { /* Storage may be unavailable. */ }
   };
@@ -106,6 +108,7 @@ export function createReplyNotifications({request, open, native}) {
   function disconnect() {
     // Resume an active subscription only. If disabled before disconnect, skip the offline backlog.
     if (current && !notificationsEnabled()) saveBaseline = undefined;
+    if (current) for (const timer of current.retries.values()) clearTimeout(timer);
     current = null;
     for (const [timer, resolve] of timers) {
       clearTimeout(timer);
@@ -114,12 +117,22 @@ export function createReplyNotifications({request, open, native}) {
     timers.clear();
   }
 
-  function connect(host, maximum) {
+  function connect(host, maximum, readSync) {
     disconnect();
-    if (host !== lastHost) closeCards();
+    const changedHost = host !== lastHost;
+    if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host};
+    const session = current = {host, readSync, confirmed:new Set(), retries:new Map()};
+    if (!readSync || !host || changedHost) unconfirmed.clear();
+    else {
+      const outstanding = [...unconfirmed.values()];
+      queueMicrotask(() => {
+        if (current !== session) return;
+        for (const command of outstanding)
+          if (unconfirmed.get(readKey(command)) === command) transmit(session, command);
+      });
+    }
     const click = pendingClick;
     pendingClick = null;
     if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
@@ -184,11 +197,29 @@ export function createReplyNotifications({request, open, native}) {
     }
 
     async function replay(version) {
+      let ahead;
       let after = await update(version, state => {
-        // A restored database can reuse cursors beyond the new maximum.
-        state.through = Math.min(state.through ?? maximum, maximum);
-        state.ids = state.ids.filter(id => id <= maximum);
+        state.through ??= maximum;
+        if (readSync) {
+          ahead = new Set(state.ids.filter(id => id > maximum));
+        } else {
+          state.through = Math.min(state.through, maximum);
+          state.ids = state.ids.filter(id => id <= maximum);
+        }
       });
+      // A late hello can trail another tab. Only rewind after a fresh server
+      // snapshot and only if no tab advanced the shared cursor meanwhile.
+      if (readSync && (after > maximum || ahead?.size) && current === session) {
+        const snapshot = await request({type:'replyWatermark'});
+        if (current !== session || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
+        maximum = snapshot.replyCursor;
+        latest = Math.max(latest, maximum);
+        after = await update(version, state => {
+          if (state.through === after) state.through = Math.min(state.through, maximum);
+          // Prune stale IDs independently of cursor advancement, preserving new marks.
+          state.ids = state.ids.filter(id => id <= maximum || !ahead.has(id));
+        });
+      }
       if (current !== session || !valid(after)) return;
       // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
       const active = new Map(cards);
@@ -255,15 +286,57 @@ export function createReplyNotifications({request, open, native}) {
     if (destroyed) return;
     if (msg.type === 'hello') {
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
-      connect(host, msg.replyCursor);
+      connect(host, msg.replyCursor, msg.readSync === true);
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
-    else if (msg.type === 'replySeen' && valid(msg.cursor)) current?.read?.(msg.cursor);
+    else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
+      if (msg.replyHost && msg.replyHost !== current.host) return;
+      confirm(current, msg);
+      if ((msg.sessionId ?? 1) === 1) current.read?.(msg.cursor);
+    }
   }
 
-  async function seen(cursor) {
+  function readKey({sessionId = 1, cursor}) {
+    return `${sessionId}:${cursor}`;
+  }
+
+  function confirm(session, command) {
+    const key = readKey(command);
+    clearTimeout(session.retries.get(key));
+    session.retries.delete(key);
+    unconfirmed.delete(key);
+    session.confirmed.add(key);
+    if (session.confirmed.size > 512) session.confirmed.delete(session.confirmed.values().next().value);
+  }
+
+  async function transmit(session, command, delay = 1000) {
+    try {
+      await request(command);
+      if (current === session) confirm(session, command);
+    } catch (error) {
+      const key = readKey(command);
+      if (current !== session || unconfirmed.get(key) !== command || error?.disconnected) return;
+      if (!error?.uncertain) return unconfirmed.delete(key);
+      session.retries.set(key, setTimeout(() => {
+        session.retries.delete(key);
+        if (current === session && unconfirmed.get(key) === command)
+          transmit(session, command, Math.min(30000, delay * 2));
+      }, delay));
+    }
+  }
+
+  async function seen(cursor, sessionId) {
     if (!current?.host || !valid(cursor) || !cursor) return;
-    current.read?.(cursor);
-    try { await request({type:'replySeen', cursor}); } catch { /* Socket closed. */ }
+    if (!current.readSync && sessionId != null && sessionId !== 1) return;
+    const command = {type:'replySeen', cursor};
+    if (current.readSync) {
+      if (!valid(sessionId) || !sessionId) return;
+      Object.assign(command, {sessionId, replyHost:current.host});
+    }
+    const key = readKey(command);
+    if (current.confirmed.has(key) || unconfirmed.has(key)) return;
+    if (current.readSync) unconfirmed.set(key, command);
+    if ((command.sessionId ?? 1) === 1) current.read?.(cursor);
+    await transmit(current, command);
   }
 
   function destroy() {

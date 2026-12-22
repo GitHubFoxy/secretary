@@ -1,3 +1,5 @@
+import { validNodeFolder } from './node-folder.js';
+import { restoreReplies, replyHello, unreadCounts } from './replies';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { FactAccess } from './fact-access';
@@ -28,14 +30,18 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'experimentalMode'; enabled: boolean }) => void;
+  publish?: (event: ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
 export class SessionCreationRejected extends Error {}
 
 export class Sessions {
-  readonly callTasks = new CallTasks(this, settings => this.insert(settings));
+  readonly callTasks = new CallTasks(this, settings => {
+    const session = this.insert(settings);
+    session.callTask = true;
+    return session;
+  });
   readonly facts: FactAccess;
   readonly schedules: Schedules;
   private readonly reports: ReportOutbox;
@@ -56,12 +62,27 @@ export class Sessions {
     this.options.publish?.({ type: 'experimentalMode', enabled });
   }
 
-  replySeen(cursor: number) {
+  replySeen(cursor: number, sessionId = SECRETARY_ID, replyHost?: string) {
     if (!Number.isSafeInteger(cursor) || cursor <= 0) throw new Error('Некорректный cursor');
-    const pending = this.get(SECRETARY_ID).pendingReply;
-    if (pending?.cursor === cursor) pending.seen = true;
-    else if (!this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ?').run(cursor).changes)
-      throw new Error('Ответ не найден');
+    if (!Number.isSafeInteger(sessionId)) throw new Error('Некорректный sessionId');
+    if (replyHost !== undefined && replyHost !== replyHello(this.db).replyHost) throw new Error('Другой Host');
+    const pending = this.get(sessionId).pendingReply;
+    if (pending?.cursor === cursor) {
+      // Only a successful turn can turn this observation into a receipt.
+      pending.receipt ??= Promise.withResolvers<boolean>();
+      return pending.receipt.promise;
+    }
+    const row = this.db.query('SELECT seen FROM chat_replies WHERE cursor = ? AND session_id = ?')
+      .get(cursor, sessionId) as {seen: number} | null;
+    if (!row) throw new Error('Ответ не найден');
+    if (row.seen) return true;
+    this.db.transaction(() => {
+      const result = this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
+      if (!result.changes) throw new Error('Не удалось сохранить прочтение');
+    })();
+    this.options.publish?.({type:'replySeen', cursor, sessionId});
+    this.options.publish?.(unreadCounts(this.db));
+    return true;
   }
 
   authorizeMcp(id: number, authorization: string | null) {
@@ -102,6 +123,7 @@ export class Sessions {
   // Loads every Session. Turns that were running when Secretary died are marked interrupted;
   // their messages already in flight become delivery_uncertain inside each queue.
   load(secretaryFolder: string) {
+    restoreReplies(this.db);
     this.folder = secretaryFolder;
     const emit = (id: number, event: object) => this.get(id).emit(event);
     this.approvals = { skills: new Skills(secretaryFolder, emit), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
@@ -161,14 +183,14 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false }: { clientMessageId?: string; immediate?: boolean } = {}) {
+  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false }: { clientMessageId?: string; immediate?: boolean; delegated?: boolean } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
-    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId);
+    target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated && row.parent_id === null);
     return { id: target.id, status: target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status };
   }
 
@@ -217,9 +239,15 @@ export class Sessions {
       using reservation = parent ? this.reserveChild(parent.id) : null;
       await this.check(settings, nodeId);
       if (parent) this.get(parent.id).requireAccess();
-      if (nodeId !== null) this.requireNode(nodeId);
-      if (nodeId !== null && (!settings.folder.startsWith('/') || settings.folder.includes('\0'))) throw new Error('Для Node нужен абсолютный путь');
-      folder = nodeId === null ? hostPath(settings.folder) : settings.folder;
+      if (nodeId === null) {
+        if (/^(?:[a-z]:|\\|\/\/)/i.test(settings.folder) || settings.folder.includes('\0'))
+          throw new Error('Недопустимый путь на Host');
+        folder = hostPath(settings.folder);
+      } else {
+        if (!validNodeFolder(settings.folder, this.requireNode(nodeId).platform))
+          throw new Error('Нужен абсолютный путь на выбранной машине');
+        folder = settings.folder;
+      }
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
     }
@@ -248,6 +276,7 @@ export class Sessions {
     session.delete();
     this.all.delete(session.id);
     this.tokens.delete(session.id);
+    this.options.publish?.(unreadCounts(this.db));
     this.options.onChange();
   }
 
@@ -279,7 +308,7 @@ export class Sessions {
     if (node_id === null) return this.options.turns[harness];
     const nodes = this.options.nodes;
     const node = nodes?.list().find(n => n.id === node_id);
-    if (!nodes || !node?.online || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
+    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
     return (options, text, images) => {
       const run = nodes.turn(node_id, row.id, harness);
       // The remote process may start even if the first acknowledgement never arrives.
@@ -311,28 +340,33 @@ export class Sessions {
     this.all.set(session.id, session);
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
-      if (session.id === SECRETARY_ID && event.type === 'owner_reply') {
+      if (session.id === SECRETARY_ID && event.type === 'owner_reply' && !event.voice) {
+        this.options.publish?.(unreadCounts(this.db));
         this.options.onEvent(session, {type:'secretary_reply', text:markdownText(event.text), cursor});
       }
       if (event.type === 'status') this.options.onChange();
     });
-    session.onUsageLimit = ({ resetsAt }, source) => {
+    session.onUsageLimit = ({ resetsAt }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const now = Date.now();
       const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился', undefined, new Date(at).toISOString());
       const info = session.info;
-      if (info.parent_id) this.all.get(info.parent_id)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
+      if (recipient) this.all.get(recipient)?.enqueueScheduled(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reply, reportId) => {
       const discard = () => this.reports.discard(reportId);
       if (this.schedules.cancelled(session.id)) return discard();
       if (this.callTasks.report(session, source, answer, discard)) return;
       if (reply) {
-        const { cursor, seen } = reply;
-        this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
-        if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+        const { cursor, receipt } = reply;
+        if (receipt) {
+          this.options.publish?.({type:'replySeen', cursor, sessionId:session.id});
+        } else {
+          this.options.publish?.(unreadCounts(this.db));
+          if (session.id === SECRETARY_ID) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
+        }
       }
       if (reportId) this.reports.deliver(reportId);
     };

@@ -1,4 +1,5 @@
 <script>
+  import MachineSetupHint from './MachineSetupHint.svelte';
   import Icon from './Icon.svelte';
   import { machineLabel, pairingOrigin } from '../nodes.js';
 
@@ -48,7 +49,7 @@
         {#if node.harnesses.length}
           <button class="btn w-full break-all" disabled={!connected || busy} onclick={() => onthread(node.id)}>Создать тред на {node.name}</button>
         {:else}
-          <p class="w-full text-amber-300">Запустите агент на этой машине, чтобы выбрать папку и создать тред.</p>
+          <MachineSetupHint online={connected && node.online} />
         {/if}
       </div>
     {/each}

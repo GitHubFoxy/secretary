@@ -65,9 +65,10 @@ export function classifyAnswer(event: any) {
   if (text === null) return null;
   const phase = event.params?.item?.phase;
   const kind = chatMessage(event)?.kind;
-  const final = kind === 'agent' && !event.parent_tool_use_id && (!phase || phase === 'final_answer')
-    ? ownerReplyText(text) : '';
-  return { text, final, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
+  const topLevel = !event.parent_tool_use_id && (!phase || phase === 'final_answer');
+  const final = kind === 'agent' && topLevel ? ownerReplyText(text) : '';
+  const noReply = topLevel && text.trim() === 'NO_REPLY';
+  return { text, final, noReply, error: kind === 'error', codexFinal: !!final && event.method === 'item/completed' && phase === 'final_answer' };
 }
 
 export function speechAnswer(event: any) {

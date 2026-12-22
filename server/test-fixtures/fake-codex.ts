@@ -43,7 +43,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const turn = { id: 'turn-1' };
     send({ id, result: { turn } });
     if (text.includes('LONG')) { busy = turn.id; return; }
-    send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: `ANSWER ${text}` } } });
+    send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: text === "ping" ? "pong" : `ANSWER ${text}` } } });
     send({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } });
   }
 }).on('close', () => process.exit(0));

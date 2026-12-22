@@ -27,6 +27,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
+      const record = isSecretary ? secretary.delegationRecorder() : undefined;
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
       const msg = await req.json();
@@ -48,9 +49,18 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.method === 'tools/call') {
         try {
           reauthorize();
-          return ok({ content: [{ type: 'text', text: JSON.stringify(await dispatcher.execute(msg.params.name, msg.params.arguments || {})) }] });
+          const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
+          if (record && msg.params.name === 'send') {
+            const {id, status} = result as {id:number; status:string};
+            record(id, status === 'queued' ? 'queued' : 'accepted');
+          }
+          return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
         catch (error) {
+          if (record && msg.params?.name === 'send') {
+            const id = msg.params.arguments?.id;
+            record(Number.isSafeInteger(id) && id > 0 ? id : 0, 'error');
+          }
           const text = nodeId === null ? String(error)
             : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';
           return ok({ isError: true, content: [{ type: 'text', text }] });

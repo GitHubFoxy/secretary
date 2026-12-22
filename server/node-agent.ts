@@ -20,11 +20,27 @@ function origin(input: string) {
 }
 
 async function readCode() {
-  if (!process.stdin.isTTY) return (await Bun.stdin.text()).trim();
-  const result = Bun.spawnSync(['/bin/bash', '-c', 'read -rs -p "Код сопряжения: " code && printf "%s" "$code"'],
-    { stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
-  console.error();
-  return result.success ? result.stdout.toString().trim() : '';
+  const input = process.stdin;
+  if (!input.isTTY) return (await Bun.stdin.text()).trim();
+  const wasRaw = input.isRaw;
+  input.setRawMode(true);
+  try {
+    process.stderr.write('Код сопряжения: ');
+    let code = '';
+    for await (const chunk of input) {
+      for (const char of chunk.toString()) {
+        if (char === '\r' || char === '\n') return code.trim();
+        if (char === '\x03' || char === '\x04') return '';
+        if (char === '\b' || char === '\x7f') code = code.slice(0, -1);
+        else code += char;
+      }
+    }
+    return '';
+  } finally {
+    input.setRawMode(wasRaw);
+    input.pause();
+    console.error();
+  }
 }
 
 function credentials(data: any) {
@@ -45,6 +61,7 @@ async function pair(host: string, replace: boolean) {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }), signal: AbortSignal.timeout(timeout),
   });
+  if (response.status === 403) throw new Error('Ошибка сопряжения (HTTP 403). Проверьте адрес Host и получите новый код сопряжения.');
   if (!response.ok) throw new Error(`Ошибка сопряжения (HTTP ${response.status})`);
   const data = credentials(await response.json().catch(() => null));
   const tmp = `${config}.${crypto.randomUUID()}`;

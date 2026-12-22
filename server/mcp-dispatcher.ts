@@ -183,7 +183,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           if (isSecretary) {
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
             const { clientMessageId } = args;
-            const result = sessions.sendToSpecialist(args.id, args.message, { immediate: args.immediate === true, clientMessageId });
+            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, immediate: args.immediate === true, clientMessageId });
             if (clientMessageId === undefined) return result;
             const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
               'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'

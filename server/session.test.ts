@@ -1,13 +1,13 @@
-import { publishUnread, replies, replyHello } from './replies';
+import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
 import { Nodes } from './nodes';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spyOn, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { openDatabase, recall } from './database';
+import { openDatabase, recall, writeEvent } from './database';
 import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
@@ -760,6 +760,35 @@ function machines(db = openDatabase(':memory:')) {
   return { ...env, node, routes };
 }
 
+test('Windows: маршрут и формат папки задаёт привязанная Node', async () => {
+  const { create, node, calls, routes } = machines();
+  const folder = 'C:\\Users\\Demo Name\\work';
+  for (const nodeId of [null, 'n', 'missing'])
+    await expect(create({ nodeId, folder, platform: 'win32' })).rejects.toThrow();
+  node.platform = 'win32';
+  await expect(create({ nodeId: 'n', folder: '/tmp', platform: 'linux' })).rejects.toThrow();
+  const s = await create({ nodeId: 'n', folder });
+  node.platform = 'linux';
+  s.send('test');
+  expect(routes).toEqual([]);
+  expect(calls).toHaveLength(0);
+  node.platform = 'win32';
+  s.resumePending();
+  expect(routes).toEqual(['n/' + s.id + '/claude']);
+  expect(calls[0].options.folder).toBe(folder);
+  calls[0].start();
+  calls[0].answer('ok');
+});
+
+test('локальные папки по-прежнему разрешаются от HOME, чужие Windows-пути не становятся локальными', async () => {
+  const {create} = machines();
+  for (const folder of ['~/project', 'project']) {
+    expect((await create({folder})).info.folder).toBe(join(homedir(), 'project'));
+  }
+  for (const folder of ['C:/project', '\\\\server\\share', 'C:project'])
+    await expect(create({folder})).rejects.toThrow();
+});
+
 test('Node сохраняет привязку, ждёт связи и получает ход Worker с отчётом родителю', async () => {
   const { sessions, create, node, routes, calls } = machines();
   expect(sessions.nodes).toEqual([node]);
@@ -1459,7 +1488,7 @@ test('активный звонок отличается от прерванно
 
 async function voiceTask() {
   const folder = mkdtempSync(join(tmpdir(), 'task-'));
-  const {sessions, calls, published} = setup(undefined, folder);
+  const {db, sessions, calls, published} = setup(undefined, folder);
   const parent = sessions.get(1);
   const target = Object.assign(() => {}, {signal:new AbortController().signal});
   const callId = crypto.randomUUID();
@@ -1475,7 +1504,7 @@ async function voiceTask() {
   await tick();
   say();
   return {
-    calls, published, parent, child, say,
+    db, calls, published, parent, child, say,
     update: () => sessions.callTasks.run({action:'update', taskId, message:'новое'}),
     cancel: () => sessions.callTasks.run({action:'cancel', taskId}),
     [Symbol.dispose]() { rmSync(folder, {recursive:true, force:true}); },
@@ -1487,6 +1516,7 @@ test('замена до доставки отчёта сохраняет ист�
   p.calls[1].answer('OLDRESULT');
   await tick();
   expect(p.parent.queue.length).toBe(1);
+  expect(unreadCounts(p.db).counts).toEqual({});
   expect((await p.update()).taskId).toBe(p.child.id);
   await p.update();
   expect(p.calls).toHaveLength(4);
@@ -2016,6 +2046,7 @@ test.each(['stop','interrupt','result'])('restart during %s must not revive the 
   else if (action === 'stop') s.stop();
   else s.interrupt();
   const next = setup(first.db);
+  expect(unreadCounts(first.db).counts).toEqual({});
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
 });
@@ -2593,6 +2624,79 @@ test('синхронизация проверяет поздний ответ з
   expect(chatPage(db,2,undefined,[cmd.callId]).refreshedCalls).toBeUndefined();
 });
 
+test('раннее прочтение Specialist не затрагивает соседний ответ и журнал Android', async () => {
+  const {db, sessions, calls, create, published} = setup();
+  const thread = await create();
+  const host = replyHello(db).replyHost;
+  for (const text of ['один', 'два']) {
+    thread.send(text);
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent({type:'result', result:'готово'});
+    const cursor = chatPage(db, thread.id).messages.at(-1)!.cursor;
+    expect(() => sessions.replySeen(cursor)).toThrow();
+    expect(() => sessions.replySeen(cursor, thread.id, 'чужой')).toThrow();
+    if (text === 'два') sessions.replySeen(cursor, thread.id, host);
+    call.end(true);
+    await tick();
+  }
+  expect(unreadCounts(db).counts).toEqual({[thread.id]:1});
+  expect(replies(db, 0)).toEqual({items:[], through:0, hasMore:false});
+  expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
+  sessions.delete(thread.id);
+  expect(unreadCounts(db).counts).toEqual({});
+});
+
+test.each([true, false])('голосовой ход не создаёт непрочитанный ответ, звонок %s', async call => {
+  const {sessions, calls, db, published} = setup();
+  sessions.setExperimentalMode(true);
+  sessions.get(1).send('вопрос', undefined, false, true, () => {}, undefined, undefined, call ? 'call' : undefined);
+  calls[0].start();
+  calls[0].answer('ответ');
+  await tick();
+  expect(replies(db, 0).items).toEqual([]);
+  expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
+  expect(published.some(event => event.type === 'speech_event')).toBe(true);
+});
+
+test('ранняя квитанция подтверждается только после записи успешного хода', async () => {
+  const {db, calls, sessions} = setup();
+  for (const completed of [false, true]) {
+    sessions.get(1).send('вопрос');
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent({type:'result', result:'ответ'});
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipt = sessions.replySeen(cursor);
+    call.end(completed);
+    expect(await receipt).toBe(completed);
+    expect(replyHello(db).replyCursor).toBe(completed ? cursor : 0);
+    expect(unreadCounts(db).counts).toEqual({});
+  }
+});
+
+test('миграция сохраняет квитанции Android и не переносит архив Specialist в счётчики', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'read-migration-'));
+  const path = join(dir, 'history.sqlite');
+  try {
+    const old = new Database(path);
+    old.exec('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+    old.exec('CREATE TABLE secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
+    for (const id of [1,1,2]) {
+      old.query('INSERT INTO events VALUES (?, ?, ?)').run(id, JSON.stringify({type:'result', result:'архив'}), new Date().toISOString());
+    }
+    old.query('INSERT INTO events VALUES (1, ?, ?)').run(JSON.stringify({type:'result', result:'озвучено', callId:'old-call'}), new Date().toISOString());
+    old.exec('INSERT INTO secretary_replies VALUES (1,0),(2,1),(4,0)');
+    old.close();
+    const db = openDatabase(path);
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(replies(db, 0)).toEqual({items:[{cursor:1, text:'архив'}], through:4, hasMore:false});
+    expect(db.query('SELECT text FROM call_turns WHERE event_id=4').get()).toEqual({text:'озвучено'});
+    expect(db.query("SELECT seen FROM secretary_replies WHERE cursor=4").get()).toEqual({seen:0});
+    db.close();
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
 test('очередь и отмена различают старый отчёт и тот же текст Owner', () => {
   const { sessions, published } = setup();
   const queue = sessions.get(1).queue;
@@ -2765,6 +2869,98 @@ test('сбой записи автонавыка не блокирует сле�
   expect(sessions.facts.skills.view().versions).toEqual([]);
 });
 
+test('отложенная рассылка пропускает старую запись звонка и сохраняет курсор', async () => {
+  const {db} = setup();
+  const cursor = writeEvent(db, 1, {type:'result', result:'голос', callId:'call'});
+  db.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
+  const notifications: object[] = [];
+  await publishUnread(db, {type:'secretary_reply', cursor, text:'голос'}, event => notifications.push(event));
+  expect(notifications).toEqual([]);
+  expect(unreadCounts(db).counts).toEqual({});
+  expect(replies(db, 0)).toEqual({items:[], through:cursor, hasMore:false});
+  expect(replies(db, cursor).items).toEqual([]);
+  db.close();
+});
+
+for (const seen of [false, true]) {
+  test(`после отказа регистрации восстанавливается один подтверждённый ответ, раннее чтение ${seen}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'reply-recovery-'));
+    const path = join(dir, 'history.sqlite');
+    let db = openDatabase(path);
+    try {
+      const {calls, sessions, published} = setup(db);
+      sessions.get(1).send('вопрос');
+      calls[0].start();
+      calls[0].options.onEvent({type:'result', result:'ответ'});
+      const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+      const receipts = seen ? [sessions.replySeen(cursor), sessions.replySeen(cursor)] : [];
+      db.exec("CREATE TEMP TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+      calls[0].end(true);
+      await tick();
+      expect(await Promise.all(receipts)).toEqual(seen ? [false, false] : []);
+      expect(replyHello(db).replyCursor).toBe(0);
+      expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+      expect(() => setup(db)).toThrow('disk');
+      for (let i = 0; i < 2; i++) {
+        db.close();
+        db = openDatabase(path);
+        const restored = setup(db);
+        expect(replyHello(db).replyCursor).toBe(cursor);
+        expect(replies(db, 0).items).toEqual(seen || i ? [] : [{cursor, text:'ответ'}]);
+        expect(unreadCounts(db).counts).toEqual(seen || i ? {} : {1:1});
+        expect(restored.sessions.replySeen(cursor)).toBe(true);
+        expect(restored.published.some(e => e.type === 'secretary_reply')).toBe(false);
+      }
+    } finally {
+      db.close();
+      rmSync(dir, {recursive:true, force:true});
+    }
+  });
+}
+
+test('две ранние квитанции относятся только к последнему успешному финалу', async () => {
+  const {db, calls, sessions, published} = setup();
+  const main = sessions.get(1);
+  for (const action of ['interrupt', 'stop', 'failed', 'success']) {
+    main.send('вопрос');
+    const call = calls.at(-1)!;
+    call.start();
+    call.options.onEvent(codexMessage('первый', 'final_answer'));
+    const first = sessions.replySeen(chatPage(db, 1).messages.at(-1)!.cursor);
+    call.options.onEvent(codexMessage('второй', 'final_answer'));
+    expect(await first).toBe(false);
+    const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
+    const receipts = [sessions.replySeen(cursor), sessions.replySeen(cursor)];
+    if (action === 'interrupt') main.interrupt();
+    if (action === 'stop') main.stop();
+    if (action === 'failed') call.options.onEvent({method:'turn/completed', params:{turn:{status:'failed'}}});
+    call.end(true);
+    const ok = action === 'success';
+    expect(await Promise.all(receipts)).toEqual([ok, ok]);
+    await tick();
+    setup(db);
+    expect(replyHello(db).replyCursor).toBe(ok ? cursor : 0);
+    expect(unreadCounts(db).counts).toEqual({});
+  }
+  expect(published.some(e => e.type === 'secretary_reply')).toBe(false);
+});
+
+test('ошибка отметки прочтения не подтверждает её другому клиенту', async () => {
+  const {db, sessions, calls} = setup();
+  sessions.get(1).send('вопрос');
+  calls[0].start();
+  calls[0].answer('ответ');
+  await tick();
+  const cursor = replyHello(db).replyCursor;
+  db.exec("CREATE TRIGGER broken AFTER UPDATE ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(() => sessions.replySeen(cursor)).toThrow('disk');
+  expect(unreadCounts(db).counts).toEqual({1:1});
+  db.exec('DROP TRIGGER broken');
+  expect(sessions.replySeen(cursor)).toBe(true);
+  expect(sessions.replySeen(cursor)).toBe(true);
+  expect(unreadCounts(db).counts).toEqual({});
+});
+
 for (const reason of ['offline', 'missing harness']) test('Node сразу показывает отменяемую очередь: '+reason, async () => {
   const {create, node, sessions, published, calls} = machines();
   const thread = await create({nodeId:node.id});
@@ -2781,4 +2977,67 @@ for (const reason of ['offline', 'missing harness']) test('Node сразу по�
   sessions.resumePending();
   expect(calls).toHaveLength(0);
   expect(history(thread)).toEqual(['cancelled не запускать']);
+});
+
+test('обратный маршрут переживает рестарт очереди и отчёта, но не переносится на личное сообщение', async () => {
+  const {db, sessions, node, create} = machines();
+  const mac = await create({nodeId:node.id});
+  node.online = false;
+  sessions.sendToSpecialist(mac.id, 'ping', {delegated:true});
+  const online = machines(db);
+  online.sessions.resumePending();
+  const [ping] = online.calls;
+  expect(ping.text).toBe('ping');
+  ping.start();
+  ping.options.onEvent({type:'result', result:'pong'});
+  expect(db.query('SELECT child_id, parent_id FROM pending_reports').values()).toEqual([[mac.id,1]]);
+  const next = machines(db);
+  expect(next.sessions.get(1).queue.list()).toMatchObject([{reportText:'pong'}]);
+  expect(db.query('SELECT * FROM pending_reports').all()).toEqual([]);
+  const last = machines(db);
+  last.sessions.resumePending();
+  last.sessions.resumePending(node.id);
+  expect(last.calls).toHaveLength(1);
+  last.calls[0].start();
+  last.calls[0].answer('NO_REPLY');
+  await tick();
+  expect(last.sessions.chatHistory(1, 20).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
+  expect(last.sessions.get(mac.id).info.parent_id).toBeNull();
+});
+
+test('срочное поручение не объединяется с личным сообщением, даже если у них одинаковый текст', async () => {
+  const {sessions, node, create, calls} = machines();
+  const mac = await create({nodeId:node.id});
+  node.online = false;
+  mac.send('позже');
+  sessions.sendToSpecialist(mac.id, 'ping', {delegated:true, immediate:true});
+  mac.send('ping', [], true);
+  node.online = true;
+  sessions.resumePending(node.id);
+  expect(calls[0].text).toBe('ping');
+  calls[0].start();
+  calls[0].answer('pong');
+  await tick();
+  expect(calls[1].text).toBe('ping');
+  expect(calls[2].text).toContain('] pong');
+  calls[1].start();
+  calls[1].answer('личное');
+  calls[2].start();
+  calls[2].answer('NO_REPLY');
+  await tick();
+  expect(sessions.get(1).queue.length).toBe(0);
+  expect(calls.map(c => c.text)).toHaveLength(4);
+});
+
+test('после восстановления активного локального поручения отчёт возвращается Secretary', async () => {
+  const {db, sessions, create, calls} = setup();
+  const child = await create();
+  sessions.sendToSpecialist(child.id, 'ping', {delegated:true});
+  calls[0].start();
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('pong');
+  await tick();
+  expect(restored.calls[1].text).toContain('] pong');
 });
