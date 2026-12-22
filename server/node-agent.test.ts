@@ -182,7 +182,7 @@ test('Node заменяет конфиг только явно, после ус�
     async fetch(req) {
       if (req.method === 'POST') {
         pairs++;
-        if (pairs === 1) return new Response('private-code', { status: 403 });
+        if (pairs === 1) return new Response('private-reason', { status: 403 });
         if (pairs === 2) return Response.json({ token: 'private-new' });
         await release.promise;
         return Response.json({ id: 'new', token: 'private-new' });
@@ -200,8 +200,10 @@ test('Node заменяет конфиг только явно, после ус�
   const pair = async (exit: number, ...flags: string[]) => {
     const proc = cli('pair', host.url.origin, ...flags);
     expect(await proc.exited).toBe(exit);
-    expect(await proc.stdout.text() + await proc.stderr.text()).not.toContain('private-');
+    const output = await proc.stdout.text() + await proc.stderr.text();
+    expect(output).not.toContain('private-');
     if (exit) expect(readFileSync(config, 'utf8')).toBe(old);
+    return output;
   };
   const agent = cli('run');
   try {
@@ -221,7 +223,9 @@ test('Node заменяет конфиг только явно, после ус�
     await pair(1, '--replace');
     renameSync(saved, config);
     expect(pairs).toBe(0);
-    await pair(1, '--replace');
+    const denied = await pair(1, '--replace');
+    expect(denied).toContain('HTTP 403');
+    expect(denied).toContain('Проверьте адрес Host и получите новый код сопряжения');
     await pair(1, '--replace');
     const replacing = pair(0, '--replace');
     await until(() => pairs === 3);

@@ -61,6 +61,7 @@ async function pair(host: string, replace: boolean) {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ code }), signal: AbortSignal.timeout(timeout),
   });
+  if (response.status === 403) throw new Error('Ошибка сопряжения (HTTP 403). Проверьте адрес Host и получите новый код сопряжения.');
   if (!response.ok) throw new Error(`Ошибка сопряжения (HTTP ${response.status})`);
   const data = credentials(await response.json().catch(() => null));
   const tmp = `${config}.${crypto.randomUUID()}`;
