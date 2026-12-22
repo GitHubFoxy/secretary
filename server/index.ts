@@ -108,6 +108,7 @@ const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(ev
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
+  replyWatermark: () => replyHello(db),
   replies: cmd => replies(db, cmd.after),
   replySeen: cmd => {
     sessions.replySeen(cmd.cursor);

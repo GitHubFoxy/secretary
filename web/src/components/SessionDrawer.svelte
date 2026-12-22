@@ -92,7 +92,7 @@
       <span class="flex min-w-0 items-center gap-2">
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
-        {@render badge(unread[s.id])}
+        {@render badge((unread[s.id] ?? 0) + (unfolded ? 0 : workers.reduce((n,w) => n + (unread[w.id] ?? 0), 0)))}
       </span>
       {#if active || s.node_id != null || nodes.length}
         <span class="flex items-baseline gap-1 whitespace-nowrap pl-3.5 text-xs text-neutral-400">

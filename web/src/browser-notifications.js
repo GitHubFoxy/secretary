@@ -108,6 +108,7 @@ export function createReplyNotifications({request, open, native}) {
   function disconnect() {
     // Resume an active subscription only. If disabled before disconnect, skip the offline backlog.
     if (current && !notificationsEnabled()) saveBaseline = undefined;
+    if (current) for (const timer of current.retries.values()) clearTimeout(timer);
     current = null;
     for (const [timer, resolve] of timers) {
       clearTimeout(timer);
@@ -122,11 +123,16 @@ export function createReplyNotifications({request, open, native}) {
     if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host, readSync, confirmed:new Set()};
+    const session = current = {host, readSync, confirmed:new Set(), retries:new Map()};
     if (!readSync || !host || changedHost) unconfirmed.clear();
-    else queueMicrotask(() => {
-      if (current === session) for (const command of unconfirmed.values()) transmit(session, command);
-    });
+    else {
+      const outstanding = [...unconfirmed.values()];
+      queueMicrotask(() => {
+        if (current !== session) return;
+        for (const command of outstanding)
+          if (unconfirmed.get(command.cursor) === command) transmit(session, command);
+      });
+    }
     const click = pendingClick;
     pendingClick = null;
     if (click && click.host === host && (!host || click.cursor <= maximum)) open(click.cursor);
@@ -192,10 +198,25 @@ export function createReplyNotifications({request, open, native}) {
 
     async function replay(version) {
       let after = await update(version, state => {
-        // A restored database can reuse cursors beyond the new maximum.
-        state.through = Math.min(state.through ?? maximum, maximum);
-        state.ids = state.ids.filter(id => id <= maximum);
+        state.through ??= maximum;
+        if (!readSync) {
+          state.through = Math.min(state.through, maximum);
+          state.ids = state.ids.filter(id => id <= maximum);
+        }
       });
+      // A late hello can trail another tab. Only rewind after a fresh server
+      // snapshot and only if no tab advanced the shared cursor meanwhile.
+      if (readSync && after > maximum && current === session) {
+        const snapshot = await request({type:'replyWatermark'});
+        if (current !== session || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
+        maximum = snapshot.replyCursor;
+        latest = Math.max(latest, maximum);
+        if (after > maximum) after = await update(version, state => {
+          if (state.through !== after) return;
+          state.through = maximum;
+          state.ids = state.ids.filter(id => id <= maximum);
+        });
+      }
       if (current !== session || !valid(after)) return;
       // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
       const active = new Map(cards);
@@ -272,18 +293,26 @@ export function createReplyNotifications({request, open, native}) {
   }
 
   function confirm(session, cursor) {
+    clearTimeout(session.retries.get(cursor));
+    session.retries.delete(cursor);
     unconfirmed.delete(cursor);
     session.confirmed.add(cursor);
     if (session.confirmed.size > 512) session.confirmed.delete(session.confirmed.values().next().value);
   }
 
-  async function transmit(session, command) {
+  async function transmit(session, command, delay = 1000) {
     try {
       await request(command);
       if (current === session) confirm(session, command.cursor);
     } catch (error) {
-      // Only a transport failure can leave an accepted command without a reply.
-      if (current === session && !error?.disconnected && !error?.uncertain) unconfirmed.delete(command.cursor);
+      const {cursor} = command;
+      if (current !== session || unconfirmed.get(cursor) !== command || error?.disconnected) return;
+      if (!error?.uncertain) return unconfirmed.delete(cursor);
+      session.retries.set(cursor, setTimeout(() => {
+        session.retries.delete(cursor);
+        if (current === session && unconfirmed.get(cursor) === command)
+          transmit(session, command, Math.min(30000, delay * 2));
+      }, delay));
     }
   }
 

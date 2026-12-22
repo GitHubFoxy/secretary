@@ -446,3 +446,44 @@ test('чтение одного ответа на двух вкладках за
   await phone.seen(11, 1);
   expect(commands).toHaveLength(1);
 });
+
+test('таймаут чтения повторяет тот же запрос и останавливается после подтверждения', async () => {
+  const c = createReplyNotifications({native:true, request:async command => {
+    commands.push(command);
+    if (commands.length === 1) throw Object.assign(new Error(), {uncertain:true});
+  }});
+  clients.push(c);
+  c.receive({...hello(7), readSync:true});
+  await c.seen(7, 3);
+  await tick();
+  await c.seen(7, 3);
+  await tick();
+  expect(commands).toHaveLength(2);
+  expect(commands[0]).toEqual(commands[1]);
+});
+
+test('видимость сразу после повторного hello не дублирует replySeen', async () => {
+  const c = client(true);
+  for (let i=0; i<2; i++) {
+    c.receive({...hello(7), readSync:true});
+    await c.seen(7, 3);
+    await tick();
+  }
+  expect(commands).toHaveLength(2);
+});
+
+test.each([5,12])('запоздалый hello другой вкладки отличим от отката базы, актуальная граница %d', async maximum => {
+  const a = client(), b = createReplyNotifications({native:false,request:async command => {
+    commands.push(command);
+    return hello(maximum);
+  }});
+  clients.push(b);
+  a.receive({...hello(10),readSync:true});
+  a.receive(live(12));
+  await tick();
+  b.receive({...hello(5),readSync:true});
+  b.receive(live(12));
+  await tick();
+  expect(shown).toHaveLength(maximum === 5 ? 2 : 1);
+  expect(commands).toEqual([{type:'replyWatermark'}]);
+});
