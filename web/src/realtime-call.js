@@ -61,6 +61,7 @@ export function realtimeCall(api, context, update, fail) {
     const start = output.add(buffer);
     if (first) {
       first = false;
+      if (start === undefined) { state(); return; }
       const sound = performance.now() + 1000 * (start - now + (context.baseLatency || 0) + (context.outputLatency || 0));
       update({latency:[Math.round(sound - ended), Math.round(sound - committed)]});
     }
@@ -112,6 +113,7 @@ export function realtimeCall(api, context, update, fail) {
   });
 
   return {
+    focus:output.focus,
     start(model, voice) {
       live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
       return api.start(model, voice, event);

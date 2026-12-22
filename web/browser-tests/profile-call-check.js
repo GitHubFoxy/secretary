@@ -72,7 +72,7 @@ try {
   assert.deepEqual(await page.evaluate(() => starts[1]), {model:{...model,llm:'one'},voice:'b'});
   await page.getByText('Слушаю').waitFor();
   await button('Завершить звонок').click();
-  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop','start','stop']);
+  assert.deepEqual(await page.evaluate(() => volumeEvents), ['start','stop']);
   assert.deepEqual(writes, []);
 } finally {
   await browser.close();

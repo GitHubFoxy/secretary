@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createSpeechPlayer, watchCallAudio, watchCascadeVolume } from './speech.js';
+import { createSpeechPlayer, watchCallAudio } from './speech.js';
 
 test('планирует PCM по порядку, сохраняет неполный сэмпл и останавливает звук', () => {
   const played = [], states = [], playing = [];
@@ -102,14 +102,32 @@ test('возврат после остановки не активирует а�
   expect(resumes).toBe(1);
 });
 
-test('каскад возвращает кнопки Android при уходе со страницы и завершении звонка', () => {
-  const view = new EventTarget(), actions = [];
-  expect(watchCascadeVolume(view)).toBeUndefined();
-  view.SecretaryCallVolume = {postMessage:action => actions.push(action)};
-  const finish = watchCascadeVolume(view);
-  view.dispatchEvent(new Event('pagehide'));
-  view.dispatchEvent(new Event('pageshow'));
-  finish();
-  view.dispatchEvent(new Event('pageshow'));
-  expect(actions).toEqual(['start', 'stop', 'start', 'stop']);
+test('фокус Android и пауза распознавания независимо удерживают остаток PCM', async()=>{
+  const {playback} = await import('./speech.js');
+  const starts = [];
+  const ctx = {currentTime:0,createBufferSource:()=>({connect(){},stop(){},start(at,offset){starts.push([at,offset]);}})};
+  const output = playback(ctx,()=>{});
+  output.focus(false);
+  output.add({duration:2});
+  expect(starts).toEqual([]);
+  output.focus(true);
+  ctx.currentTime = 0.75;
+  output.pause(true);
+  output.focus(false);
+  output.add({duration:1});
+  output.pause(false);
+  ctx.currentTime = 3;
+  expect(output.heard).toBe(0.75);
+  expect(starts).toEqual([[0,0]]);
+  output.focus(true);
+  expect(starts).toEqual([[0,0],[3,0.75],[4.25,0]]);
+  output.focus(false);
+  output.stop();
+  output.add({duration:1});
+  expect(starts).toHaveLength(3);
+  output.pause(true);
+  output.focus(true);
+  expect(starts).toHaveLength(3);
+  output.pause(false);
+  expect(starts.at(-1)).toEqual([3,0]);
 });

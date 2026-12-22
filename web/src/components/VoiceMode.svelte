@@ -1,10 +1,11 @@
 <script>
   import { realtimeCall, rate } from '../realtime-call.js';
+  import { watchCallAudioRoute } from '../call-audio-route.js';
+  import { resumeAudio } from '../speech.js';
   import CallModel from './CallModel.svelte';
   import { callCatalog } from '../call-catalog.svelte.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
   import { nativeOnly, savedRoute, saveRoute, supportsRoute } from '../call-route.js';
-  import { watchCascadeVolume } from '../speech.js';
   import CallSurface from './CallSurface.svelte';
   import CallFace from './CallFace.svelte';
   import { onDestroy, untrack } from 'svelte';
@@ -41,7 +42,20 @@
     if (resume) listen();
   }
 
-  let releaseVolume;
+  let focused = true, releaseRoute;
+  $effect(() => {
+    if (!connected || disposed) return;
+    focused = !window.SecretaryCallAudio;
+    releaseRoute = watchCallAudioRoute({
+      recover: () => resumeAudio(audio),
+      onFocus(value) {
+        focused = value;
+        live?.focus(value);
+      },
+    });
+    return () => { releaseRoute?.(); releaseRoute = undefined; };
+  });
+
   let taskNotice = $state('');
   function toggleMic() {
     if (!live || starting || live.streaming) {
@@ -85,6 +99,7 @@
         if (change.latency) latency = change.latency;
         if ('rms' in change) onLevel(change.rms);
       }, fail);
+      call.focus(focused);
       await Promise.all([context.resume(), context.audioWorklet.addModule(worklet), call.start(model, voice)]);
       if (signal.aborted || microphone !== media) return;
       const node = new AudioWorkletNode(context, 'microphone', {
@@ -100,7 +115,6 @@
         } catch { fail('Не удалось передать звук'); }
       };
       context.createMediaStreamSource(media).connect(node);
-      if (model.mode === 'cascade') releaseVolume = watchCascadeVolume(window);
       starting = false;
       listening = true;
     } catch { fail('Не удалось подключить потоковое аудио'); }
@@ -180,8 +194,6 @@
 
   function finish() {
     captureController.abort();
-    releaseVolume?.();
-    releaseVolume = undefined;
     captureController = new AbortController();
     inPhrase = false;
     starting = false; listening = false;
@@ -199,6 +211,8 @@
   function shutdown() {
     if (disposed) return;
     disposed = true;
+    releaseRoute?.();
+    releaseRoute = undefined;
     finish();
     stopCamera();
     oncamera?.(null);
