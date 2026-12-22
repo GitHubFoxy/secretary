@@ -512,3 +512,27 @@ test('после паузы старое решение не блокирует 
     expect(events.at(-1).kind).toBe('proposal');
   } finally { bridge.close(); }
 });
+
+test('schedule_add сверяет маршрут Secretary при явном и пропущенном session_id',async()=>{
+  const events:any[] = [], calls:any[] = [];
+  let folder = '/secretary';
+  const chat = {threads:()=>[{id:1,folder,node:null}]};
+  const tools = {
+    schemas:()=>[{name:'schedule_add'}],
+    suggest:()=>undefined,
+    async execute(...args:any[]) { calls.push(args); return 'Принято'; },
+  };
+  const bridge = new LiveBridge({list:()=>[]} as any,()=>{},e=>events.push(e),()=>{},chat as any,tools);
+  try {
+    for (const [id,args] of [['default',{}],['explicit',{session_id:1}]] as const) {
+      bridge.offerRequest(id,'Напомни завтра');
+      const decision = {token:events.at(-1).token,action:'tool' as const,name:'schedule_add',args};
+      folder = '/changed';
+      await expect(bridge.decide(decision)).rejects.toThrow();
+      folder = '/secretary';
+      await bridge.decide(decision);
+      expect(calls.at(-1)).toEqual([id,'schedule_add',args,expect.any(Function)]);
+    }
+    expect(calls).toHaveLength(2);
+  } finally { bridge.close(); }
+});

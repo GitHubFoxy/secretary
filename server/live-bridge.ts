@@ -298,10 +298,10 @@ export class LiveBridge {
     const targetedTool = action === 'tool' && (
       name === 'send' || name === 'read' || name === 'stop' ||
       (name === 'delivery' && args?.id !== undefined) ||
-      (name === 'schedule_add' && args?.session_id !== undefined)
+      name === 'schedule_add'
     );
     if (action === 'secretary' || targetedTool) {
-      const id = action === 'secretary' ? thread : name === 'schedule_add' ? args?.session_id : args?.id;
+      const id = action === 'secretary' ? thread : name === 'schedule_add' ? (args?.session_id ?? SECRETARY_ID) : args?.id;
       const shown = p.threads.find(t=>t.id===id);
       const current = this.chat?.threads(this.tasks.list()).find(t=>t.id===id);
       if (!shown || !current || shown.folder !== current.folder || shown.node !== current.node || shown.live !== current.live ||
