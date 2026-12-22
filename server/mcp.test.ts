@@ -967,7 +967,8 @@ test('после успешной отправки финал восстанав
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
 });
 
-for (const mode of [false, true]) test('MCP ping возвращает один отчёт от отдельной Node без подписки на личный чат, reply_to_user=' + mode, async () => {
+for (const explicit of [false, true])
+for (const mode of [false, true]) test('MCP ping возвращает один отчёт от отдельной Node без подписки на личный чат, reply_to_user=' + mode + ', follow_up=' + explicit, async () => {
   const node = {id:'mac', name:'MacBook Air', home:'/Users/test', platform:'darwin', harnesses:['codex'], online:true};
   const {server, sessions, calls, callTool, delivered} = setup(undefined, undefined, undefined, undefined, [node]);
   servers.push(server);
@@ -976,10 +977,12 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   const main = sessions.get(1);
   main.send('проверка');
   calls[0].start();
-  const reply = await callTool(1, 'send', {id:mac.id, message:'ping'});
-  expect(reply.data).toEqual({id:mac.id, status:'running'});
+  const reply = await callTool(1, 'send', {id:mac.id, message:'ping', ...(explicit && {mode:'follow_up'})});
+  expect(reply.data).toEqual({id:mac.id, status:'running',
+    ...(explicit && {mode:'follow_up', queueId:expect.any(Number), delivery:'dispatching'})});
   expect(calls[1].text).toBe('ping');
   calls[1].start();
+  if (explicit) expect(mac.deliveryStatus(reply.data.queueId)).toBe('accepted');
   calls[1].options.onEvent({method:'item/completed', params:{item:{type:'agentMessage', phase:'final_answer', text:'pong'}}});
   calls[1].options.onEvent({method:'turn/completed', params:{turn:{status:'completed'}}});
   calls[1].end(true);
@@ -990,6 +993,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   sessions.resumePending(node.id);
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
+  expect(delivered).toMatchObject([{text:`Специалист #${mac.id} — принято сервером.`}]);
   expect(calls[2].text).toContain(`[report #${mac.id} codex /Users/test] pong`);
   calls[2].start();
   calls[2].answer('NO_REPLY');
@@ -1001,7 +1005,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   await Bun.sleep(0);
   expect(calls).toHaveLength(4);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
-  expect(delivered.map(m => m.text)).toEqual([`Специалист #${mac.id} — принято сервером.`]);
+  expect(delivered).toHaveLength(1);
 });
 
 for (const mode of [false,true]) test('делегирование с NO_REPLY оставляет один ответ в истории, режим reply_to_user='+mode, async()=>{
