@@ -19,6 +19,8 @@
           <span aria-hidden="true" class="signal size-1.5 rounded-full {connected ? 'bg-green-500' : 'bg-amber-400'}"></span>
           {connected ? 'На связи' : 'Нет связи'}
         </span>
+      {:else if machine && ready && status === 'running'}
+        <span class="shrink-0">Работает</span>
       {/if}
     </div>
     {#if !secretary || (working > 0 && onworking)}
@@ -27,7 +29,6 @@
           <div role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex min-w-0 items-center gap-1">
             {#if machine}
               <span class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
-              {#if ready && status === 'running'}<span class="shrink-0">Работает</span>{/if}
             {:else if connected}
               <span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>
               <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
