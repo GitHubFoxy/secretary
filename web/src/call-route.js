@@ -8,9 +8,15 @@ const key = 'secretary.call.route.v1';
 export function savedRoute() {
   if (nativeOnly) return {...nativeRoute};
   try {
-    const route = JSON.parse(localStorage.getItem(key));
-    if (typeof route?.id === 'string' && route.id && typeof route.voice === 'string' && route.voice)
-      return route;
+    const raw = localStorage.getItem(key);
+    if (raw === null) return {id:'', voice:''};
+    const route = JSON.parse(raw);
+    const {id, voice} = route ?? {};
+    if (typeof voice === 'string' && voice) {
+      if (typeof id === 'string' && id) return {id, voice};
+      if (id?.mode === 'cascade' && [id.asr,id.llm,id.tts].every(v => typeof v === 'string' && v))
+        return {id:{mode:'cascade', asr:id.asr, llm:id.llm, tts:id.tts}, voice};
+    }
   } catch { /* Storage may be disabled in a WebView. */ }
   return {id:'', voice:''};
 }
@@ -31,4 +37,21 @@ export function directModels(list) {
 
 export function supportsVoice(catalog, id, voice) {
   return catalog.some(item => item.id === id && item.voices.includes(voice));
+}
+
+export function cascadeModels({asr, llm, tts}) {
+  const available = (kind, list) => ordered(kind, list.filter(item => item?.id && item.available !== false));
+  return {
+    asr:available('asr', asr),
+    llm:available('llm', llm),
+    tts:available('tts', tts).filter(item => Array.isArray(item.voices) && item.voices.length),
+  };
+}
+
+export function supportsRoute({direct, cascade}, id, voice) {
+  if (typeof id === 'string') return supportsVoice(direct, id, voice);
+  return !nativeOnly && id.mode === 'cascade' &&
+    cascade.asr.some(item => item.id === id.asr) &&
+    cascade.llm.some(item => item.id === id.llm) &&
+    supportsVoice(cascade.tts, id.tts, voice);
 }

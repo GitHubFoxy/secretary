@@ -72,7 +72,7 @@ export class Sessions {
     return row.id === SECRETARY_ID || isSpecialist(row);
   }
 
-  constructor(private db: Database, private options: Options) {
+  constructor(readonly db: Database, private options: Options) {
     this.schedules = new Schedules(db, this);
     this.facts = new FactAccess(db, this);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
@@ -108,6 +108,11 @@ export class Sessions {
     this.db.transaction(() => {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
+      // A crash between reserving the voice decision and dispatch must never trigger a replay.
+      this.db.run(`UPDATE voice_operations SET status = CASE WHEN EXISTS (
+        SELECT 1 FROM message_receipts r JOIN pending_messages p ON p.id = r.pending_id
+        WHERE r.id = voice_operations.client_id AND p.session_id = voice_operations.target
+      ) THEN 'queued' ELSE 'uncertain' END WHERE status = 'pending'`);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {

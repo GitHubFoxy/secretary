@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { openDatabase } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { mkdtempSync, writeFileSync } from 'node:fs';
-import { issueUrl, serveMcp } from './mcp';
+import { createDispatcher, issueUrl, serveMcp } from './mcp';
 import { instructionsFile, setSpecialistModel } from './persona';
 import { VoiceCalls } from './calls';
 import { Speech } from './speech';
@@ -46,7 +46,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions.get(callerId).context.mcpToken}` },
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${sessions.get(callerId).replyToken ?? (sessions as any).tokens.get(callerId)}` },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     return { status: res.status, body: res.headers.get('content-type')?.includes('json') ? await res.json() : await res.text() };
@@ -68,7 +68,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'auto_skill', 'memory_search', 'recall', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'camera_frame', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'auto_skill', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -502,7 +502,7 @@ async function phone(playback?: Promise<void>) {
   const parent = env.sessions.get(1);
   voice.start(cmd, socket);
   function say(key = crypto.randomUUID(), text = 'просьба') {
-    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId, false, true);
+    parent.send(text, [], false, true, voice.target(cmd, socket), [], key, cmd.callId);
     return env.calls.at(-1)!;
   }
   return {...env, root, audio, starts, speech, cmd, voice, socket, say, parent,
@@ -647,8 +647,9 @@ test('после закрытия отчёт остаётся в чате, то�
   const next = p.say();
   next.start();
   expect((await p.task({action:'cancel', taskId})).isError).toBe(true);
+  expect((await p.callTool(1, 'list')).data.sessions).toEqual([]);
   for (const name of ['read', 'stop', 'send']) {
-    expect(await p.callTool(1, name, {id:taskId, message:'замена'})).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
+    expect(await p.callTool(1, name, {id:taskId, message:'замена'})).toMatchObject({isError:true, data:expect.stringContaining('Нет доступа')});
   }
   expect(p.calls[1].options.stop.aborted).toBe(false);
   p.calls[1].answer('отчёт');
@@ -781,20 +782,21 @@ test('для call_task нужны UUID исходной реплики и сво
   expect((await p.task(startTask)).data.taskId).toBeGreaterThan(taskId);
 });
 
-test('голосовой ход ограничивает инструменты до принятия и после потери связи', async () => {
+test('голосовой ход получает права чата только на время принятой реплики', async () => {
   await using p = await phone();
   const names = async () => (await p.rpc(1, 'tools/list')).body.result.tools.map((t:any) => t.name);
   const chat = await names();
   const turn = p.say();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
-  for (const name of chat.filter((name:string) => !['auto_skill', 'memory_search', 'call_task'].includes(name))) {
-    expect(await p.callTool(1, name)).toMatchObject({isError:true, data:expect.stringContaining('Неизвестный инструмент')});
-  }
+  expect(await names()).toEqual(chat);
+  expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toEqual(['call_task']);
+  const internal = createDispatcher(p.sessions, { listModels: async () => [] });
+  expect(internal.schemas().map(t => t.name)).toEqual(chat);
+  expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
   turn.answer('ок');
@@ -820,7 +822,7 @@ test('экспериментальный чат и звонок не насле�
   const voice = p.say();
   voice.start();
   expect(p.sessions.authorizeMcp(1, 'Bearer ' + chat.options.mcpToken)).toBe(false);
-  expect(await names()).toEqual(['auto_skill', 'memory_search', 'call_task']);
+  expect(await names()).toContain('send');
   expect(voice.options.systemPrompt).not.toContain('reply_to_user');
   expect((await p.callTool(1, 'reply_to_user', {text:'скрытый ответ'})).isError).toBe(true);
   voice.answer('ок');
@@ -956,6 +958,54 @@ test('после успешной отправки финал восстанав
     .toEqual(['часть 1', 'часть 2', 'часть 1']);
 });
 
+test('HTTP и внутренний Secretary разделяют схемы, права и квитанции отправки', async () => {
+  const p = setup();
+  servers.push(p.server);
+  const d = createDispatcher(p.sessions, { listModels: async () => [] });
+  expect(d.schemas()).toEqual((await p.rpc(1, 'tools/list')).body.result.tools);
+  expect(d.schemas().some(t => t.name === 'camera_frame')).toBe(false);
+  await expect(d.execute('camera_frame', {})).rejects.toThrow();
+  const camera = createDispatcher(p.sessions, { cameraFrame: async () => '/tmp/frame' });
+  expect(await camera.execute('camera_frame', {})).toEqual({path:'/tmp/frame'});
+  const {id} = await d.execute('send', {name:'А', folder:'/tmp/a', message:'старт'});
+  p.calls[0].start();
+  expect((await d.execute('list', {})).sessions).toEqual((await p.callTool(1, 'list')).data.sessions);
+  const args = {id, message:'очередь', clientMessageId:crypto.randomUUID()};
+  const sent = await p.callTool(1, 'send', args);
+  expect(sent.data.queueId).toBeGreaterThan(0);
+  expect(await d.execute('send', args)).toEqual(sent.data);
+  expect(p.sessions.get(id).queue.list().filter(m => m.id === sent.data.queueId)).toHaveLength(1);
+  p.db.query('UPDATE message_receipts SET pending_id = NULL WHERE id = ?').run(args.clientMessageId);
+  expect(await d.execute('send', args)).toEqual({...sent.data, queueId:null});
+  expect(p.sessions.get(id).queue.list().filter(m => m.clientMessageId === args.clientMessageId)).toHaveLength(1);
+  await expect(d.execute('send', {...args, clientMessageId:'bad'})).rejects.toThrow();
+  expect((await d.execute('send', {id, message:'без UUID'}))).not.toHaveProperty('queueId');
+  expect(await d.execute('read', {id})).toEqual((await p.callTool(1, 'read', {id})).data);
+  const worker = (await p.callTool(id, 'send', {name:'Б', message:'задача'})).data.id;
+  for (const name of ['read','send','stop']) {
+    const input = {id:worker, message:'чужой'};
+    await expect(d.execute(name, input)).rejects.toThrow();
+    expect((await p.callTool(1, name, input)).isError).toBe(true);
+  }
+  expect(await d.execute('stop', {id})).toEqual({ok:true});
+  expect(p.calls[0].options.stop.aborted).toBe(true);
+});
+
+test('Secretary читает все заметки, Specialist только свои, запись в своей сессии', async () => {
+  const p = setup();
+  servers.push(p.server);
+  const d = createDispatcher(p.sessions);
+  const {id} = await d.execute('send', {name:'А', folder:'/tmp/a', message:'старт'});
+  const own = await d.execute('note_save', {text:'личное'});
+  expect((await p.callTool(id, 'note_get', {id:own.id})).isError).toBe(true);
+  expect((await p.callTool(id, 'note_save', {id:own.id, text:'замена'})).isError).toBe(true);
+  expect((await p.callTool(id, 'note_list')).data).toEqual([]);
+  const note = (await p.callTool(id, 'note_save', {text:'проект'})).data;
+  expect(await d.execute('note_get', {id:note.id})).toMatchObject({text:'проект',session_id:id});
+  expect(await d.execute('note_list', {})).toHaveLength(2);
+  await expect(d.execute('note_save', {id:note.id,text:'замена'})).rejects.toThrow();
+});
+
 test('memory_search выбирает область по токену, не принимает чужую область и не меняет факты', async () => {
   const env = setup();
   servers.push(env.server);
@@ -1002,6 +1052,9 @@ test('только разные сообщения владельца обуча
   expect((await p.callTool(1,'skill_propose')).isError).toBe(true);
   chat.start();
   expect((await p.callTool(1,'auto_skill')).data.version).toBe(1);
+  const independent = createDispatcher(p.sessions);
+  expect(await independent.execute('auto_skill',{text:'Другой запрос'})).toBeNull();
+  expect((await independent.execute('auto_skill',{text})).version).toBe(1);
   chat.answer('ок');
   await flush();
   expect(p.sessions.authorizeMcp(1, 'Bearer ' + chat.options.mcpToken)).toBe(false);

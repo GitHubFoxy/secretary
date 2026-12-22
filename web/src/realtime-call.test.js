@@ -239,3 +239,33 @@ test('после перебивания следующий ответ слыше
   expect(m.sources).toHaveLength(2);
   m.call.stop();
 });
+
+test('запоздалый ответ подтверждения не вытесняет новую запись и её воспроизведение', () => {
+  const m = mock({mode:'cascade'});
+  const late = {kind:'answer',turnId:crypto.randomUUID()};
+  m.feed(speech,12);
+  m.receive(late);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive(late);
+  m.receive({kind:'audio',turnId,audio:btoa('\0\0'.repeat(2400))});
+  expect(m.sources).toHaveLength(1);
+  m.receive({kind:'done',turnId});
+  m.receive(late);
+  expect(m.sources[0].stopped).not.toBe(true);
+  m.sources[0].onended();
+  expect(m.played).toEqual([turnId]);
+});
+
+test('Cascade учитывает начало записи и паузы до лимита ASR в минуту', () => {
+  const m = mock({mode:'cascade'});
+  m.feed(silence, 55);
+  for (let i=0;i<60;i++) {
+    m.feed(speech, 30);
+    m.feed(silence, 10);
+    if (m.commits) break;
+  }
+  expect(m.commits).toBe(1);
+  expect(m.sent.length * 25).toBeLessThan(60000);
+  m.call.stop();
+});

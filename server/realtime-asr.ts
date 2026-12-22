@@ -1,3 +1,4 @@
+import { asrLimitMs, decodePcm } from './cloud-pcm';
 import { voiceEnv } from './voice-env';
 export const realtimeModel = 'realtime';
 
@@ -50,7 +51,7 @@ export function openRealtime(key: string) {
           if (configured) return;
           configured = true;
           clearTimeout(timer);
-          timer = setTimeout(stop, 60000);
+          timer = setTimeout(stop, asrLimitMs);
           ready.resolve();
           break;
         case 'conversation.item.input_audio_transcription.completed':
@@ -69,11 +70,7 @@ export function openRealtime(key: string) {
     ready: ready.promise, stop,
     audio(audio: unknown) {
       if (closed || !configured || result) throw new Error('Поток не принимает звук');
-      if (typeof audio !== 'string' || !audio.length || audio.length > 64000)
-        throw new Error('Некорректный размер фрагмента');
-      const pcm = Buffer.from(audio, 'base64');
-      if (pcm.length % 2 || pcm.toString('base64') !== audio || bytes + pcm.length > 48000 * 60)
-        throw new Error('Некорректный PCM16 или превышена длительность');
+      const pcm = decodePcm(audio, bytes);
       bytes += pcm.length;
       send({type:'input_audio_buffer.append', audio});
       if (closed) throw new Error('Ошибка передачи звука');

@@ -6,6 +6,8 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
+import { mediaCatalog, openAsr, speakCloud } from './cloud-media';
+import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
@@ -20,7 +22,8 @@ import { selectHarnesses, type Harness } from './harnesses';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
-import { serveMcp } from './mcp';
+import { VoiceTools } from './voice-tools';
+import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
 import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
@@ -104,7 +107,12 @@ function stopRecognition(send: Client) {
   recognition.delete(send);
 }
 const liveTasks = new LiveTasks(sessions, db);
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, new LiveChat(sessions, db));
+const liveChat = new LiveChat(sessions, db);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
+  catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
+}, (owner,display)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+  cameraFrame:()=>camera.request(owner),
+}),display));
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
@@ -157,6 +165,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     }
     return stream.asr.handle(cmd);
   },
+  cascadeCatalog: cmd => realtime.catalog(cmd),
+  cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
   realtimeDecision: (cmd, send) => realtime.stream(cmd, send).decision(cmd),

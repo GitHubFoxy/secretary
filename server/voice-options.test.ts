@@ -100,16 +100,19 @@ test('голос сохраняется для движка, не меняетс
 });
 
 test('ключи голоса доступны Host, но не наследуются CLI и MCP', async () => {
+  const keys = ['SECRETARY_OPENAI_ASR_KEY','SECRETARY_REALTIME_KEY','SECRETARY_REALTIME_ENDPOINT',
+    'SECRETARY_REALTIME_MODEL','SECRETARY_CALL_KEY','SECRETARY_CALL_MODELS','SECRETARY_CALL_ENDPOINT',
+    'SECRETARY_DEEPGRAM_KEY','SECRETARY_CARTESIA_KEY','SECRETARY_CARTESIA_VOICES'];
   const child = Bun.spawn([process.execPath, '-e', `
     import { voiceEnv } from './voice-env';
     import { prepareMcp } from './external-mcp';
     import { strict as assert } from 'node:assert';
     const { env } = await prepareMcp(undefined, undefined);
-    for (const key of ['SECRETARY_OPENAI_ASR_KEY','SECRETARY_REALTIME_KEY','SECRETARY_REALTIME_ENDPOINT']) {
+    for (const key of ${JSON.stringify(keys)}) {
       assert.equal(voiceEnv[key], 'fixture');
       assert.equal(env[key], undefined);
       assert.equal(process.env[key], undefined);
     }
-  `], {cwd:import.meta.dir, env:{SECRETARY_OPENAI_ASR_KEY:'fixture', SECRETARY_REALTIME_KEY:'fixture', SECRETARY_REALTIME_ENDPOINT:'fixture'}, stderr:'inherit'});
+  `], {cwd:import.meta.dir, env:Object.fromEntries(keys.map(key=>[key,'fixture'])), stderr:'inherit'});
   expect(await child.exited).toBe(0);
 });

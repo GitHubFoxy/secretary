@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -44,9 +45,34 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         super.addJavascriptInterface(obj, name)
     }
 
-    fun enableImages(host: String) {
+    private var callAudio: CallAudioRoute? = null
+
+    private fun endCallAudio() {
+        callAudio?.close()
+        callAudio = null
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (callAudio != null && trusted() && callAudio?.handle(event) == true) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    fun bindHost(host: String) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         origin = Uri.parse(host)
+        WebViewCompat.addWebMessageListener(this, "SecretaryCallAudio", setOf(host)) { _, message, _, mainFrame, proxy ->
+            if (!mainFrame || !trusted() || destroyed) return@addWebMessageListener
+            when (message.data) {
+                "start" -> {
+                    endCallAudio()
+                    if (!isAttachedToWindow) return@addWebMessageListener
+                    callAudio = CallAudioRoute(context) { proxy.postMessage(it) }.also { it.start() }
+                }
+                "stop" -> endCallAudio()
+            }
+        }
         WebViewCompat.addWebMessageListener(this, "SecretaryIme", setOf(host)) { _, message, _, isMainFrame, proxy ->
             if (!isMainFrame || !trusted()) return@addWebMessageListener
             val data = try { JSONObject(message.data ?: "") } catch (_: Exception) { return@addWebMessageListener }
@@ -141,6 +167,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
     }
 
     override fun destroy() {
+        endCallAudio()
         destroyed = true
         focused = false
         reply = null
@@ -151,6 +178,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
     }
 
     override fun onDetachedFromWindow() {
+        endCallAudio()
         focused = false
         reply = null
         files.values.forEach { it.first.delete() }

@@ -1,42 +1,15 @@
 import { LiveChat } from './live-chat';
 import { chatTranscript } from './chat';
-import { expect, test, afterEach } from 'bun:test';
-import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { expect, test } from 'bun:test';
+import { readdirSync, rmSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { openDatabase } from './database';
-import type { Turn, TurnOptions } from './harness';
+import type { TurnOptions } from './harness';
 import { LiveStartRejected, LiveTasks } from './live-tasks';
 import { setSpecialistModel } from './persona';
-import { Sessions } from './sessions';
+import { taskFixture } from './test-fixtures/task-fixture';
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-function setup(
-  folder = mkdtempSync(join(tmpdir(), 'live-test-')),
-  checkModel: (harness: string, model: string, reasoning: string) => Promise<void> = async () => {},
-  onChange: () => void = () => {},
-) {
-  roots.push(folder);
-  const db = openDatabase(join(folder, 'test.sqlite'));
-  const calls: { options: TurnOptions; text: string; finish(ok: boolean): void }[] = [];
-  const turn: Turn = (options, text) => new Promise(resolve => {
-    options.onSessionId(options.resumeId ?? crypto.randomUUID());
-    options.onDispatching();
-    options.onAccepted();
-    calls.push({ options, text, finish: resolve });
-  });
-  const events: string[] = [];
-  const sessions = new Sessions(db, {
-    turns: { claude: turn }, checkModel, onChange,
-    onEvent(_, event) { events.push(event.type); },
-  });
-  sessions.load(folder);
-  return { db, folder, sessions, calls, events, live: new LiveTasks(sessions, db) };
-}
+const setup = taskFixture();
 
 test('отдельный Specialist, прогресс, результат и повтор после открытия базы', async () => {
   const { db, folder, calls, live } = setup();
@@ -56,7 +29,7 @@ test('отдельный Specialist, прогресс, результат и п�
   db.close();
 
   const next = setup(folder);
-  expect(await next.live.run('start', 0, 'проверь /tmp', 'a')).toEqual({task, status:'completed', result:'готово'});
+  expect(await next.live.run('start', 0, 'проверь /tmp', 'a')).toEqual({task, status:'reported', result:'готово'});
   expect(next.calls).toHaveLength(0);
   await expect(next.live.run('start', 0, 'подмена', 'a')).rejects.toThrow();
   await next.live.run('followup', task, 'подробнее', 'b');
@@ -340,9 +313,9 @@ test('поздняя отмена сохраняет ответ и её повт
   await Bun.sleep(0);
   calls[1].finish(true);
   await Bun.sleep(0);
-  const completed = {task, status:'completed', result:'готово'};
-  expect(await live.run('cancel', task, '', 'c')).toEqual(completed);
-  expect(await live.run('status', task, '', '')).toEqual(completed);
+  const reported = {task, status:'reported', result:'готово'};
+  expect(await live.run('cancel', task, '', 'c')).toEqual(reported);
+  expect(await live.run('status', task, '', '')).toEqual(reported);
   expect(live.list().map(row => row.id)).toEqual([task]);
   await live.run('followup', task, 'ещё', 'b');
   await live.run('cancel', task, '', 'c');
@@ -423,3 +396,32 @@ test('запоздалое поручение не запускает сущес
   await Bun.sleep(0);
   db.close();
 });
+
+test('ответ относится только к принятому запросу, даже при одинаковом тексте', async () => {
+  const {live, sessions, calls, db} = setup();
+  const {task} = await live.run('start', 0, 'проверь', 'a');
+  calls[0].options.onEvent({type:'result', result:'Блокер: нет доступа'});
+  calls[0].finish(true);
+  await Bun.sleep(0);
+  expect(await live.run('status', task, '', '')).toEqual({task,status:'blocked',result:'Блокер: нет доступа'});
+  sessions.get(task).send('проверь');
+  calls.at(-1)!.options.onEvent({type:'result', result:'готово'});
+  calls.at(-1)!.finish(true);
+  await Bun.sleep(0);
+  expect(await live.run('status', task, '', '')).toEqual({task,status:'idle'});
+  db.close();
+});
+
+for (const status of ['cancelled','delivery_uncertain'] as const)
+  test('уточнение без доставки не наследует предыдущий ответ: ' + status, async () => {
+    const {live, sessions, calls, db} = setup();
+    const {task} = await live.run('start', 0, 'проверь', 'a');
+    await live.run('followup', task, 'проверь', 'b');
+    const queue = sessions.get(task).queue;
+    queue.drop(queue.peek(), status);
+    calls[0].options.onEvent({type:'result', result:'готово'});
+    calls[0].finish(true);
+    await Bun.sleep(0);
+    expect(await live.run('status', task, '', '')).toEqual({task,status});
+    db.close();
+  });

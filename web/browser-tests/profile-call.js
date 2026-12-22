@@ -1,12 +1,53 @@
 import {mount} from 'svelte';
 import Profile from '/src/components/ProfileScreen.svelte';
+import VoiceMode from '/src/components/VoiceMode.svelte';
 import {savedRoute} from '/src/call-route.js';
-import {activeAsr, loadVoiceOptions} from '/src/call-voice.js';
+
 window.savedRoute = savedRoute;
-window.asr = activeAsr(await loadVoiceOptions());
-mount(Profile, {target:document.body, props:{
-  callActive:!!location.search,
-  connected:true, secretary:{harness:'codex', model:'one', secretary:true},
-  realtime:{models:async () => [{id:'direct', name:'Direct', voices:['A','B']}]},
-  onchangeModel:async item => { window.chosen = item.id; throw Error(); }
-}});
+window.previews = [];
+window.starts = [];
+window.frames = 0;
+window.volumeEvents = [];
+window.SecretaryCallAudio = {postMessage(action) {
+  volumeEvents.push(action);
+  if (action === 'start') this.onmessage({data:'ready'});
+}};
+const options = (...ids) => ids.map(id => ({id, name:id}));
+const realtime = {
+  models:async () => location.search.includes('cascadeOnly') ? [] : [{id:'openai/gpt-live-1', voices:['default','B']}],
+  catalog:async () => ({
+    asr:options('first','second'), llm:options('one','two'),
+    tts:[{id:'cloud', voices:['a']}, {id:'other', voices:['b','c']}],
+  }),
+  preview:async (tts, voice) => {
+    previews.push([tts,voice]);
+    if (voice === 'b') throw Error();
+    return {audio:btoa('\0\0'.repeat(2400))};
+  },
+  start(model, voice, event) {
+    starts.push({model, voice});
+    window.receive = event;
+  },
+  audio() { frames++; },
+  commit(turnId) { window.turnId = turnId; },
+  stop() {}, cancel() {},
+};
+const props = {connected:true, realtime};
+if (location.search.startsWith('?call')) {
+  navigator.mediaDevices.getUserMedia = async () => {
+    const context = new AudioContext();
+    const output = context.createMediaStreamDestination();
+    window.speak = () => {
+      const tone = context.createOscillator();
+      tone.connect(output);
+      tone.start();
+      tone.stop(context.currentTime + 1);
+    };
+    return output.stream;
+  };
+  mount(VoiceMode, {target:document.body, props:{...props, view:'full', running:true, processing:true, speaking:true}});
+} else {
+  mount(Profile, {target:document.body, props:{
+    ...props, callActive:!!location.search, secretary:{harness:'codex', model:'text', status:'running', secretary:true},
+  }});
+}

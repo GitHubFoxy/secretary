@@ -1,4 +1,4 @@
-import { expect, test, setSystemTime } from 'bun:test';
+import { expect, test } from 'bun:test';
 import { VoiceCalls } from './calls';
 import { openDatabase, writeEvent } from './database';
 import { Realtime } from './realtime';
@@ -6,7 +6,7 @@ import { Realtime } from './realtime';
 const env = {SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/v1/realtime', SECRETARY_REALTIME_KEY:'fixture', SECRETARY_REALTIME_MODEL:'gpt-realtime'};
 const audio = Buffer.alloc(4800).toString('base64');
 
-function fixture(settings = env) {
+function fixture(settings = env, cloud?:import('./cascade').Providers) {
   const db = openDatabase(':memory:');
   const calls = new VoiceCalls(db, () => {});
   const events: any[] = [];
@@ -23,7 +23,7 @@ function fixture(settings = env) {
     connections++;
     expect(url.searchParams.get('model')).toBe('gpt-realtime');
     return ws;
-  });
+  }, cloud ? {list:()=>[]} as unknown as import('./live-tasks').LiveTasks : undefined, undefined, cloud);
   const cmd = {id:1, callId:crypto.randomUUID(), streamId:crypto.randomUUID(), model:'gpt-realtime', voice:'marin'};
   calls.start(cmd, send);
   return {connections:() => connections, db, calls, events, send, sent, ws, receive, rt, cmd};
@@ -175,52 +175,16 @@ for (const {playedMs, trailing} of [
   });
 }
 
-test('catalog shares a silent handshake and expires both success and denial', async () => {
-  const {rt, cmd, connections, ws, sent, receive, events, db} = fixture();
-  const now = Date.now();
+test('listing configured voices never initiates a provider handshake', async () => {
+  const {rt, cmd, connections, sent, events, db} = fixture();
   try {
-    setSystemTime(now);
-    let settled = false;
-    const first = rt.models(cmd).then(result => { settled = true; return result; });
-    const second = rt.models(cmd);
-    expect(connections()).toBe(1);
-    ws.onopen!(new Event('open'));
-    receive('session.created');
-    await Promise.resolve();
-    expect(settled).toBeFalse();
-    receive('session.updated');
-    const catalog = await first;
-    expect(catalog.models[0].voices).toContain(cmd.voice);
-    expect(await second).toEqual(catalog);
-    expect(await rt.models(cmd)).toEqual(catalog);
-    expect(connections()).toBe(1);
-    expect(ws.readyState).toBe(3);
-    expect(sent.map(e => e.type)).toEqual(['session.update']);
-
-    setSystemTime(now + 31000);
-    const denied = rt.models(cmd);
-    expect(connections()).toBe(2);
-    receive('error', {error:{code:'invalid_api_key', message:'private'}});
-    expect(await denied).toEqual({models:[]});
-    expect(await rt.models(cmd)).toEqual({models:[]});
-    expect(connections()).toBe(2);
-    setSystemTime(now + 62000);
-    const retry = rt.models(cmd);
-    expect(connections()).toBe(3);
-    ws.onerror!(new Event('error'));
-    expect(await retry).toEqual({models:[]});
+    const [first, second] = await Promise.all([rt.models(cmd),rt.models(cmd)]);
+    expect(first.models[0].voices).toContain(cmd.voice);
+    expect(second).toEqual(first);
+    expect(connections()).toBe(0);
+    expect(sent).toEqual([]);
     expect(events).toEqual([]);
-  } finally {
-    setSystemTime();
-    db.close();
-  }
-});
-
-test('catalog closes an unresponsive socket before the client timeout', async () => {
-  const {rt, cmd, ws, db} = fixture();
-  expect(await rt.models(cmd)).toEqual({models:[]});
-  expect(ws.readyState).toBe(3);
-  db.close();
+  } finally { db.close(); }
 });
 
 for (const action of ['legacy', 'cancel', 'played', 'disconnect', 'early']) {
@@ -419,3 +383,38 @@ for (const early of [false, true]) {
     db.close();
   });
 }
+
+test('GA и Cascade используют одни идентификаторы реплик в пределах звонка', async()=>{
+  let recognized = 0;
+  const {rt, cmd, send, sent, ws, receive, db} = fixture(env, {
+    catalog:()=>({asr:[{id:'a',name:'A'}],llm:[{id:'l',name:'L'}],tts:[{id:'t',name:'T',voices:['v']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},async finish(){recognized++; return '';}}),
+    async generateCloud(){throw Error('unexpected LLM');},
+    async speakCloud(){throw Error('unexpected TTS');},
+  });
+  const cascade = async (id:string)=>{
+    const call = {...cmd,streamId:crypto.randomUUID(),model:{mode:'cascade' as const,asr:'a',llm:'l',tts:'t'},voice:'v'};
+    await rt.start(call,send);
+    const stream = rt.stream(call,send);
+    stream.audio(audio);
+    stream.commit(id);
+    await Bun.sleep(0);
+    rt.close(send);
+  };
+  try {
+    const prior = crypto.randomUUID(), next = crypto.randomUUID();
+    await cascade(prior);
+    expect(recognized).toBe(1);
+    const ready = rt.start(cmd,send);
+    ws.onopen!(new Event('open'));
+    receive('session.created'); receive('session.updated'); await ready;
+    const stream = rt.stream(cmd,send);
+    stream.audio(audio);
+    expect(()=>stream.commit(prior)).toThrow('turnId');
+    stream.commit(next);
+    rt.close(send);
+    await cascade(next);
+    expect(recognized).toBe(1);
+    expect(sent.filter(m=>m.type==='response.create')).toHaveLength(1);
+  } finally {rt.close(send);db.close();}
+});

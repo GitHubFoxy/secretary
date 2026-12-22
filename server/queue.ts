@@ -195,6 +195,11 @@ export class MessageQueue {
     const cursors: number[] = [];
     this.db.transaction(() => {
       live.forEach((item, i) => {
+        if (item.clientMessageId) {
+          const {type} = events[i] as {type:string};
+          const status = type === 'user' ? 'accepted' : type === 'cancelled' ? 'cancelled' : 'uncertain';
+          this.db.query('UPDATE voice_operations SET status=? WHERE client_id=? AND target=?').run(status,item.clientMessageId,this.sessionId);
+        }
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         this.db.query('DELETE FROM pending_messages WHERE id = ?').run(item.id);
       });

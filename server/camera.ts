@@ -14,8 +14,8 @@ export function cameraRequests(root: string, timeout = 15000) {
   return {
     set(client: Client, enabled: boolean) { if (enabled) { clients.delete(client); clients.add(client); } else remove(client); },
     remove,
-    request() {
-      const client = Array.from(clients).at(-1);
+    request(owner?:Client) {
+      const client = owner ? (clients.has(owner) ? owner : undefined) : Array.from(clients).at(-1);
       if (!client) throw new Error('Камера не включена');
       const id = crypto.randomUUID();
       return new Promise<string>((resolve, reject) => {

@@ -13,7 +13,7 @@ function identity({id, callId}: Command) {
 }
 
 export class VoiceCalls {
-  private active = new Map<Socket, {callId: string; cursor: number; started: number; lifetime: AbortController}>();
+  private active = new Map<Socket, {callId: string; cursor: number; started: number; lifetime: AbortController; turnIds:Set<string>}>();
 
   constructor(private db: Database, private publish: (message: object) => void) {
     // No websocket from the previous process can still own an unfinished call.
@@ -35,7 +35,7 @@ export class VoiceCalls {
       this.db.query('INSERT INTO voice_calls (id) VALUES (?)').run(callId);
       return cursor;
     })();
-    this.active.set(socket, {callId, cursor, started:performance.now(), lifetime:new AbortController()});
+    this.active.set(socket, {callId, cursor, started:performance.now(), lifetime:new AbortController(),turnIds:new Set()});
     this.announce(callId, cursor, null);
   }
 

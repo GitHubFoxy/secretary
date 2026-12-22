@@ -1,3 +1,4 @@
+import { taskOutcome } from './task-outcome';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -67,7 +68,9 @@ export class Session {
     return this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       this.clearCheckpoint();
-      if (turn.items.length && turn.delivery === 'accepted') this.saveReport(turn, answer);
+      if (turn.items.length && turn.delivery === 'accepted') {
+        this.saveReport(turn, answer);
+      }
       return cursor;
     })();
   }
@@ -479,6 +482,8 @@ export class Session {
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
+    let terminalFailure = false;
+    let awaitingCodexEnd = false;
     const clientMessageIds = items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []);
     const delivery = clientMessageIds.length ? { clientMessageIds } : {};
     let failure: string | undefined;
@@ -549,6 +554,9 @@ export class Session {
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()));
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
+          if (terminal && failed) terminalFailure = true;
+          if (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer') awaitingCodexEnd = true;
+          if (codexEnd) awaitingCodexEnd = false;
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
@@ -598,6 +606,19 @@ export class Session {
       }
     }
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
+    // A final answer can precede a failed turn/completed or a transport error.
+    if (turn.delivery === 'accepted') {
+      for (const item of turn.items) {
+        if (!item.clientMessageId || !this.db.query("SELECT 1 FROM voice_operations WHERE client_id=? AND target=? AND status='accepted'")
+          .get(item.clientMessageId,this.id)) continue;
+        const status = turn.userInterrupt || turn.stop.signal.aborted ? 'cancelled'
+          : terminalFailure || !completed ? 'failed'
+          : awaitingCodexEnd || turn.items.length !== 1 || !turn.answer ? 'uncertain'
+          : taskOutcome(turn.answer);
+        this.db.query("UPDATE voice_operations SET status=? WHERE client_id=? AND target=? AND status='accepted'")
+          .run(status,item.clientMessageId,this.id);
+      }
+    }
     this.finish(turn, completed, failure);
   }
 

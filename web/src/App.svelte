@@ -1,7 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
   import { createReplyNotifications } from './browser-notifications.js';
-  import { createStreamAsr } from './stream-asr.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
   import { createDelivery, deliveryError } from './delivery.js';
@@ -85,7 +84,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let activeCall = null, proposal = null;
+  let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
   async function decideProposal(item, decision) {
@@ -100,13 +99,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall);
-
-  const streamAsr = createStreamAsr(async (command, timeout) => {
-    const call = activeCall;
-    if (!call || !await call.ready || activeCall !== call) throw new Error('Звонок прерван');
-    return connection.request({...command, id:call.id, callId:call.callId}, timeout);
-  });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
 
   function startCall() {
     if (activeCall || !connected || !callSession) return;
@@ -124,7 +117,6 @@
   function finishCall() {
     if (!activeCall) return;
     const {id, callId, started, controller} = activeCall;
-    streamAsr.stop();
     proposal = null;
     chatAction = null;
     delegated = null;
@@ -192,14 +184,6 @@
   const speech = createSpeechPlayer(value => { speaking = value; }, AudioContext, value => { playing = value; });
   function stopSpeech() { speech.stop(); if (connected) command({type:'speechStop'}); }
   function micPress() { speech.unlock(); stopSpeech(); }
-  let smartTurn = true;
-  async function recordStart() {
-    if (callSession && connected) {
-      smartTurn = true;
-      const result = await command({type:'speechWarm'});
-      smartTurn = result?.smartTurn !== false;
-    }
-  }
   async function loadVideoInterval() {
     try { const response = await fetch('/settings/video'); if (!response.ok) throw new Error(await response.text()); videoInterval = (await response.json()).interval; }
     catch (err) { voiceStatus = `Не удалось загрузить настройку: ${err.message}`; }
@@ -472,6 +456,10 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   function handleMessage(msg) {
     if (msg.type === 'realtime') {
+      if (msg.kind === 'toolResult') {
+        if (realtime.matches(msg)) toolResult = msg.value;
+        return;
+      }
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
@@ -907,24 +895,12 @@
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
-  async function changeCallModel(model) {
-    const secretary = sessions.find(s => s.secretary);
-    if (!connected || !secretary || voiceMode || secretary.status === 'running') throw new Error();
-    const {id, harness, reasoning} = secretary;
-    const supported = model.supportedReasoningEfforts?.some(level => level.reasoningEffort === reasoning);
-    await connection.request({type:'settings', id, harness, model:model.id, reasoning:supported ? reasoning : null}, 15000);
-    // configure публикует sessions до reply.
-    if (!sessions.some(s => s.id === id && s.harness === harness && s.model === model.id)) throw new Error();
-  }
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
-    realtime, streamAsr, voiceMessages, smartTurn, speechError, sessionId:callSession?.id,
-    running:callSession?.status === 'running', processing:voiceMessages.some(item => item.id === callSession?.id && item.speech && !item.error),
-    speaking:playing, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:model => { startCall(); micPress(); if (!model) recordStart(); }, onvoice:item => sendVoice({...item, speech:true}),
+    realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
+    onstart:() => { startCall(); micPress(); },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
-    onstopspeech:stopSpeech, onpausespeech:speech.pause,
   };
   $: readingSecretary = current?.secretary && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
@@ -976,7 +952,13 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if chatAction}
+  {#if toolResult}
+    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
+      <h2>Ответ инструмента</h2>
+      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult}</pre>
+      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
+    </section>
+  {:else if chatAction}
     {#key chatAction.key}
       <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
     {/key}
@@ -1000,7 +982,7 @@
 {:else if profileOpen}
   <ProfileScreen {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
-    onchangeModel={changeCallModel} callActive={voiceMode}
+    callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}

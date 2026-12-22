@@ -1,6 +1,7 @@
 // Only output nodes are replaced. The microphone can share this clock.
 export function playback(context, changed) {
   const queue = new Set();
+  let focused = true, vadPaused = false;
   let paused = false, next = 0, duration = 0;
   function schedule(item) {
     const source = item.source = context.createBufferSource();
@@ -18,6 +19,22 @@ export function playback(context, changed) {
     item.source = null;
     source?.stop();
   }
+  function syncPause() {
+    const value = !focused || vadPaused;
+    if (value === paused) return;
+    paused = value;
+    if (!queue.size) { next = 0; return; }
+    const now = context.currentTime;
+    next = 0;
+    for (const item of queue) {
+      if (!paused) { schedule(item); continue; }
+      stopNode(item);
+      item.offset += Math.max(0, now - item.start);
+      if (item.offset >= item.buffer.duration) queue.delete(item);
+      else next += item.buffer.duration - item.offset;
+    }
+    if (!queue.size) changed();
+  }
   return {
     get playing() { return queue.size > 0; },
     get heard() { return duration - (paused ? next : Math.max(0, next - context.currentTime)); },
@@ -29,26 +46,42 @@ export function playback(context, changed) {
       else schedule(item);
       return item.start;
     },
+    focus(value) {
+      focused = value;
+      syncPause();
+    },
     pause(value) {
-      if (value === paused || !queue.size) return;
-      paused = value;
-      const now = context.currentTime;
-      next = 0;
-      for (const item of queue) {
-        if (!paused) { schedule(item); continue; }
-        stopNode(item);
-        item.offset += Math.max(0, now - item.start);
-        if (item.offset >= item.buffer.duration) queue.delete(item);
-        else next += item.buffer.duration - item.offset;
-      }
-      if (!queue.size) { paused = false; changed(); }
+      vadPaused = value && queue.size > 0;
+      syncPause();
     },
     stop() {
       for (const item of queue) stopNode(item);
       queue.clear();
-      paused = false;
+      vadPaused = false;
+      paused = !focused;
       duration = next = 0;
     },
+  };
+}
+
+export function resumeAudio(context) {
+  if (context?.state !== 'suspended' && context?.state !== 'interrupted') return;
+  context.resume().catch(error => {
+    if (context.state !== 'closed') console.warn('Не удалось возобновить звук', error.name);
+  });
+}
+
+export function watchCallAudio(page, view, recover) {
+  function restore() {
+    if (!page.hidden) recover();
+  }
+  page.addEventListener('visibilitychange', restore);
+  page.addEventListener('pointerup', restore, true);
+  view.addEventListener('focus', restore);
+  return () => {
+    page.removeEventListener('visibilitychange', restore);
+    page.removeEventListener('pointerup', restore, true);
+    view.removeEventListener('focus', restore);
   };
 }
 
@@ -59,14 +92,14 @@ export function createSpeechPlayer(onChange, AudioContextImpl = AudioContext, on
   function unlock() {
     context ||= new AudioContextImpl();
     output ||= playback(context, changed);
-    if (context.state === 'suspended') context.resume();
+    resumeAudio(context);
   }
   function stop() {
     active = false; carry = null;
     output?.stop(); changed();
   }
   return {
-    unlock, stop,
+    unlock, stop, recover() { if (active || output?.playing) resumeAudio(context); },
     pause(value) { output?.pause(value); },
     start() { stop(); active = true; changed(); },
     done() { active = false; changed(); },
