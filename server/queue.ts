@@ -56,7 +56,8 @@ export class MessageQueue {
   }
 
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
-  get length() { return this.items.length; }
+  private get available() { return this.items.filter(item => !item.uncertain); }
+  get length() { return this.available.length; }
   private visible(item: Message) {
     return !item.system || this.launchState(item).failures !== 0;
   }
@@ -166,7 +167,7 @@ export class MessageQueue {
   }
 
   peek() {
-    const available = this.items.filter(item => !item.uncertain);
+    const available = this.available;
     const first = available[0];
     if (!first?.urgent || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
@@ -179,7 +180,7 @@ export class MessageQueue {
     // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
     const boundary = available.findIndex(item =>
       item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
-    return available.slice(0, boundary < 0 ? this.items.length : boundary);
+    return available.slice(0, boundary < 0 ? available.length : boundary);
   }
 
   notSent(item: Message) {

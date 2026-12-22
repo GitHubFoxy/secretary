@@ -2751,6 +2751,15 @@ test('steer не отправляется повторно после сбоя �
   calls[1].start();
   calls[1].answer('готово');
   await tick();
+  expect(session.info.status).toBe('idle');
+  expect(session.queue.list()).toMatchObject([{id:queueId, uncertain:true}]);
+  const compact = session.compact();
+  expect(calls[2].options.compact).toBe(true);
+  calls[2].start();
+  calls[2].end(true);
+  await compact;
+  expect(session.info.status).toBe('idle');
+  expect(session.deliveryStatus(queueId)).toBe('uncertain');
   const restored = setup(Database.deserialize(db.serialize()));
   restored.sessions.resumePending();
   expect(restored.calls).toHaveLength(0);
