@@ -31,6 +31,7 @@ const voices = {
   inworld: [{id:'Timofey', label:'Тимофей'}, {id:'Alyona', label:'Алёна'}],
   piper: [{id:'ru_RU-dmitri-medium', label:'Дмитрий'}],
 };
+export const inworldVoices = voices.inworld.map(v => v.id);
 const voiceFile = (engine: Engine) => join(secretaryFolder, 'tts-voice-' + engine);
 
 async function selection() {
@@ -114,6 +115,10 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
   warming = undefined;
   await warmup?.catch(error => { if (error instanceof InworldLimit) throw error; });
   if (signal.aborted) return;
+  return speakInworld(voice, text, signal, data => send(data, 24000));
+}
+
+export async function speakInworld(voice: string, text: string, signal: AbortSignal, send: (data: string) => void) {
   const response = await inworld('/tts/v1/voice:stream', {text, voiceId:voice, modelId:'inworld-tts-2-flash', audioConfig:{audioEncoding:'LINEAR16', sampleRateHertz:24000}}, signal);
   if (response.statusCode !== 200) { response.resume(); throw inworldError(response.statusCode); }
   let buffer = '';
@@ -125,7 +130,7 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
     if (!message.result?.audioContent) return;
     let bytes = Buffer.from(message.result.audioContent, 'base64');
     if (bytes.subarray(0, 4).toString() === 'RIFF') bytes = bytes.subarray(44);
-    if (bytes.length && !signal.aborted) send(bytes.toString('base64'), 24000);
+    if (bytes.length && !signal.aborted) send(bytes.toString('base64'));
   };
   for await (const chunk of response) {
     buffer += chunk.toString();
