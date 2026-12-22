@@ -12,7 +12,7 @@ function encode(samples) {
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
   let turnId, finished;
-  let cascade = false;
+  let cascade = false, repeatRequested = false;
   let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
   const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
@@ -72,7 +72,10 @@ export function realtimeCall(api, context, update, fail) {
   function event({kind, audio, message, turnId:id}) {
     if (closed) return;
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
-    if (kind === 'task') return update({task:message});
+    if (kind === 'task') {
+      repeatRequested = false;
+      return update({task:message});
+    }
     if (live && kind === 'liveAudio') {
       try { play(audio); } catch { fail('Не удалось воспроизвести ответ'); }
       return;
@@ -99,10 +102,22 @@ export function realtimeCall(api, context, update, fail) {
   }
 
   const input = voiceInput(api, {
+    overflow() {
+      repeatRequested = true;
+      update({task:'Реплика слишком длинная. Повторите короче.'});
+      api.discard();
+    },
     cascade:()=>cascade,
     onLevel:rms => update({rms}),
     speaking:() => output.playing || context.currentTime < echoUntil,
-    pause:output.pause, begin:cancel,
+    pause:output.pause,
+    begin() {
+      cancel();
+      if (repeatRequested) {
+        repeatRequested = false;
+        update({task:''});
+      }
+    },
     commit(lastVoice) {
       pending = first = true;
       output.stop();
@@ -151,14 +166,21 @@ export function realtimeCall(api, context, update, fail) {
   };
 }
 
-export function voiceInput(api, {cascade, onLevel, speaking, pause, begin, commit}) {
-  let captured = 0;
+export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, begin, commit}) {
+  let captured = 0, discarding = false;
   let streaming = false, vad = initialVoiceActivity(), preroll = [], lastVoice;
 
   function frame(samples) {
     const echo = !streaming && speaking();
     vad = microphoneFrame(vad, samples, rate, echo, pause);
     onLevel(vad.rms);
+    if (discarding) {
+      if (vad.silence >= VAD.silence) {
+        discarding = streaming = false;
+        vad = initialVoiceActivity();
+      }
+      return;
+    }
     if (!vad.silence) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
@@ -172,8 +194,14 @@ export function voiceInput(api, {cascade, onLevel, speaking, pause, begin, commi
     } else api.audio(encode(samples));
     // Include preroll and pauses, leaving two seconds for transport before ASR expires.
     captured++;
-    const limit = cascade?.() ? captured * VAD.window >= 58000 : vad.speech >= 60000;
-    if (vad.silence < VAD.silence && !limit) return;
+    if (vad.silence < VAD.silence) {
+      if (cascade?.()) {
+        if (captured * VAD.window < 58000) return;
+        discarding = true;
+        return overflow();
+      }
+      if (vad.speech < 60000) return;
+    }
     streaming = false;
     vad = initialVoiceActivity();
     commit(lastVoice);

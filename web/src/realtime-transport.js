@@ -61,6 +61,7 @@ export function realtimeTransport(request, current, onstop) {
       }
     },
     audio: audio => transmit('realtimeAudio', {audio}),
+    discard: () => transmit('realtimeDiscard'),
     commit(turnId) {
       if (!stream?.started) return;
       stream.turnId = turnId;

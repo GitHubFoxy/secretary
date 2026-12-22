@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test';
 import { realtimeCall } from './realtime-call.js';
+import { realtimeTransport } from './realtime-transport.js';
 
 const silence = new Float32Array(600);
 const speech = silence.map((_, i) => 0.1 * Math.sin(2 * Math.PI * i / 120));
@@ -257,15 +258,39 @@ test('запоздалый ответ подтверждения не вытес
   expect(m.played).toEqual([turnId]);
 });
 
-test('Cascade учитывает начало записи и паузы до лимита ASR в минуту', () => {
-  const m = mock({mode:'cascade'});
-  m.feed(silence, 55);
-  for (let i=0;i<60;i++) {
-    m.feed(speech, 30);
-    m.feed(silence, 10);
-    if (m.commits) break;
-  }
-  expect(m.commits).toBe(1);
-  expect(m.sent.length * 25).toBeLessThan(60000);
-  m.call.stop();
+test('Cascade отбрасывает длинную реплику целиком и слушает снова только после паузы', async () => {
+  const commands = [], updates = [], errors = [];
+  const active = {ready:Promise.resolve(true)};
+  const api = realtimeTransport(async cmd => { commands.push(cmd); }, () => active);
+  const call = realtimeCall(api, {currentTime:0}, change => updates.push(change), error => errors.push(error));
+  const model = {mode:'cascade'};
+  await call.start(model, 'voice');
+  const feed = (samples, n) => { for (let i=0; i<n; i++) call.frame(samples); };
+  feed(silence, 55);
+  feed(speech, 40);
+  feed(silence, 10);
+  // 55 кадров с началом речи, ещё 28 кадров речи и 10 кадров паузы.
+  feed(speech, 58000 / 25 - 55 - 28 - 10);
+  await Promise.resolve();
+  expect(commands.filter(c => c.type === 'realtimeCommit')).toHaveLength(0);
+  expect(commands.filter(c => c.type === 'realtimeDiscard')).toEqual([
+    expect.objectContaining({streamId:commands[0].streamId}),
+  ]);
+  expect(updates.filter(u => u.task)).toEqual([{task:expect.stringMatching(/повторите короче/i)}]);
+  const count = commands.length;
+  feed(speech, 160);
+  feed(silence, 31);
+  feed(speech, 40);
+  feed(silence, 32);
+  expect(commands).toHaveLength(count);
+  expect(call.streaming).toBe(false);
+  feed(speech, 16);
+  feed(silence, 32);
+  expect(updates.findLast(u => 'task' in u).task).toBe('');
+  const next = commands.at(-1);
+  expect(next.type).toBe('realtimeCommit');
+  expect(next.streamId).toBe(commands[0].streamId);
+  expect(commands.slice(count).filter(c => c.type === 'realtimeAudio' && c.streamId === next.streamId)).toHaveLength(48);
+  expect(errors).toEqual([]);
+  call.stop();
 });
