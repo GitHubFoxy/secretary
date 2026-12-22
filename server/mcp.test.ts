@@ -1626,3 +1626,32 @@ test('внутренний Dispatcher не превращает голосову
   expect(calls).toHaveLength(1);
   expect(sessions.get(1).queue.list()).toEqual([]);
 });
+
+for (const state of ['cancelled','uncertain']) test('повтор send с UUID подтверждает квитанцию сообщения, а не статус треда: '+state, async () => {
+  const node = {id:'mac', name:'Mac', home:'/Users/test', platform:'darwin', harnesses:['codex'], online:true};
+  const {server, sessions, calls, callTool, delivered} = setup(undefined, undefined, undefined, undefined, [node]);
+  servers.push(server);
+  const mac = await sessions.create({folder:node.home, nodeId:node.id, harness:'codex', model:'test', reasoning:null});
+  const args = {id:mac.id, mode:'follow_up', clientMessageId:crypto.randomUUID(), message:'ping'};
+  sessions.get(1).send('отправь');
+  calls[0].start();
+  node.online = state !== 'cancelled';
+  const first = await callTool(1,'send',args);
+  if (state === 'cancelled') mac.cancelQueued(first.data.queueId);
+  else {
+    calls[1].options.onDispatching();
+    calls[1].end(false);
+    await flush();
+  }
+  calls[0].answer('Проверяю');
+  await flush();
+  sessions.get(1).send('повтори');
+  const retry = calls.at(-1)!;
+  retry.start();
+  expect((await callTool(1,'send',args)).data.delivery).toBe(state);
+  retry.answer('NO_REPLY');
+  await flush();
+  const status = state === 'cancelled' ? 'отправка отменена' : 'доставка не подтверждена';
+  expect(delivered.at(-1)?.text).toBe('Специалист #'+mac.id+' — '+status+'.');
+  expect(calls.filter(c => c.text === 'ping')).toHaveLength(state === 'cancelled' ? 0 : 1);
+});

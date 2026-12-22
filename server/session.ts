@@ -224,10 +224,13 @@ export class Session {
     const turn = this.turn;
     if (this.id !== SECRETARY_ID || turn?.delivery !== 'accepted' ||
         !turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return;
-    return (id: number, status: 'queued' | 'accepted' | 'error') => {
+    return (id: number, status: 'queued' | 'accepted' | 'error' | 'cancelled' | 'uncertain') => {
       if (this.turn !== turn || turn.stop.signal.aborted || turn.interrupt.signal.aborted) return;
       const target = id ? 'Специалист #' + id : 'Делегирование';
-      const state = status === 'error' ? 'ошибка отправки' : status === 'queued' ? 'в очереди' : 'принято сервером';
+      const state = {
+        error: 'ошибка отправки', queued: 'в очереди', accepted: 'принято сервером',
+        cancelled: 'отправка отменена', uncertain: 'доставка не подтверждена',
+      }[status];
       const counts = turn.delegations ??= new Map();
       const label = target + ' — ' + state;
       counts.set(label, (counts.get(label) ?? 0) + 1);

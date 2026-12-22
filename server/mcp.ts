@@ -55,8 +55,10 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
           reauthorize();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
           if (record && delegation) {
-            const {id, status} = result as {id:number; status:string};
-            record(id, status === 'queued' ? 'queued' : 'accepted');
+            const {id, status, delivery} = result as {id:number; status:string; delivery?:string};
+            // Replaying a UUID can return a terminal receipt while another message is running.
+            const state = delivery ?? status;
+            record(id, state === 'cancelled' || state === 'uncertain' || state === 'queued' ? state : 'accepted');
           }
           return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
