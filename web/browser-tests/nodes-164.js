@@ -88,10 +88,17 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
     }
     await picker.selectOption(laptop.id);
     if (platform === 'win32') {
-      await page.getByPlaceholder('ID модели').waitFor();
+      await page.getByPlaceholder('ID модели').fill('custom-local');
       assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE-CATALOG-ERROR/);
       await activate(button('Повторить загрузку списка моделей'));
-      await page.locator('select#picker-model option[value="test"]').waitFor({state:'attached'});
+      const catalog = page.locator('select#picker-model option[value="test"]');
+      await catalog.waitFor({state:'attached'});
+      assert.equal(await page.locator('#picker-model').inputValue(), 'custom-local');
+      await page.getByText(/нет в каталоге Host/).waitFor();
+      await picker.selectOption('');
+      await picker.selectOption(laptop.id);
+      await catalog.waitFor({state:'attached'});
+      assert.equal(await page.locator('#picker-model').inputValue(), 'custom-local');
     }
     assert.equal(await folder.inputValue(), project);
     await activate(button('Создать тред'));
@@ -99,6 +106,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
     await page.getByText(/Laptop.*не в сети/i).first().waitFor();
     const create = host.commands.find(c => c.type === 'create');
     assert.equal(create.nodeId, laptop.id);
+    if (platform === 'win32') assert.equal(create.model,'custom-local');
     assert.equal(create.folder, project);
     const input = page.locator('textarea');
     await input.fill('offline test');
