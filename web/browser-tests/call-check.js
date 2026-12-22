@@ -124,7 +124,7 @@ async function check(sheet, width, scenario, transcript) {
   const call = page.getByRole('region', {name:'Звонок', exact:true});
   const expand = button('Secretary · Раскрыть в приложении');
   const panel = button('Secretary · Вернуться к панели');
-  const exit = button('Выйти из звонка');
+  const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
   await mic.waitFor();
