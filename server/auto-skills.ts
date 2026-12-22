@@ -101,12 +101,19 @@ export type Pilot = {
 };
 
 export class AutoSkills {
-  constructor(private db: Database) {
+  constructor(private db: Database, sessionId?: number) {
     db.run(`CREATE TABLE IF NOT EXISTS summary_versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT, direction TEXT NOT NULL, missing TEXT NOT NULL, verify TEXT NOT NULL, state TEXT NOT NULL)`);
     db.run(`CREATE TABLE IF NOT EXISTS summary_settings (
       id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER DEFAULT 0, active INTEGER, revision INTEGER DEFAULT 0, sample TEXT)`);
     db.run('INSERT OR IGNORE INTO summary_settings(id) VALUES (1)');
+    // Replacement messages can reset context while a summary or correction is still running.
+    // Invalidate that turn and the first training signal in the same transaction as the reset.
+    if (sessionId !== undefined) db.run(`CREATE TRIGGER IF NOT EXISTS summary_context_reset
+      AFTER INSERT ON events WHEN NEW.session_id = ${sessionId} AND json_extract(NEW.json, '$.type') = 'context_reset'
+      BEGIN
+        UPDATE summary_settings SET sample=NULL, revision=revision+1 WHERE enabled=1;
+      END`);
   }
 
   private settings() {
@@ -134,9 +141,13 @@ export class AutoSkills {
 
   private previous?: Source;
 
+  clearPrevious() {
+    this.previous = undefined;
+  }
+
   begin(input?: {requestId:string; text:string}, now = Date.now()): Pilot | undefined {
     const source = this.previous;
-    this.previous = undefined;
+    this.clearPrevious();
     if (!input) return;
     const {enabled,revision,active} = this.settings();
     if (!enabled) return;
@@ -211,7 +222,7 @@ export class AutoSkills {
         active = version;
       } else throw new Error('Недоступная версия навыка');
       this.db.run('UPDATE summary_settings SET active=?, enabled=?, revision=revision+1, sample=NULL', [active,enabled]);
-      this.previous = undefined;
+      this.clearPrevious();
       return active !== current.active;
     })();
   }

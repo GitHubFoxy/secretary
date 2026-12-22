@@ -16,7 +16,7 @@ export class FactAccess {
   readonly skills: AutoSkills;
 
   constructor(private db: Database, private sessions: Sessions) {
-    this.skills = new AutoSkills(db);
+    this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
       session_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0
@@ -120,6 +120,7 @@ export class FactAccess {
       return true;
     })();
     if (reset) for (const member of members) {
+      if (member.id === SECRETARY_ID) this.skills.clearPrevious();
       member.clearResume();
       this.sessions.renewToken(member.id);
     }

@@ -1,5 +1,6 @@
 import { spyOn, expect, test } from 'bun:test';
 import { openDatabase, writeEvent } from './database';
+import { Memory } from './memory';
 import { Sessions } from './sessions';
 import { serveMcp } from './mcp';
 import { chatPage, chatTranscript } from './chat';
@@ -13,8 +14,10 @@ const task = (id:string) => 'Сводка выполненных за вчера
 function fixture(supported = true, model?: SummaryTurn) {
   const db = openDatabase(':memory:');
   const normal:string[] = [];
+  const normalPrompts:string[] = [];
   const adapter: Turn = async (options,text) => {
     normal.push(text);
+    normalPrompts.push(options.systemPrompt ?? '');
     options.onDispatching();
     options.onAccepted();
     options.onEvent({type:'result',result:'Обычный ответ'});
@@ -55,7 +58,7 @@ function fixture(supported = true, model?: SummaryTurn) {
     if (response.status !== 200) return {status:response.status};
     return (await response.json() as any).result;
   };
-  return {sessions,db,server,parent,skills,normal,calls,send,begin,finish,rpc,headers,
+  return {sessions,db,server,parent,skills,normal,normalPrompts,calls,send,begin,finish,rpc,headers,
     [Symbol.dispose]() {server.stop(true); db.close();}};
 }
 
@@ -287,4 +290,88 @@ test('read исключает события пилота до LIMIT, включ
   writeEvent(f.db,1,{type:'result',summaryPilot:true,result:'скрытый'});
   writeEvent(f.db,1,{type:'result',result:'второй'});
   expect((await read(true,2)).map((e:any)=>e.result)).toEqual(['первый','второй']);
+});
+
+const markdown = new Memory('/nonexistent');
+
+function saveFact(f: ReturnType<typeof fixture>, id = 1) {
+  const facts = f.sessions.facts;
+  const fact = {id, scope:facts.view(id).scope, key:'метка', value:'PRIVATE', version:0};
+  facts.save(fact, markdown);
+  return {...fact, version:facts.view(id).facts[0].version};
+}
+
+test.each(['забывание','изменение'])('%s факта закрывает доступ поправки к прежней задаче и ответу', async action => {
+  using f = fixture();
+  const fact = saveFact(f);
+  await f.finish(f.begin(task('PRIVATE-TASK')), 'PRIVATE-ANSWER');
+  if (action === 'забывание') f.sessions.facts.forget(fact);
+  else f.sessions.facts.save({...fact, value:'новое'}, markdown);
+  f.send(correction);
+  await Bun.sleep(0);
+  expect(f.calls.slice(1).map(c => c.options.systemPrompt).join('')).not.toContain('PRIVATE');
+  expect(f.normal).toEqual([correction]);
+  expect(f.normalPrompts[0]).not.toContain('PRIVATE');
+  expect(f.skills.enabled).toBe(true);
+});
+
+test('правка проекта и отклонённое забывание не закрывают окно основной сводки', async () => {
+  using f = fixture();
+  const project = await f.sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  const fact = saveFact(f);
+  const local = saveFact(f,project.id);
+  const summary = f.begin(task('A'));
+  expect(() => f.sessions.facts.forget(fact)).toThrow('Дождитесь');
+  await f.finish(summary,'ответ A');
+  f.sessions.facts.forget(local);
+  expect(() => f.sessions.facts.forget({...fact,version:fact.version+1})).toThrow();
+  f.sessions.facts.save(fact, markdown);
+  f.db.run("CREATE TRIGGER broken AFTER UPDATE ON fact_bindings BEGIN SELECT RAISE(ABORT,'disk'); END");
+  expect(() => f.sessions.facts.forget(fact)).toThrow('disk');
+  const fix = f.begin(correction);
+  expect(fix.options.systemPrompt).toContain('ответ A');
+  await f.finish(fix);
+});
+
+test('сброс во время сводки не даёт позднему ответу открыть новое окно поправки', async () => {
+  using f = fixture();
+  const summary = f.begin(task('PRIVATE-TASK'));
+  f.parent.sendReplacement('начать заново', crypto.randomUUID());
+  await f.finish(summary,'PRIVATE-LATE');
+  expect(JSON.stringify(f.parent.events())).not.toContain('PRIVATE-LATE');
+  f.send(correction);
+  await Bun.sleep(0);
+  expect(f.calls).toHaveLength(1);
+  expect(f.normal.at(-1)).toContain(correction);
+  expect(f.normal.at(-1)).not.toContain('PRIVATE');
+});
+
+test('сброс во время поправки запрещает skill_propose и отбрасывает уже принятый сигнал', async () => {
+  using f = fixture();
+  await f.finish(f.begin(task('A')));
+  const fix = f.begin(correction);
+  const token = fix.options.mcpToken;
+  expect((await f.rpc(token,'skill_propose')).isError).toBeFalsy();
+  f.parent.sendReplacement('начать заново', crypto.randomUUID());
+  expect((await f.rpc(token,'skill_propose')).isError).toBe(true);
+  await f.finish(fix,'PRIVATE-LATE');
+  expect(JSON.stringify(f.parent.events())).not.toContain('PRIVATE-LATE');
+  await f.finish(f.begin(task('B')));
+  const next = f.begin(correction);
+  expect((await f.rpc(next.options.mcpToken,'skill_propose')).isError).toBeFalsy();
+  await f.finish(next);
+  expect(f.skills.view().versions).toHaveLength(0);
+});
+
+test('забывание факта разрывает окно предложения, после него нужны две новые пары', async () => {
+  using f = fixture();
+  const fact = saveFact(f);
+  for (const id of ['A','B','C']) {
+    await f.finish(f.begin(task(id)));
+    const fix = f.begin(correction);
+    expect((await f.rpc(fix.options.mcpToken,'skill_propose')).isError).toBeFalsy();
+    await f.finish(fix);
+    if (id === 'A') f.sessions.facts.forget(fact);
+    expect(f.skills.view().versions).toHaveLength(id === 'C' ? 1 : 0);
+  }
 });
