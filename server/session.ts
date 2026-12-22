@@ -104,6 +104,7 @@ export class Session {
   }
 
   readonly queue: MessageQueue;
+  private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
@@ -239,7 +240,10 @@ export class Session {
   }
 
   get context() { return this.turn?.context ?? this.turnContext(this.info); }
-  clearResume() { this.row.harness_session_id = null; }
+  clearResume() {
+    this.row.harness_session_id = null;
+    this.pilots = new WeakMap();
+  }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   eventsForMcp(limit: number, after: number) {
@@ -355,7 +359,7 @@ export class Session {
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
     });
-    if (resetContext) this.row.harness_session_id = null;
+    if (resetContext) this.clearResume();
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(urgent);
@@ -564,6 +568,31 @@ export class Session {
     await this.runTurn(items, false);
   }
 
+  private summaryPilot(item: Message | undefined, isolated: boolean, startedAt: number) {
+    // A retry is the same message even after manual promotion. Never reclassify it.
+    if (item?.isolated) {
+      const pilot = this.pilots.get(item);
+      if (pilot && isolated && this.facts.skills.current(pilot)) return pilot;
+      this.queue.drop([item], 'cancelled');
+      throw new Error('Повтор отменён: изолированный контекст недоступен');
+    }
+    if (this.id !== SECRETARY_ID) return;
+    const pilot = this.facts.skills.begin(
+      isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
+      !item.system && !item.callReport && !item.images.length && !item.files.length
+        ? {requestId:item.clientMessageId, text:item.text} : undefined, startedAt);
+    if (item && pilot) {
+      try {
+        this.queue.isolate(item);
+      } catch (error) {
+        this.queue.drop([item], 'cancelled');
+        throw error;
+      }
+      this.pilots.set(item, pilot);
+    }
+    return pilot;
+  }
+
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
   private async runTurn(items: Message[], compact: boolean) {
     const run = this.resolveTurn(this.row);
@@ -594,10 +623,7 @@ export class Session {
       // Several urgent messages go as one turn but stay separate in history.
       const item = items.length === 1 ? items[0] : undefined;
       const isolated = run.isolatedSummary;
-      const pilot = this.id === SECRETARY_ID ? this.facts.skills.begin(
-        isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
-        !item.system && !item.callReport && !item.images.length && !item.files.length
-          ? {requestId:item.clientMessageId, text:item.text} : undefined, item?.receivedAt ?? turn.startedAt) : undefined;
+      const pilot = this.summaryPilot(item, !!isolated, item?.receivedAt ?? turn.startedAt);
       const memory = compact || pilot ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       memoryEvents.input = memory;
       let history = '';
@@ -648,7 +674,7 @@ export class Session {
             if (!pilot && items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, Number(turn.delegated));
-          }, !!pilot);
+          });
           turn.delivery = 'accepted';
         },
         onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),

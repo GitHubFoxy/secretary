@@ -11,7 +11,7 @@ function priority(item: Message) {
   return item.urgent ? 0 : item.mode === 'steer' ? 1 : 2;
 }
 
-export type Message = { receivedAt?: number; ownerInput?: boolean; delegated?: boolean; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { isolated?: boolean; receivedAt?: number; ownerInput?: boolean; delegated?: boolean; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
@@ -53,12 +53,14 @@ export class MessageQueue {
       if (!row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerInput:saved.ownerInput === true, delegated: saved.delegated === true, plainMessage:saved.plainMessage, mode:saved.mode, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { ownerInput:saved.ownerInput === true, delegated: saved.delegated === true, plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
     const inFlight = new Set(rows.filter(row => row.in_flight).map(row => row.id));
-    this.drop(this.items.filter(item => inFlight.has(item.id)), 'delivery_uncertain');
+    // The isolated prompt only lives in this process. Never reconstruct it from history.
+    this.drop(this.items.filter(item => inFlight.has(item.id) || item.isolated),
+      item => inFlight.has(item.id) ? 'delivery_uncertain' : 'cancelled');
   }
 
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
@@ -69,7 +71,7 @@ export class MessageQueue {
   }
 
   list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delegated, receivedAt, delivering, ...item }) =>
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, delegated, isolated, receivedAt, delivering, ...item }) =>
       ({...item, ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
@@ -170,13 +172,18 @@ export class MessageQueue {
     return item;
   }
 
+  isolate(item: Message) {
+    this.db.query("UPDATE pending_messages SET images = json_set(images, '$.isolated', json('true')) WHERE id = ?").run(item.id);
+    item.isolated = true;
+  }
+
   peek(forTurn: 'next' | 'steer' = 'next') {
     // A manually started turn can leave paused urgent messages ahead of its clarifications.
     const available = forTurn === 'steer'
       ? this.available.filter(item => !item.urgent || canLaunch(item, this.launchState(item).failures, 'next'))
       : this.available;
     const first = available[0];
-    if (!first?.urgent || first.callReport) {
+    if (!first?.urgent || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
         const retry = available.find(item => item.id < first.id && retryDelay(this.launchState(item).failures) !== undefined);
@@ -186,7 +193,7 @@ export class MessageQueue {
     }
     // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
     const boundary = available.findIndex(item =>
-      item.delegated !== first.delegated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
+      item.delegated !== first.delegated || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
     return available.slice(0, boundary < 0 ? available.length : boundary);
   }
 
@@ -211,8 +218,8 @@ export class MessageQueue {
     this.db.transaction(() => { for (const item of batch) this.db.query('UPDATE pending_messages SET in_flight = 1 WHERE id = ?').run(item.id); })();
   }
 
-  accept(batch: Message[], commit: () => void, summaryPilot = false) {
-    this.resolve(batch, item => ({ ...(summaryPilot && {summaryPilot:true}), type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
+  accept(batch: Message[], commit: () => void) {
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
@@ -244,7 +251,7 @@ export class MessageQueue {
   private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
-    const events = live.map(item => ({ ...eventOf(item), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
+    const events = live.map(item => ({ ...eventOf(item), ...(item.isolated && {summaryPilot:true}), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
     const time = new Date().toISOString();
     const cursors: number[] = [];
     this.db.transaction(() => {

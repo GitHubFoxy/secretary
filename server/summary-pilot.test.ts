@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { spyOn, expect, test } from 'bun:test';
 import { openDatabase, writeEvent } from './database';
 import { Memory } from './memory';
@@ -58,7 +59,7 @@ function fixture(supported = true, model?: SummaryTurn) {
     if (response.status !== 200) return {status:response.status};
     return (await response.json() as any).result;
   };
-  return {sessions,db,server,parent,skills,normal,normalPrompts,calls,send,begin,finish,rpc,headers,
+  return {sessions,db,server,parent,skills,normal,normalPrompts,adapter,calls,send,begin,finish,rpc,headers,
     [Symbol.dispose]() {server.stop(true); db.close();}};
 }
 
@@ -374,4 +375,106 @@ test('забывание факта разрывает окно предложе
     if (id === 'A') f.sessions.facts.forget(fact);
     expect(f.skills.view().versions).toHaveLength(id === 'C' ? 1 : 0);
   }
+});
+
+async function failedCorrection(f: ReturnType<typeof fixture>) {
+  await f.finish(f.begin(task('A')), 'Закрытый ответ');
+  f.send(correction);
+  const failed = f.calls.at(-1)!;
+  expect(failed.text).toBe(correction);
+  failed.reject(new Error('ETIMEDOUT'));
+  await Bun.sleep(0);
+  const [pending] = f.parent.queue.list();
+  expect(pending.retrying).toBe(true);
+  expect(JSON.stringify(f.db.query('SELECT * FROM pending_messages').all())).not.toContain('Закрытый ответ');
+  return {pending, failed};
+}
+
+for (const mode of ['автоматический', 'ручной']) {
+  test(mode + ' повтор поправки после ETIMEDOUT сохраняет изоляцию и меняет токен', async () => {
+    using f = fixture();
+    const {pending, failed} = await failedCorrection(f);
+    if (mode === 'ручной') f.parent.sendQueued(pending.id);
+    else await Bun.sleep(2150);
+    await Bun.sleep(0);
+    expect(f.normal).toEqual([]);
+    expect(f.calls).toHaveLength(3);
+    const retry = f.calls[2];
+    expect(retry.text).toBe(correction);
+    expect(retry.options.systemPrompt).toBe(failed.options.systemPrompt);
+    expect((await f.rpc(failed.options.mcpToken)).status).toBe(401);
+    const token = retry.options.mcpToken;
+    expect((await f.rpc(token)).tools.map((tool:any) => tool.name)).toEqual(['skill_propose']);
+    expect((await f.rpc(token,'skill_propose')).isError).toBe(true);
+    retry.options.onDispatching();
+    retry.options.onAccepted();
+    expect((await f.rpc(token,'skill_propose')).isError).toBeFalsy();
+    await f.finish(retry);
+    expect(f.parent.queue.length).toBe(0);
+  });
+}
+
+function checkRestart(snapshot: Uint8Array, outcome: 'cancelled' | 'delivery_uncertain') {
+  const db = new Database(snapshot);
+  try {
+    const sessions = new Sessions(db,{turns:{claude:async () => false},onEvent(){},onChange(){},checkModel:async()=>{}});
+    sessions.load('/nonexistent');
+    const parent = sessions.get(1);
+    expect(parent.queue.length).toBe(0);
+    expect(parent.events()).toContainEqual(expect.objectContaining({type:outcome,text:correction}));
+    expect(JSON.stringify(parent.eventsForMcp(100, 0))).not.toContain(correction);
+  } finally {
+    db.close();
+  }
+}
+
+test('рестарт отменяет недоставленную поправку без восстановления контекста из истории', async () => {
+  using f = fixture();
+  await failedCorrection(f);
+  const snapshot = f.db.serialize();
+  f.parent.stop();
+  checkRestart(snapshot,'cancelled');
+});
+
+for (const reset of ['сброс контекста', 'отзыв доступа', 'смена адаптера']) {
+  test(reset + ' отменяет повтор без передачи предыдущей задачи', async () => {
+    using f = fixture();
+    const {pending} = await failedCorrection(f);
+    if (reset === 'отзыв доступа') f.skills.decide('disable',0,1);
+    else if (reset === 'смена адаптера') delete f.adapter.isolatedSummary;
+    else f.parent.sendReplacement('Новая задача',crypto.randomUUID());
+    f.parent.sendQueued(pending.id);
+    await Bun.sleep(0);
+    expect(f.normal).toEqual(reset === 'сброс контекста' ? ['Новая задача'] : []);
+    expect(f.calls).toHaveLength(2);
+    expect(f.parent.queue.length).toBe(0);
+  });
+}
+
+test('срочное сообщение не объединяется с продвинутой в очереди поправкой', async () => {
+  using f = fixture();
+  const {pending} = await failedCorrection(f);
+  f.parent.sendQueued(pending.id);
+  const retry = f.calls.at(-1)!;
+  f.send('Срочное',crypto.randomUUID(),false,true);
+  retry.reject(new Error('interrupted'));
+  await Bun.sleep(0);
+  expect(f.normal).toEqual([]);
+  const last = f.calls.at(-1)!;
+  expect(last).not.toBe(retry);
+  expect(last.text).toBe(correction);
+  last.options.onDispatching();
+  last.options.onAccepted();
+  await f.finish(last);
+  expect(f.normal).toEqual(['Срочное']);
+});
+
+test('после начала передачи поправки рестарт сохраняет неопределённую доставку', async () => {
+  using f = fixture();
+  await f.finish(f.begin(task('A')));
+  const fix = f.begin(correction,false);
+  const snapshot = f.db.serialize();
+  fix.reject(new Error('ETIMEDOUT'));
+  await Bun.sleep(0);
+  checkRestart(snapshot,'delivery_uncertain');
 });
