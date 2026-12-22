@@ -579,9 +579,9 @@ export class Session {
       for (const item of turn.items) {
         if (!item.clientMessageId || !this.db.query("SELECT 1 FROM voice_operations WHERE client_id=? AND target=? AND status='accepted'")
           .get(item.clientMessageId,this.id)) continue;
-        const status = turn.userInterrupt || turn.stop.signal.aborted ? 'cancelled'
+        const status = !completed && (turn.userInterrupt || turn.stop.signal.aborted) ? 'cancelled'
           : terminalFailure || !completed ? 'failed'
-          : awaitingCodexEnd || turn.items.length !== 1 || !turn.answer ? 'uncertain'
+          : awaitingCodexEnd || turn.items.length !== 1 || !turn.answer ? 'outcome_unknown'
           : taskOutcome(turn.answer);
         this.db.query("UPDATE voice_operations SET status=? WHERE client_id=? AND target=? AND status='accepted'")
           .run(status,item.clientMessageId,this.id);

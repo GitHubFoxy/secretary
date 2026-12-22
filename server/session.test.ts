@@ -2699,3 +2699,36 @@ test('после сбоя до вызова инструмента квитан�
   expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'uncertain'});
   expect(restored.calls).toHaveLength(0);
 });
+
+test('голосовая квитанция после сбоя между финальным событием и завершением адаптера', async () => {
+  const {db, calls, create} = setup();
+  const specialist = await create({harness:'codex', parentId:1});
+  const id = crypto.randomUUID();
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [id,specialist.id]);
+  specialist.send('задача', undefined, false, false, undefined, undefined, id);
+  calls[0].start();
+  calls[0].options.onEvent(codexMessage('Готово','final_answer'));
+  const snapshot = Database.deserialize(db.serialize());
+  try {
+    const restored = setup(snapshot);
+    expect(snapshot.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'outcome_unknown'});
+    expect(restored.calls.some(call => call.text.includes('задача'))).toBe(false);
+    expect(history(restored.sessions.get(specialist.id))).toEqual(['user задача']);
+  } finally { snapshot.close(); }
+  calls[0].end(false);
+  await tick();
+});
+
+test('голосовая квитанция при позднем прерывании согласована с завершением хода', async () => {
+  const {db, calls, create, published} = setup();
+  const specialist = await create({harness:'claude', parentId:1});
+  const id = crypto.randomUUID();
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [id,specialist.id]);
+  specialist.send('задача', undefined, false, false, undefined, undefined, id);
+  calls[0].start();
+  specialist.interrupt('late');
+  calls[0].answer('Блокер: нет доступа');
+  await tick();
+  expect(published).toContainEqual({type:'interrupt_result',requestId:'late',outcome:'completed'});
+  expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get()).toEqual({status:'blocked'});
+});
