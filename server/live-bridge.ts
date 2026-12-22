@@ -31,7 +31,7 @@ function publicStatus({task,status,result}:LiveTaskStatus) {
 }
 
 type Send = (event:object) => void;
-type ToolCall = {name:string;args:Record<string,unknown>};
+type ToolCall = {requiresTarget?:boolean;name:string;args:Record<string,unknown>};
 type Tools = {
   suggest(text:string): ToolCall | undefined;
   execute(id:string,name:string,args:Record<string,unknown>,valid?:()=>boolean): Promise<string>;
@@ -41,7 +41,7 @@ export type Decision =
   | {token:string;action:string;task:number;text:string;thread?:number;name?:never;args?:never}
   | ({token:string;action:'tool';task?:never;text?:never;thread?:never} & ToolCall);
 type Preview = {action:'report'|'context'|'status';task:number;payload:string; details:boolean};
-type Proposal = {tool:boolean;preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
+type Proposal = {requiresTarget?:boolean;tool:boolean;preview?:Preview;id:string; token:string; ids:number[]; threads:ReturnType<LiveChat["threads"]>};
 
 export function liveStart(model:string, context = '') {
   return {type:'session.start',session:{model,store:false,delegation:{type:'client'},
@@ -268,7 +268,7 @@ export class LiveBridge {
     const threads = this.chat?.threads(tasks) ?? [];
     const tools = preview || dictation ? undefined : this.tools?.schemas();
     const tool = preview || dictation ? undefined : this.tools?.suggest(text);
-    this.proposal = {id,token,threads,tool:!!tool,ids:tasks.map(t=>t.id),preview};
+    this.proposal = {id,token,threads,tool:!!tool,requiresTarget:tool?.requiresTarget,ids:tasks.map(t=>t.id),preview};
     this.expiry = setTimeout(() => {
       if (this.proposal?.token !== token) return;
       this.proposal = undefined;
@@ -293,6 +293,8 @@ export class LiveBridge {
       typeof name !== 'string' || !name.trim() || !args || typeof args !== 'object' || Array.isArray(args)))
       throw new Error('Проверьте инструмент и параметры запроса');
     if (action !== 'secretary' && thread !== undefined) throw new Error('Лишний адресат');
+    if (action === 'tool' && name === 'delivery' && p.requiresTarget && args?.id === undefined)
+      throw new Error('Уточните адресата для проверки отправки');
     const targetedTool = action === 'tool' && (
       name === 'send' || name === 'read' || name === 'stop' ||
       (name === 'delivery' && args?.id !== undefined) ||

@@ -132,6 +132,10 @@ test('явный номер нельзя заменить именем друг�
     }
     expect(f.tools.suggest('Передай №'+mentor.id+' Наставник')?.args.id).toBe(mentor.id);
     expect(f.tools.suggest('Передай Наставник')?.args.id).toBe(mentor.id);
+    for (const phrase of ['№'+mentor.id+' ты отправил?', 'Ты отправил специалисту №'+mentor.id+'?'])
+      expect(f.tools.suggest(phrase)).toMatchObject({name:'delivery',args:{id:mentor.id}});
+    for (const phrase of ['№99 ты отправил?', '№'+mentor.id+' и №'+other.id+' ты отправил?'])
+      expect(f.tools.suggest(phrase)).toMatchObject({name:'delivery',args:{},requiresTarget:true});
     expect(f.tools.suggest('Ты отправил №999 Наставник?')).toMatchObject({name:'delivery',args:{},requiresTarget:true});
   } finally { await f.close(); }
 });

@@ -27,7 +27,8 @@ type Receipt = {key:string; target:number; status:keyof typeof labels};
 const hash = (text:string)=>createHash('sha256').update(text).digest('hex');
 
 export function asksDelivery(text:string) {
-  const question = text.trim().replace(/^(?:скажи|проверь|подскажи)[, ]+/iu, '');
+  const question = text.trim().replace(/^(?:скажи|проверь|подскажи)[, ]+/iu, '')
+    .replace(/^(?:[№#]\s*\d+[\s,]+(?:и\s+)?)+/iu, '');
   return /^(?:а\s+)?(?:(?:ты|вы|уже|точно|всё-таки)\s+)*(?:отправил[аи]?|передал[аи]?)(?!\p{L})/iu.test(question)
     || /^(?:(?:сообщение|письмо|оно|уже)\s+)*(?:отправлено|доставлен[аоы]?|дошло)(?!\p{L})/iu.test(question)
     || /^(?:покажи\s+)?квитанци[яию](?!\p{L})/iu.test(question);

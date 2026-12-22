@@ -434,13 +434,15 @@ for (const name of ['send','read','stop','delivery','schedule_add']) test(name+'
   const tasks = {list:()=>[{id:5,name:'Звонок'}]};
   const tools = {
     schemas:()=>[{name}],
-    suggest:()=>undefined,
+    suggest:()=>name==='delivery' ? {name,args:{},requiresTarget:true} : undefined,
     async execute(...args:any[]) { calls.push(args); return 'Принято'; },
   };
   const bridge = new LiveBridge(tasks as any,()=>{},e=>events.push(e),()=>{},chat,tools);
   try {
     bridge.offerRequest('request','Выбрать специалиста');
     const {token} = events[0];
+    if (name==='delivery')
+      await expect(bridge.decide({token,action:'tool',name,args:{}})).rejects.toThrow('адресата');
     const params = (id:number)=>name==='schedule_add' ? {session_id:id} : {id};
     const decide = (id:number)=>bridge.decide({token,action:'tool',name,args:params(id)});
     rows.push({...target,id:6});
