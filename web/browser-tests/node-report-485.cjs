@@ -157,7 +157,7 @@ async function run(browser, mode, width, status) {
     if (steer) checkContext();
     else assert.deepEqual(inputs(home), [[!!mode, 'delegate']]);
     fs.unlinkSync(home+'/hold');
-    await until(() => inputs(home).length >= 2 && idle() && live.some(m => m.kind === 'report'), diagnostic);
+    await until(() => inputs(home).length >= 2 && idle() && live.some(m => m.kind === 'report') && live.some(m => m.kind === 'agent'), diagnostic);
     assert.ok(fs.existsSync(home+'/returned'), diagnostic());
     await check('live', live);
     for (const stage of ['reconnect', 'reload']) {
