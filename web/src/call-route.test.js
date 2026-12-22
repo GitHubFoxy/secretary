@@ -18,15 +18,20 @@ test('direct choice persists until explicit cascade selection, storage errors ar
       getItem:() => value, setItem:(_, v) => value = v, removeItem:() => value = null,
     }});
     expect(savedRoute().id).toBe('');
-    expect(saveRoute('m','a')).toBe(true);
+    expect(saveRoute({id:'m',voice:'a'})).toBe(true);
     expect(savedRoute()).toEqual({id:'m',voice:'a'});
     const id = {mode:'cascade',asr:'a',llm:'l',tts:'t'};
-    expect(saveRoute(id,'v')).toBe(true);
+    const route = {id,voice:'v',other:savedRoute()};
+    expect(saveRoute(route)).toBe(true);
+    expect(savedRoute()).toEqual(route);
+    value = JSON.stringify({...route, other:{id,voice:'wrong'}});
     expect(savedRoute()).toEqual({id,voice:'v'});
-    saveRoute('', '');
+    value = JSON.stringify({...route, other:{id:'m'}});
+    expect(savedRoute()).toEqual({id,voice:'v'});
+    saveRoute({id:'',voice:''});
     expect(savedRoute()).toEqual({id:'',voice:''});
     delete globalThis.localStorage;
-    expect(saveRoute('m','a')).toBe(false);
+    expect(saveRoute({id:'m',voice:'a'})).toBe(false);
   } finally {
     if (old) Object.defineProperty(globalThis, 'localStorage', old);
     else delete globalThis.localStorage;

@@ -3,7 +3,8 @@
   import { ordered, hasRateLimit } from './call-order.js';
   import VoicePreview from './VoicePreview.svelte';
 
-  let {connected, locked, realtime, catalog, model, voice, onchoose, compact = false} = $props();
+  let {connected, locked, realtime, catalog, route, onchoose, compact = false} = $props();
+  const {id:model, voice, other} = $derived(route);
   const cascade = $derived(model.mode === 'cascade');
   const {direct, cascade:cloud} = $derived(catalog);
   const ready = $derived(cascade ? catalog.cascadeReady : catalog.directReady);
@@ -13,27 +14,37 @@
   const engine = $derived((cascade ? cloud.tts : direct).find(m => m.id === (cascade ? model.tts : model)));
   const disabled = $derived(!connected || locked || nativeOnly);
   const canCascade = $derived(cloud.asr.length && cloud.llm.length && cloud.tts.length);
-  const modelLabel = $derived(compact ? (cascade ? 'Cascade' : 'Native') : (cascade ? 'Модель (LLM)' : 'Модель Native'));
+  const modelLabel = $derived(cascade ? (compact ? 'Модель Cascade' : 'Модель (LLM)') : 'Модель Native');
   const voices = item => ordered('voice', item.voices.map(id => ({id})));
+
+  const missing = $derived(other && (cascade ? catalog.directReady : catalog.cascadeReady)
+    && !supportsRoute(catalog, other.id, other.voice));
+
+  function choose(id, nextVoice) {
+    const previous = model && typeof id !== typeof model ? {id:model, voice} : other;
+    onchoose({id, voice:nextVoice, other:previous});
+  }
+
+  function enableMode(useCascade) {
+    if (other && useCascade !== cascade && !missing) return choose(other.id, other.voice);
+    if (!useCascade) return select('direct', direct[0].id);
+    const tts = cloud.tts[0];
+    choose({mode:'cascade', asr:cloud.asr[0].id, llm:cloud.llm[0].id, tts:tts.id}, voices(tts)[0].id);
+  }
 
   function select(kind, id) {
     if (disabled) return;
     if (kind === 'direct') {
       const item = direct.find(m => m.id === id);
-      onchoose(id, item.voices.includes(voice) ? voice : item.voices[0]);
+      choose(id, item.voices.includes(voice) ? voice : item.voices[0]);
     } else if (kind === 'voice') {
-      onchoose(model, id);
+      choose(model, id);
     } else {
       const next = {...model, [kind]:id};
-      if (kind !== 'tts') return onchoose(next, voice);
+      if (kind !== 'tts') return choose(next, voice);
       const tts = cloud.tts.find(m => m.id === id);
-      onchoose(next, tts.voices.includes(voice) ? voice : voices(tts)[0].id);
+      choose(next, tts.voices.includes(voice) ? voice : voices(tts)[0].id);
     }
-  }
-
-  function enableCascade() {
-    const tts = cloud.tts[0];
-    onchoose({mode:'cascade', asr:cloud.asr[0].id, llm:cloud.llm[0].id, tts:tts.id}, voices(tts)[0].id);
   }
 </script>
 
@@ -57,11 +68,14 @@
 <div class="grid gap-2 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && available)}
-        onclick={() => select('direct', direct[0].id)}>Native GPT-Live</button>
-      <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available)}
-        onclick={enableCascade}>Cascade</button>
+      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && available) || (compact && cascade && missing)}
+        onclick={() => enableMode(false)}>Native</button>
+      <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
+        onclick={() => enableMode(true)}>Cascade</button>
     </div>
+    {#if missing}
+      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Проверьте их в профиле.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
+    {/if}
     {#if !connected}<p>Нет подключения</p>
     {:else}
       {#if catalog.directReady && !direct.length}<p>{catalog.directError ? 'Не удалось загрузить модели Native.' : 'Native недоступен.'}</p>{/if}
@@ -106,5 +120,5 @@
   :disabled:not([aria-pressed=true]) {opacity:.55}
   p {font-size:13px;color:#ccc}
   .compact {padding:0 6px;background:transparent;width:min(78vw,320px)}
-  .compact label {grid-template-columns:auto minmax(0,1fr)}
+  .compact label {grid-template-columns:minmax(0, 1fr) minmax(0, 1.5fr)}
 </style>
