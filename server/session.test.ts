@@ -16,14 +16,14 @@ import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
-type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
+type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"]) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
   const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
-    text, options,
+    text, options, startedAt: Date.now(),
     start() { options.onSessionId(options.resumeId ?? `thread-${calls.length}`); options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
     end: resolve,
@@ -2101,6 +2101,158 @@ test('новая работа и расписание не обходят лим
   expect(calls[2].text).toBe('первая');
 });
 
+test('после перезапуска ручной повтор соседа не возобновляет исчерпанное срочное сообщение', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход');
+  first.calls[0].start();
+  worker.send('срочное', undefined, true);
+  worker.send('сосед');
+  first.calls[0].end(false); await tick();
+  const [urgent, neighbor] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [urgent.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+
+  const next = setup(first.db);
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  const restored = next.sessions.get(worker.id);
+  restored.sendQueued(neighbor.id);
+  expect(next.calls[0].text).toBe('сосед');
+  next.calls[0].start(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  expect(restored.queue.list().map(item => item.id)).toEqual([urgent.id]);
+});
+
+test('смешанная срочная группа ждёт 10 секунд, в том числе после перезапуска', async () => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход'); first.calls[0].start();
+  worker.send('длинное', undefined, true);
+  worker.send('короткое', undefined, true);
+  first.calls[0].end(false); await tick();
+  const [long, short] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=1 WHERE id=?', [long.id]);
+  const earliest = Date.now() + 10000;
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  const snapshot = first.db.serialize();
+
+  function restart(db = Database.deserialize(snapshot)) {
+    const run = setup(db);
+    run.sessions.resumePending();
+    expect(run.calls).toHaveLength(0);
+    return { calls: run.calls, session: run.sessions.get(worker.id) };
+  }
+  const legacyDb = Database.deserialize(snapshot);
+  legacyDb.run("UPDATE pending_messages SET images=json_remove(images, '$.retryAt')");
+  const legacy = restart(legacyDb);
+  await Bun.sleep(2200);
+  expect(first.calls).toHaveLength(2);
+  expect(legacy.calls).toHaveLength(0);
+
+  const restored = restart();
+  const added = restart();
+  added.session.send('новое', undefined, true);
+  added.session.enqueueScheduled('позже', () => {});
+  const stopped = restart();
+  stopped.session.stop();
+  const cancelled = restart();
+  cancelled.session.queue.cancel(short.id, []);
+  const manual = restart();
+  manual.session.sendQueued(short.id);
+  expect(manual.calls.map(call => call.text)).toEqual(['короткое']);
+  manual.calls[0].start(); manual.calls[0].answer('готово'); await tick();
+  expect(manual.calls).toHaveLength(1);
+  expect(added.calls).toHaveLength(0);
+
+  await Bun.sleep(earliest - Date.now() + 400);
+  expect(stopped.calls).toHaveLength(0);
+  expect(stopped.session.queue.length).toBe(0);
+  for (const [calls, text] of [
+    [first.calls.slice(2), 'длинное\n\nкороткое'],
+    [legacy.calls, 'длинное\n\nкороткое'],
+    [restored.calls, 'длинное\n\nкороткое'],
+    [added.calls, 'длинное\n\nкороткое\n\nновое'],
+    [cancelled.calls, 'длинное'],
+    [manual.calls.slice(1), 'длинное'],
+  ] as const) {
+    expect(calls.map(call => call.text)).toEqual([text]);
+    expect(calls[0].startedAt).toBeGreaterThanOrEqual(earliest);
+    calls[0].start(); calls[0].answer('готово');
+  }
+  await tick();
+  expect(added.calls[1].text).toBe('позже');
+  added.calls[1].start(); added.calls[1].answer('готово'); await tick();
+  for (const session of [worker, legacy.session, restored.session, added.session, cancelled.session, manual.session]) {
+    expect(session.queue.length).toBe(0);
+  }
+  expect(history(restored.session)).toEqual(['user ход', 'user длинное', 'user короткое']);
+}, 15000);
+
+test.each(['таймер', 'перезапуск'])('автоповтор срочной группы выбирает только второе сообщение (%s)', async source => {
+  const first = setup();
+  const worker = await first.create();
+  worker.send('ход'); first.calls[0].start();
+  worker.send('первое', undefined, true);
+  worker.send('второе', undefined, true);
+  first.calls[0].end(false); await tick();
+  const [a, b] = worker.queue.list();
+  first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [a.id]);
+  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
+
+  const run = source === 'перезапуск' ? setup(Database.deserialize(first.db.serialize())) : first;
+  if (run !== first) {
+    worker.stop();
+    run.sessions.resumePending();
+    expect(run.calls).toHaveLength(0);
+  }
+  await Bun.sleep(2200);
+  const active = run.sessions.get(worker.id);
+  const retries = run.calls.slice(run === first ? 2 : 0);
+  expect(retries.map(call => call.text)).toEqual(['второе']);
+  retries[0].start(); retries[0].answer('готово'); await tick();
+  run.sessions.resumePending();
+  expect(active.queue.list().map(item => item.id)).toEqual([a.id]);
+  expect(run.calls.at(-1)).toBe(retries[0]);
+  active.sendQueued(a.id);
+  expect(run.calls.at(-1)!.text).toBe('первое');
+  active.stop();
+});
+
+test.each(['постоянный отказ', 'старое сообщение без счётчика'])('сосед остаётся в очереди после автоповтора и рестарта (%s)', async reason => {
+  const {create, calls, db} = setup();
+  const worker = await create();
+  worker.send('ход'); calls[0].start();
+  worker.send('отказ', undefined, true);
+  calls[0].end(false); await tick();
+  calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
+  worker.send('повтор', undefined, true);
+  calls[2].fail(new Error('CLI_MISSING')); await tick();
+  if (reason === 'старое сообщение без счётчика') {
+    db.run('UPDATE pending_messages SET launch_failures=NULL WHERE id=?', [worker.queue.list()[0].id]);
+  }
+  const next = setup(Database.deserialize(db.serialize()));
+  worker.stop();
+  next.sessions.resumePending();
+  expect(next.calls).toHaveLength(0);
+  await Bun.sleep(2200);
+  expect(next.calls.map(call => call.text)).toEqual(['повтор']);
+  next.calls[0].options.onDispatching();
+  const crash = setup(Database.deserialize(next.db.serialize()));
+  crash.sessions.resumePending();
+  expect(crash.calls).toHaveLength(0);
+  expect(history(crash.sessions.get(worker.id))).toContain('delivery_uncertain повтор');
+  next.calls[0].options.onAccepted(); next.calls[0].answer('готово'); await tick();
+  expect(next.calls).toHaveLength(1);
+  const again = setup(next.db);
+  again.sessions.resumePending();
+  expect(again.calls).toHaveLength(0);
+  const restored = again.sessions.get(worker.id);
+  restored.sendQueued(restored.queue.list()[0].id);
+  expect(again.calls.map(call => call.text)).toEqual(['отказ']);
+});
+
 test('срочная группа сохраняет отдельный бюджет повторов каждого сообщения', async () => {
   const {create, calls, db} = setup();
   const worker = await create();
@@ -2111,8 +2263,7 @@ test('срочная группа сохраняет отдельный бюдж
   const [a,b] = worker.queue.list();
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
   calls[1].fail(new Error('CLI_MISSING')); await tick();
-  expect(worker.queue.launchFailures(a)).toBe(3);
-  expect(worker.queue.launchFailures(b)).toBe(1);
+  expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
   worker.sendQueued(b.id);
   expect(calls[2].text).toBe('второе');
   worker.stop();
