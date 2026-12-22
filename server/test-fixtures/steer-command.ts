@@ -14,6 +14,7 @@ createInterface({input:process.stdin}).on('line', async line => {
   if (method === 'turn/steer') {
     if (params.expectedTurnId !== turn.id) throw Error('wrong turn');
     log('steer ' + params.input[0].text);
+    if (params.input[0].text === 'без квитанции') return;
     return send({id,result:{turnId:turn.id}});
   }
   if (method !== 'turn/start') throw Error(method);

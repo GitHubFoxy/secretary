@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { openDatabase } from './database';
 import { Sessions } from './sessions';
 import { serveMcp } from './mcp';
+import { harnessTiming } from './harness';
 import { codexTurn } from './codex';
 
 async function until(condition: () => boolean | Promise<boolean>) {
@@ -20,6 +21,7 @@ test('уточнение и отчёт во время команды, неза�
   const folder = join(root, 'specialist'), worker = join(root, 'worker');
   mkdirSync(folder); mkdirSync(worker);
   const path = process.env.PATH;
+  const deadline = harnessTiming.steerDeadlineMs;
   writeFileSync(join(root, 'codex'), `#!/bin/sh\nexec "${process.execPath}" "${import.meta.dir}/test-fixtures/steer-command.ts"\n`, {mode:0o755});
   process.env.PATH = root + ':' + path;
   const db = openDatabase(':memory:');
@@ -57,16 +59,25 @@ test('уточнение и отчёт во время команды, неза�
     await until(() => s.deliveryStatus(receipt.queueId) === 'accepted');
     expect(await tool(1,'send',note)).toMatchObject({queueId:receipt.queueId, delivery:'accepted'});
     expect((await tool(1,'read',{id:s.id, queueId:receipt.queueId})).delivery).toBe('accepted');
+    harnessTiming.steerDeadlineMs = 250;
+    const lost = {...note, message:'без квитанции', clientMessageId:crypto.randomUUID()};
+    const sent = await tool(1,'send',lost);
+    await until(() => s.deliveryStatus(sent.queueId) === 'uncertain');
+    expect(await tool(1,'send',lost)).toMatchObject({queueId:sent.queueId, delivery:'uncertain'});
+    expect(s.info.status).toBe('running');
     expect(await steps()).not.toContain('новое задание');
     writeFileSync(join(folder,'release'), '');
     await until(() => s.info.status === 'idle');
     expect((await steps()).trim().split('\n')).toEqual([
       'start долгая команда','running','steer уточнение',
-      `steer [report #${w.id} codex ${worker}] результат`,'completed','start новое задание',
+      `steer [report #${w.id} codex ${worker}] результат`,'steer без квитанции','completed','start новое задание',
     ]);
     expect(s.queue.length).toBe(0);
+    expect(s.events().filter(e => e.type === 'error')).toEqual([]);
+    expect(s.events().filter(e => e.method === 'turn/completed')).toHaveLength(2);
     expect(speech).toEqual([]);
   } finally {
+    harnessTiming.steerDeadlineMs = deadline;
     server.stop(true);
     process.env.PATH = path;
     rmSync(root, {force:true,recursive:true});
