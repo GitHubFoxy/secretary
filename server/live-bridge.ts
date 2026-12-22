@@ -228,7 +228,7 @@ export class LiveBridge {
       if (this.proposal?.token !== token) return;
       this.proposal = undefined;
       this.send({kind:'dismiss',token});
-      this.reply(id,'Время подтверждения истекло. Действие не выполнялось.',message);
+      this.reply(id,'Время подтверждения истекло. Действие не выполнялось.');
     },60000);
     this.send({kind:'proposal',token,text,action:tool ? 'tool' : action,task,tasks,threads,tools,tool,preview:preview?.payload});
   }
