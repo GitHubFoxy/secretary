@@ -99,6 +99,17 @@ try {
   await check([]);
   await page.evaluate(() => box.scrollTop = box.scrollHeight);
   await check([[2,8]]);
+  await page.evaluate(() => {
+    seen.length = 0;
+    props.sessionId = 9;
+    props.messages = [{key:'x',kind:'agent',cursor:33,text:'Прежний чат'}];
+  });
+  await page.waitForTimeout(100);
+  await page.evaluate(() => {
+    props.sessionId = 10;
+    props.messages = [{key:'y',kind:'agent',cursor:34,text:'Другой чат'}];
+  });
+  await check([[34,10]]);
   console.log('OK');
 } finally {
   await browser.close();
