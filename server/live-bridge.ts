@@ -8,6 +8,13 @@ import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-t
 const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
 const interrupt = /^(стоп|погоди|подожди|замолчи|хватит|stop)[.!?,…\s]*$/iu;
 const inputGap = 2000;
+// Live may interleave the assistant's first packets with a partial word.
+// This only delays ambiguous output. Only asksDelivery can request a receipt.
+const deliveryWords = 'скажи проверь подскажи и а ты вы уже точно всё-таки отправили передали сообщение письмо оно отправлено доставлены дошло покажи квитанция'.split(' ');
+function possibleDelivery(input:string) {
+  return input.toLowerCase().split(/[\s,№#\d]+/u).every(part=>deliveryWords.some(word=>word.startsWith(part)));
+}
+
 const detailRequest = /подробн|детали/iu;
 
 const labels = {
@@ -54,6 +61,10 @@ export function liveStart(model:string, context = '') {
 export class LiveBridge {
   private report?: ReportPlayback;
   private seen = new Map<string,number|null>();
+  private localReceipts = new Set<string>();
+  private receipt = false;
+  private partial?: {packets:{type:string;delta:string}[]; size:number};
+  private earlyDelegation?:string;
   private proposal?: Proposal;
   private history = '';
   private role = '';
@@ -92,6 +103,10 @@ export class LiveBridge {
   pause() {
     clearTimeout(this.quiet);
     this.stopWaiting();
+    this.receipt = false;
+    this.localReceipts.clear();
+    this.partial = undefined;
+    this.earlyDelegation = undefined;
     this.generation++;
     this.busy = false;
     // Ordinary assignments remain confirmable during the same call's idle shutdown.
@@ -169,13 +184,26 @@ export class LiveBridge {
   }
 
   private reply(id:string, content:string, recorded?:string) {
-    if (!this.closed && this.seen.get(id) === this.generation) this.write({type:'session.commentary.append',delegation_id:id,content}, recorded);
+    if (this.closed || this.localReceipts.has(id) || this.seen.get(id) !== this.generation) return;
+    this.write({type:'session.commentary.append',delegation_id:id,content}, recorded);
   }
 
-  receive(e:any) {
+  // Suppressed output must not refresh the socket's idle deadline.
+  receive(e:any): false | void {
     if (this.closed) return;
     if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string') this.finishDictation();
-    if ((this.proposal || this.busy) && (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta')) return;
+    if (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta') {
+      if (this.proposal || this.busy || this.receipt) return false;
+      if (this.partial) {
+        // At most one input gap of 24 kHz PCM16 in base64, plus the transcript.
+        if (typeof e.delta === 'string' && e.delta) {
+          this.partial.size += e.delta.length;
+          if (this.partial.size <= inputGap * 64 + 8000) this.partial.packets.push({type:e.type,delta:e.delta});
+        }
+        return false;
+      }
+    }
+    if (e.type === 'session.input_transcript.delta' && this.receipt && !this.input && !/[\p{L}\p{N}]/u.test(e.delta)) return false;
     if (e.type === 'session.input_transcript.delta' && e.delta?.trim()) {
       this.report?.stop();
       this.report = undefined;
@@ -192,18 +220,11 @@ export class LiveBridge {
       if (typeof e.delta !== 'string') return;
       const user = e.type === 'session.input_transcript.delta';
       const role = user ? 'user' : 'assistant';
-      if (role !== this.role || this.history.length > 8000) this.flush();
-      if (user) {
-        if (this.role !== role || Date.now()-this.lastInput > inputGap) this.input = '';
-        this.lastInput = Date.now();
-        this.input = (this.input + e.delta).slice(-4000);
-        // Live may answer without delegating and has no final transcript event.
-        clearTimeout(this.quiet);
-        if (this.isDictation(this.input))
-          this.quiet = setTimeout(()=>this.finishDictation(),inputGap);
-      }
+      const changed = this.role !== role;
+      if (changed || this.history.length > 8000) this.flush();
       this.role = role;
       this.history += e.delta;
+      if (user) this.inputDelta(e.delta, changed);
       return;
     }
     if (e.type !== 'session.delegation.created') return;
@@ -211,9 +232,63 @@ export class LiveBridge {
     if (target === 'client') this.delegate(id);
   }
 
+  private inputDelta(delta:string, changed:boolean) {
+    if (changed || Date.now()-this.lastInput > inputGap) this.input = '';
+    this.lastInput = Date.now();
+    this.input = (this.input + delta).slice(-4000);
+    clearTimeout(this.quiet);
+    this.quiet = undefined;
+    if (this.isDictation(this.input)) {
+      this.receipt = false;
+      this.partial = undefined;
+      this.quiet = setTimeout(()=>this.finishDictation(),inputGap);
+      return;
+    }
+    if ((this.partial || this.receipt) && interrupt.test(delta.trim())) this.input = delta;
+    if (!this.input.trim() || interrupt.test(this.input.trim())) {
+      this.partial = undefined;
+      this.earlyDelegation = undefined;
+      return;
+    }
+    // There is no response end marker. Keep suppressing the provider's tail
+    // even after confirmation or rejection, until the next user utterance.
+    this.receipt = asksDelivery(this.input);
+    if (this.receipt) this.partial = undefined;
+    else if (possibleDelivery(this.input)) this.partial ??= {packets:[],size:0};
+    else if (this.partial && !this.earlyDelegation) return this.finishInput();
+    if (this.receipt || this.partial || this.earlyDelegation)
+      this.quiet = setTimeout(()=>this.finishInput(),inputGap);
+  }
+
+  private finishInput() {
+    this.quiet = undefined;
+    const partial = this.partial;
+    this.partial = undefined;
+    const id = this.earlyDelegation;
+    this.earlyDelegation = undefined;
+    if (!id && !this.receipt) {
+      for (const packet of partial?.packets ?? []) this.receive(packet);
+      return;
+    }
+    this.finishDelegation(id);
+  }
+
+  private finishDelegation(id?:string, dictation=false) {
+    // A timer runs outside the socket's error handler. Do not retry a failed request.
+    try {
+      if (id) return this.delegate(id);
+      const local = crypto.randomUUID();
+      if (!dictation) this.localReceipts.add(local);
+      try { this.delegate(local,undefined,dictation); }
+      finally { if (!this.seen.has(local)) this.localReceipts.delete(local); }
+    } catch {
+      this.send({kind:'task',message:'Не удалось подготовить запрос. Проверьте историю звонка.'});
+    }
+  }
+
   private finishDictation() {
     if (this.input.trim() && this.isDictation(this.input))
-      this.delegate(crypto.randomUUID(),undefined,true);
+      this.finishDelegation(undefined,true);
   }
 
   offerRequest(id:string,text:string) {
@@ -222,14 +297,25 @@ export class LiveBridge {
 
   private delegate(id:string,asr?:string,local=false) {
     if (this.closed || typeof id !== 'string' || !id.trim() || id.includes('\0') || id.length > 200 || this.seen.has(id)) return;
+    // Even a complete verb can precede a later recipient number.
+    if (asr === undefined && (this.partial || (this.receipt && this.quiet && !/[?!.…]\s*$/u.test(this.input)))) {
+      this.earlyDelegation ??= id;
+      return;
+    }
     if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
     // A locally detected turn has no provider delegation to reply to.
     this.seen.set(id,local ? null : this.generation);
     const text = (asr ?? this.input).trim();
     if (asr === undefined) {
+      if (this.receipt && !text) return;
       clearTimeout(this.quiet);
+      this.quiet = undefined;
+      this.partial = undefined;
+      this.earlyDelegation = undefined;
       this.input = this.question = '';
       this.archive();
+      if (this.receipt && !this.tools && asksDelivery(text))
+        return this.send({kind:'task',message:'Проверка квитанции недоступна.'});
     }
     // A playback interruption is neither a task nor permission to cancel one.
     if (interrupt.test(text) || (this.waiting && /^отмена[.!?…\s]*$/iu.test(text))) {
