@@ -3,6 +3,7 @@
 
   let { items, connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
   let open = $state(true);
+  const individualCaptions = $derived(items.some(item => item.mode));
   let expanded = $state(null);
 </script>
 
@@ -11,7 +12,7 @@
     <button type="button" class="flex min-h-11 w-full items-center gap-2 px-3 text-left hover:bg-white/5" aria-expanded={open} onclick={() => open = !open}>
       <span class="font-medium">Очередь</span>
       <span class="rounded-full bg-white/10 px-2 text-xs leading-5 tabular-nums" aria-live="polite">{items.length}</span>
-      <span class="min-w-0 flex-1 truncate text-xs text-neutral-400">{!connected ? 'Нет связи' : open ? offline ? 'В очереди на Host' : items[0].caption : items[0].text || 'Вложение'}</span>
+      <span class="min-w-0 flex-1 truncate text-xs text-neutral-400">{!connected ? 'Нет связи' : open ? offline ? 'В очереди на Host' : individualCaptions ? '' : items[0].caption : items[0].text || 'Вложение'}</span>
       <Icon name="chevron" class="size-4 shrink-0 {open ? '' : 'rotate-180'}" />
     </button>
     {#if open}
@@ -27,7 +28,7 @@
                   <span class="block break-all text-xs text-neutral-400">{full ? item.images.map(file => file.name || 'Медиа').join(' · ') : 'Вложений: ' + item.images.length}</span>
                 {/if}
               </button>
-              {#if item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
+              {#if individualCaptions || item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
             </div>
             {#if canCancel && !item.delivering}
               <button type="button" class="min-h-11 shrink-0 rounded-xl px-2 text-sm text-amber-200 disabled:opacity-40" disabled={!connected} onclick={() => oncancelQueued(item.id)}>Отменить</button>

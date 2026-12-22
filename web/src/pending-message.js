@@ -4,25 +4,37 @@ export function splitQueue(items, status, failedIds = new Set()) {
   for (const item of items) {
     const retry = status === 'interrupted' && !item.delivering;
     const sendNow = !item.retrying && shouldShowSendNow({...item, sessionStatus:status});
+    const caption = pendingCaption(item, status, retry, failedIds);
     const key = 'pending:' + item.id;
     if (item.report) {
       reports.push({
         key, kind:'report', text:item.text, report:item.report,
-        queueId:sendNow ? item.id : null,
+        queueId:item.id, sendNow, caption:item.mode ? caption : null,
       });
       continue;
     }
     waiting.push({
       retry, delivering:item.delivering,
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
-      sendNow,
-      caption:item.retrying ? 'Автоматический повтор…' : retry ? (failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена')
-        : item.urgent || item.delivering || status === 'running'
-        ? queuedCaption(item.urgent, item.delivering)
-        : 'Ожидает отправки',
+      sendNow, caption, mode:item.mode,
     });
   }
   return { reports, waiting };
+}
+
+function pendingCaption(item, status, retry, failedIds) {
+  if (item.retrying) return 'Автоматический повтор…';
+  if (retry) return failedIds.has(item.clientMessageId) ? 'Не удалось отправить' : 'Отправка приостановлена';
+  if (item.mode && item.delivering) return 'Передаётся…';
+  if (status === 'running') {
+    if (item.mode === 'interrupt') return 'Ждёт прерывания хода';
+    if (item.mode === 'steer') return 'Ждёт ближайшего шага';
+    if (item.mode === 'follow_up') return 'Ждёт окончания хода';
+  }
+  if (item.mode) return 'Ожидает отправки';
+  return item.urgent || item.delivering || status === 'running'
+    ? queuedCaption(item.urgent, item.delivering)
+    : 'Ожидает отправки';
 }
 
 export function queuedCaption(urgent, delivering = false) {
@@ -30,7 +42,8 @@ export function queuedCaption(urgent, delivering = false) {
 }
 
 // Срочные и уже отправляемые не дублируем: они и так идут следующими.
-export function shouldShowSendNow({ urgent, delivering, sessionStatus } = {}) {
+export function shouldShowSendNow({ mode, urgent, delivering, sessionStatus } = {}) {
+  if (mode === 'steer' || mode === 'interrupt') return false;
   return (!urgent || sessionStatus === 'interrupted') && !delivering;
 }
 
