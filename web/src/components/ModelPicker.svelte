@@ -33,10 +33,14 @@
       if (!response.ok) throw new Error(await response.text());
       const list = await response.json();
       if (id !== requestId) return;
+      if (!list.length) {
+        loadError = 'Host вернул пустой список моделей.';
+        return;
+      }
       details = list;
-      if (list.length && !list.some(matches)) model = list[0].id;
+      if (!list.some(matches)) model = list[0].id;
     } catch (error) {
-      if (id === requestId) loadError = `Не удалось загрузить модели: ${error.message || error}`;
+      if (id === requestId) loadError = `Не удалось получить список моделей с Host: ${error.message || error}`;
     } finally {
       if (id === requestId) loading = false;
     }
@@ -70,7 +74,7 @@
     <div class="flex items-center justify-between gap-2 px-3.5 py-2">
       <label for="picker-model" class="shrink-0 text-xs text-neutral-400">Модель</label>
       <div class="flex min-w-0 flex-1 items-center justify-end gap-1">
-        {#if remoteHarnesses && !loading && !details.length}
+        {#if remoteHarnesses && loadError}
           <input id="picker-model" class="field min-w-0" placeholder="ID модели" bind:value={model} />
         {:else}
         <select
@@ -108,5 +112,15 @@
     </div>
   </div>
 
-  {#if loadError}<p role="alert" class="text-xs text-red-400">{loadError}</p>{/if}
+  {#if loading}
+    <p role="status" class="text-xs text-neutral-400">Загружаем список моделей с Host…</p>
+  {:else if loadError}
+    <div role="alert" class="space-y-2 break-words text-sm text-amber-300">
+      <p>{loadError}</p>
+      {#if remoteHarnesses}
+        <p>Введите ID модели, доступной на выбранной машине, или запросите список ещё раз.</p>
+      {/if}
+      <button type="button" class="btn-ghost w-full" onclick={() => loadModels(harness)}>Повторить загрузку списка моделей</button>
+    </div>
+  {/if}
 </div>
