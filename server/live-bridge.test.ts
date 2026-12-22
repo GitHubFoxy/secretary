@@ -554,3 +554,124 @@ test('истечение подтверждения закрывает пред�
     expect(turns).toEqual([]);
   } finally { bridge.close(); clock.restore(); }
 });
+
+for (const timing of ['без делегирования','позднее делегирование','делегирование после звука','делегирование внутри слова']) {
+  test('Native #543: '+timing+' — только подтверждённая квитанция',async()=>{
+    const clock = liveTestClock();
+    const {bridge,events,sent,turns,calls,result} = toolFixture();
+    const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+    const delegate = ()=>bridge.receive({type:'session.delegation.created',delegation:{id:'provider',target:'client'}});
+    const claim = ()=>{
+      bridge.receive({type:'session.output_audio.delta',delta:'false-audio'});
+      bridge.receive({type:'session.output_transcript.delta',delta:'Уже отправил'});
+    };
+    try {
+      say('Ты отпра');
+      if (timing==='делегирование внутри слова') delegate();
+      claim();
+      say('вил?');
+      claim();
+      if (timing==='делегирование после звука') delegate();
+      clock.advance(2000);
+      if (timing==='позднее делегирование') delegate();
+      expect(events.map(e=>e.kind)).toEqual(['proposal']);
+      expect(events[0]).toMatchObject({text:'Ты отправил?',action:'tool',tool:{name:'receipt'}});
+      expect([calls,sent]).toEqual([[],[]]);
+      const {token,tool} = events[0];
+      result.resolve('Не выполнено');
+      await bridge.decide({token,action:'tool',...tool});
+      say('…');
+      claim();
+      if (timing==='позднее делегирование') delegate();
+      say('Какая погода?');
+      bridge.receive({type:'session.output_audio.delta',delta:'weather'});
+      bridge.receive({type:'session.output_transcript.delta',delta:'Тепло'});
+      bridge.pause();
+      expect(events.filter(e=>e.kind==='liveAudio').map(e=>e.audio)).toEqual(['weather']);
+      expect(turns.map(e=>e.result ?? e.message.content)).toEqual(['Ты отправил?','Не выполнено','Какая погода?','Тепло']);
+      expect(calls).toHaveLength(1);
+      expect(sent.map(e=>e.delegation_id)).toEqual(timing.startsWith('делегирование') ? ['provider'] : []);
+    } finally { bridge.close(); clock.restore(); }
+  });
+}
+
+test('Native #543: диктовка важнее вопроса, стоп прерывает звук, после паузы нет отложенной проверки',async()=>{
+  const clock = liveTestClock();
+  const {bridge,events,calls} = toolFixture();
+  const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+  try {
+    say('В чат');
+    clock.advance(2000);
+    say('Ты отправил?');
+    clock.advance(2000);
+    const draft = events.at(-1);
+    expect(draft).toMatchObject({kind:'proposal',text:'Ты отправил?',action:'secretary'});
+    await bridge.decide({...draft,action:'reject'});
+    say('Ты отправил?');
+    clock.advance(2000);
+    await bridge.decide({...events.at(-1),action:'reject'});
+    say('Стоп!');
+    bridge.receive({type:'session.delegation.created',delegation:{id:'stop',target:'client'}});
+    bridge.receive({type:'session.output_audio.delta',delta:'tail'});
+    say('Ты отправил?');
+    bridge.pause();
+    clock.advance(3000);
+    expect(events.map(e=>e.kind)).toEqual(['task','proposal','dismiss','proposal','dismiss']);
+    expect(calls).toEqual([]);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('Native #543: раннее делегирование не обрезает адресата, вторая проверка не подменяет первую',async()=>{
+  const clock = liveTestClock();
+  const {bridge,events,sent} = toolFixture();
+  const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+  try {
+    say('Ты отправил');
+    bridge.receive({type:'session.delegation.created',delegation:{id:'early',target:'client'}});
+    say(' сообщение №7?');
+    clock.advance(2000);
+    expect(events[0].text).toBe('Ты отправил сообщение №7?');
+    await bridge.decide({...events[0],action:'reject'});
+    say('Ты отправил?');
+    clock.advance(2000);
+    const local = events.at(-1);
+    say('Ты отправил?');
+    clock.advance(2000);
+    await bridge.decide({...local,action:'reject'});
+    expect(sent.map(e=>e.delegation_id)).toEqual(['early']);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('Native #543: обычный ответ между фрагментами вопроса сохраняет порядок, стоп отбрасывает буфер',()=>{
+  const clock = liveTestClock();
+  const {bridge,events,turns} = toolFixture();
+  const say = (delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+  const audio = (delta:string)=>bridge.receive({type:'session.output_audio.delta',delta});
+  try {
+    say('Ты');
+    audio('first');
+    bridge.receive({type:'session.output_transcript.delta',delta:'Здесь'});
+    expect(events).toHaveLength(0);
+    say(' здесь?');
+    audio('second');
+    say('А ты');
+    audio('interrupted');
+    say('Стоп!');
+    clock.advance(3000);
+    bridge.pause();
+    expect(events.map(e=>e.audio)).toEqual(['first','second']);
+    expect(turns.filter(e=>e.type==='result').map(e=>e.result)).toEqual(['Здесь']);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('таймер диктовки после исчерпания лимита делегирований сообщает об отказе',()=>{
+  const clock = liveTestClock();
+  const {bridge,say,delegate,events,runs} = fixture();
+  try {
+    for (let i=0;i<120;i++) delegate('empty'+i);
+    say('Передай в чат: привет');
+    clock.advance(2100);
+    expect(events.at(-1)).toMatchObject({kind:'task',message:'Не удалось подготовить запрос. Проверьте историю звонка.'});
+    expect(runs).toEqual([]);
+  } finally { bridge.close(); clock.restore(); }
+});

@@ -405,3 +405,31 @@ test('повторный старт Native с теми же идентифика
     expect(events.filter(e=>e.kind==='toolResult').map(e=>e.value)).toEqual(['current']);
   } finally { rt.close(send); }
 });
+
+test('Native #543: ложный ответ не продлевает соединение и не переходит в следующий сокет',async()=>{
+  const clock = liveTestClock();
+  const f = await fixture(undefined,()=>({
+    schemas:()=>[], suggest:()=>({name:'delivery',args:{}}),
+  } as unknown as import('./voice-tools').VoiceTools));
+  try {
+    f.speak();
+    const [ws] = f.sockets;
+    ws.start();
+    ws.receive('session.input_transcript.delta',{delta:'Ты отправил?'});
+    clock.advance(2000);
+    const proposal = f.events.at(-1);
+    expect(proposal).toMatchObject({kind:'proposal',tool:{name:'delivery'}});
+    clock.advance(14000);
+    ws.receive('session.output_audio.delta',{delta:voice});
+    ws.receive('session.output_transcript.delta',{delta:'Уже отправил'});
+    clock.advance(1000);
+    ws.acknowledge();
+    expect(f.events.at(-1)).toMatchObject({kind:'dismiss',token:proposal.token});
+    await expect(f.stream.decision({token:proposal.token,action:'tool',...proposal.tool})).rejects.toThrow();
+    f.speak();
+    f.sockets[1].start();
+    expect(JSON.stringify(f.sockets[1].sent)).not.toContain('Уже отправил');
+    f.sockets[1].receive('session.output_audio.delta',{delta:voice});
+    expect(f.events.filter(e=>e.kind==='liveAudio')).toHaveLength(1);
+  } finally { f.rt.close(f.send); clock.restore(); }
+});

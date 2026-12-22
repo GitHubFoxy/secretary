@@ -299,6 +299,30 @@ test(mode+(direct?' — #543, прямое обращение к специал�
       expect(check?.tool?.name).toBe('delivery');
       await stream.decision({token:check.token,action:'tool',...check.tool});
       expect(provider.join('')).toContain('не выполнено');
+      if (mode==='native') {
+        const clock = liveTestClock();
+        try {
+          const before = events.length;
+          receive('session.input_transcript.delta',{delta:'А ты уже отпра'});
+          receive('session.output_audio.delta',{delta:speech.toString('base64')});
+          receive('session.output_transcript.delta',{delta:'Уже сделано'});
+          receive('session.input_transcript.delta',{delta:'вил специалисту №'+target.id+'?'});
+          clock.advance(2000);
+          const pending = events.slice(before);
+          expect(pending.map(e=>e.kind)).toEqual(['proposal']);
+          const local = pending[0];
+          expect(local.tool).toMatchObject({name:'delivery',args:{id:target.id}});
+          const writes = provider.length;
+          await stream.decision({token:local.token,action:'tool',...local.tool});
+          expect(events.at(-1).message).toContain('не выполнено');
+          receive('session.delegation.created',{delegation:{target:'client',id:'late'}});
+          receive('session.output_transcript.delta',{delta:'Уже сделано'});
+          receive('session.input_transcript.delta',{delta:'Продолжим'});
+          expect(provider).toHaveLength(writes);
+          expect(events.slice(before).filter(e=>e.kind==='proposal')).toHaveLength(1);
+          expect(JSON.stringify(calls.transcript(cmd))).not.toContain('Уже сделано');
+        } finally { clock.restore(); }
+      }
       expect(provider.join('')).not.toContain('Уже сделано');
       expect(turns).toHaveLength(2);
       expect(turns[0].options.stop.aborted).toBeFalse();
