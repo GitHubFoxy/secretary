@@ -2229,12 +2229,12 @@ test('interrupt до отправки сохраняет следующее со
   expect(history(next.sessions.get(s.id))).toEqual(['cancelled waiting']);
 });
 
-test('сбой записи финала сохраняет checkpoint и не публикует ответ', async () => {
+test.each(['events', 'pending_reports'])('сбой записи в %s сохраняет checkpoint и не публикует ответ', async table => {
   const {db, create, calls, published} = setup();
   const child = await create({parentId:1});
   child.send('задача');
   calls[0].start();
-  db.run("CREATE TRIGGER reject_final BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  db.run(`CREATE TRIGGER reject_final BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'disk full'); END`);
   expect(() => calls[0].options.onEvent({type:'result', result:'готово'})).toThrow('disk full');
   db.run('DROP TRIGGER reject_final');
   expect(published.some(e => e.result)).toBe(false);
@@ -2294,6 +2294,9 @@ test('сбой подтверждения отчёта откатывает по
   expect(pending(db)).toBe(0);
   db.run('DROP TRIGGER reject_ack');
   const next = setup(db);
+  expect(next.calls).toHaveLength(0);
+  expect(next.sessions.get(1).queue.list()).toHaveLength(1);
+  expect(db.query('SELECT id FROM pending_reports').all()).toHaveLength(0);
   next.sessions.resumePending();
   expect(next.calls.map(c => c.text)).toEqual([`[report #${child.id} claude /tmp] готово`]);
 });

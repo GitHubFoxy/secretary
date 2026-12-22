@@ -1,3 +1,4 @@
+import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { Skills } from './skills';
 import { Secrets } from './secrets';
@@ -35,6 +36,7 @@ export class SessionCreationRejected extends Error {}
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => this.insert(settings));
   readonly schedules: Schedules;
+  private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
   private all = new Map<number, Session>();
   private folder = '';
@@ -70,6 +72,7 @@ export class Sessions {
 
   constructor(private db: Database, private options: Options) {
     this.schedules = new Schedules(db, this);
+    this.reports = new ReportOutbox(db, this.all, this.schedules);
     if (options.nodes) options.nodes.onRevoke = id => {
       for (const session of this.all.values()) {
         if (session.info.node_id === id) this.revoke(session);
@@ -129,23 +132,7 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
-    for (const {id} of this.db.query('SELECT id FROM pending_reports ORDER BY rowid').all() as {id:string}[]) {
-      this.deliverReport(id, true);
-    }
-  }
-
-  private deliverReport(id: string, loading = false) {
-    const report = this.db.query('SELECT * FROM pending_reports WHERE id = ?').get(id) as
-      { child_id: number; parent_id: number; text: string } | null;
-    if (!report) return;
-    const parent = this.all.get(report.parent_id);
-    const commit = () => { this.db.query('DELETE FROM pending_reports WHERE id = ?').run(id); };
-    const child = this.all.get(report.child_id);
-    if (!parent || !child || parent.revoked || child.revoked || this.schedules.cancelled(child.id)) return commit();
-    const source = child.info, target = parent.info;
-    if (source.parent_id !== parent.id || target.orphaned_worker) return commit();
-    if (loading) parent.queue.add(report.text, [], false, false, undefined, [], { commit });
-    else parent.enqueueScheduled(report.text, commit);
+    this.reports.restore();
   }
 
   // Messages confirmed before a restart go now. Call once adapters listen.
@@ -293,7 +280,7 @@ export class Sessions {
     const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
     let token = newToken();
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
+    const session = new Session(this.db, row, this.reports, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
       if (r.id === SECRETARY_ID && restrictTools !== undefined && (restrictTools || this.restricted)) {
         this.restricted = restrictTools;
@@ -328,14 +315,15 @@ export class Sessions {
       if (info.parent_id) this.all.get(info.parent_id)?.send(reportText(info, usageLimitText(resetsAt)));
     };
     session.onComplete = (answer, source, reply, reportId) => {
-      const discard = () => { if (reportId) this.db.query('DELETE FROM pending_reports WHERE id = ?').run(reportId); };
-      if (this.schedules.cancelled(session.id) || this.callTasks.report(session, source, answer, discard)) return discard();
+      const discard = () => this.reports.discard(reportId);
+      if (this.schedules.cancelled(session.id)) return discard();
+      if (this.callTasks.report(session, source, answer, discard)) return;
       if (reply) {
         const { cursor, seen } = reply;
         this.db.query('INSERT INTO secretary_replies VALUES (?, ?)').run(cursor, Number(seen));
         if (!seen) this.options.onEvent(session, {type:'secretary_reply', cursor, text:markdownText(answer)});
       }
-      if (reportId) this.deliverReport(reportId);
+      if (reportId) this.reports.deliver(reportId);
     };
     return session;
   }

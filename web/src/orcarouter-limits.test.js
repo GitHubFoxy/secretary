@@ -27,16 +27,13 @@ test('готовый баланс показывает доступное, ко�
   expect(view.updatedAt.startsWith('Обновлено ')).toBe(true);
 });
 
-test('нулевой баланс остаётся данными, а не пустым состоянием', () => {
-  const view = orcarouterView({ state: 'ok', available: 0, wallet: 0, updatedAt });
-  expect(view.rows[0].value).toBe('$0.00');
-  expect(view.rows[1].value).toBe('$0.00');
-});
-
-test('отрицательный wallet показывается как есть', () => {
-  const view = orcarouterView({ state: 'ok', available: 7.5, wallet: -2.5, updatedAt });
-  expect(view.rows[0].value).toBe('$7.50');
-  expect(view.rows[1].value).toBe('-$2.50');
+test.each([
+  [0, 0, '$0.00', '$0.00'],
+  [7.5, -2.5, '$7.50', '-$2.50'],
+])('карточка показывает доступный баланс %f и кошелёк %f', (available, wallet, expectedAvailable, expectedWallet) => {
+  const view = orcarouterView({ state: 'ok', available, wallet, updatedAt });
+  expect(view.rows[0].value).toBe(expectedAvailable);
+  expect(view.rows[1].value).toBe(expectedWallet);
 });
 
 test('срок действия ключа показывается только когда он есть', () => {

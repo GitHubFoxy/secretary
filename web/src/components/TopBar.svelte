@@ -1,28 +1,43 @@
 <script>
   import Icon from './Icon.svelte';
-  let { title, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  let { title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  const plural = new Intl.PluralRules('ru');
+  const agents = {one:'агент', few:'агента', many:'агентов'};
 </script>
 
-<header class="flex items-center gap-1 sm:gap-2 border-b border-neutral-900 px-2 py-1.5">
+<header class="flex items-center gap-0 min-[380px]:gap-1 sm:gap-2 border-b border-neutral-900 px-1 min-[380px]:px-2 py-1.5">
   <button class="icon-btn" aria-label="Список сессий" onclick={onmenu}>
     <Icon name="menu" />
   </button>
-  <div class="min-w-0 flex-1 px-1">
-    <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
-    <p role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'} class="flex h-4 items-center gap-1.5 whitespace-nowrap text-xs">
-      {#if machine}
-        <span class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
-      {:else if connected}
-        <span aria-hidden="true" class="signal size-1.5 rounded-full bg-green-500"></span>
-        <span class="truncate text-neutral-400">{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}</span>
-      {:else}
-        <span class="truncate text-amber-400">{reconnecting ? 'Нет связи · Переподключение…' : 'Нет связи'}</span>
+  <div class="min-w-0 flex-1 px-1 text-[11px] min-[380px]:text-xs">
+    <div class="flex items-center gap-2">
+      <h1 class="truncate text-sm font-medium text-neutral-100">{title}</h1>
+      {#if !machine}
+        <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
+          title={reconnecting ? 'Переподключение…' : undefined}
+          class="flex shrink-0 items-center gap-1 whitespace-nowrap {connected ? 'text-neutral-400' : 'text-amber-400'}">
+          <span aria-hidden="true" class="signal size-1.5 rounded-full {connected ? 'bg-green-500' : 'bg-amber-400'}"></span>
+          {#if !connected}Нет связи
+          {:else if secretary}На связи
+          {:else}{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}{/if}
+        </span>
+      {:else if ready && status === 'running'}
+        <span class="shrink-0">Работает</span>
       {/if}
-      {#if machine && ready && status === "running"}<span class="shrink-0">Работает</span>{/if}
-      {#if working && onworking}
-        <button class="animate-pulse -my-1 flex shrink-0 items-center gap-0.5 py-1 text-left text-xs text-neutral-300" aria-label="{working} working..." aria-haspopup="dialog" onclick={onworking}>{working}{#if machine}<span class="hidden sm:inline">working...</span>{:else} working...{/if}<Icon name="chevron" class="size-3.5" /></button>
-      {/if}
-    </p>
+    </div>
+    {#if machine || (working > 0 && onworking)}
+      <div class="flex items-center gap-1 whitespace-nowrap">
+        {#if machine}
+          <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
+            class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
+        {/if}
+        {#if working > 0 && onworking}
+          <button class="flex h-6 shrink-0 items-center gap-0.5 text-neutral-300 hover:text-white" aria-haspopup="dialog" onclick={onworking}>
+            {working} {agents[plural.select(working)]}<Icon name="chevron" class="size-3.5" />
+          </button>
+        {/if}
+      </div>
+    {/if}
   </div>
   {#if onmachine}
     {@const warning = !connected || (machine && !ready)}

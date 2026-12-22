@@ -101,12 +101,15 @@ export class CallTasks {
 
   report(session: Session, source: string | undefined, answer: string, commit?: () => void) {
     // Returning false routes the answer to the ordinary parent chat, even after hangup.
-    if (source && this.obsolete.get(session)?.has(source)) return true;
+    if (source && this.obsolete.get(session)?.has(source)) {
+      commit?.();
+      return true;
+    }
     const task = this.tasks.get(session);
     if (!task || !source || task.revision !== source) return false;
     if (!task.cancelled && !task.report && visibleAnswer(answer)) {
       task.report = this.sessions.get(SECRETARY_ID).sendCallReport(reportText(session.info, answer), commit);
-    }
+    } else commit?.();
     return true;
   }
 }
