@@ -13,7 +13,7 @@ import { Sessions } from './sessions';
 
 type Call = { text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = []) {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], database = ':memory:') {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise(resolve => calls.push({
     text, options,
@@ -23,7 +23,7 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
   }));
   const events: object[] = [];
   const delivered: {cursor?: number; text?: string}[] = [];
-  const db = openDatabase(':memory:');
+  const db = openDatabase(database);
   const sessions = new Sessions(db, {
     nodes: {list: () => machines, turn: () => turn},
     turns: { claude: turn, codex: turn, agy: turn },
@@ -255,7 +255,11 @@ test('Worker получает отдельный worktree от HEAD и удал�
     await writeFile(join(repo, 'file'), 'uncommitted');
     const env = setup(root); servers.push(env.server);
     const specialist = (await env.callTool(1, 'send', { name: 'S', folder: repo, message: 'go' })).data.id;
-    const results = await Promise.all([1, 2].map(() => env.callTool(specialist, 'send', { name: 'W', message: 'go', worktree: true })));
+    const work = { name: 'W', message: 'go', worktree: true };
+    const keyed = { ...work, mode: 'follow_up', clientMessageId: crypto.randomUUID() };
+    const results = await Promise.all([work, keyed].map(args => env.callTool(specialist, 'send', args)));
+    expect((await env.callTool(specialist, 'send', keyed)).data).toEqual(results[1].data);
+    expect(env.calls).toHaveLength(3);
     for (const result of results) {
       expect(result.isError).toBe(false);
       const { id, folder, branch } = result.data;
@@ -992,7 +996,7 @@ test('send проверяет параметры до создания, delegate
   const { server, callTool, calls } = setup();
   servers.push(server);
   const task = { name: 'S', folder: '/tmp', message: 'go' };
-  for (const extra of [{ mode: 'interrupt' }, { mode: 'steer' }, { immediate: true }, { mode: 'follow_up', clientMessageId: crypto.randomUUID() }]) {
+  for (const extra of [{ mode: 'interrupt' }, { mode: 'steer' }, { immediate: true }, { clientMessageId: crypto.randomUUID() }]) {
     expect((await callTool(1, 'send', { ...task, ...extra })).isError).toBe(true);
   }
   expect(calls).toHaveLength(0);
@@ -1010,4 +1014,139 @@ test('send проверяет параметры до создания, delegate
   expect((await callTool(1, 'delegate', { id: worker, message: 'go', mode: 'interrupt' })).isError).toBe(true);
   expect((await callTool(id, 'read', { id: worker, queueId })).isError).toBe(true);
   expect((await callTool(id, 'send', { id: worker, message: 'later', mode: 'follow_up' })).data.delivery).toBe('queued');
+});
+
+function creationRequest() {
+  return { name: 'S', folder: '/tmp/project', message: 'start', mode: 'follow_up', clientMessageId: crypto.randomUUID() };
+}
+
+test('создание резервирует UUID до await, повтор не запускает вторую Session', async () => {
+  const { sessions, server, callTool, calls } = setup();
+  servers.push(server);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const create = sessions.create.bind(sessions);
+  sessions.create = async settings => {
+    entered.resolve();
+    await resume.promise;
+    return create(settings);
+  };
+  const request = creationRequest();
+  const first = callTool(1, 'send', request);
+  await entered.promise;
+  try {
+    expect((await callTool(1, 'send', request)).isError).toBe(true);
+  } finally { resume.resolve(); }
+  const { id, queueId } = (await first).data;
+  expect(queueId).toBeGreaterThan(0);
+  calls[0].start();
+  const { message, ...rest } = request;
+  expect((await callTool(1, 'delegate', { task: message, ...rest })).data).toMatchObject({ id, queueId, delivery: 'accepted' });
+  for (const change of [{ message: 'other' }, { name: 'other' }, { folder: '/elsewhere' }, { model: 'other' }, { id }]) {
+    expect((await callTool(1, 'send', { ...request, ...change })).isError).toBe(true);
+  }
+  expect((await callTool(id, 'send', request)).isError).toBe(true);
+  expect(calls).toHaveLength(1);
+  expect(sessions.list()).toHaveLength(2);
+});
+
+test('потеря ACK после enqueue: квитанция доступна после открытия базы заново', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mcp-create-'));
+  const open = () => setup(root, undefined, undefined, undefined, [], join(root, 'state.db'));
+  const request = creationRequest();
+  try {
+    const first = open();
+    const create = first.sessions.create.bind(first.sessions);
+    first.sessions.create = async settings => {
+      const child = await create(settings);
+      const send = child.sendDelegated.bind(child);
+      child.sendDelegated = (...args) => {
+        send(...args);
+        throw new Error('lost ACK');
+      };
+      return child;
+    };
+    expect((await first.callTool(1, 'send', request)).isError).toBe(true);
+    first.calls[0].start();
+    const id = first.sessions.list().find(row => row.parent_id === 1)!.id;
+    const queueId = first.sessions.get(id).events().find(e => e.type === 'user')!.queueId;
+    first.server.stop(true);
+    first.db.close();
+
+    const next = open();
+    try {
+      expect((await next.callTool(1, 'send', request)).data).toMatchObject({ id, queueId, delivery: 'accepted' });
+      expect(next.calls).toHaveLength(0);
+      next.sessions.setHidden(id, true);
+      expect((await next.callTool(1, 'send', request)).isError).toBe(true);
+      next.sessions.delete(id);
+      expect((await next.callTool(1, 'send', request)).isError).toBe(true);
+      expect(next.sessions.list()).toHaveLength(1);
+    } finally { next.server.stop(true); next.db.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('повтор после отказа проверки разрешён, после неопределённого create заблокирован', async () => {
+  const { sessions, server, callTool } = setup();
+  servers.push(server);
+  const request = creationRequest();
+  const check = sessions.check.bind(sessions);
+  sessions.check = async () => { throw new Error('unavailable'); };
+  expect((await callTool(1, 'send', request)).isError).toBe(true);
+  sessions.check = check;
+  expect((await callTool(1, 'send', request)).isError).toBe(false);
+  const unknown = creationRequest();
+  const create = sessions.create.bind(sessions);
+  sessions.create = async settings => {
+    await create(settings);
+    throw new Error('lost result');
+  };
+  expect((await callTool(1, 'send', unknown)).isError).toBe(true);
+  sessions.create = create;
+  expect((await callTool(1, 'send', unknown)).isError).toBe(true);
+  expect(sessions.list()).toHaveLength(3);
+});
+
+test('квитанция Node проверяет текущие права Specialist и Worker и привязку машины', async () => {
+  const node = { id: 'n1', name: 'Mac', home: '/Users/me', platform: 'darwin', harnesses: ['claude'], online: false };
+  const nodes = [node];
+  const { server, callTool, sessions } = setup(undefined, undefined, undefined, undefined, nodes);
+  servers.push(server);
+  const request = { ...creationRequest(), node: node.name };
+  const { id } = (await callTool(1, 'send', request)).data;
+  const worker = creationRequest();
+  const receipt = (await callTool(id, 'send', worker)).data;
+  expect(receipt.delivery).toBe('queued');
+  expect((await callTool(id, 'send', worker)).data).toEqual(receipt);
+  sessions.setHidden(receipt.id, true);
+  expect((await callTool(id, 'send', worker)).isError).toBe(true);
+  sessions.setHidden(receipt.id, false);
+  sessions.setHidden(id, true);
+  expect((await callTool(id, 'send', worker)).isError).toBe(true);
+  sessions.setHidden(id, false);
+  node.harnesses = [];
+  expect((await callTool(1, 'send', request)).isError).toBe(true);
+  nodes[0] = { ...node, id: 'n2', harnesses: ['claude'] };
+  expect((await callTool(1, 'send', request)).isError).toBe(true);
+  expect(sessions.list()).toHaveLength(3);
+});
+
+test('скрытие Specialist во время создания блокирует первую отправку Worker', async () => {
+  const { sessions, server, callTool, calls } = setup();
+  servers.push(server);
+  const { id } = (await callTool(1, 'send', creationRequest())).data;
+  const create = sessions.create.bind(sessions);
+  sessions.create = async settings => {
+    const child = await create(settings);
+    sessions.setHidden(id, true);
+    return child;
+  };
+  const worker = creationRequest();
+  expect((await callTool(id, 'send', worker)).isError).toBe(true);
+  expect(calls).toHaveLength(1);
+  expect(sessions.list()).toHaveLength(2);
+  sessions.create = create;
+  sessions.setHidden(id, false);
+  expect((await callTool(id, 'send', worker)).isError).toBe(false);
+  expect(calls).toHaveLength(2);
 });
