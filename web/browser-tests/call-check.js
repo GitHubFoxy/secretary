@@ -30,8 +30,8 @@ async function checkSignal(page) {
 }
 
 async function check(sheet, width, scenario) {
-  page.setDefaultTimeout(15000);
   const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, hasTouch:scenario === 'hangup' && width < 600, serviceWorkers:'block'});
+  page.setDefaultTimeout(15000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
   const session = {id:1, secretary:true, harness:'opencode', model:'alpha', status:'idle', reasoning:'low'};
