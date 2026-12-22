@@ -30,7 +30,7 @@ jobs:
       - run: bun run check:build
   mac-report:
     if: github.event_name == 'pull_request'
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
