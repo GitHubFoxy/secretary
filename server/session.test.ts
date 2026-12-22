@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { openDatabase, recall } from './database';
+import { openDatabase, recall, writeEvent } from './database';
 import { getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
@@ -2653,4 +2653,17 @@ test('миграция сохраняет квитанции Android и не п�
     expect(replies(db, 0)).toEqual({items:[{cursor:1, text:'архив'}], through:2, hasMore:false});
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('отложенная рассылка пропускает старую запись звонка и сохраняет курсор', async () => {
+  const {db} = setup();
+  const cursor = writeEvent(db, 1, {type:'result', result:'голос', callId:'call'});
+  db.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
+  const notifications: object[] = [];
+  await publishUnread(db, {type:'secretary_reply', cursor, text:'голос'}, event => notifications.push(event));
+  expect(notifications).toEqual([]);
+  expect(unreadCounts(db).counts).toEqual({});
+  expect(replies(db, 0)).toEqual({items:[], through:cursor, hasMore:false});
+  expect(replies(db, cursor).items).toEqual([]);
+  db.close();
 });

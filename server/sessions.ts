@@ -65,12 +65,11 @@ export class Sessions {
       pending.receipt ??= Promise.withResolvers<boolean>();
       return pending.receipt.promise;
     }
-    const updated = this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ? AND seen = 0')
-      .run(cursor, sessionId);
-    if (!updated.changes) {
-      if (this.db.query('SELECT 1 FROM secretary_replies WHERE cursor = ? AND session_id = ?').get(cursor, sessionId)) return true;
-      throw new Error('Ответ не найден');
-    }
+    const row = this.db.query('SELECT seen FROM chat_replies WHERE cursor = ? AND session_id = ?')
+      .get(cursor, sessionId) as {seen: number} | null;
+    if (!row) throw new Error('Ответ не найден');
+    if (row.seen) return true;
+    this.db.query('UPDATE secretary_replies SET seen = 1 WHERE cursor = ? AND session_id = ?').run(cursor, sessionId);
     this.options.publish?.({type:'replySeen', cursor, sessionId});
     this.options.publish?.(unreadCounts(this.db));
     return true;

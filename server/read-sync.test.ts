@@ -90,9 +90,32 @@ test('два устройства разделяют прочтение, пос�
     expect(await a.next('reply')).toMatchObject({items:[], through:main});
     proc!.kill();
     await proc!.exited;
+    // Older Hosts recorded call turns in the same notification journal as chat replies.
+    const history = openDatabase(join(folder, 'secretary.sqlite'));
+    const record = (result: string, callId?: string) => {
+      const cursor = writeEvent(history, 1, {type:'result', result, callId});
+      history.query('INSERT INTO secretary_replies (cursor, seen) VALUES (?, 0)').run(cursor);
+      return cursor;
+    };
+    const chat = record('в чате');
+    const calls = Array.from({length:5}, () => record('в звонке', 'call'));
+    const last = calls.at(-1)!;
+    history.close();
+
     const restored = connect(await start(), tokens[0]);
-    expect(await restored.next('hello')).toMatchObject({replyHost, replyCursor:main});
+    expect(await restored.next('hello')).toMatchObject({replyHost, replyCursor:last});
+    expect((await restored.next('unreadCounts')).counts).toEqual({1:1,2:1});
+    restored.send({type:'replies', after:main});
+    expect(await restored.next('reply')).toMatchObject({items:[{cursor:chat, text:'в чате'}], through:last, hasMore:false});
+    restored.send({type:'replySeen', cursor:last});
+    await restored.next('error');
+    restored.send({type:'replySeen', cursor:chat});
+    expect(await restored.next('replySeen')).toMatchObject({cursor:chat, sessionId:1});
     expect((await restored.next('unreadCounts')).counts).toEqual({2:1});
+    const check = openDatabase(join(folder, 'secretary.sqlite'));
+    expect(check.query('SELECT cursor FROM secretary_replies WHERE session_id = 1 AND seen = 0 ORDER BY cursor').values())
+      .toEqual(calls.map(cursor => [cursor]));
+    check.close();
     restored.send({...ack, cursor:first});
     expect((await restored.next('unreadCounts')).counts).toEqual({});
   } finally {
