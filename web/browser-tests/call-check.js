@@ -28,7 +28,7 @@ async function checkSignal(page) {
 }
 
 async function check(sheet, width, scenario, transcript) {
-  const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, serviceWorkers:'block'});
+  const page = await browser.newPage({viewport:{width,height:width === 320 ? 568 : 800}, isMobile:width < 600, hasTouch:scenario === 'hangup' && width < 600, serviceWorkers:'block'});
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', e => { errors.push(e); console.error(e); });
@@ -131,6 +131,30 @@ async function check(sheet, width, scenario, transcript) {
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
   assert.equal(await call.getByRole('combobox').count(), 0);
   assert.equal(requests, 0);
+  if (scenario === 'hangup') {
+    await visible('Слушаю');
+    await exit.waitFor();
+    await exit.evaluate(el => Promise.all(el.getAnimations({subtree:true}).map(a => a.finished)));
+    const rect = await exit.boundingBox();
+    const microphone = await mic.boundingBox();
+    assert(rect.height >= 48 && rect.width >= 200);
+    assert(rect.x >= 12 && rect.x + rect.width <= width - 12);
+    assert(rect.y >= microphone.y + microphone.height + 8);
+    assert(page.viewportSize().height - rect.y - rect.height >= 12);
+    assert.equal(await exit.locator('svg[aria-hidden=true]').count(), 1);
+    assert(await page.evaluate(() => tracks.some(t => t.kind === 'audio' && t.readyState === 'live')));
+    if (process.env.CALL_SHOTS) await page.screenshot({path:join(process.env.CALL_SHOTS, 'hangup-' + width + '.png')});
+    if (width < 600) await exit.tap();
+    else await exit.click();
+    await call.waitFor({state:'hidden'});
+    await stopped();
+    assert.deepEqual(calls.map(c => c.type), ['callStart', 'callEnd']);
+    assert.equal(calls[0].callId, calls[1].callId);
+    assert.deepEqual(errors, []);
+    console.log(width, 'hangup OK', rect);
+    await page.close();
+    return;
+  }
   if (scenario) {
     const dialog = page.getByRole('dialog', {name:'Передать в чат'});
     if (scenario === 'speech') {
@@ -366,6 +390,7 @@ async function check(sheet, width, scenario, transcript) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   await check(true, 320, 'delegate', ['Передай в чат.', 'Привет!']);
   await check(true, 320, 'delegate', 'Передай в чат: Привет!');
   await check(true, 390, 'send', 'Передай в чат: Привет!');
