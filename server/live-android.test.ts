@@ -134,6 +134,7 @@ for (const mode of ['native','cascade']) test(mode+' → после смены �
     android.reply(owner,actions()[0].id,'verified');
     await done;
     expect(events.some(e=>e.kind==='task' && e.message.includes('подтверждено'))).toBe(true);
+    expect(events.find(e=>e.kind==='toolResult')?.notice).toContain('подтверждено');
     await expect(stream.decision(decision)).rejects.toThrow();
     expect(actions()).toHaveLength(1);
     expect(foreign).toEqual([]);

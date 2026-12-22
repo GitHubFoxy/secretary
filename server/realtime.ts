@@ -119,7 +119,7 @@ export class Realtime {
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
-    private tools?:(owner:Send,display:(value:string)=>void,callId:string)=>VoiceTools) {
+    private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
@@ -148,9 +148,9 @@ export class Realtime {
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
     let stream: Stream | Cascade;
-    const tools = this.tools?.(send, value=>{
+    const tools = this.tools?.(send, (value,notice)=>{
       if (stream && this.active === stream)
-        send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value});
+        send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
     },cmd.callId);
     if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
       if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');

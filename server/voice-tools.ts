@@ -38,7 +38,7 @@ export function asksDelivery(text:string) {
 
 export class VoiceTools {
   constructor(private db:Database, private chat:LiveChat, private dispatcher:Dispatcher,
-    private display:(value:string)=>void, private callId:string = crypto.randomUUID()) {}
+    private display:(value:string, notice?:string)=>void, private callId:string = crypto.randomUUID()) {}
 
   schemas() {
     const tools = this.dispatcher.schemas().filter(t=>allowed.has(t.name)).map(tool=>{
@@ -155,9 +155,10 @@ export class VoiceTools {
         const status = (result as {status?:string})?.status;
         const outcome = status==='verified' ? 'succeeded' : status==='blocked' ? 'blocked' : 'uncertain';
         mark(outcome);
-        if (valid()) this.display(JSON.stringify({action:args.action,target:args.target,result},null,2));
-        if (outcome==='succeeded') return labels.succeeded;
-        return outcome==='blocked' ? 'Действие на Android заблокировано.' : 'Результат действия на Android неизвестен. Повторять не буду.';
+        const notice = outcome==='succeeded' ? labels.succeeded
+          : outcome==='blocked' ? 'Действие на Android заблокировано.' : 'Результат действия на Android неизвестен. Повторять не буду.';
+        if (valid()) this.display(JSON.stringify({action:args.action,target:args.target,result},null,2), notice);
+        return notice;
       }
       mark('reported');
       // Keep returned notes, files, raw text and paths on the authenticated device.

@@ -52,7 +52,10 @@ export function androidActions(plugin, request, show) {
     }
   }
   return {
-    reset() { reset()?.catch(report); },
+    reset() {
+      if (enabled) show('');
+      reset()?.catch(report);
+    },
     destroy() {
       reset()?.catch(report);
       listener?.then(handle => handle.remove()).catch(report);
@@ -78,14 +81,15 @@ export function androidActions(plugin, request, show) {
     async receive({id, target, action, expires}) {
       const version = generation;
       let status = 'blocked';
-      if (enabled && typeof id === 'string' && id && Number.isFinite(expires) && expires >= Date.now()) {
-        let job = executions.get(id);
-        if (!job) {
-          job = {version, target, action, expires, result:execute(target, action)};
-          executions.set(id, job);
-        }
-        if (job.version === version && job.target === target && job.action === action && job.expires === expires)
-          status = await job.result;
+      const job = executions.get(id);
+      if (enabled && job?.version === version) {
+        // Host correlates replies by id alone. A conflict must not settle the original request.
+        if (job.target !== target || job.action !== action || job.expires !== expires) return;
+        status = await job.result;
+      } else if (enabled && !job && typeof id === 'string' && id && Number.isFinite(expires) && expires >= Date.now()) {
+        const result = execute(target, action);
+        executions.set(id, {version, target, action, expires, result});
+        status = await result;
       }
       if (version !== generation) return;
       await request({type:'androidReply', id, status}, 5000).catch(() => {

@@ -116,13 +116,16 @@ test('после реконнекта старый диалог и отзыв н
 const event = {id:'gesture', action:'scroll_down', target:'youtube'};
 async function device(execute, request = async () => ({})) {
   const replies = [];
-  let ready;
+  let ready, notice;
   const client = androidActions({
     addListener:async () => ({remove(){}}), enable:async ({token}) => ({token, installed:['youtube']}), disable:async () => {}, execute,
   }, cmd => {
     if (cmd.type === 'androidReply') replies.push(cmd.status);
     return request(cmd);
-  }, status => { if (status.startsWith('Действия включены')) ready(); });
+  }, status => {
+    notice = status;
+    if (status.startsWith('Действия включены')) ready();
+  });
   async function connect() {
     const enabled = Promise.withResolvers();
     ready = enabled.resolve;
@@ -130,7 +133,7 @@ async function device(execute, request = async () => ({})) {
     await enabled.promise;
   }
   await connect();
-  return {client, connect, replies, frame:{...event, expires:Date.now()+5000}};
+  return {client, connect, replies, get notice() { return notice; }, frame:{...event, expires:Date.now()+5000}};
 }
 
 test('Конкурентные копии ждут один жест, смена параметров не получает его подтверждение', async () => {
@@ -145,7 +148,7 @@ test('Конкурентные копии ждут один жест, смена
     await client.receive({...frame, ...change});
   await client.receive(frame);
   expect(count).toBe(1);
-  expect(replies).toEqual(['verified','verified','blocked','blocked','blocked','verified']);
+  expect(replies).toEqual(['verified','verified','verified']);
 });
 
 for (const status of ['verified', 'unverified']) test(`Потеря ответа при ${status} не приводит к новому жесту`, async () => {
@@ -195,4 +198,37 @@ test('Потеря ответа androidRun оставляет неизвестн
   expect(client.handle('Прокрути вниз в YouTube', true)).toBe(true);
   expect(await outcome.promise).toContain('Результат неизвестен, не повторяйте');
   expect(commands).toEqual(['androidState', 'androidState', 'androidRun']);
+});
+
+test('Конфликт id не завершает исходный жест на Host и не освобождает устройство', async () => {
+  const host = new AndroidActions();
+  const gesture = Promise.withResolvers();
+  let frame, first, count = 0;
+  const send = event => {
+    frame = event;
+    first = client.receive(event);
+  };
+  const {client} = await device(() => { count++; return gesture.promise; }, async cmd => {
+    if (cmd.type === 'androidState') host.register(send, cmd.installed);
+    if (cmd.type === 'androidReply') host.reply(send, cmd.id, cmd.status);
+  });
+  const result = host.run({action:'scroll_down', target:'youtube'}, send);
+  for (const change of [{target:'telegram'}, {action:'open'}, {expires:0}, {expires:frame.expires+1}])
+    await client.receive({...frame, ...change});
+  const busy = host.run({action:'capabilities'}, send).busy;
+  gesture.resolve({status:'verified'});
+  await first;
+  expect(busy).toBe(true);
+  expect(await result).toMatchObject({status:'verified'});
+  expect(count).toBe(1);
+});
+
+test('При переподключении плашка включённого доступа исчезает до нового согласия', async () => {
+  const phone = await device(() => { throw new Error('Неожиданный жест'); });
+  expect(phone.notice).toContain('Действия включены');
+  phone.client.reset();
+  expect(phone.notice).toBe('');
+  expect(phone.client.handle('Открой YouTube')).toBe(false);
+  await phone.connect();
+  expect(phone.notice).toContain('Действия включены');
 });

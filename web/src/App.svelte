@@ -493,7 +493,7 @@
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'toolResult') {
-        if (realtime.matches(msg)) toolResult = msg.value;
+        if (realtime.matches(msg)) toolResult = {value:msg.value, notice:msg.notice};
         return;
       }
       if (msg.kind === 'proposal') {
@@ -1014,7 +1014,8 @@
   {#if toolResult}
     <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
       <h2>Ответ инструмента</h2>
-      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult}</pre>
+      {#if toolResult.notice}<p role="status">{toolResult.notice}</p>{/if}
+      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult.value}</pre>
       <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
     </section>
   {:else if chatAction}

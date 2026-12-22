@@ -166,8 +166,21 @@ async function check(sheet, width, scenario) {
       assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'exact',action:'tool',...tool});
       if (scenario === 'android') {
         const message = 'Результат действия на Android неизвестен. Повторять не буду.';
+        const value = JSON.stringify({...tool.args,result:{status:'timeout',elapsedMs:5000}}, null, 2);
+        send({...stream,kind:'toolResult',value,notice:message});
+        send({...stream,kind:'task',message:'Другая задача'});
         send({...stream,kind:'task',message});
-        await visible(message);
+        const receipt = page.getByRole('dialog',{name:'Ответ инструмента'});
+        await receipt.waitFor();
+        assert.equal(await receipt.locator('pre').textContent(), value);
+        const warning = receipt.getByText(message,{exact:true});
+        await warning.waitFor({timeout:3000});
+        assert(await warning.evaluate(el => {
+          const box = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
+        }));
+        await receipt.getByRole('button',{name:'Закрыть'}).click();
+        await call.getByText(message,{exact:true}).waitFor();
       }
       assert.deepEqual(errors,[]);
       await page.close();
@@ -342,6 +355,7 @@ async function check(sheet, width, scenario) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  await check(false, 1280, 'android');
   for (const scenario of ['android','direct','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
