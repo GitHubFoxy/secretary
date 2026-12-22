@@ -8,6 +8,16 @@ export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; 
 export type Message = { plainMessage?: boolean; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
+export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
+
+const retryDelays = [2000, 10000];
+const legacyInterrupted = -2;
+const permanentFailure = -1;
+
+function retryDelay(failures: number | null) {
+  return failures !== null && failures > 0 ? retryDelays[failures - 1] : undefined;
+}
+
 // The messages of one Session that the client got a confirmation for but that are not in history yet.
 // A message waits here, may go in flight to a harness, and leaves exactly once: as a `user` event when the harness
 // accepted it, as `cancelled` when the harness never saw it, or as `delivery_uncertain` when it may have.
@@ -15,14 +25,22 @@ export type Unsent = 'cancelled' | 'delivery_uncertain';
 export class MessageQueue {
   private items: Message[];
 
-  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void) {
+  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
+    // A legacy interrupted queue has no receipt proving why launch stopped.
+    if (interruptedOnHost) {
+      db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
+    }
     const rows = db.query(`
-      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, r.id AS clientMessageId
+      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, p.launch_failures, r.id AS clientMessageId
       FROM pending_messages p LEFT JOIN message_receipts r ON r.session_id = p.session_id AND r.pending_id = p.id
       WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
-    `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number }[];
+    `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
+      // Older versions persisted the counter but not the deadline.
+      if (!row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
+        this.saveFailure(row.id, row.launch_failures, Date.now());
+      }
       return { id: row.id, plainMessage: saved.plainMessage, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -33,7 +51,7 @@ export class MessageQueue {
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
   get length() { return this.items.length; }
   private visible(item: Message) {
-    return !item.system || this.launchFailures(item) !== 0;
+    return !item.system || this.launchState(item).failures !== 0;
   }
 
   list() {
@@ -64,21 +82,47 @@ export class MessageQueue {
     if (changed) this.publishQueue();
   }
 
-  launchFailures(item: Message) {
-    const row = this.db.query('SELECT launch_failures FROM pending_messages WHERE id = ?').get(item.id) as {launch_failures: number | null};
-    return row.launch_failures;
+  private launchState(item: Message) {
+    return this.db.query(`
+      SELECT launch_failures AS failures,
+        CASE WHEN launch_failures > 0 THEN json_extract(images, '$.retryAt') END AS retryAt
+      FROM pending_messages WHERE id = ?
+    `).get(item.id) as { failures: number | null; retryAt: number | null };
   }
 
-  recordFailure(batch: Message[], transient: boolean) {
-    return this.db.transaction(() => {
-      let next = Infinity;
+  select(mode: Selection) {
+    if (typeof mode === 'object') return { items: [mode.manual], delay: 0 };
+    const eligible = this.peek().map(item => ({ item, ...this.launchState(item) })).filter(({item, failures}) => {
+      if (mode === 'retry' || (failures ?? 0) > 0) return retryDelay(failures) !== undefined;
+      if (failures === legacyInterrupted) return false;
+      return !failures || !item.urgent || mode === 'resume';
+    });
+    // Never combine a one-shot recovery instruction with a new owner turn.
+    const group = eligible[0]?.item.system ? eligible.slice(0, 1) : eligible.filter(entry => !entry.item.system);
+    const deadline = group.reduce((latest, entry) => Math.max(latest, entry.retryAt ?? 0), 0);
+    return { items: group.map(entry => entry.item), delay: Math.max(0, deadline - Date.now()) };
+  }
+
+  recordFailure(batch: Message[], failure?: string) {
+    const transient = !!failure && /^(?:CLI_MISSING|SPAWN_FAILED)|\b(?:EAGAIN|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EMFILE|ENFILE)\b/i.test(failure);
+    this.db.transaction(() => {
+      const now = Date.now();
       for (const item of batch) {
-        const attempts = Math.max(0, this.launchFailures(item) ?? 0) + 1;
-        this.db.query('UPDATE pending_messages SET launch_failures = ? WHERE id = ?').run(transient ? attempts : -1, item.id);
-        next = Math.min(next, attempts);
+        const attempts = transient ? Math.max(0, this.launchState(item).failures ?? 0) + 1 : permanentFailure;
+        this.saveFailure(item.id, attempts, now);
       }
-      return next;
     })();
+  }
+
+  private saveFailure(id: number, failures: number, now: number) {
+    const delay = retryDelay(failures);
+    // Older rows stored the image array directly instead of a message envelope.
+    this.db.query(`
+      UPDATE pending_messages SET launch_failures = ?, images = json_set(
+        CASE json_type(images) WHEN 'array' THEN json_object('images', json(images)) ELSE images END,
+        '$.retryAt', ?
+      ) WHERE id = ?
+    `).run(failures, delay === undefined ? null : now + delay, id);
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
@@ -105,9 +149,10 @@ export class MessageQueue {
 
   promote(id: unknown, active: Message[]) {
     const item = this.waiting(id, active);
-    this.db.query('UPDATE pending_messages SET urgent = 1, launch_failures = 0 WHERE id = ?').run(item.id);
+    this.db.query("UPDATE pending_messages SET urgent = 1, launch_failures = 0, images = json_remove(images, '$.retryAt') WHERE id = ?").run(item.id);
     item.urgent = true;
     this.items.sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.id - b.id);
+    return item;
   }
 
   peek() {
