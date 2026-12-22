@@ -48,11 +48,12 @@ export class VoiceTools {
           properties:{action:{...action,enum:action.enum.filter((a:string)=>a!=='capabilities')},target},
         }};
       }
-      if (tool.name !== 'send' && tool.name !== 'read') return tool;
       const {properties,...schema} = tool.inputSchema;
       if (tool.name === 'send') return {...tool,inputSchema:{...schema,required:['id','message'],
         properties:{id:properties.id,message:properties.message}}};
-      if (tool.name==='auto_skill') return {...tool,inputSchema:{...schema,required:['text']}};
+      if (tool.name==='auto_skill') return {...tool,inputSchema:{...schema,required:['text'],
+        properties:{text:{...properties.text,minLength:1,maxLength:16000}}}};
+      if (tool.name !== 'read') return tool;
       const {raw,...visible} = properties;
       return {...tool,inputSchema:{...schema,properties:visible}};
     });
@@ -102,6 +103,8 @@ export class VoiceTools {
         schema.required.some((k:string)=>args[k]===undefined)) throw new Error('Недоступная команда или параметры');
     if (name==='android_action' && Object.entries(args).some(([k,v])=>!schema.properties[k].enum.includes(v)))
       throw new Error('Проверьте действие и приложение');
+    if (name==='auto_skill' && (typeof args.text !== 'string' || !args.text.trim() ||
+        args.text.length > schema.properties.text.maxLength)) throw new Error('Проверьте текст сводки');
     if (args.id !== undefined && ['delivery','send','read','stop'].includes(name) &&
         (!Number.isSafeInteger(args.id) || Number(args.id)<1)) throw new Error('Проверьте номер');
     if (name==='schedule_add' && args.session_id !== undefined &&
