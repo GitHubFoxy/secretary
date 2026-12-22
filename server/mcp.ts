@@ -86,6 +86,18 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return skills.propose(callerId, args.name, args.content, args.reason);
       },
     ],
+    ...(isSecretary ? [[
+      'auto_skill', 'Проверить и получить утверждённую процедуру для текущей реплики.', {}, [],
+      async ({sessions, callerId}: ToolContext) => {
+        return sessions.get(callerId).currentSkill();
+      },
+    ]] : []),
+    ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
+      async ({sessions, callerId}: ToolContext, args: any) => {
+        if (typeof args.query !== 'string') throw new Error('Укажите query');
+        return sessions.facts.search(callerId, args.query);
+      },
+    ],
     ['recall', 'Найти сообщения в истории своей Session.', { query: { type: 'string' } }, ['query'],
       async ({ sessions, callerId }: ToolContext, args: any) => {
         if (typeof args.query !== 'string') throw new Error('Укажите query');
@@ -204,7 +216,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
         }
         if (args.raw === true) {
-          return target.events(limit).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
+          return target.events(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
         return sessions.chatHistory(target.id, limit).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },
@@ -319,7 +331,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { url: issueUrl(args.title.trim(), args.body.trim(), sessions.get(callerId).info) };
       },
     ]] : []),
-  ].filter(([name]) => (!voice || name === 'call_task') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
+  ].filter(([name]) => (!voice || name === 'call_task' || name === 'memory_search' || name === 'auto_skill') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
 }
 
 function schemas(tools: ReturnType<typeof toolDefinitions>) {
@@ -393,12 +405,15 @@ export function serveMcp(sessions: Sessions, { port = mcpPort, listModels = mode
       const nodes = sessions.nodes;
       const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
         : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId);
+      const tools = changed ? [] : toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, restricted || !!source, nodeId)
+        .filter(tool => !isSecretary || !secretary.skillToken || ['memory_search','auto_skill','reply_to_user'].includes(String(tool.name)));
       if (msg.method === 'tools/list') return ok({ tools: schemas(tools) });
       if (msg.method === 'tools/call') {
         try {
           if (changed)
             throw new Error('Голосовой ход изменился');
+          if (restricted && !source && ['auto_skill','memory_search'].includes(msg.params.name))
+            throw new Error('Нет активной реплики звонка');
           return ok({ content: [{ type: 'text', text: JSON.stringify(await call(callerId, isSecretary, tools, msg.params.name, msg.params.arguments || {})) }] });
         }
         catch (error) {

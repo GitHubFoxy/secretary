@@ -29,8 +29,8 @@ export function indexEvent(db: Database, id: number, sessionId: number, event: u
   if (message && ['user', 'agent', 'report'].includes(message.kind) && 'text' in message && message.text)
     db.query('INSERT INTO message_search(rowid, text, session_id, time, event_id) VALUES (?, ?, ?, ?, ?)').run(id, message.text, sessionId, time, id);
 }
-export function recall(db: Database, sessionId: number, query: string) {
+export function recall(db: Database, sessionId: number, query: string, after = 0) {
   const words = query.slice(0, 500).match(/[\p{L}\p{N}_]+/gu);
   if (!words) return [];
-  return db.query(`SELECT session_id, time, event_id, snippet(message_search, 0, '', '', '…', 40) AS text FROM message_search WHERE message_search MATCH ? AND session_id = ? ORDER BY rank LIMIT 10`).all(words.map(word => `"${word}"`).join(' AND '), sessionId);
+  return db.query(`SELECT session_id, time, event_id, snippet(message_search, 0, '', '', '…', 40) AS text FROM message_search WHERE message_search MATCH ? AND session_id = ? AND rowid > ? ORDER BY rank LIMIT 10`).all(words.map(word => `"${word}"`).join(' AND '), sessionId, after);
 }

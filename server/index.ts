@@ -113,6 +113,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     sessions.replySeen(cmd.cursor);
     publish({type:'replySeen', cursor:cmd.cursor});
   },
+  facts: cmd => sessions.facts.view(cmd.id),
+  autoSkillDecision: cmd => sessions.facts.decide(cmd),
+  factJoin: cmd => sessions.facts.join(cmd),
+  factSave: cmd => sessions.facts.save(cmd, memory),
+  factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
@@ -177,7 +182,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, true);
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];

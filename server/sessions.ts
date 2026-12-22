@@ -1,5 +1,6 @@
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
+import { FactAccess } from './fact-access';
 import { Skills } from './skills';
 import { Secrets } from './secrets';
 import { Sudo } from './sudo';
@@ -35,6 +36,7 @@ export class SessionCreationRejected extends Error {}
 
 export class Sessions {
   readonly callTasks = new CallTasks(this, settings => this.insert(settings));
+  readonly facts: FactAccess;
   readonly schedules: Schedules;
   private readonly reports: ReportOutbox;
   approvals!: { skills: Skills; secrets: Secrets; sudo: Sudo };
@@ -64,7 +66,7 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
-    const token = session?.replyToken ?? this.tokens.get(id);
+    const token = session?.skillToken ?? session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row);
@@ -72,6 +74,7 @@ export class Sessions {
 
   constructor(private db: Database, private options: Options) {
     this.schedules = new Schedules(db, this);
+    this.facts = new FactAccess(db, this);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
     if (options.nodes) options.nodes.onRevoke = id => {
       for (const session of this.all.values()) {
@@ -79,6 +82,8 @@ export class Sessions {
       }
     };
   }
+
+  renewToken(id: number) { this.tokens.set(id, Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex')); }
 
   private revoke(session: Session) {
     this.schedules.disable(session.id);
@@ -170,8 +175,8 @@ export class Sessions {
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
-  recall(id: number, query: string) { return recall(this.db, id, query); }
-  chatHistory(id: unknown, limit: number) { return chatHistory(this.db, this.get(id).id, limit); }
+  recall(id: number, query: string) { return recall(this.db, id, query, this.facts.afterEvent(id)); }
+  chatHistory(id: unknown, limit: number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id)); }
 
   stop(id: unknown) {
     const session = this.get(id);
@@ -232,6 +237,7 @@ export class Sessions {
 
   delete(id: unknown) {
     const session = this.get(id);
+    this.facts.beforeDelete(session.info);
     session.delete();
     this.all.delete(session.id);
     this.tokens.delete(session.id);
@@ -277,17 +283,15 @@ export class Sessions {
 
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
-    const newToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
-    let token = newToken();
-    if (row.id === SECRETARY_ID || isSpecialist(row)) this.tokens.set(row.id, token);
-    const session = new Session(this.db, row, this.reports, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
+    if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
+    const session = new Session(this.db, row, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
       if (r.id === SECRETARY_ID && restrictTools !== undefined && (restrictTools || this.restricted)) {
         this.restricted = restrictTools;
         // A delayed MCP request from a previous turn cannot act on a new utterance.
-        token = newToken();
-        this.tokens.set(r.id, token);
+        this.renewToken(r.id);
       }
+      const token = this.tokens.get(r.id);
       if (r.id === SECRETARY_ID) {
         const experimentalMode = !restrictTools && !voice && this.experimentalMode;
         const systemPrompt = voice ? SECRETARY_PROMPT + '\n\n' + CALL_PROMPT

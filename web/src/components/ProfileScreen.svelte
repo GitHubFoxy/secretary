@@ -9,7 +9,7 @@
   import AgentView from './AgentView.svelte';
   import SkillsScreen from './SkillsScreen.svelte';
   import InstructionsEditor from './InstructionsEditor.svelte';
-  import MemoryEditor from './MemoryEditor.svelte';
+  import FactsScreen from './FactsScreen.svelte';
   import SpecialistModel from './SpecialistModel.svelte';
   import McpServers from './McpServers.svelte';
   import { harnessInfo, modelLabel } from '../agents.js';
@@ -109,7 +109,7 @@
 {:else if screen === 'skills'}
   <SkillsScreen onback={() => (screen = 'main')} />
 {:else if screen === 'memory'}
-  <MemoryEditor bind:dirty onback={() => (screen = 'main')} />
+  <FactsScreen {request} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'model' && secretary}
   <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={() => (screen = 'main')} />
 {:else}
