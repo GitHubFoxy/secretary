@@ -350,6 +350,8 @@
   const command = value => connection.request(value).catch(err => { error = err.message; });
   const sendQueued = id => command({type:'sendQueued', id:selected, messageId:id});
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+  // Между страницами звонок может завершиться или получить первую реплику.
+  let callsDuringRead;
   const historyLoader = createHistoryLoader({
     selected: () => selected,
     history: () => history,
@@ -358,11 +360,15 @@
     request: (value, timeout) => connection.request(value, timeout),
     setQueue,
     loading(mode) {
+      callsDuringRead = mode ? new Map() : undefined;
       historyLoadingOlder = mode === 'older';
       historyLoading = mode !== null && !historyLoadingOlder;
     },
     commit({messages, hasMore, replace, missing}) {
-      history = messages;
+      history = callsDuringRead?.size ? messages.map(m => {
+        const change = m.kind === 'call' && callsDuringRead.get(m.callId);
+        return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
+      }) : messages;
       historyLoaded = true;
       if (hasMore !== undefined) historyHasMore = hasMore;
       if (replace) historyVersion++;
@@ -572,9 +578,16 @@
       restoreSessionFromUrl();
     }
     if (msg.type === 'callChanged' && msg.sessionId === selected) {
+      callsDuringRead?.set(msg.callId, {...callsDuringRead.get(msg.callId), hasTurns:true});
       history = history.map(m => m.kind === 'call' && m.callId === msg.callId ? {...m, hasTurns:true, revision:(m.revision ?? 0) + 1} : m);
     }
-    if (msg.type === 'message' && msg.sessionId === selected) history = receiveMessage(history, msg.message);
+    if (msg.type === 'message' && msg.sessionId === selected) {
+      const m = msg.message;
+      if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
+        callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
+      }
+      history = receiveMessage(history, m);
+    }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
     if (msg.type === 'error') error = msg.message;
