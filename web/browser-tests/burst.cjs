@@ -1,0 +1,176 @@
+// Linux, isolated network namespace, built web/dist. Run node web/browser-tests/burst.cjs from repo root.
+const { chromium } = require('playwright-core');
+const fs = require('node:fs');
+const { spawn, execFileSync } = require('node:child_process');
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const home = fs.mkdtempSync('/tmp/burst-');
+fs.symlinkSync(__dirname + '/fixtures/burst.py', home + '/claude');
+const url = 'http://127.0.0.1:38001';
+const host = spawn(execFileSync('which', ['bun'], { encoding: 'utf8' }).trim(), ['server/index.ts'], {
+  stdio: ['ignore', 'pipe', 'inherit'],
+  env: {
+    HOME: home,
+    PATH: home,
+    SECRETARY_PORT: '38001',
+    SECRETARY_MCP_PORT: '38002',
+    SECRETARY_PREVIEW_PORT: '38003',
+    SECRETARY_HARNESSES: 'claude',
+  },
+});
+const started = new Promise((resolve, reject) => {
+  host.once('exit', () => reject(Error('Host exited before serving')));
+  host.stdout.on('data', (data) => {
+    if (data.toString().includes('Secretary: ' + url)) resolve();
+  });
+});
+const sql = (query, db = 'secretary') =>
+  execFileSync('sqlite3', [home + '/.secretary/' + db + '.sqlite', query], { encoding: 'utf8' }).trim();
+const trace = () => (fs.existsSync(home + '/trace') ? fs.readFileSync(home + '/trace', 'utf8') : '');
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(test) {
+  for (let i = 0; i < 200; i++) {
+    if (await test()) return;
+    await delay(30);
+  }
+  throw Error('timeout ' + trace());
+}
+async function run(browser) {
+  await started;
+  const token = require('node:crypto').randomBytes(32).toString('hex');
+  sql("insert into devices values ('" + createHash('sha256').update(token).digest('hex') + "')", 'auth');
+  const page = await browser.newPage({ serviceWorkers: 'block' });
+  page.setDefaultTimeout(5000);
+  await page.context().addCookies([{ url, name: 'secretary', value: token }]);
+  page.on('pageerror', console.error);
+  const sent = [],
+    accepted = [];
+  let queue = [];
+  let dropAck = false;
+  await page.routeWebSocket('**/ws', (client) => {
+    const server = client.connectToServer();
+    let lost;
+    client.onMessage((raw) => {
+      const msg = JSON.parse(raw);
+      if (msg.type === 'send' && dropAck) {
+        lost = msg.requestId;
+        dropAck = false;
+      }
+      server.send(raw);
+    });
+    server.onMessage((raw) => {
+      const msg = JSON.parse(raw);
+      if (lost && msg.type === 'reply' && msg.requestId === lost) {
+        client.close();
+        server.close();
+      } else client.send(raw);
+    });
+  });
+  page.on('websocket', (socket) => {
+    socket.on('framesent', ({ payload }) => {
+      const msg = JSON.parse(payload);
+      if (msg.type === 'send') sent.push(msg);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      const msg = JSON.parse(payload);
+      if (msg.type === 'queue') queue = msg.items;
+      if (msg.type === 'message' && msg.message.kind === 'user') accepted.push(msg.message);
+    });
+  });
+  await page.goto(url);
+  const input = page.getByPlaceholder('Напишите сообщение');
+  await input.waitFor();
+  for (const experimental of [false, true]) {
+    sql("insert or replace into owner_settings values ('experimentalMode'," + Number(experimental) + ')');
+    for (const [stage, series] of [
+      ['before', 'AB'],
+      ['after', 'CD'],
+      ['burst', 'EFGHI'],
+      ['disconnect', 'JK'],
+    ]) {
+      const texts = [...series].map((x) => (experimental ? x + '2' : x));
+      dropAck = stage === 'disconnect';
+      const gate = home + '/' + (stage === 'after' ? 'after' : 'before');
+      fs.writeFileSync(gate, '');
+      fs.writeFileSync(home + '/trace', '');
+      sent.length = accepted.length = 0;
+      for (const text of texts) {
+        await input.fill(text);
+        if (stage === 'after') await page.locator('form:has(textarea) button:not([type])').last().click();
+        else await input.press('Enter');
+        if (text === texts[0] && stage !== 'burst') {
+          await until(() => trace().includes('stdin ' + text));
+          if (stage === 'after') await until(() => accepted.length === 1);
+        }
+      }
+      await until(() => sent.length === texts.length + Number(stage === 'disconnect'));
+      console.log({ experimental, stage, ws: sent.map((m) => [m.text, m.clientMessageId, m.immediate]) });
+      if (stage === 'disconnect') {
+        assert.equal(sent[0].clientMessageId, sent[1].clientMessageId);
+        sent.shift();
+      }
+      assert.deepEqual(
+        sent.map((m) => m.text),
+        texts,
+      );
+      assert.ok(sent.every((m) => m.immediate === false));
+      const ids = sent.map((m) => m.clientMessageId);
+      assert.equal(new Set(ids).size, texts.length);
+      const pending = ids.slice(stage === 'after' ? 1 : 0);
+      await until(() => queue.length === pending.length);
+      assert.deepEqual(
+        queue.map((m) => m.clientMessageId),
+        pending,
+      );
+      await until(() => trace().includes('stdin ' + texts[0]));
+      assert.equal(trace().trim(), 'stdin ' + texts[0]);
+      console.log('pending', sql('select id,text,in_flight from pending_messages order by id'));
+      if (stage === 'burst') {
+        await page.reload();
+        await input.waitFor();
+        await page.getByText('Отправляется…', { exact: true }).first().waitFor();
+      }
+      fs.unlinkSync(gate);
+      await until(
+        () =>
+          sql('select status from sessions where id=1') === 'idle' && !sql('select id from pending_messages'),
+      );
+      await page.getByText('OK-' + texts.at(-1), { exact: true }).waitFor();
+      console.log(
+        'adapter',
+        trace().trim(),
+        'history',
+        accepted.map((m) => m.clientMessageId),
+      );
+      assert.deepEqual(
+        trace().trim().split('\n'),
+        texts.flatMap((t) => ['stdin ' + t, ...(experimental ? ['reply_to_user ' + t] : []), 'result ' + t]),
+      );
+      assert.deepEqual(
+        accepted.map((m) => m.clientMessageId),
+        ids,
+      );
+      assert.deepEqual(queue, []);
+      for (const t of texts) assert.equal(await page.getByText('OK-' + t, { exact: true }).count(), 1);
+      assert.equal(await page.getByLabel('Остановить текущий ход').count(), 0);
+    }
+  }
+}
+(async () => {
+  let browser;
+  try {
+    browser = await chromium.launch({
+      executablePath: '/usr/bin/chromium',
+      args: ['--no-sandbox', '--disable-gpu'],
+    });
+    await run(browser);
+  } finally {
+    for (const gate of ['before', 'after']) fs.rmSync(home + '/' + gate, { force: true });
+    host.kill();
+    await browser?.close();
+    fs.rmSync(home, { force: true, recursive: true });
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});
