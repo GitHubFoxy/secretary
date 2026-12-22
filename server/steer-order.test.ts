@@ -8,8 +8,8 @@ import { opencodeTurn } from './opencode';
 import type { Session } from './session';
 import { Sessions } from './sessions';
 
-async function until(condition: () => boolean) {
-  const deadline = Date.now() + 4000;
+async function until(condition: () => boolean, timeout = 4000) {
+  const deadline = Date.now() + timeout;
   while (!condition()) {
     if (Date.now() > deadline) throw new Error('Не дождались ' + condition);
     await Bun.sleep(10);
@@ -98,13 +98,14 @@ for (const phase of ['старт', 'активный ход']) {
       const running = ['prompt ' + long, ...live.map(m => 'injected ' + m.text)];
       expect(steps()).toEqual(running);
       release();
-      await until(() => s.info.status === 'idle');
+      // Each follow-up starts another CLI process. Allow for serial startup under CI load.
+      await until(() => s.info.status === 'idle', 4000 + later.length * 1000);
       for (const { text, mode, key, queueId } of later) {
         expect(await replay(text, mode, key)).toMatchObject({ queueId, delivery: 'accepted' });
       }
       expect(steps()).toEqual([...running, 'completed', ...later.map(m => 'prompt ' + m.text)]);
       expect(history(s)).toEqual([long, ...[...live, ...later].map(m => m.text)]);
-    }));
+    }), 25000);
   }
 }
 
