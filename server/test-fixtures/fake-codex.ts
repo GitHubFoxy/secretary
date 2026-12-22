@@ -41,7 +41,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     const text = params.input[0].text;
     const complete = () => send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: busy, status: 'completed' } } });
     const ack = () => send({ id, result: { turnId: busy } });
-    if (text === 'STUCK') return;
+    if (text === 'STUCK') return setTimeout(complete, 800);
+    if (text === 'FOREIGN') {
+      send({ method: 'turn/completed', params: { threadId: 'other', turn: { id: busy, status: 'failed' } } });
+      send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: 'old', status: 'failed' } } });
+    }
     if (text === 'EOF') return process.exit(1);
     if (text === 'LATE') { complete(); return setTimeout(ack, 30); }
     if (text === 'SILENT') return complete();

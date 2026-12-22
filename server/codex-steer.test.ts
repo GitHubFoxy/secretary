@@ -22,31 +22,41 @@ function run(text: string) {
   mkdirSync(folder);
   const interrupt = new AbortController();
   const events: string[] = [];
+  const timeline: string[] = [];
   let saved: Steer | undefined;
   let delivery: Promise<string> | undefined;
   const result = codexTurn({
     folder, model: 'm', reasoning: null, resumeId: null, interrupt: interrupt.signal, stop: new AbortController().signal,
-    onSessionId() {}, onEvent() {}, onDispatching() {}, onAccepted: () => events.push('accepted'),
+    onSessionId() {}, onDispatching() {}, onAccepted: () => events.push('accepted'),
+    onEvent(message) {
+      if (message.method === 'turn/completed') {
+        const { threadId, turn } = message.params;
+        timeline.push(`${threadId}/${turn.id}/${turn.status}`);
+      }
+    },
     onSteer(send) {
-      if (!send) { events.push('clear'); return; }
+      if (!send) { events.push('clear'); timeline.push('clear'); return; }
       saved = send;
       events.push('ready');
       const veto = send('veto', () => { throw new Error('veto'); });
       void veto.catch(error => events.push(error.message));
-      delivery = send(text, () => events.push('dispatch')).catch(() => 'uncertain');
+      delivery = send(text, () => events.push('dispatch')).catch(error => {
+        timeline.push(error.message);
+        return 'uncertain';
+      });
       events.push('returned');
       if (text === 'OLD' || text === 'STALE') void delivery.then(() => interrupt.abort());
     },
   }, text === 'FAST' ? text : 'LONG', []);
-  return { events, result, delivery: () => delivery, saved: () => saved,
+  return { events, timeline, result, delivery: () => delivery, saved: () => saved,
     requests: () => readFileSync(join(folder, 'steer.log'), 'utf8').trim().split('\n').map(line => JSON.parse(line)) };
 }
 
-for (const text of ['привет', 'LATE', 'SILENT', 'WRONG', 'ERROR', 'OLD', 'STALE', 'EOF', 'STUCK']) {
+for (const text of ['привет', 'LATE', 'SILENT', 'WRONG', 'ERROR', 'OLD', 'STALE', 'EOF']) {
   test(`Codex turn/steer — ${text}`, async () => {
     const t = run(text);
     const rejected = text === 'OLD' || text === 'STALE';
-    expect(await t.result).toBe(!rejected && text !== 'EOF' && text !== 'STUCK');
+    expect(await t.result).toBe(!rejected && text !== 'EOF');
     expect(await t.delivery()).toBe(rejected ? 'rejected' : ['привет', 'LATE'].includes(text) ? 'accepted' : 'uncertain');
     expect(t.events).toEqual(['accepted', 'ready', 'dispatch', 'returned', 'veto', 'clear']);
     expect(await t.saved()!('late', () => { throw new Error('closed'); })).toBe('rejected');
@@ -58,4 +68,19 @@ test('Codex не публикует steer после завершения в т�
   const t = run('FAST');
   expect(await t.result).toBe(true);
   expect(t.events).toEqual(['accepted']);
+});
+
+test('таймаут steer отключает канал, исходный ход завершается сам', async () => {
+  const t = run('STUCK');
+  expect(await t.result).toBe(true);
+  expect(await t.delivery()).toBe('uncertain');
+  expect(t.timeline).toEqual(['clear', expect.stringContaining('delivery_uncertain'), 'codex-thread/turn-1/completed']);
+  expect(t.requests()).toHaveLength(1);
+});
+
+test('чужие turn/completed не попадают в onEvent и не завершают ход', async () => {
+  const t = run('FOREIGN');
+  expect(await t.result).toBe(true);
+  expect(await t.delivery()).toBe('accepted');
+  expect(t.timeline).toEqual(['clear', 'codex-thread/turn-1/completed']);
 });
