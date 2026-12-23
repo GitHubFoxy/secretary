@@ -5,7 +5,7 @@ import type { Steer, Turn, TurnOptions } from './harness';
 import { nodeProxy, type McpResult } from './node-proxy';
 
 type Start = {
-  type: 'start'; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean;
+  type: 'start'; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean; preview?: boolean;
   options: Pick<TurnOptions, 'folder' | 'model' | 'reasoning' | 'resumeId' | 'compact' | 'mcpRole' | 'systemPrompt'>;
 };
 type Steering = { type: 'steer'; turnId: string; messageId: string; generation: number; text: string };
@@ -84,6 +84,7 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
             if (sender && live()) announce();
           },
           onSessionId: id => emit({ type: 'sessionId', id }),
+          onPreview: frame.preview === true ? text => emit({ type:'preview', text }) : undefined,
           onEvent: event => emit({ type: 'event', event }),
         }, text, []);
       } catch (cause) {
