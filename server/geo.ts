@@ -38,7 +38,7 @@ export function geoRequest(db: Database, source: string, input: string) {
       return 'Телефон занят очисткой дома или уже хранит пять напоминаний. Оставил черновик.';
     return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Для настройки открой карточку на телефоне.');
   }
-  const rules = db.query(`SELECT * FROM geo_rules WHERE desired IN ('active','draft')
+  let rules = db.query(`SELECT * FROM geo_rules WHERE desired IN ('active','draft')
     OR (? AND desired='complete' AND observed='fired') ORDER BY rowid DESC`).all(cancel ? 1 : 0) as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
   if (edit || status || office) {
@@ -46,7 +46,8 @@ export function geoRequest(db: Database, source: string, input: string) {
     const previous = db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
       WHERE session_id=? AND json_extract(json,'$.type')='user'
         AND json_extract(json,'$.clientMessageId') IS NOT ? ORDER BY rowid DESC LIMIT 1`).get(SECRETARY_ID,source) as {turn:string|null}|null;
-    if (!previous?.turn || rules.length!==1 || (rules[0].lastTurn ?? rules[0].source)!==previous.turn) return;
+    rules = rules.filter(rule => (rule.lastTurn ?? rule.source)===previous?.turn);
+    if (rules.length!==1) return;
     db.query('UPDATE geo_rules SET lastTurn=? WHERE id=?').run(source,rules[0].id);
   }
   const matches = cancel ? rules.filter(r=>r.text.toLowerCase().includes(cancel[1].toLowerCase())) : rules;

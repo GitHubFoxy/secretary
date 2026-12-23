@@ -208,3 +208,17 @@ test('#204 владелец может отменить доставку при 
   const result = await post({op:'cancel',id,rev});
   expect(result.reminders[0]).toMatchObject({desired:'cancel',observed:'pending'});
 });
+
+test('#204 при нескольких правилах уточнение меняет карточку предшествующего поручения', async () => {
+  const {db,sync} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  geoRequest(db,'2','Когда приду домой, напомни взять документы');
+  writeEvent(db,1,{type:'user',clientMessageId:'2',message:{content:'Когда приду домой, напомни взять документы'}});
+  geoRequest(db,'3','Я имел в виду офис');
+  writeEvent(db,1,{type:'user',clientMessageId:'3',message:{content:'Я имел в виду офис'}});
+  geoRequest(db,'4','Лучше напомни взять договор');
+  expect((await sync()).reminders).toMatchObject([
+    {text:'Взять договор',placeId:'office'}, {text:'Купить продукты',placeId:'home'},
+  ]);
+});
