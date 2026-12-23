@@ -69,26 +69,35 @@ async function run(browser) {
     const frame=page.frameLocator('iframe[title="Визуализация"]');
     await frame.getByText('Автономно').waitFor();
     const visual=page.locator('.visual');
-    const toggle=visual.getByRole('button',{name:'Развернуть',exact:true});
-    await toggle.waitFor();
+    assert.equal(await visual.locator('button').count(),0);
+    await frame.getByText('22:00').waitFor();
     assert.equal(await visual.getByText('Дистанция прогулки',{exact:true}).count(),0);
     const geometry=await visual.evaluate(el=>{
       const iframe=el.querySelector('iframe');
       const body=iframe.contentDocument.body;
-      const button=el.querySelector('button').getBoundingClientRect();
+      const sky=body.querySelector('.sky');
+      const style=iframe.contentWindow.getComputedStyle(sky);
       return {
         transparent:[el,iframe,body].every(n=>getComputedStyle(n).backgroundColor==='rgba(0, 0, 0, 0)'),
-        flush:getComputedStyle(body).padding==='0px' && el.clientWidth-iframe.clientWidth<=8,
-        fits:button.right<=innerWidth && button.width>=40 && button.height>=40,
+        flush:getComputedStyle(body).padding==='0px' && el.parentElement.clientWidth===iframe.clientWidth,
+        fits:sky.offsetHeight<=iframe.clientHeight && body.scrollWidth<=iframe.clientWidth,
+        gradient:style.backgroundImage.includes('linear-gradient') && style.borderRadius==='26px' && style.overflow==='hidden',
+        dark:iframe.contentWindow.getComputedStyle(body).colorScheme==='dark',
       };
     });
-    assert.deepEqual(geometry,{transparent:true,flush:true,fits:true});
+    assert.deepEqual(geometry,{transparent:true,flush:true,fits:true,gradient:true,dark:true});
     await shot(page,name+'-inline');
-    await toggle.click();
+    await frame.locator('nav').evaluate(n=>n.style.paddingTop='700px');
+    await page.waitForFunction(()=>{
+      const f=document.querySelector('[data-visual]');
+      return f.contentDocument.querySelector('time').getBoundingClientRect().bottom<=f.clientHeight && f.clientHeight>700;
+    });
+    await frame.locator('nav').evaluate(n=>n.style.paddingTop='');
+    await page.waitForFunction(()=>document.querySelector('[data-visual]').clientHeight<700);
     for (let i=3;i<Number(km);i++) await frame.locator('input').press('ArrowRight');
     await frame.getByText(km+' км').waitFor();
     await frame.getByText('Выбрать').click();
-    await shot(page,name+'-expanded');
+    await shot(page,name+'-selected');
     await page.getByText('Проверить ответ').click();
     await page.locator('dialog[open]').getByText('Пройду '+km+' км').waitFor();
     await shot(page,name+'-review');
@@ -100,7 +109,6 @@ async function run(browser) {
     }
     await page.getByText('Отправить в чат').dblclick({timeout:4000});
     await page.getByText('Ответ отправлен').waitFor();
-    await page.getByRole('button',{name:'Свернуть',exact:true}).click();
     await frame.getByText(km+' км').waitFor();
     await page.getByText('Принял ответ.').last().waitFor();
     await page.waitForTimeout(700);

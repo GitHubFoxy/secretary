@@ -3,7 +3,6 @@
 </script>
 <script>
   import {getContext,onMount} from 'svelte';
-  import Icon from './Icon.svelte';
   import {paint} from '../visual.js';
   let {message, sessionId, connected} = $props();
   const send = getContext('visualAnswer');
@@ -11,16 +10,17 @@
   let full = $state(false);
   let dirty = $state(false), paused = $state(false);
   let proposal = $state(''), review = $state(''), sent = $state(''), error = $state('');
-  let busy = $state(false), expanded = $state(false), failed = $state(false), height = $state(180);
+  let busy = $state(false), failed = $state(false), height = $state(180);
   const shell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><style>
     :root{color-scheme:dark;--text:#e5e5e5;--muted:#a3a3a3;--control:#262626;--accent:#34d399}
     *{box-sizing:border-box;max-width:100%}
     body{display:flow-root;overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
     html,body,body > :is(main,section,article,div):nth-child(1 of :not(style)):nth-last-child(1 of :not(style)){
-      margin:0!important;padding:0!important;border:0!important;border-radius:0!important;
-      background:transparent!important;box-shadow:none!important;color:var(--text)!important;
+      margin:0!important;padding:0!important;border:0!important;
+      background-color:transparent!important;box-shadow:none!important;color:var(--text)!important;
       font:15px/1.55 ui-sans-serif,system-ui,sans-serif!important
     }
+    html,body{background-image:none!important}
     :where(h1,h2,h3,h4,p){margin:0 0 .65em}
     :where(h1,h2,h3,h4){font-size:1.125rem;line-height:1.35}
     :where(small,footer){color:var(--muted);font-size:13px}
@@ -54,7 +54,8 @@
     }
     const docReady = ()=>{
       const doc = frame.contentDocument;
-      resize = new ResizeObserver(()=>height=Math.min(640,doc.body.offsetHeight+1));
+      // Bound feedback from viewport-relative CSS. Taller documents remain scrollable.
+      resize = new ResizeObserver(()=>height=Math.min(4096,Math.ceil(doc.body.getBoundingClientRect().height)+1));
       resize.observe(doc.body);
       visibility.observe(frame);
     };
@@ -71,7 +72,7 @@
         idle[0]();
       }
       full = false;
-      running.set(stop,()=>!dirty && !busy && !expanded && !confirm.open);
+      running.set(stop,()=>!dirty && !busy && !confirm.open);
       paused = dirty = false;
       proposal = '';
       const doc = frame.contentDocument;
@@ -122,20 +123,14 @@
   }
 </script>
 
-<svelte:window onkeydown={e=>{if(e.key==='Escape' && !confirm.open) expanded=false;}}/>
-<section data-dirty={dirty || undefined} aria-label={message.title} class="visual flex flex-col gap-2" class:expanded>
-  <button class="toggle grid size-11 shrink-0 cursor-pointer place-items-center rounded-xl text-neutral-400 hover:bg-neutral-800 hover:text-white focus-visible:outline-white"
-    aria-label={expanded?'Свернуть':'Развернуть'} title={expanded?'Свернуть':'Развернуть'}
-    aria-expanded={expanded} onclick={()=>expanded=!expanded}>
-    <Icon name={expanded?'close':'expand'} class="size-4" />
-  </button>
+<section data-dirty={dirty || undefined} aria-label={message.title} class="visual flex w-full min-w-0 flex-col gap-2">
   {#if failed}
     <p role="alert">Визуализация остановлена. Ошибка кода или превышен лимит.</p>
   {:else}
     {#if full}<p>Завершите или сбросьте ввод в одной из открытых визуализаций.</p>{/if}
     {#if paused}<button class="p-3" onclick={()=>restart()}>Запустить заново</button>{/if}
     <iframe data-visual hidden={paused} bind:this={frame} title="Визуализация" sandbox="allow-same-origin" referrerpolicy="no-referrer"
-      class="w-full border-0 bg-transparent" style:height={height+'px'}></iframe>
+      class="w-full border-0 bg-transparent scheme-dark" style:height={height+'px'}></iframe>
     {#if dirty || proposal}
       <div class="flex flex-wrap items-center gap-2">
         {#if dirty && !busy}
@@ -158,10 +153,3 @@
     <button class="rounded-xl bg-emerald-700 p-3" disabled={busy || !connected} onclick={submit}>{busy ? 'Жду подтверждения…' : 'Отправить в чат'}</button>
   </div>
 </dialog>
-<style>
-  .visual:not(.expanded){position:relative;width:85%;padding-inline:4px}
-  .visual:not(.expanded) .toggle{position:absolute;left:100%;top:0}
-  .expanded .toggle{align-self:flex-end}
-  .expanded{position:fixed;background:var(--color-neutral-950,#0a0a0a);inset:0;z-index:90;padding: max(16px,env(safe-area-inset-top)) 12px max(16px,env(safe-area-inset-bottom))}
-  .expanded iframe{flex:1;min-height:0}
-</style>
