@@ -103,6 +103,6 @@ test('очередь сохраняет пустое тело и вложенн�
 
 test('текст из браузера ждёт без ручной отправки, передача видна только после начала доставки', () => {
   const item = {id:2, text:'B', mode:'steer', ownerInput:true};
-  expect(splitQueue([item], 'running').waiting[0]).toMatchObject({sendNow:false,caption:'Ждёт завершения хода'});
+  expect(splitQueue([item], 'running').waiting[0]).toMatchObject({sendNow:false,caption:'Ожидает передачи'});
   expect(splitQueue([{...item, delivering:true}], 'running').waiting[0]).toMatchObject({sendNow:false,caption:'Передаётся…'});
 });

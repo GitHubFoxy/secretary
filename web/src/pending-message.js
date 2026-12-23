@@ -29,7 +29,7 @@ function pendingCaption(item, status, retry, failedIds) {
   if (item.mode && item.delivering) return 'Передаётся…';
   if (status === 'running') {
     if (item.mode === 'interrupt') return 'Ждёт прерывания хода';
-    if (item.mode === 'steer') return item.ownerInput ? 'Ждёт завершения хода' : 'Ждёт ближайшего шага';
+    if (item.mode === 'steer') return item.ownerInput ? 'Ожидает передачи' : 'Ждёт ближайшего шага';
     if (item.mode === 'follow_up') return 'Ждёт окончания хода';
   }
   if (item.mode) return 'Ожидает отправки';
