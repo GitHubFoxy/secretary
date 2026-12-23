@@ -52,6 +52,7 @@ async function check(browser, width) {
     const send = event => ws.send(JSON.stringify(event));
     ws.onMessage(data => {
       const {type, id, requestId, text, cursor} = JSON.parse(data);
+      if (type === 'todo') return send({type:'reply',requestId,items:[]});
       if (type === 'replySeen') seen.push(cursor);
       if (type === 'draftSave') drafts.set(id, text);
       const messages = type === 'read' ? Array.from({length:id === 1 ? 30 : 1}, (_, i) => ({
@@ -264,6 +265,18 @@ async function check(browser, width) {
   await press(editor.getByRole('button', {name:'Закрыть'}));
   await editor.waitFor({state:'hidden'});
   await page.waitForFunction(cursor => window.wasSeen(cursor), reply.cursor);
+  await press(header.getByRole('button',{name:'Мои дела'}));
+  const todo = page.getByRole('dialog',{name:'Мои дела'});
+  await todo.waitFor();
+  await page.evaluate(()=>window.card=null);
+  broadcast({type:'message',sessionId:1,message:{cursor:33,kind:'agent',text:'Ответ за списком дел'}});
+  broadcast({type:'secretary_reply',cursor:33,text:'Ответ за списком дел'});
+  await chat.locator('[data-reply="33"]').waitFor();
+  await chat.evaluate(el=>el.scrollTop=el.scrollHeight);
+  await page.waitForFunction(()=>!!window.card?.onclick || window.wasSeen(33));
+  assert(!seen.includes(33),'Список дел закрывает ответ');
+  await press(todo.getByRole('button',{name:'Закрыть'}));
+  await page.waitForFunction(()=>window.wasSeen(33));
   update(7);
   await counter(7).waitFor();
   await disconnect();

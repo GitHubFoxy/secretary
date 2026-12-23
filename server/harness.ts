@@ -12,6 +12,7 @@ export type Steer = (text: string, onDispatching: () => void) => Promise<'accept
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
+  todoKey?: string;
   secretary?: boolean; experimentalMode?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
   // Aborted when the owner wants the turn to end. Before dispatch the adapter returns without sending;
   // after it, the adapter asks the harness to stop and kills it if it doesn't within the deadline.
@@ -57,7 +58,7 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 // macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
-export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: Pick<TurnOptions, 'interrupt' | 'stop'>, env: NodeJS.ProcessEnv = process.env) {
+export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
@@ -67,7 +68,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop }: P
   let child: ReturnType<typeof Bun.spawn>;
   try {
     child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...args] : args, {
-      cwd, detached: process.platform === 'darwin', env: safeEnv(env), stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+      cwd, detached: process.platform === 'darwin', env: {...safeEnv(env), USER_TODO_ACCESS:todoKey}, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
     });
   } catch (error) {
     if (error instanceof Error && /posix_spawn|enoent|executable not found/i.test(error.message)) throw new Error(`SPAWN_FAILED: ${error.message}`);

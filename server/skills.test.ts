@@ -11,6 +11,7 @@ test('предложения подтверждаются по исходной 
     const events: any[] = [];
     const skills = new Skills(root, (_, event) => events.push(event));
     expect(skills.list()).toContain('day-summary');
+    expect(skills.read('user-todo')).toContain('secretary todo');
     const first = skills.propose(1, 'example', 'первая', 'причина');
     expect(skills.read('example')).toBeNull();
     skills.approve(first.id);

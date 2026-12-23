@@ -1784,6 +1784,47 @@ for (const mode of ['follow_up', undefined]) test('#206: чужое сообще
   expect(target.queue.list().map(m => m.text)).toEqual(['второе']);
 });
 
+test('личные дела доступны CLI принятого хода #1, без MCP и доступа Specialist',async()=>{
+  const {todoAccess}=await import('./todos');
+  const {db,sessions,server,calls,rpc} = setup();
+  servers.push(server);
+  const todo=todoAccess(db,()=>{});
+  const local=serveMcp(sessions,{port:0,todo});
+  servers.push(local);
+  const request=async(key:string)=> (await fetch(local.url+'todo',{method:'POST',
+    headers:{authorization:'Bearer '+key},body:JSON.stringify({action:'list'})})).status;
+  const child=await sessions.create({folder:'/tmp/project',parentId:1,harness:'claude',model:'opus',reasoning:null});
+  const send=(id:number)=>sessions.get(id).send('Личные дела',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  send(1);
+  const key=calls[0].options.todoKey!;
+  expect(key).toBeTruthy();
+  expect(await request(key)).toBe(403);
+  calls[0].start();
+  expect(await request(key)).toBe(200);
+  send(child.id);
+  calls[1].start();
+  expect(calls[1].options.todoKey).toBeUndefined();
+  expect(await request(child.context.mcpToken!)).toBe(403);
+  const {spawnHarness} = await import('./harness');
+  for (const [i,expected] of [[0,0],[1,1]]) {
+    const proc = spawnHarness(['bash','./secretary','todo','list'],join(import.meta.dir,'..'),calls[i].options,
+      {...process.env,USER_TODO_ACCESS:key,SECRETARY_MCP_PORT:String(local.port)});
+    expect(await proc.child.exited).toBe(expected);
+    if (!expected) expect(await new Response(proc.child.stdout).json()).toEqual({items:[]});
+    await proc.close();
+  }
+  for (const id of [1,child.id]) expect((await rpc(id,'tools/list')).body.result.tools.some((t:any)=>t.name.includes('todo'))).toBe(false);
+  calls[0].answer('Ответ');
+  await flush();
+  expect(await request(key)).toBe(403);
+  const old=todo.grant();
+  expect(await request(old.key)).toBe(200);
+  todo.grant();
+  expect(await request(old.key)).toBe(403);
+  calls[1].answer('NO_REPLY');
+  await flush();
+});
+
 test('#206: старая квитанция без номера сообщения не наследует состояние треда', async () => {
   const { sessions, db, server, calls, callTool, delivered } = setup();
   servers.push(server);
