@@ -46,6 +46,7 @@
       scroller.scrollTop = from + (end - from) * (1 - (1 - t) ** 3);
       if (distance() > 1) frame = requestAnimationFrame(step);
       else {
+        scroller.scrollTop = scroller.scrollHeight;
         flight = false;
         landing = true;
         syncBottom();
