@@ -3760,3 +3760,18 @@ for (const experimental of [false,true]) for (const enabled of [true,false]) {
     db.close();
   });
 }
+
+test('#204 просьба Owner в чате и финальная расшифровка дают по одной карточке без запуска модели', async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  for (const voice of [false,true]) {
+    const key = crypto.randomUUID();
+    for (let i=0;i<2;i++) main.send('Когда приду домой, напомни купить продукты', [], false, voice, undefined, [], key, undefined, false, true);
+  }
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(history(main)).toHaveLength(2);
+  expect(main.events().filter(e => e.type === 'owner_reply').map(e => e.text)).toEqual([
+    'Купить продукты. Где твой дом?', 'Купить продукты. Где твой дом?',
+  ]);
+});
