@@ -14,14 +14,38 @@ export function initGeo(db: Database) {
 }
 
 export function geoRequest(db: Database, source: string, input: string) {
-  const match = /^когда (?:я )?(?:приду|вернусь|приеду|вернусь снова) домой,? напомни (?:мне )?(.+)$/iu.exec(input.trim());
-  if (!match) return;
-  const task = match[1].replace(/[.!]$/, '').trim();
-  if (!task || task.length > 500) return 'Что напомнить? Укажи текст до 500 символов.';
-  const text = task[0].toUpperCase() + task.slice(1);
-  db.query('INSERT INTO geo_rules(id,source,text) VALUES(?,?,?)').run(crypto.randomUUID(),source,text);
-  assignSingle(db);
-  return text + '. Где твой дом?';
+  const phrase = input.trim().replace(/[.!?]$/, '').replace(/\s+/gu,' ');
+  const match = /^(?:каждый раз,? )?когда (?:я )?(?:приду|вернусь|приеду|вернусь снова) домой,? напомни (?:мне )?(.+)$/iu.exec(phrase);
+  const edit = /^лучше напомни (?:мне )?(.+)$/iu.exec(phrase);
+  const cancel = /^отмени (?:напоминание )?про (.+)$/iu.exec(phrase);
+  const forget = /^забудь дом$/iu.test(phrase);
+  const status = /^а ты поставил$/iu.test(phrase);
+  if (!match && !edit && !cancel && !forget && !status) return;
+  if (/(?:кажд(?:ый раз|ую|ое)|ежедневно|после |в \d|по будням|если |завтра|сегодня|через \d)/iu.test(phrase))
+    return 'Могу напомнить один раз при следующем возвращении без дополнительных условий. Подойдёт?';
+  const task = (match ?? edit)?.[1]?.trim() ?? '';
+  const text = task.charAt(0).toUpperCase()+task.slice(1);
+  if (text.length>500) return 'Укажи текст до 500 символов.';
+  if (match) {
+    db.query('INSERT INTO geo_rules(id,source,text) VALUES(?,?,?)').run(crypto.randomUUID(),source,text);
+    assignSingle(db);
+    const phones = devices(db);
+    if (phones.length>1) return 'На каком телефоне напомнить?';
+    if (phones.length && db.query("SELECT 1 FROM geo_rules WHERE source=? AND desired='draft'").get(source))
+      return 'На телефоне уже пять напоминаний. Оставил черновик.';
+    return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Где твой дом?');
+  }
+  const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
+  if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
+  const matches = cancel ? rules.filter(r=>r.text.toLowerCase().includes(cancel[1].toLowerCase())) : rules;
+  if (!matches.length) return;
+  if (matches.length>1) return 'Какое напоминание? '+matches.map(r=>r.text).join(', ');
+  const rule = matches[0];
+  if (status) return rule.observed==='pending' ? 'Телефон пока не подтвердил.' :
+    rule.text+' · '+rule.observed+' · '+new Date(rule.lastAckAt!).toISOString();
+  change(db,{op:edit?'edit':'cancel',id:rule.id,rev:rule.rev,text});
+  return rule.deviceId ? 'Жду подтверждения. Телефон ещё может показать прежнее напоминание.' :
+    edit ? 'Черновик изменён.' : 'Черновик отменён.';
 }
 
 type Rule = {

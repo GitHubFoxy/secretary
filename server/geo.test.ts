@@ -72,3 +72,18 @@ test('#204 два телефона требуют выбора, шестое п�
   await post({op:'forget',id,rev});
   expect((await sync()).reminders.map((r:any)=>r.desired)).toEqual(Array(5).fill('forget'));
 });
+
+test('#204 неподдерживаемые условия, уточнения и неоднозначная отмена',async () => {
+  const {db,sync} = setup();
+  await sync();
+  expect(geoRequest(db,'0',ask+' после шести')).toContain('один раз');
+  expect((await sync()).reminders).toHaveLength(0);
+  geoRequest(db,'1',ask);
+  geoRequest(db,'2','Лучше напомни купить молоко');
+  expect((await sync()).reminders[0].text).toBe('Купить молоко');
+  geoRequest(db,'3',ask);
+  expect(geoRequest(db,'4','Отмени про купить')).toContain('Какое');
+  expect(geoRequest(db,'5','Отмени про продукты')).toContain('ещё может');
+  expect((await sync()).reminders.map((r:any)=>r.desired)).toEqual(['cancel','active']);
+  expect(geoRequest(db,'6','Забудь дом')).toContain('подтверди');
+});
