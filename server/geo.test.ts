@@ -176,6 +176,9 @@ test('#204 офис меняет место одного правила без �
   const [office] = (await sync()).reminders;
   expect(office).toMatchObject({id,placeId:'office',placeVersion:0,observed:'pending',rev:rev+1});
   await sync([{...registered,rev:office.rev,seq:2,eventId:'office',placeVersion:22}]);
+  writeEvent(db,1,{type:'user',clientMessageId:'2',message:{content:'Я имел в виду офис'}});
+  await sync([{id,rev:office.rev,seq:3,eventId:'armed',kind:'armed'}]);
+  expect(geoRequest(db,'status','А ты поставил?')).toContain('в офис');
   geoRequest(db,'3',ask);
   const [home] = (await sync()).reminders;
   expect(home).toMatchObject({placeId:'home',placeVersion:11});

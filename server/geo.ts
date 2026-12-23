@@ -63,8 +63,8 @@ export function geoRequest(db: Database, source: string, input: string) {
   if (status) {
     if (!rule.lastAckAt || rule.observed==='pending') return 'Телефон пока не подтвердил.';
     const responses:Record<string,string> = {
-      registered:'Телефон подтвердил регистрацию', wait_exit:'Жду выхода из дома',
-      armed:'Жду возвращения домой', paused:'Напоминание приостановлено',
+      registered:'Телефон подтвердил регистрацию', wait_exit:rule.placeId==='office' ? 'Жду выхода из офиса' : 'Жду выхода из дома',
+      armed:rule.placeId==='office' ? 'Жду возвращения в офис' : 'Жду возвращения домой', paused:'Напоминание приостановлено',
       missed:'Возможен пропущенный приход', unknown:'Положение пока неизвестно',
     };
     return rule.text+' · '+responses[rule.observed]+' · '+new Date(rule.lastAckAt).toLocaleString('ru-RU');
