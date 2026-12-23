@@ -155,14 +155,17 @@ async function run(browser) {
       if (stage === 'burst') {
         await page.reload();
         await input.waitFor();
-        await page.getByLabel('Очередь сообщений').getByText(texts[1], { exact: true }).waitFor();
       }
+      const second = page.locator(`[data-message="${ids[1]}"]`);
+      await second.getByText('В очереди · ожидает передачи', {exact:true}).waitFor();
+      assert.equal(await page.getByText(texts[1], {exact:true}).count(), 1);
+      assert.equal(await page.getByLabel('Очередь сообщений').count(), 0);
       const pauseAfterReply = experimental && stage === 'after';
       if (pauseAfterReply) fs.writeFileSync(home + '/published', '');
       fs.unlinkSync(gate);
       if (pauseAfterReply) {
         await page.getByText('OK-' + texts[0], { exact: true }).waitFor();
-        await page.getByText('Ожидает передачи', { exact: true }).waitFor({timeout:5000});
+        await page.getByText('В очереди · ожидает передачи', { exact: true }).waitFor({timeout:5000});
         await until(() => trace().includes('reply_to_user ' + texts[0]));
         assert.equal(sql('select status from sessions where id=1'), 'running');
         assert.deepEqual(queue.map((m) => m.clientMessageId), ids.slice(1));
