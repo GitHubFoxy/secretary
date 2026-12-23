@@ -69,25 +69,29 @@ async function check(browser,width,reducedMotion) {
     const top=el.getBoundingClientRect().top;
     const row=[...el.querySelectorAll('[data-message]')].find(r=>r.getBoundingClientRect().top>=top);
     const start=el.scrollTop, y=row.getBoundingClientRect().top;
-    let frames=0, drift=0;
+    let frames=0, drift=0, lastFrames=-1, lost=false;
     function sample(){
       const anchor=[...el.querySelectorAll('[data-message]')].find(r=>r.dataset.message===row.dataset.message);
-      if(!anchor) throw Error('Reading anchor disappeared');
+      if(!anchor) { lost=true; return; }
       drift=Math.max(drift,Math.abs(el.scrollTop-start),Math.abs(anchor.getBoundingClientRect().top-y));
-      frames++;
     }
     function frame(){
+      frames++;
       sample();
       window.scrollFrame=requestAnimationFrame(frame);
     }
     frame();
     window.positionSample=()=>{
       sample();
+      if(lost) throw Error('Reading anchor disappeared');
+      if(frames<=lastFrames) throw Error('No new animation frame');
+      lastFrames=frames;
       return {start,top:el.scrollTop,y,drift,frames};
     };
   });
   const stable=async (stage,stop=false)=>{
-    const position=await page.evaluate(stop=>{
+    const position=await page.evaluate(async stop=>{
+      await new Promise(requestAnimationFrame);
       if(stop)cancelAnimationFrame(window.scrollFrame);
       return window.positionSample();
     },stop);

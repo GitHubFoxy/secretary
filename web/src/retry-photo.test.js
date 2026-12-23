@@ -7,7 +7,7 @@ function setup() {
   const storage = {getItem:key => values.get(key), setItem:(key, value) => values.set(key, value)};
   const file = {file:true, id:crypto.randomUUID(), name:'подпись.png', type:'image/png', size:8};
   const source = {
-    kind:'cancelled', clientMessageId:crypto.randomUUID(), canRetryPhoto:true, cursor:23,
+    kind:'cancelled', clientMessageId:crypto.randomUUID(), canRetryPhoto:true, retryPhotoId:crypto.randomUUID(), cursor:23,
     text:'  строка 1\nстрока 2  ', images:[{type:file.type, data:'iVBORw0KGgo=', originalId:file.id}],
     files:[file, {...file, id:crypto.randomUUID(), type:'text/plain', name:'лист.txt'}],
   };
@@ -69,4 +69,12 @@ test('без подтверждённой отмены фото или при с
   stale = true;
   expect(await pending).toBe(false);
   expect(requests).toHaveLength(0);
+});
+
+test('другой клиент получает тот же UUID замены после потери подтверждения', async () => {
+  const first = setup(), other = setup();
+  await expect(first.retry(first.makeDelivery(() => { throw Error('ACK'); }))).rejects.toThrow();
+  await other.retry(other.makeDelivery(), first.source);
+  expect(first.requests[0].clientMessageId).toBe(first.source.retryPhotoId);
+  expect(other.requests).toEqual(first.requests);
 });

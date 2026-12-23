@@ -9,14 +9,14 @@ export function photoRetried(host, session, id) {
 // not turn the next click into another new send, even after reloading the chat.
 export async function retryCancelledPhoto(delivery, host, session, source, cancelled, storage = sessionStorage) {
   if (!host || cancelled() || source?.kind !== 'cancelled' || source.canRetryPhoto !== true ||
-      !source.clientMessageId || source.report || !source.images?.length ||
+      !source.clientMessageId || !source.retryPhotoId || source.report || !source.images?.length ||
       source.images.some(image => !image.data || image.video)) {
     throw new Error('Сообщение недоступно для повтора');
   }
   const key = retryKey(host, session, source.clientMessageId);
   const saved = storage.getItem(key);
   if (saved === 'sent') return true;
-  const id = saved || crypto.randomUUID();
+  const id = source.retryPhotoId;
   storage.setItem(key, id);
   const {text, images, files = []} = source;
   try {

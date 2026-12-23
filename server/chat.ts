@@ -1,4 +1,4 @@
-import { cancelledPhoto } from './message-receipt';
+import { cancelledPhotoRetry } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';
@@ -12,7 +12,7 @@ export type ChatMessage =
   | { kind: 'artifact'; id:string; title:string; version:number }
   | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -275,9 +275,10 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
     if (!event.text && !images.length && !files.length) return null;
     const report = chatReport(event, event.text);
+    const retryPhotoId = db && sessionId && !report && cancelledPhotoRetry(db, sessionId, event);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
-      ...(db && sessionId && !report && cancelledPhoto(db, sessionId, event) ? {canRetryPhoto:true} : {}),
+      ...(retryPhotoId ? {canRetryPhoto:true, retryPhotoId} : {}),
       ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
       ...(report && { ...report, queueId: event.queueId }),

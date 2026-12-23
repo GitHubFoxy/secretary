@@ -3818,3 +3818,28 @@ test('повтор фото доступен только для отменён�
   }
   db.close();
 });
+
+test('две копии отменённого фото дают одну замену независимо от вкладки', async () => {
+  const {db,sessions,calls} = setup();
+  const target = sessions.get(1);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const id = crypto.randomUUID();
+  const send = (key:string) => target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  send(id);
+  sessions.stop(1);
+  calls.at(-1)!.end(false);
+  await tick();
+  const read = () => chatPage(db,1).messages.find(m => m.kind==='cancelled');
+  const a = read(), b = read();
+  if (a?.kind!=='cancelled' || b?.kind!=='cancelled') throw Error('нет отмены');
+  expect(a.retryPhotoId).toBeDefined();
+  expect(a.retryPhotoId).not.toBe(id);
+  send(a.retryPhotoId!);
+  calls.at(-1)!.start();
+  send(b.retryPhotoId!);
+  expect(calls).toHaveLength(2);
+  expect(read()).not.toHaveProperty('canRetryPhoto');
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='user')).toHaveLength(1);
+  calls.at(-1)!.end(true);
+  await tick();
+});
