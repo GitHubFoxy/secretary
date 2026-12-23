@@ -185,3 +185,16 @@ test('#204 офис меняет место одного правила без �
   await post({op:'forget',id:home.id,rev:home.rev});
   expect((await sync()).reminders[1]).toMatchObject({desired:'active',placeId:'office',placeVersion:22});
 });
+
+test('#204 отмена после fired до notify подтверждается, после posted сохраняется факт показа',async () => {
+  for (const phase of ['fired','posted']) {
+    const {db,sync,post} = setup();
+    await sync();
+    geoRequest(db,'1',ask);
+    const [{id,rev}] = (await sync()).reminders;
+    const [cancel] = (await post({op:'cancel',id,rev})).reminders;
+    await sync([{id,rev,kind:phase,seq:1,eventId:'a'}]);
+    const snapshot = await sync([{id,rev:cancel.rev,kind:'cancelled',seq:2,eventId:'b'}]);
+    expect(snapshot.reminders[0].observed).toBe(phase==='posted'?'posted':'cancelled');
+  }
+});

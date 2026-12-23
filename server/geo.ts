@@ -166,7 +166,10 @@ function receive(db:Database,deviceId:string,event:any) {
   const cancelled = kind==='cancelled';
   // A local cancellation or delivery can race an unacknowledged remote edit.
   if (!final && !cancelled && (rev!==rule.rev || rule.desired!=='active')) return eventId;
-  if (delivered.has(rule.observed) && !final) return eventId;
+  // FIRED reserves delivery. Only the subsequent posting attempt can leave a notification.
+  const stoppedBeforePosting = cancelled && rule.observed==='fired';
+  if (delivered.has(rule.observed) && !final && !stoppedBeforePosting) return eventId;
+  if (rule.observed==='cancelled' && kind==='fired') return eventId;
   if (seq<=rule.seq && (!final || delivered.has(rule.observed))) return eventId;
   let version = rule.placeVersion;
   if (kind==='registered') {
@@ -174,7 +177,7 @@ function receive(db:Database,deviceId:string,event:any) {
     version = placeVersion;
     if (rule.placeId==='home') db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
   }
-  const desired = rule.desired !== 'active' ? rule.desired :
+  const desired = rule.desired==='forget' || rule.desired==='cancel' ? rule.desired :
     cancelled ? 'cancel' : final ? 'complete' : 'active';
   db.query(`UPDATE geo_rules SET observed=?,seq=max(seq,?),placeVersion=?,lastAckAt=?,
     reason=?,desired=? WHERE id=?`).run(kind,seq,version,Date.now(),reason,desired,id);
