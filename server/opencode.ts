@@ -5,7 +5,7 @@ import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { onAbort, spawnHarness, type Steer, type Turn, type TurnOptions } from './harness';
 import type { Image } from './images';
-import { visibleAnswer } from './chat';
+import { visiblePreview } from './chat';
 import { jsonRpc } from './json-rpc';
 
 export type McpServer = { name: string } & (
@@ -112,7 +112,7 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
           // Each preview replaces the previous snapshot. Geometric growth bounds
           // their combined length to 33 times the answer, even for one-byte chunks.
           if (answer.length >= previewLength * (33 / 32) && !options.compact && !aborted()
-              && visibleAnswer(answer) && !'NO_REPLY'.startsWith(answer)) {
+              && visiblePreview(answer)) {
             previewLength = answer.length;
             options.onPreview?.(answer);
           }

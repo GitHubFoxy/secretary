@@ -1674,6 +1674,54 @@ test('HTTP MCP голосового хода выбирает только те�
   await flush();
 });
 
+test('preview_html keeps edits in one chat, rejects stale writes and never publishes HTML', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'html-'));
+  try {
+    const env = setup(root,'https://preview.example.com');
+    servers.push(env.server);
+    const other = (await env.callTool(1,'send',{name:'Проект',folder:root,message:'старт'})).data.id;
+    const path = join(root,'one.html');
+    await writeFile(path,'<p>private source</p>');
+    const call = (action:string, props = {}, caller = 1) => env.callTool(caller,'preview_html',{action,...props});
+    const {id} = (await call('create',{title:'One',path})).data;
+    expect(id).toBeString();
+    expect((await call('list',{},other)).data).toEqual([]);
+    expect((await call('checkout',{id},other)).isError).toBe(true);
+    expect((await call('update',{id,path,baseVersion:1},other)).isError).toBe(true);
+    const copy = (await call('checkout',{id})).data;
+    expect(await readFile(copy.path,'utf8')).toBe('<p>private source</p>');
+    await writeFile(copy.path,'<p>new source</p>');
+    expect((await call('update',{id,path:copy.path,baseVersion:1})).data.version).toBe(2);
+    expect((await call('update',{id,path,baseVersion:1})).isError).toBe(true);
+    const chat = env.sessions.chatHistory(1,10);
+    expect(chat.filter((m:any)=>m.kind==='artifact').map((m:any)=>m.version)).toEqual([1,2]);
+    expect(JSON.stringify(chat)).not.toContain('private source');
+    expect(await readdir(root)).not.toContain('preview');
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('private HTML creation rolls back with a failed card and deletion removes versions and checkouts', async () => {
+  const root = await mkdtemp(join(tmpdir(),'html-'));
+  try {
+    const {db,sessions,server} = setup(root);
+    servers.push(server);
+    const chat = await sessions.create({folder:root,harness:'claude',model:'opus',reasoning:null});
+    const path = join(root,'source.html');
+    await writeFile(path,'<h1>One</h1>');
+    const create = () => chat.previewHtml(root,{action:'create',title:'One'},path);
+    db.run("CREATE TRIGGER reject_card BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'no card'); END");
+    expect(create).toThrow('no card');
+    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
+    db.run('DROP TRIGGER reject_card');
+    const {id} = create() as {id:string};
+    const copy = chat.previewHtml(root,{action:'checkout',id}) as {path:string};
+    sessions.delete(chat.id);
+    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
+    expect(await Bun.file(copy.path).exists()).toBe(false);
+    expect(await readFile(path,'utf8')).toBe('<h1>One</h1>');
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('note_save обновляет открытые заметки только после успешной записи в своей сессии', async () => {
   const p = setup();
   servers.push(p.server);
@@ -1775,50 +1823,51 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
   });
 }
 
-test('preview_html keeps edits in one chat, rejects stale writes and never publishes HTML', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'html-'));
-  try {
-    const env = setup(root,'https://preview.example.com');
-    servers.push(env.server);
-    const other = (await env.callTool(1,'send',{name:'Проект',folder:root,message:'старт'})).data.id;
-    const path = join(root,'one.html');
-    await writeFile(path,'<p>private source</p>');
-    const call = (action:string, props = {}, caller = 1) => env.callTool(caller,'preview_html',{action,...props});
-    const {id} = (await call('create',{title:'One',path})).data;
-    expect(id).toBeString();
-    expect((await call('list',{},other)).data).toEqual([]);
-    expect((await call('checkout',{id},other)).isError).toBe(true);
-    expect((await call('update',{id,path,baseVersion:1},other)).isError).toBe(true);
-    const copy = (await call('checkout',{id})).data;
-    expect(await readFile(copy.path,'utf8')).toBe('<p>private source</p>');
-    await writeFile(copy.path,'<p>new source</p>');
-    expect((await call('update',{id,path:copy.path,baseVersion:1})).data.version).toBe(2);
-    expect((await call('update',{id,path,baseVersion:1})).isError).toBe(true);
-    const chat = env.sessions.chatHistory(1,10);
-    expect(chat.filter((m:any)=>m.kind==='artifact').map((m:any)=>m.version)).toEqual([1,2]);
-    expect(JSON.stringify(chat)).not.toContain('private source');
-    expect(await readdir(root)).not.toContain('preview');
-  } finally { await rm(root,{recursive:true,force:true}); }
-});
+for (const mode of [false,true]) test('координация: свободный родитель, уточнение занятому Worker и возврат по отчёту, reply_to_user=' + mode, async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('Проверь шапку');
+  calls[0].start();
+  const specialist = (await callTool(1,'send',{name:'UI',folder:'/tmp/ui',message:'Проверь шапку',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[1].start();
+  const worker = (await callTool(specialist,'send',{name:'Телефон',message:'Проверь WebView',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[2].start();
+  const received:string[] = [];
+  calls[2].options.onSteer!(async (text,dispatch)=>{dispatch();received.push(text);return 'accepted'});
+  calls[0].answer('NO_REPLY');
+  calls[1].answer('NO_REPLY');
+  await flush();
+  expect(main.info.status).toBe('idle');
+  expect(sessions.get(specialist).info.status).toBe('idle');
+  expect(calls).toHaveLength(3);
+  expect(delivered.map(m=>m.text)).toEqual([`Специалист #${specialist} — принято сервером.`]);
 
-test('private HTML creation rolls back with a failed card and deletion removes versions and checkouts', async () => {
-  const root = await mkdtemp(join(tmpdir(),'html-'));
-  try {
-    const {db,sessions,server} = setup(root);
-    servers.push(server);
-    const chat = await sessions.create({folder:root,harness:'claude',model:'opus',reasoning:null});
-    const path = join(root,'source.html');
-    await writeFile(path,'<h1>One</h1>');
-    const create = () => chat.previewHtml(root,{action:'create',title:'One'},path);
-    db.run("CREATE TRIGGER reject_card BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'no card'); END");
-    expect(create).toThrow('no card');
-    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
-    db.run('DROP TRIGGER reject_card');
-    const {id} = create() as {id:string};
-    const copy = chat.previewHtml(root,{action:'checkout',id}) as {path:string};
-    sessions.delete(chat.id);
-    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
-    expect(await Bun.file(copy.path).exists()).toBe(false);
-    expect(await readFile(path,'utf8')).toBe('<h1>One</h1>');
-  } finally { await rm(root,{recursive:true,force:true}); }
+  main.send('Только яркость');
+  calls[3].start();
+  await callTool(1,'send',{id:specialist,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()});
+  calls[4].start();
+  const correction = {id:worker,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()};
+  await callTool(specialist,'send',correction);
+  await callTool(specialist,'send',correction);
+  await flush();
+  expect(received).toEqual(['Только яркость']);
+  expect(calls[2].options.interrupt.aborted).toBe(false);
+  calls[3].answer('NO_REPLY');
+  calls[4].answer('NO_REPLY');
+  await flush();
+  calls[2].answer('Блокер: нет устройства');
+  await flush();
+  expect(calls[5].text).toContain('[report #'+worker+' ');
+  expect(calls[5].text).toContain('нет устройства');
+  calls[5].start();
+  calls[5].answer('Проверил в браузере. Нужен доступ к телефону.');
+  await flush();
+  expect(calls[6].text).toContain('[report #'+specialist+' ');
+  expect(calls[6].text).toContain('Нужен доступ');
+  calls[6].start();
+  calls[6].answer('NO_REPLY');
+  await flush();
+  expect(calls).toHaveLength(7);
 });

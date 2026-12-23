@@ -35,7 +35,7 @@ import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
 import { orcarouterLimits } from './orcarouter-limits';
-import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, systemPrompts, type Role } from './persona';
+import { ensurePersona, instructionsFile, setSpecialistModel, specialistModel, secretaryPrompt, SPECIALIST_PROMPT, type Role } from './persona';
 import { Nodes } from './nodes';
 import { Sessions } from './sessions';
 import { Speech, warmSpeech, ttsOptions, ttsEngine, setTtsEngine, setTtsVoice } from './speech';
@@ -133,6 +133,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -167,8 +168,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
-  read: cmd => {
+  read: (cmd, send) => {
     const session = sessions.get(cmd.id);
+    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
     return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
   },
   streamAsr: (cmd, send) => {
@@ -251,7 +253,7 @@ const server = Bun.serve({
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -425,7 +427,7 @@ function handleRequest(request: Request, server: any) {
     const role = url.pathname.match(/^\/settings\/agents\/(secretary|specialist)$/)?.[1] as Role | undefined;
     if (role) {
       const file = Bun.file(instructionsFile(secretaryFolder, role));
-      if (request.method === 'GET') return file.exists().then(async exists => Response.json({ text: exists ? await file.text() : '', system: systemPrompts[role] }), error => new Response(String(error), { status: 500 }));
+      if (request.method === 'GET') return file.exists().then(async exists => Response.json({ text: exists ? await file.text() : '', system: role === 'secretary' ? secretaryPrompt(sessions.intermediateReports, sessions.experimentalMode) : SPECIALIST_PROMPT }), error => new Response(String(error), { status: 500 }));
       if (request.method === 'PUT') {
         if (role === 'specialist') return request.text().then(text => Bun.write(file, text)).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 500 }));
         return request.text().then(text => {

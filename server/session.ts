@@ -11,7 +11,7 @@ import { SECRETARY_ID } from './session-id';
 import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
@@ -40,6 +40,7 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
+  preview?: string;
   delegations?: Map<string, number>;
   noReply?: boolean;
   terminalFailure?: boolean;
@@ -149,6 +150,14 @@ export class Session {
         turn.userInterrupt || item.voice || this.id !== SECRETARY_ID)
       throw new Error('Нет принятого хода поправки');
     return turn.pilot.proposal.submit(args);
+  }
+
+  get preview() { return this.turn?.preview; }
+
+  private clearPreview(turn: ActiveTurn) {
+    if (!turn.preview) return;
+    turn.preview = undefined;
+    this.publish({type:'agent_preview', text:null});
   }
 
   get acceptedItem() {
@@ -630,8 +639,9 @@ export class Session {
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
-    turn.interrupt.signal.addEventListener('abort', () => turn.inbox.bind(null));
-    turn.stop.signal.addEventListener('abort', () => turn.inbox.bind(null));
+    const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
+    turn.interrupt.signal.addEventListener('abort', close);
+    turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
@@ -702,7 +712,13 @@ export class Session {
           });
           turn.delivery = 'accepted';
         },
-        onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),
+        onPreview: turn.replies || pilot || compact || turn.voice || sent.size ? undefined : text => {
+          if (this.turn !== turn || turn.delivery !== 'accepted') return;
+          if (!text || !visiblePreview(text) || turn.stop.signal.aborted || turn.interrupt.signal.aborted ||
+              memoryEvents.privateInput || turn.terminalFailure || turn.answered) return this.clearPreview(turn);
+          turn.preview = text;
+          this.publish({type:'agent_preview', text});
+        },
         onEvent: event => {
           event = memoryEvents.filter(event);
           if (!event) return;
@@ -739,6 +755,7 @@ export class Session {
           }
           if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
+          if (answer || terminal || memoryEvents.privateInput) this.clearPreview(turn);
         },
       };
       try {
@@ -855,6 +872,7 @@ export class Session {
         console.error('Не удалось сохранить результат обучения автонавыка');
       }
     }
+    this.clearPreview(turn);
     this.turn = undefined;
     if (!completed && !turn.errorReport && turn.reportId) this.reports.discard(turn.reportId);
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
