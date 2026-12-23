@@ -1803,3 +1803,43 @@ for (const mode of [false, true]) test('одна реплика до send, по�
   expect(chatPage(db,1).messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Checking.',final]);
   expect(db.query("select count(*) from events where json_extract(json,'$.type')='delegation_status'").values()).toEqual([[3]]);
 });
+
+for (const mode of [false,true]) test('скрытое «Передал» не скрывает отказ, повтор UUID заменяет старую ошибку, режим '+mode, async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('проверь');
+  calls[0].start();
+  const args = {id:2,message:'проверка',mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  expect((await callTool(1,'send',args)).isError).toBe(true);
+  if (mode) await callTool(1,'reply_to_user',{text:'Передал'});
+  calls[0].answer('Уже передал');
+  await Bun.sleep(0);
+  expect(delivered.at(-1)?.text).toBe('Специалист #2 — ошибка отправки.');
+  main.send('повтори');
+  calls[1].start();
+  expect((await callTool(1,'send',args)).isError).toBe(true);
+  const target = await sessions.create({folder:'/tmp',name:'Проект',harness:'claude',model:'opus',reasoning:null});
+  expect(target.id).toBe(args.id);
+  expect((await callTool(1,'send',args)).isError).toBe(false);
+  calls[1].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
+});
+
+test('просьба через steer во время отчёта разрешает начальную реплику только после принятия', async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.enqueueReport('[report #2 claude /tmp] готово');
+  calls[0].start();
+  const begin = () => callTool(1,'begin_delegation',{text:'Проверю.'});
+  expect((await begin()).isError).toBe(true);
+  main.send('проверь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  expect((await begin()).isError).toBe(true);
+  calls[0].options.onSteer!(async (_, dispatch) => { dispatch(); return 'accepted'; });
+  await Bun.sleep(0);
+  expect((await begin()).isError).toBe(false);
+  expect(delivered.map(m=>m.text)).toEqual(['Проверю.']);
+});

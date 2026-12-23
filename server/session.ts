@@ -44,7 +44,7 @@ function repeatedIntro(turn: ActiveTurn, text: string) {
 
 type ActiveTurn = {
   delegationIntro?: string;
-  delegationErrors?: Map<string, number>;
+  delegationErrors?: Map<string | symbol, string>;
   noReply?: boolean;
   terminalFailure?: boolean;
   answered?: boolean;
@@ -233,7 +233,7 @@ export class Session {
     const turn = this.turn;
     if (this.id === SECRETARY_ID && turn?.delivery === 'accepted' && !turn.pilot && !turn.userInterrupt &&
         !turn.stop.signal.aborted && !turn.interrupt.signal.aborted &&
-        turn.items.some(item => item.plainMessage && !item.callId && !item.voice)) return turn;
+        (turn.inbox.acceptedOwner || turn.items.some(item => item.plainMessage && !item.callId && !item.voice))) return turn;
   }
 
   beginDelegation(input?: string) {
@@ -242,7 +242,7 @@ export class Session {
     if (!turn.delegationIntro) {
       // Older clients only call send. Publish before dispatch even in that case.
       const text = input === undefined
-        ? (turn.items.some(i => /[а-яё]/iu.test(i.text)) ? 'Сейчас разберусь.' : "I'll look into it.")
+        ? (/[а-яё]/iu.test(turn.inbox.acceptedOwner?.text ?? turn.items[0].text) ? 'Сейчас разберусь.' : "I'll look into it.")
         : ownerReplyText(input);
       if (!text || text.length > 120 || /[\r\n]/.test(text)) throw new Error('Нужна одна короткая реплика');
       this.commitOwnerReply(turn, text, true);
@@ -254,22 +254,24 @@ export class Session {
   delegationRecorder() {
     const turn = this.ownerTurn();
     if (!turn) return;
-    return (id: number, status: 'queued' | 'dispatching' | 'accepted' | 'error' | 'cancelled' | 'uncertain', queueId?: number) => {
+    return (id: number, status: 'queued' | 'dispatching' | 'accepted' | 'error' | 'cancelled' | 'uncertain', queueId?: number, requestId?: unknown) => {
       if (this.ownerTurn() !== turn) return;
       try {
         writeEvent(this.db, this.id, { type:'delegation_status', id, status, queueId });
       } catch (error) {
         console.error('Не удалось записать статус поручения', error);
       }
-      if (status === 'accepted' || status === 'dispatching' || status === 'queued') return;
+      const key = typeof requestId === 'string' && requestId ? requestId : Symbol();
+      if (status === 'accepted' || status === 'dispatching' || status === 'queued') {
+        turn.delegationErrors?.delete(key);
+        return;
+      }
       const target = id ? 'Специалист #' + id : 'Делегирование';
       const state = {
         error: 'ошибка отправки',
         cancelled: 'отправка отменена', uncertain: 'доставка не подтверждена',
       }[status];
-      const counts = turn.delegationErrors ??= new Map();
-      const label = target + ' — ' + state;
-      counts.set(label, (counts.get(label) ?? 0) + 1);
+      (turn.delegationErrors ??= new Map()).set(key, target + ' — ' + state);
     };
   }
 
@@ -743,7 +745,7 @@ export class Session {
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
           if (failed || answer?.error) turn.terminalFailure = true;
-          if (answer) turn.noReply = answer.noReply;
+          if (answer) turn.noReply = answer.noReply || !!(answer.final && repeatedIntro(turn, answer.final));
           if (!internal && answer?.final) turn.answered = true;
           if (answer && turn.replies) {
             turn.answer = answer.final;
@@ -841,7 +843,9 @@ export class Session {
     }
     if (completed && turn.noReply && !turn.terminalFailure && turn.delegationErrors?.size && !turn.answered && !turn.replies?.sent.size &&
         !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
-      const summary = [...turn.delegationErrors].map(([label, count]) =>
+      const counts = new Map<string, number>();
+      for (const label of turn.delegationErrors.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
+      const summary = [...counts].map(([label, count]) =>
         count === 1 ? label + '.' : label + ' (×' + count + ').');
       try { this.commitOwnerReply(turn, summary.join(' ')); }
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
