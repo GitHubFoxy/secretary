@@ -85,7 +85,7 @@
       {/each}
     {:else}
       <p>{description(item.observed, place)}</p>
-      {#if item.observed === 'paused'}
+      {#if item.observed === 'paused' || (item.observed === 'fired' && item.reason)}
         <p class="text-amber-300">{pauseReason(item.reason, place)}</p>
       {/if}
       {#if editable && !item.placeVersion}
@@ -119,8 +119,10 @@
         </form>
       {:else}
         <button onclick={() => editing = {id:item.id,rev:item.rev,text:item.text}}>Изменить</button>
-        <button disabled={geo.busy} onclick={() => local ? open('cancel') : run({op:'cancel',id:item.id,rev:item.rev})}>Отменить</button>
       {/if}
+    {/if}
+    {#if (editable && editing?.id !== item.id) || (item.desired === 'complete' && item.observed === 'fired')}
+      <button disabled={geo.busy} onclick={() => local ? open('cancel') : run({op:'cancel',id:item.id,rev:item.rev})}>Отменить</button>
     {/if}
     <details class="mt-2 text-xs text-neutral-400">
       <summary class="cursor-pointer">Подробнее</summary>

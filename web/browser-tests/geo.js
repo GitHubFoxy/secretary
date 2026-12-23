@@ -179,7 +179,7 @@ try {
     office.observed = observed;
     await refresh();
     await card.getByText(label,{exact:true}).waitFor();
-    assert.equal(await card.getByRole('button',{name:/Отменить|Изменить/}).count(),0);
+    assert.equal(await card.getByRole('button',{name:/Отменить|Изменить/}).count(),observed==='fired' ? 1 : 0);
   }
   reminders.pop();
   await refresh();
