@@ -3698,7 +3698,10 @@ test('Reports: явный выбор переживает перезапуск, 
       env.db.close();
       env = setup(openDatabase(file));
       expect(env.sessions.intermediateReports).toBe(enabled);
-      expect(env.sessions.get(1).context.systemPrompt).not.toBe(call.options.systemPrompt);
+      const before = call.options.systemPrompt!.split('\n');
+      const after = env.sessions.get(1).context.systemPrompt!.split('\n');
+      expect(after).toHaveLength(before.length);
+      expect(after.filter((line,i) => line !== before[i])).toEqual([expect.stringContaining('Пока задача выполняется')]);
       expect(env.sessions.experimentalMode).toBe(false);
     }
     env.db.close();
