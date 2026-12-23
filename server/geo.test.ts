@@ -128,3 +128,15 @@ test('#204 ответ о состоянии ссылается на послед
   expect(geoRequest(db,'2','А ты поставил?')).toContain('Жду возвращения домой');
   expect(geoRequest(db,'3',ask)).toContain('Жду подтверждения телефона');
 });
+
+test('#204 старое подтверждение удаления не должно стереть следующий дом', async () => {
+  const {db,sync,post} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const forgotten = (await post({op:'forget',id,rev})).reminders[0];
+  await sync([{id,rev:forgotten.rev,eventId:'erased',seq:1,kind:'forgotten'}]);
+  geoRequest(db,'2',ask);
+  expect(await post({op:'forget',id,rev:forgotten.rev})).toBe(409);
+  expect((await sync()).reminders[0].desired).toBe('active');
+});

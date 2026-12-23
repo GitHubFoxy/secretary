@@ -97,7 +97,7 @@ function change(db:Database,data:any) {
   check(typeof id==='string' && Number.isSafeInteger(rev));
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
   if (op==='forget') {
-    check(rule?.deviceId);
+    check(rule?.deviceId && rule.desired!=='forget');
     db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
     const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
       observed=CASE WHEN observed IN ('posted','done','uncertain','fired') THEN observed ELSE 'pending' END,
