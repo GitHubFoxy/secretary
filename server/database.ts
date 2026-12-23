@@ -123,6 +123,7 @@ export function openDatabase(path: string) {
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
   db.run(`CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   addColumn('notes', "title TEXT NOT NULL DEFAULT ''");
+  db.run(`CREATE TABLE IF NOT EXISTS draft_versions (session_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, edit TEXT NOT NULL)`);
   db.run(`CREATE TABLE IF NOT EXISTS drafts (session_id INTEGER PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   prepareSearch(db);
   return db;

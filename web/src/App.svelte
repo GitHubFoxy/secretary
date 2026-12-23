@@ -400,7 +400,7 @@
     },
   });
   let draftBusy = false;
-  const drafts = createDrafts({onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+  const drafts = createDrafts({inDelivery:(id, draftId) => preparing.some(item => item.sessionId === id && item.draftId === draftId), onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
   function sessionHref(id) {
     const url = new URL(location.href);
@@ -573,7 +573,7 @@
       delivery.setReady(true);
       if (voiceMode) startCall();
       voiceDelivery.setConnected(true);
-      apps.refresh(); notesRevision++; drafts.reconnect(); camera.reconnect();
+      apps.refresh(); notesRevision++; drafts.reconnect(msg.draftVersions === 1); camera.reconnect();
       if (selected !== null) {
         if (historyLoaded) historyLoader.sync();
         else historyLoader.open();
@@ -656,7 +656,11 @@
       return;
     }
     const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:video ? [video] : attachments, immediate};
-    if (!video) { message = ''; if (!remote) images = []; scheduleDraft(''); drafts.save(selected); }
+    if (!video) {
+      sent.draftId = drafts.take(selected);
+      message = '';
+      if (!remote) images = [];
+    }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     scrollRequest++;
     await delivery.send(sent);

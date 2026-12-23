@@ -28,7 +28,7 @@ import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
 import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
-import { getDraft, saveDraft } from './drafts';
+import { draftState, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
@@ -90,7 +90,7 @@ const sessions = new Sessions(db, {
       return;
     }
     if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
-    else if (event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
+    else if (event.type === 'draftChanged' || event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
 
@@ -154,8 +154,14 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   secretReject: cmd => sessions.approvals.secrets.reject(cmd.sudoId),
   sudoApprove: cmd => sessions.approvals.sudo.approve(cmd.sudoId, cmd.password),
   sudoReject: cmd => sessions.approvals.sudo.reject(cmd.sudoId),
-  draft: cmd => ({text: getDraft(db, sessions.get(cmd.id).id)}),
-  draftSave: cmd => { const session = sessions.get(cmd.id); if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки'); saveDraft(db, session.id, cmd.text); publish({type:'draftChanged', sessionId:session.id, text:cmd.text, from:cmd.from}); },
+  draft: cmd => draftState(db, sessions.get(cmd.id).id),
+  draftSave: cmd => {
+    const session = sessions.get(cmd.id);
+    if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки');
+    const state = saveDraft(db, session.id, cmd.text, cmd.draftId);
+    publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
+    return state;
+  },
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
@@ -204,7 +210,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, true);
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId:cmd.draftId});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -243,7 +249,7 @@ const server = Bun.serve({
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, readSync:true, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

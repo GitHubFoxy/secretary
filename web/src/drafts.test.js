@@ -35,3 +35,28 @@ test('черновики синхронизируются между вклад�
   a.select(2); await Promise.resolve(); expect(a.text()).toBe('');
   a.select(1); await Promise.resolve(); expect(a.text()).toBe('без сети');
 });
+
+test('запоздалый draftChanged не отменяет локальный ввод и его сохранение', async () => {
+  const requests = [];
+  let text = 'следующее';
+  const client = createDrafts({selected:()=>1, setText:t=>text=t, request:async c=>{ requests.push(c); return {}; }});
+  client.schedule(text);
+  client.receive({type:'draftChanged',sessionId:1,text:'старый',revision:1},false);
+  client.save(1);
+  await Promise.resolve();
+  expect(text).toBe('следующее');
+  expect(requests[0].text).toBe(text);
+});
+
+test('принятая версия исчезает и в сфокусированном поле, запоздалый ответ её не возвращает', async () => {
+  let text = '', resolve;
+  const client = createDrafts({selected:()=>1, setText:t=>text=t, request:()=>new Promise(r=>resolve=r)});
+  const old = {type:'draftChanged',sessionId:1,text:'первый',revision:1,draftId:crypto.randomUUID()};
+  client.receive(old,false);
+  client.reconnect();
+  client.receive({...old,revision:2,text:'',accepted:old.draftId},true);
+  resolve(old);
+  await Promise.resolve();
+  client.receive(old,false);
+  expect(text).toBe('');
+});
