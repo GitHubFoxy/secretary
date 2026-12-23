@@ -162,7 +162,7 @@ async function run(browser) {
       fs.unlinkSync(gate);
       if (pauseAfterReply) {
         await page.getByText('OK-' + texts[0], { exact: true }).waitFor();
-        await page.getByText('Ждёт завершения хода', { exact: true }).waitFor({timeout:5000});
+        await page.getByText('Ожидает передачи', { exact: true }).waitFor({timeout:5000});
         await until(() => trace().includes('reply_to_user ' + texts[0]));
         assert.equal(sql('select status from sessions where id=1'), 'running');
         assert.deepEqual(queue.map((m) => m.clientMessageId), ids.slice(1));
