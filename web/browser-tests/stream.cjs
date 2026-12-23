@@ -61,8 +61,11 @@ async function check(browser,width,reducedMotion) {
   const down=page.getByRole('button',{name:'К последнему сообщению'});
   const send=async text=>{
     await input.fill(text);
-    if(touch) await page.getByRole('button',{name:'Отправить',exact:true}).tap();
+    const button=page.getByRole('button',{name:'Отправить',exact:true});
+    if(touch) await button.tap();
+    else if(text===short) await button.click();
     else await input.press('Enter');
+    assert(await input.evaluate(el=>document.activeElement===el),'send blurred composer');
   };
   const remaining=()=>list.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop);
   const watch=()=>list.evaluate(el=>{
