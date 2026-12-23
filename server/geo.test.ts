@@ -118,3 +118,13 @@ test('#204 привязка и ACK изолированы по Host, ошибк�
   expect((await sync([ack])).acked).toEqual(['a']);
   expect(await sync([{...ack,kind:'armed',seq:2,eventId:'b',placeVersion:undefined}],'phone',crypto.randomUUID())).toBe(409);
 });
+
+test('#204 ответ о состоянии ссылается на последнее подтверждение телефона', async () => {
+  const {db,sync} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  await sync([{id,rev,kind:'registered',seq:1,eventId:'a',placeVersion:1},{id,rev,kind:'armed',seq:2,eventId:'b'}]);
+  expect(geoRequest(db,'2','А ты поставил?')).toContain('Жду возвращения домой');
+  expect(geoRequest(db,'3',ask)).toContain('Жду подтверждения телефона');
+});

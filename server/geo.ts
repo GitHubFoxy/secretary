@@ -34,7 +34,7 @@ export function geoRequest(db: Database, source: string, input: string) {
     if (phones.length>1) return 'На каком телефоне напомнить?';
     if (phones.length && db.query("SELECT 1 FROM geo_rules WHERE source=? AND desired='draft'").get(source))
       return 'Телефон занят очисткой дома или уже хранит пять напоминаний. Оставил черновик.';
-    return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Где твой дом?');
+    return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Для настройки открой карточку на телефоне.');
   }
   const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
@@ -42,8 +42,15 @@ export function geoRequest(db: Database, source: string, input: string) {
   if (!matches.length) return;
   if (matches.length>1) return 'Какое напоминание? '+matches.map(r=>r.text).join(', ');
   const rule = matches[0];
-  if (status) return rule.observed==='pending' ? 'Телефон пока не подтвердил.' :
-    rule.text+' · '+rule.observed+' · '+new Date(rule.lastAckAt!).toISOString();
+  if (status) {
+    if (!rule.lastAckAt || rule.observed==='pending') return 'Телефон пока не подтвердил.';
+    const responses:Record<string,string> = {
+      registered:'Телефон подтвердил регистрацию', wait_exit:'Жду выхода из дома',
+      armed:'Жду возвращения домой', paused:'Напоминание приостановлено',
+      missed:'Возможен пропущенный приход', unknown:'Положение пока неизвестно',
+    };
+    return rule.text+' · '+responses[rule.observed]+' · '+new Date(rule.lastAckAt).toLocaleString('ru-RU');
+  }
   change(db,{op:edit?'edit':'cancel',id:rule.id,rev:rule.rev,text});
   return rule.deviceId ? 'Жду подтверждения. Телефон ещё может показать прежнее напоминание.' :
     edit ? 'Черновик изменён.' : 'Черновик отменён.';
