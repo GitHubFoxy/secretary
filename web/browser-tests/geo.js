@@ -9,7 +9,8 @@ try {
   const host = 'test-host', deviceId = crypto.randomUUID(), id = crypto.randomUUID();
   const reminder = {id, text:'Купить продукты', rev:1, deviceId:null, placeId:'home', placeVersion:0,
     desired:'draft', observed:'pending', reason:null, lastAckAt:null};
-  const devices = [{deviceId,name:'Pixel 9'}, {deviceId:crypto.randomUUID(),name:'Pixel 8'}];
+  const phones = [{deviceId,name:'Pixel 9'}, {deviceId:crypto.randomUUID(),name:'Pixel 8'}];
+  let devices = [];
   const writes = [];
   let revoked = false;
   await page.routeWebSocket('**/*', ws => {
@@ -42,9 +43,16 @@ try {
   const see = text => page.getByText(text,{exact:true}).waitFor();
   const click = name => page.getByRole('button',{name,exact:true}).click();
   const shot = name => page.screenshot({path:join(process.argv[3],name+'.png')});
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await page.goto('https://host.test/');
   await see('Когда приду домой, напомни купить продукты');
   await see('Купить продукты');
+  await see('Открой приложение на Android с Google Play services.');
+  await see('Где твой дом?');
+  await shot('no-device');
+  devices = phones;
+  await refresh();
+  await see('Выбери телефон');
   await shot('draft');
   await click('Pixel 9');
   await see('Жду подтверждения телефона');
@@ -71,7 +79,6 @@ try {
   assert.deepEqual(actions[0],{plugin:'GeoReminders',method:'sync',args:{host}});
   assert.deepEqual(actions.find(a => a.method === 'open'),{plugin:'GeoReminders',method:'open',args:{host,id,rev:2,action:'map'}});
   Object.assign(reminder,{placeVersion:1,observed:'unknown',lastAckAt:Date.now()});
-  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await refresh();
   await click('Я уже вне дома');
   Object.assign(reminder,{observed:'wait_exit'});
@@ -79,6 +86,24 @@ try {
   await see('Сейчас ты дома. Напомню после выхода, когда вернёшься.');
   await shot('wait-exit');
   console.log('OK native setup, unknown, wait_exit');
+  const reasons = {
+    channel:'Канал уведомлений о напоминаниях отключён.',
+    notifications:'Уведомления приложения отключены.',
+    fine:'Нет доступа к точному местоположению.',
+    background:'Нет доступа к местоположению в фоне.',
+    location:'На телефоне отключена геолокация.',
+    gms:'Сервисы Google Play недоступны.'
+  };
+  for (const [reason, explanation] of Object.entries(reasons)) {
+    Object.assign(reminder,{observed:'paused',reason});
+    await refresh();
+    await see('Приостановлено');
+    await see(explanation);
+    if (reason === 'background') await shot('paused');
+  }
+  Object.assign(reminder,{observed:'wait_exit',reason:null});
+  await refresh();
+  await see('Сейчас ты дома. Напомню после выхода, когда вернёшься.');
   await click('Изменить');
   reminder.rev++;
   await page.getByLabel('Текст напоминания').fill('Купить молоко');
@@ -90,10 +115,13 @@ try {
   await click('Сохранить');
   await see('Купить молоко');
   await see('Телефон ещё может показать прежнее напоминание.');
-  await click('Список сессий');
-  await page.getByTitle('Настройки',{exact:true}).click();
-  await page.getByText('Расписания',{exact:true}).click();
-  await see('Сохранённых расписаний пока нет.');
+  async function schedules() {
+    await click('Список сессий');
+    await page.getByTitle('Настройки',{exact:true}).click();
+    await page.getByText('Расписания',{exact:true}).click();
+    await see('Сохранённых расписаний пока нет.');
+  }
+  await schedules();
   await see('Купить молоко');
   await shot('schedules');
   reminder.deviceId = devices[1].deviceId;
@@ -108,6 +136,22 @@ try {
   await click('Забыть дом');
   await see('Телефон ещё не подтвердил удаление дома');
   assert.deepEqual(writes.at(-1),{op:'forget',id,rev:5});
+  reminder.observed = 'posted';
+  await refresh();
+  await see('Уведомление отправлено');
+  const warning = page.getByText('Телефон ещё не подтвердил удаление дома',{exact:true});
+  await warning.waitFor();
+  await page.reload();
+  await see('Когда приду домой, напомни купить продукты');
+  await see('Уведомление отправлено');
+  await warning.waitFor();
+  await shot('forget-posted');
+  await schedules();
+  reminder.observed = 'forgotten';
+  await refresh();
+  await see('Дом удалён');
+  assert.equal(await warning.count(),0);
+  console.log('OK no device, six paused reasons, forget after posted in schedules and chat, forgotten');
   revoked = true;
   await refresh();
   await page.getByText('Купить молоко').waitFor({state:'detached'});

@@ -20,6 +20,19 @@
     forgotten:'Дом удалён'
   };
 
+  const pausedReasons = {
+    channel:'Канал уведомлений о напоминаниях отключён.',
+    notifications:'Уведомления приложения отключены.',
+    fine:'Нет доступа к точному местоположению.',
+    background:'Нет доступа к местоположению в фоне.',
+    location:'На телефоне отключена геолокация.',
+    gms:'Сервисы Google Play недоступны.'
+  };
+
+  function awaitingRemoval(item) {
+    return item.desired === 'forget' && item.observed !== 'forgotten';
+  }
+
   function forget(item) {
     const linked = geo.reminders.filter(r => r.deviceId === item.deviceId && r.desired === 'active');
     const list = linked.map(r => '• ' + r.text).join('\n');
@@ -28,7 +41,7 @@
   }
 </script>
 
-{#each geo.reminders.filter(r => all || !finished.includes(r.observed)) as item (item.id)}
+{#each geo.reminders.filter(r => all || awaitingRemoval(r) || !finished.includes(r.observed)) as item (item.id)}
   {@const editable = ['draft','active'].includes(item.desired) && !finished.includes(item.observed) && !['fired','uncertain'].includes(item.observed)}
   {@const pending = item.observed === 'pending'}
   {@const local = item.deviceId && item.deviceId === geo.deviceId}
@@ -39,17 +52,26 @@
     {#if item.deviceId}
       <p class="text-neutral-400">{geo.devices.find(d => d.deviceId === item.deviceId)?.name ?? 'Телефон недоступен'}</p>
     {/if}
-    {#if pending && item.desired === 'forget'}
-      <p>Телефон ещё не подтвердил удаление дома</p>
+    {#if awaitingRemoval(item)}
+      {#if !pending}<p>{status[item.observed]}</p>{/if}
+      <p class="text-amber-300">Телефон ещё не подтвердил удаление дома</p>
     {:else if pending && item.desired === 'cancel'}
       <p>Жду подтверждения отмены</p>
     {:else if item.desired === 'draft'}
-      <p>{geo.devices.length ? 'Выбери телефон' : 'Открой приложение на Android с Google Play services.'}</p>
+      {#if geo.devices.length}
+        <p>Выбери телефон</p>
+      {:else}
+        <p>Где твой дом?</p>
+        <p>Открой приложение на Android с Google Play services.</p>
+      {/if}
       {#each geo.devices as device}
         <button disabled={geo.busy} onclick={() => run({op:'assign',id:item.id,rev:item.rev,deviceId:device.deviceId})}>{device.name}</button>
       {/each}
     {:else}
       <p>{status[item.observed]}</p>
+      {#if item.observed === 'paused'}
+        <p class="text-amber-300">{pausedReasons[item.reason] ?? 'Проверь настройки телефона.'}</p>
+      {/if}
       {#if editable && !item.placeVersion}
         {#if local}
           <p>Где твой дом?</p>
