@@ -113,10 +113,10 @@ async function run(browser, mode, width, status) {
       assert.deepEqual(reports.map(m => [m.report.id, m.text]), [[42, 'pong']]);
       const actual = fs.readFileSync(home+'/status', 'utf8');
       assert.equal(actual, status);
-      const ack = actual === 'running' ? 'Специалист #42 — принято сервером.' : 'Специалист #42 — в очереди.';
+      const ack = 'Проверю связь.';
       const answers = messages.filter(m => m.kind === 'agent' || m.kind === 'error');
       assert.deepEqual(answers.map(m => [m.kind, !!m.progress, m.text]), [['agent', false, ack]]);
-      assert.equal(reports[0].cursor < answers[0].cursor, steer);
+      assert.ok(answers[0].cursor < reports[0].cursor);
       const ids = [answers[0].cursor, reports[0].cursor];
       if (stage === 'live') cursors = ids;
       else assert.deepEqual(ids, cursors);
@@ -127,7 +127,7 @@ async function run(browser, mode, width, status) {
       assert.equal(cards, 1);
       const replies = await page.locator('[data-reply]').count();
       assert.equal(replies, 1);
-      assert.doesNotMatch(await page.locator('body').innerText(), /NO_REPLY|\[report |private-answer/);
+      assert.doesNotMatch(await page.locator('body').innerText(), /принято сервером|в очереди|NO_REPLY|\[report |private-answer/);
       if (process.env.SAVE_SHOTS === '1') {
         await page.screenshot({path: 'screenshots/' + [width, mode, status, stage].join('-') + '.png', animations:'disabled'});
       }

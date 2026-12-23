@@ -84,11 +84,21 @@ async function run(browser, mode) {
         await until(() => sql("select count(*) from pending_messages where session_id=1 and in_flight=0") === String(batch.length-1), () => "queue timeout");
         fs.unlinkSync(home + "/hold");
       }
-      await until(() => log('received').length >= texts.length &&
+      if (batch[0] === 'single') {
+        await until(() => fs.existsSync(home+'/ready'), () => 'begin_delegation timeout');
+        await page.getByText('Сейчас разберусь.', {exact:true}).waitFor();
+        assert.deepEqual(log('received'), []);
+        assert.equal(sql('select count(*) from pending_messages where session_id=42'), '0');
+        console.log({mode, stage:'visible before send', received:log('received')});
+        if (process.env.SAVE_SHOTS === '1') await page.screenshot({path:'screenshots/before-'+mode+'.png'});
+        fs.writeFileSync(home+'/go', '');
+      }
+      const tasks = texts.filter(t => t !== 'normal');
+      await until(() => log('received').length >= tasks.length &&
         !sql("select id from sessions where status!='idle' union all select id from pending_messages"),
         () => JSON.stringify([log('sent'), log('received'), live, sql('select id,status from sessions')]));
       assert.deepEqual(log('sent'), texts.map(t => mode+' '+t));
-      assert.deepEqual(log('received'), texts.map(t => 'PRIVATE-TASK-'+t));
+      assert.deepEqual(log('received'), tasks.map(t => 'PRIVATE-TASK-'+t));
       assert.equal(sql("select count(*) from events where session_id=1 and json_extract(json, '$.params.item.phase')='commentary'"), String(texts.length));
     }
     async function check(stage, messages) {
@@ -104,12 +114,11 @@ async function run(browser, mode) {
         assert.equal(visible.length, texts.length);
         for (const [i, { text }] of agents.entries()) {
           if (texts[i] === 'normal') assert.equal(text, 'Обычный ответ');
-          else if (['fast2','fast3'].includes(texts[i])) assert.equal(text, 'Специалист #42 — в очереди.');
-          else assert.equal(text, 'Специалист #42 — принято сервером.');
+          else assert.equal(text, 'Сейчас разберусь.');
           assert.doesNotMatch(text, /PRIVATE-TASK/);
           assert.ok(visible[i].includes(text));
         }
-        assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE-TASK|NO_REPLY|Промежуточный комментарий/);
+        assert.doesNotMatch(await page.locator('body').innerText(), /принято сервером|в очереди|PRIVATE-TASK|NO_REPLY|Промежуточный комментарий/);
       } catch (error) {
         failures.push({ mode, stage, error: error.message });
       }

@@ -56,6 +56,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
   return [
+    ...(isSecretary && !independentVoice ? [[
+      'begin_delegation', 'Один раз перед первым send по новой просьбе владельца. Не для отчётов и прямых ответов.',
+      { text: { type: 'string', minLength: 1, maxLength: 120 } }, ['text'],
+      async ({ sessions }: ToolContext, args: any) => {
+        if (typeof args.text !== 'string' || Object.keys(args).length !== 1) throw new Error('Нужно только поле text');
+        return sessions.get(SECRETARY_ID).beginDelegation(args.text);
+      },
+    ]] : []),
     ...(isSecretary && replies ? [[
       'reply_to_user', 'Отправить ответ владельцу в основной чат.', { text: { type: 'string' } }, ['text'],
       async ({ sessions, callerId }: ToolContext, args: any) => {
@@ -508,7 +516,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task')
       : transport === 'internal' || (isSecretary && sessions.voiceMcp)
-        ? tools.filter(tool => tool.name !== 'skill_propose') : tools;
+        ? tools.filter(tool => tool.name !== 'skill_propose' && tool.name !== 'begin_delegation') : tools;
   }
 
   async function execute(name: string, args: Record<string, unknown>): Promise<any> {

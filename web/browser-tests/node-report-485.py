@@ -54,6 +54,7 @@ for line in sys.stdin:
             assert ("reply_to_user" in tools) == experimental
             answer = "NO_REPLY"
             if text == "delegate":
+                mcp("tools/call", name="begin_delegation", arguments=dict(text="Проверю связь."))
                 response = mcp("tools/call", name="send", arguments=dict(id=42, message="ping"))
                 result = json.loads(response["content"][0]["text"])
                 assert result["id"] == 42 and result["status"] in ("running", "queued")

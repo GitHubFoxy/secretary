@@ -53,13 +53,14 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
         const delegation = msg.params?.name === 'send' || msg.params?.name === 'delegate';
         try {
           reauthorize();
+          if (record && delegation) secretary.beginDelegation();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
           if (record && delegation) {
             const { id, status, delivery, queueId } = result;
             // An old UUID receipt can lack a queue id. Another message may own the current thread status.
             const state = delivery ?? (queueId === undefined ? status : queueId === null ? 'uncertain'
               : sessions.get(id).deliveryStatus(queueId) ?? 'uncertain');
-            record(id, state === 'cancelled' || state === 'uncertain' || state === 'queued' ? state : 'accepted');
+            record(id, state === 'cancelled' || state === 'uncertain' || state === 'queued' || state === 'dispatching' ? state : 'accepted', queueId);
           }
           return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
