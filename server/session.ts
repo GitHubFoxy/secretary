@@ -1,3 +1,4 @@
+import { geoRequest, geoTool } from './geo';
 import { acceptDraft } from './drafts';
 import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
@@ -164,6 +165,14 @@ export class Session {
 
   get managingGroup() {
     return !!this.turn && !this.stopped && !this.turn.stop.signal.aborted && !this.turn.interrupt.signal.aborted;
+  }
+
+  geoReminders(args:Record<string,unknown>) {
+    const item = this.acceptedItem;
+    if (this.id!==SECRETARY_ID || !item?.ownerInput || !item.clientMessageId || this.inPilot ||
+        (item.callId && !this.callSource) || this.turn?.inbox.latest)
+      throw new Error('Нужна принятая реплика владельца');
+    return geoTool(this.db,item.clientMessageId,item.text,args);
   }
 
   commitments(before?:number) {
@@ -442,6 +451,23 @@ export class Session {
       mode = this.turn.voice || this.turn.pilot || !this.turn.items.length ? 'follow_up' : 'steer';
     }
     let cleared: ReturnType<typeof acceptDraft>;
+    if (this.id === SECRETARY_ID && ownerInput && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
+      const events = this.db.transaction(() => {
+        const answer = geoRequest(this.db, clientMessageId, text);
+        if (!answer) return;
+        this.db.query('INSERT INTO message_receipts (id, session_id, digest) VALUES (?, ?, ?)').run(clientMessageId, this.id, digest);
+        if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
+        return [
+          { type:'user', message:{role:'user',content:text}, clientMessageId, callId },
+          { type:'owner_reply', text:answer, callId },
+        ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
+      })();
+      if (events) {
+        if (cleared) this.publish({type:'draftChanged', ...cleared});
+        for (const {event,cursor} of events) this.publish(event,cursor);
+        return;
+      }
+    }
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,

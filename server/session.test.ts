@@ -3760,3 +3760,57 @@ for (const experimental of [false,true]) for (const enabled of [true,false]) {
     db.close();
   });
 }
+
+test('#204 просьба Owner в чате и финальная расшифровка дают по одной карточке без запуска модели', async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  for (const voice of [false,true]) {
+    const key = crypto.randomUUID();
+    for (let i=0;i<2;i++) main.send('Когда приду домой, напомни купить продукты', [], false, voice, undefined, [], key, undefined, false, true);
+  }
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(history(main)).toHaveLength(2);
+  expect(main.events().filter(e => e.type === 'owner_reply').map(e => e.text)).toEqual([
+    'Купить продукты. Для настройки открой карточку на телефоне.', 'Купить продукты. Для настройки открой карточку на телефоне.',
+  ]);
+});
+
+test('#204 MCP использует только поручение принятого хода Owner и не выполняет его повторно',async () => {
+  const {sessions,calls} = setup();
+  const api = createDispatcher(sessions);
+  const main = sessions.get(1);
+  const request = 'Напомни купить хлеб, когда вернусь домой';
+  main.send(request);
+  await tick();
+  calls[0].start();
+  await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
+  calls[0].end(true);
+  await tick();
+  main.send(request,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  await tick();
+  calls[1].start();
+  await expect(api.execute('geo_reminders',{op:'apply',text:'другое'})).rejects.toThrow();
+  for (let i=0;i<2;i++) expect(await api.execute('geo_reminders',{op:'apply'})).toContain('Купить хлеб');
+  expect(await api.execute('geo_reminders',{op:'read'})).toHaveLength(1);
+  calls[1].end(true);
+  await tick();
+});
+
+test('#204 уточнение о другой задаче не меняет напоминание при возвращении',async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  const send = (text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  send('Когда приду домой, напомни купить продукты');
+  send('Напомни о встрече в пять');
+  await tick();
+  calls[0].start();
+  calls[0].end(true);
+  await tick();
+  send('Лучше напомни купить молоко');
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  calls[1].end(true);
+  await tick();
+});

@@ -42,11 +42,13 @@ class MainActivity : BridgeActivity() {
             if (host == null) setStartPath("/setup.html") else setServerUrl(host)
         }.create()
         registerPlugin(AndroidActionsPlugin::class.java)
+        registerPlugin(GeoReminders::class.java)
         registerPlugin(HostPlugin::class.java)
         registerPlugin(SharePlugin::class.java)
         registerPlugin(DownloadsPlugin::class.java)
         registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
+        startGeo(this)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 (view as ComposerWebView).endCallAudio()
@@ -94,6 +96,11 @@ class MainActivity : BridgeActivity() {
     }
 
     private fun receiveReply(intent: Intent?) {
+        if (intent?.action == "ru.scrtrbot.app.GEO") {
+            intent.action = null
+            startActivity(Intent(this, GeoActivity::class.java))
+            return
+        }
         val action = intent?.action ?: return
         if (!action.startsWith("reply.")) return
         intent.action = null

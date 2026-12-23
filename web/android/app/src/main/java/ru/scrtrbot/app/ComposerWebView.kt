@@ -108,7 +108,7 @@ class ComposerWebView(context: Context, attrs: AttributeSet?) : CapacitorWebView
         return actual.scheme == expected.scheme && actual.host == expected.host && port(actual) == port(expected)
     }
 
-    private fun trusted() = url?.let { sameOrigin(Uri.parse(it)) } == true
+    fun trusted() = url?.let { sameOrigin(Uri.parse(it)) } == true
 
     fun imageRequest(request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url

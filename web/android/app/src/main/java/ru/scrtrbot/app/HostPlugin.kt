@@ -31,6 +31,7 @@ class HostPlugin : Plugin() {
         activity.runOnUiThread {
             activity.stopService(Intent(activity, ReplyService::class.java))
             ReplyService.clearReplies(activity)
+            clearGeo(activity)
             HostAddress.set(activity, address)
             HostAddress.setPendingName(activity, call.getString("name")?.trim()?.take(80)?.ifEmpty { null })
             call.resolve()
@@ -82,6 +83,7 @@ class HostPlugin : Plugin() {
         activity.runOnUiThread {
             activity.stopService(Intent(activity, ReplyService::class.java))
             ReplyService.clearReplies(activity)
+            clearGeo(activity)
             HostAddress.set(activity, null)
             HostAddress.setPendingName(activity, null)
             CookieManager.getInstance().removeAllCookies {

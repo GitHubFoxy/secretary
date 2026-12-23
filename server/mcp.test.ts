@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -346,6 +346,7 @@ test('расписания доступны Specialist только для се�
   const first = (await env.callTool(1, 'send', { name: 'A', folder: '/tmp/a', message: 'старт' })).data.id;
   const second = (await env.callTool(1, 'send', { name: 'B', folder: '/tmp/b', message: 'старт' })).data.id;
   const worker = (await env.callTool(first, 'send', { name: 'worker', message: 'старт' })).data.id;
+  expect((await env.callTool(first, 'geo_reminders', {op:'apply'})).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_add', { message: 'себе', cron: '* * * * *' })).isError).toBe(false);
   expect((await env.callTool(first, 'schedule_add', { message: 'Secretary', session_id: 1, cron: '* * * * *' })).isError).toBe(false);
   expect((await env.callTool(first, 'schedule_add', { message: 'чужой', session_id: second, cron: '* * * * *' })).isError).toBe(true);

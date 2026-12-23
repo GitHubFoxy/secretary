@@ -1,3 +1,4 @@
+import { initGeo } from './geo';
 import { prepareTodos } from './todos';
 import { prepareCommitments } from './commitments';
 import { chatMessage } from './chat';
@@ -134,6 +135,8 @@ export function openDatabase(path: string) {
   prepareTodos(db);
   prepareCommitments(db);
   prepareSearch(db);
+  initGeo(db);
+  addColumn('geo_rules', 'lastTurn TEXT');
   return db;
 }
 

@@ -71,6 +71,11 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return sessions.get(SECRETARY_ID).replyToUser(args.text, Object.keys(args).some(key => key !== 'text'));
       },
     ]] : []),
+    ...(isSecretary ? [[
+      'geo_reminders', 'Одноразовые напоминания при возвращении домой. read — список, apply — предложить, изменить или отменить строго по текущей реплике владельца. Не создавай расписание. До подтверждения телефона не обещай доставку.',
+      {op:{type:'string',enum:['read','apply']}}, ['op'],
+      async ({sessions}:ToolContext,args:Record<string,unknown>) => sessions.get(SECRETARY_ID).geoReminders(args),
+    ]] : []),
     ['schedule_add', 'Создать расписание: cron из пяти полей или at (ISO 8601 с часовым поясом). Cron использует часовой пояс Host.', { message: { type: 'string' }, session_id: { type: 'number' }, cron: { type: 'string' }, at: { type: 'string' } }, ['message'],
       async ({ sessions, callerId, allowed }: ToolContext, args: any) => {
         const target = args.session_id ?? callerId;

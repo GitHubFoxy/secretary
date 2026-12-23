@@ -39,11 +39,11 @@ export function openAuth(folder: string) {
       return token;
     })();
   }
-  function authorized(request: Request) {
+  function identity(request: Request) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
-    return !!token && !!db.query('SELECT 1 FROM devices WHERE token = ?').get(hash(token));
+    return token && db.query('SELECT 1 FROM devices WHERE token = ?').get(hash(token)) ? hash(token) : null;
   }
-  return {createCode, pair, authorized};
+  return {createCode, pair, identity, authorized: (request:Request) => !!identity(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;
