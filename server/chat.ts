@@ -1,3 +1,4 @@
+import { cancelledPhoto } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';
@@ -11,7 +12,7 @@ export type ChatMessage =
   | { kind: 'artifact'; id:string; title:string; version:number }
   | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -188,7 +189,7 @@ export function isCallTurn(event: any, message: ChatMessage) {
   return event.callId && ['user', 'agent', 'writing', 'progress', 'step', 'stepResult', 'stepEnd'].includes(message.kind);
 }
 
-export function chatMessage(event: any, time = '', sessionId?: number): ChatMessage | null {
+export function chatMessage(event: any, time = '', sessionId?: number, db?: Database): ChatMessage | null {
   if (event?.internalAnswer) return null;
   if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
   if (usageLimit(event)) return null;
@@ -276,6 +277,7 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     const report = chatReport(event, event.text);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...(db && sessionId && !report && cancelledPhoto(db, sessionId, event) ? {canRetryPhoto:true} : {}),
       ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
       ...(report && { ...report, queueId: event.queueId }),
@@ -319,7 +321,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
         if (call) yield {kind:'call' as const, ...call, cursor};
         continue;
       }
-      const message = chatMessage(event, row.time, sessionId);
+      const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
       if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
