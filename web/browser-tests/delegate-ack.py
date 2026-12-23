@@ -47,6 +47,10 @@ for line in sys.stdin:
         elif not text.startswith("[report"):
             message("commentary", "Промежуточный комментарий")
             if text == "fast1":
+                # Exercise fallback to the next turn on older CLIs.
+                steer = json.loads(next(sys.stdin))
+                assert steer["method"] == "turn/steer", steer
+                emit(id=steer["id"], error=dict(code=-32601, message="Method not found"))
                 while (Path.home() / "hold").exists():
                     time.sleep(0.02)
             call("send", id=42, message="PRIVATE-TASK-" + text)

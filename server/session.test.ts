@@ -3638,3 +3638,22 @@ test('браузер: без канала уточнение ждёт следу
   calls[1].start(); calls[1].answer('готово'); await tick();
   expect(history(s)).toEqual(['user A','user B']);
 });
+
+test('браузер: приоритетное уточнение не вытесняет текст из активного хода', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  s.send('A');
+  s.send('B', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  s.sendDelegated('priority', 'steer');
+  calls[0].start();
+  const received:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    received.push(text);
+    return 'accepted';
+  });
+  await tick();
+  expect(received).toEqual(['priority','B']);
+  calls[0].answer('готово'); await tick();
+  expect(calls).toHaveLength(1);
+});

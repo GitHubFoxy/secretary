@@ -4,7 +4,7 @@ import { ReportRoute, type Message, type MessageQueue } from './queue';
 // Owned by one turn. Only items received during that turn may use its live channel.
 // All others stay durable for the next turn, including messages restored on startup.
 export class TurnInbox {
-  private waiting: Message[] = [];
+  private waiting = new Set<Message>();
   private channel?: Steer;
   private sending?: Promise<void>;
   private closed = false;
@@ -16,7 +16,7 @@ export class TurnInbox {
     if (this.closed) return;
     // Worker reports can join a delegated turn, but never a private voice turn.
     if (item.route !== this.route && (item.plainMessage || this.route === ReportRoute.IndependentVoice)) return;
-    this.waiting.push(item);
+    this.waiting.add(item);
     this.pump();
   }
 
@@ -33,12 +33,13 @@ export class TurnInbox {
 
   private pump() {
     if (this.closed || !this.channel || this.sending) return;
-    const item = this.waiting.shift();
-    if (!item) return;
+    const item = this.queue.peek('steer')[0];
+    if (!item || item.urgent || !this.waiting.has(item)) return;
     const channel = this.channel;
     this.sending = Promise.resolve().then(async () => {
-      // A steer left over from an earlier turn must go first.
-      if (this.closed || item.urgent || this.queue.peek('steer')[0] !== item) return;
+      // A higher priority item may have arrived since pump was scheduled.
+      if (this.closed || this.queue.peek('steer')[0] !== item) return;
+      this.waiting.delete(item);
       this.queue.begin([item]);
       let result: 'accepted' | 'rejected' | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;

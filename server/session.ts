@@ -315,7 +315,6 @@ export class Session {
     this.onComplete = undefined;
   }
 
-  // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
   deliveryStatus(queueId: number) {
     return this.queue.status(queueId);
