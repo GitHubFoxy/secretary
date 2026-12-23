@@ -34,7 +34,7 @@ function fixture() {
       mcpRole:'specialist',mcpUrl:'http://127.0.0.1:1/mcp/2',mcpToken:'private-host-token',
       stop:stop.signal,interrupt:interrupt.signal,
       onDispatching(){events.push('dispatch');},onAccepted(){events.push('accepted');},
-      onSessionId(){},onEvent(e){events.push(e);},
+      onSessionId(){},onEvent(e){events.push(e);},onPreview(text){events.push(text);},
     },'test',[]);
     return {events,promise,stop,interrupt};
   }
@@ -311,3 +311,22 @@ for (const end of ['revoke','disconnect','finish','interrupt']) {
     nodes.disconnect(id,c.socket);
   });
 }
+
+test('Node передаёт снимки ответа только для принятого хода, повтор seq игнорируется', async () => {
+  const {nodes,add,connect,start}=fixture();
+  const a=await add('Linux');
+  const c=connect(a.id);
+  const {events,promise}=start(a.id);
+  const {turnId,preview}=c.frames.at(-1);
+  expect(preview).toBe(true);
+  c.send({turnId,type:'preview',text:'рано',seq:1});
+  c.send({turnId,type:'accepted',seq:2});
+  const chunk={turnId,type:'preview',text:'ответ',seq:3};
+  c.send(chunk);
+  c.send(chunk);
+  c.send({turnId,type:'preview',text:null,seq:4});
+  c.send({turnId,type:'finish',seq:5,ok:true});
+  expect(await promise).toBe(true);
+  expect(events).toEqual(['dispatch','accepted','ответ',null]);
+  nodes.revoke(a.id);
+});

@@ -1735,6 +1735,47 @@ for (const mode of ['follow_up', undefined]) test('#206: чужое сообще
   expect(target.queue.list().map(m => m.text)).toEqual(['второе']);
 });
 
+test('личные дела доступны CLI принятого хода #1, без MCP и доступа Specialist',async()=>{
+  const {todoAccess}=await import('./todos');
+  const {db,sessions,server,calls,rpc} = setup();
+  servers.push(server);
+  const todo=todoAccess(db,()=>{});
+  const local=serveMcp(sessions,{port:0,todo});
+  servers.push(local);
+  const request=async(key:string)=> (await fetch(local.url+'todo',{method:'POST',
+    headers:{authorization:'Bearer '+key},body:JSON.stringify({action:'list'})})).status;
+  const child=await sessions.create({folder:'/tmp/project',parentId:1,harness:'claude',model:'opus',reasoning:null});
+  const send=(id:number)=>sessions.get(id).send('Личные дела',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  send(1);
+  const key=calls[0].options.todoKey!;
+  expect(key).toBeTruthy();
+  expect(await request(key)).toBe(403);
+  calls[0].start();
+  expect(await request(key)).toBe(200);
+  send(child.id);
+  calls[1].start();
+  expect(calls[1].options.todoKey).toBeUndefined();
+  expect(await request(child.context.mcpToken!)).toBe(403);
+  const {spawnHarness} = await import('./harness');
+  for (const [i,expected] of [[0,0],[1,1]]) {
+    const proc = spawnHarness(['bash','./secretary','todo','list'],join(import.meta.dir,'..'),calls[i].options,
+      {...process.env,USER_TODO_ACCESS:key,SECRETARY_MCP_PORT:String(local.port)});
+    expect(await proc.child.exited).toBe(expected);
+    if (!expected) expect(await new Response(proc.child.stdout).json()).toEqual({items:[]});
+    await proc.close();
+  }
+  for (const id of [1,child.id]) expect((await rpc(id,'tools/list')).body.result.tools.some((t:any)=>t.name.includes('todo'))).toBe(false);
+  calls[0].answer('Ответ');
+  await flush();
+  expect(await request(key)).toBe(403);
+  const old=todo.grant();
+  expect(await request(old.key)).toBe(200);
+  todo.grant();
+  expect(await request(old.key)).toBe(403);
+  calls[1].answer('NO_REPLY');
+  await flush();
+});
+
 test('#206: старая квитанция без номера сообщения не наследует состояние треда', async () => {
   const { sessions, db, server, calls, callTool, delivered } = setup();
   servers.push(server);
@@ -1775,43 +1816,51 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
   });
 }
 
-test('личные дела доступны CLI принятого хода #1, без MCP и доступа Specialist',async()=>{
-  const {todoAccess}=await import('./todos');
-  const {db,sessions,server,calls,rpc} = setup();
+for (const mode of [false,true]) test('координация: свободный родитель, уточнение занятому Worker и возврат по отчёту, reply_to_user=' + mode, async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
   servers.push(server);
-  const todo=todoAccess(db,()=>{});
-  const local=serveMcp(sessions,{port:0,todo});
-  servers.push(local);
-  const request=async(key:string)=> (await fetch(local.url+'todo',{method:'POST',
-    headers:{authorization:'Bearer '+key},body:JSON.stringify({action:'list'})})).status;
-  const child=await sessions.create({folder:'/tmp/project',parentId:1,harness:'claude',model:'opus',reasoning:null});
-  const send=(id:number)=>sessions.get(id).send('Личные дела',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
-  send(1);
-  const key=calls[0].options.todoKey!;
-  expect(key).toBeTruthy();
-  expect(await request(key)).toBe(403);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('Проверь шапку');
   calls[0].start();
-  expect(await request(key)).toBe(200);
-  send(child.id);
+  const specialist = (await callTool(1,'send',{name:'UI',folder:'/tmp/ui',message:'Проверь шапку',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
   calls[1].start();
-  expect(calls[1].options.todoKey).toBeUndefined();
-  expect(await request(child.context.mcpToken!)).toBe(403);
-  const {spawnHarness} = await import('./harness');
-  for (const [i,expected] of [[0,0],[1,1]]) {
-    const proc = spawnHarness(['bash','./secretary','todo','list'],join(import.meta.dir,'..'),calls[i].options,
-      {...process.env,USER_TODO_ACCESS:key,SECRETARY_MCP_PORT:String(local.port)});
-    expect(await proc.child.exited).toBe(expected);
-    if (!expected) expect(await new Response(proc.child.stdout).json()).toEqual({items:[]});
-    await proc.close();
-  }
-  for (const id of [1,child.id]) expect((await rpc(id,'tools/list')).body.result.tools.some((t:any)=>t.name.includes('todo'))).toBe(false);
-  calls[0].answer('Ответ');
-  await flush();
-  expect(await request(key)).toBe(403);
-  const old=todo.grant();
-  expect(await request(old.key)).toBe(200);
-  todo.grant();
-  expect(await request(old.key)).toBe(403);
+  const worker = (await callTool(specialist,'send',{name:'Телефон',message:'Проверь WebView',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[2].start();
+  const received:string[] = [];
+  calls[2].options.onSteer!(async (text,dispatch)=>{dispatch();received.push(text);return 'accepted'});
+  calls[0].answer('NO_REPLY');
   calls[1].answer('NO_REPLY');
   await flush();
+  expect(main.info.status).toBe('idle');
+  expect(sessions.get(specialist).info.status).toBe('idle');
+  expect(calls).toHaveLength(3);
+  expect(delivered.map(m=>m.text)).toEqual([`Специалист #${specialist} — принято сервером.`]);
+
+  main.send('Только яркость');
+  calls[3].start();
+  await callTool(1,'send',{id:specialist,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()});
+  calls[4].start();
+  const correction = {id:worker,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()};
+  await callTool(specialist,'send',correction);
+  await callTool(specialist,'send',correction);
+  await flush();
+  expect(received).toEqual(['Только яркость']);
+  expect(calls[2].options.interrupt.aborted).toBe(false);
+  calls[3].answer('NO_REPLY');
+  calls[4].answer('NO_REPLY');
+  await flush();
+  calls[2].answer('Блокер: нет устройства');
+  await flush();
+  expect(calls[5].text).toContain('[report #'+worker+' ');
+  expect(calls[5].text).toContain('нет устройства');
+  calls[5].start();
+  calls[5].answer('Проверил в браузере. Нужен доступ к телефону.');
+  await flush();
+  expect(calls[6].text).toContain('[report #'+specialist+' ');
+  expect(calls[6].text).toContain('Нужен доступ');
+  calls[6].start();
+  calls[6].answer('NO_REPLY');
+  await flush();
+  expect(calls).toHaveLength(7);
 });
