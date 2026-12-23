@@ -41,14 +41,17 @@ async function check(browser,width,reducedMotion) {
   const token=require('node:crypto').randomBytes(32).toString('hex');
   sql("insert into devices values ('"+createHash('sha256').update(token).digest('hex')+"')",'auth');
   await page.context().addCookies([{url,name:'secretary',value:token}]);
-  page.setDefaultTimeout(9000);
-  let ws, partials=[];
+  sql(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<60)
+    INSERT INTO events SELECT 1,json_object('type','result','result','Прогулка по городу · заметка ' || i),datetime('now') FROM n`);
+  page.setDefaultTimeout(30000);
+  let ws, partials=[], accepted=[];
   await page.routeWebSocket('**/ws',client=>{
     const server=client.connectToServer();
     ws=client;
     server.onMessage(raw=>{
       const event=JSON.parse(raw);
       if(event.type==='agent_preview' && event.text) partials.push(event.text);
+      if(event.type==='message' && event.message.kind==='user') accepted.push(event.message.text);
       client.send(raw);
     });
   });
@@ -61,32 +64,73 @@ async function check(browser,width,reducedMotion) {
     if(touch) await page.getByRole('button',{name:'Отправить',exact:true}).tap();
     else await input.press('Enter');
   };
-  const top=async text=>{
-    const y=await page.getByText(text,{exact:true}).last().evaluate(el=>el.closest('[data-message]').getBoundingClientRect().top);
-    const diff=y-(await list.boundingBox()).y;
-    assert(Math.abs(diff-12)<=2,'question offset '+diff);
+  const remaining=()=>list.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop);
+  const watch=()=>list.evaluate(el=>{
+    const top=el.getBoundingClientRect().top;
+    const row=[...el.querySelectorAll('[data-message]')].find(r=>r.getBoundingClientRect().top>=top);
+    const start=el.scrollTop, y=row.getBoundingClientRect().top;
+    let frames=0, drift=0;
+    function sample(){
+      const anchor=[...el.querySelectorAll('[data-message]')].find(r=>r.dataset.message===row.dataset.message);
+      if(!anchor) throw Error('Reading anchor disappeared');
+      drift=Math.max(drift,Math.abs(el.scrollTop-start),Math.abs(anchor.getBoundingClientRect().top-y));
+      frames++;
+    }
+    function frame(){
+      sample();
+      window.scrollFrame=requestAnimationFrame(frame);
+    }
+    frame();
+    window.positionSample=()=>{
+      sample();
+      return {start,top:el.scrollTop,y,drift,frames};
+    };
+  });
+  const stable=async (stage,stop=false)=>{
+    const position=await page.evaluate(stop=>{
+      if(stop)cancelAnimationFrame(window.scrollFrame);
+      return window.positionSample();
+    },stop);
+    console.log(JSON.stringify({stage,...position}));
+    assert(position.drift<=1,stage+' moved '+position.drift+'px');
   };
   const shot=async label=>{if(shots)await page.screenshot({path:shots+'/'+width+'-'+label+'.png'})};
   const idle=()=>until(()=>sql('select status from sessions where id=1')==='idle');
   const short='Встречаемся в парке?', long='Составь маршрут прогулки';
+  await page.getByText('Прогулка по городу · заметка 60',{exact:true}).waitFor();
+  await until(async()=>await remaining()<=1);
+  assert(await list.evaluate(e=>e.scrollTop>0));
+  await watch();
+  fs.writeFileSync(home+'/hold','');
   await send(short);
+  await page.getByText(short,{exact:true}).waitFor();
+  await stable('send');
+  await until(()=>fs.existsSync(home+'/pending'));
+  await delay(700);
+  assert(!accepted.includes(short));
+  await stable('before-ack');
+  fs.unlinkSync(home+'/hold');
+  await until(()=>accepted.includes(short));
+  await stable('ack');
   await page.getByText('Да, встретимся у входа в парк.',{exact:true}).last().waitFor();
-  await idle(); await delay(350); await top(short); await shot('short');
+  await idle(); await delay(350); await stable('short-answer',true); await shot('short');
+  await list.evaluate(e=>e.scrollTop-=240);
+  await down.waitFor();
+  await watch();
   const before=partials.length;
   await send(long);
   await until(()=>partials.length>=before+3);
-  await top(long);
+  await stable('preview');
   await shot('stream');
   ws.close();
   await until(()=>partials.length>=before+4);
   assert.equal(partials.at(-1),partials.at(-2));
-  await top(long);
+  await stable('reconnect');
   fs.writeFileSync(home+'/resume','');
   await down.waitFor().catch(async e=>{await shot('failed');throw e});
-  await top(long);
+  await stable('resume');
   await idle(); await delay(300);
-  await top(long);
-  const remaining=()=>list.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop);
+  await stable('answer');
   assert(await remaining()>100);
   await shot('long');
   const reading=()=>list.evaluate(e=>e.scrollTop);
@@ -96,7 +140,7 @@ async function check(browser,width,reducedMotion) {
   await page.getByText('Проверил расписание.').waitFor({state:'attached'});
   await delay(150);
   assert.equal(await reading(),position);
-  await top(long);
+  await stable('report',true);
   if (reducedMotion==='no-preference') {
     await down.click();
     await delay(80);
@@ -114,10 +158,11 @@ async function check(browser,width,reducedMotion) {
   if (reducedMotion==='reduce') assert.deepEqual(await page.evaluate(()=>window.land),[]);
   await shot('bottom');
   const first='Внеси изменения', last='Добавь музей';
+  await watch();
   for(const text of [first,'Сократи путь',last]) await send(text);
   await page.getByText(/Учёл оба уточнения/).last().waitFor();
   await idle(); await delay(350);
-  await top(last);
+  await stable('steer',true);
   const replies=await page.locator('[data-reply]').allTextContents();
   assert.equal(replies.filter(t=>t.includes('На весь путь')).length,1);
   assert.equal(replies.filter(t=>t.includes('Учёл оба уточнения')).length,1);

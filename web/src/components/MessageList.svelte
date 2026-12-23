@@ -14,7 +14,6 @@
   let pinned = $state(true);
   let loading = false;
   let replyAnchor;
-  let question, alignQuestion = false;
   let flight = $state(false);
   let landing = $state(false);
   let frame;
@@ -25,7 +24,6 @@
   onDestroy(cancelFlight);
   function releaseAnchor() {
     replyAnchor = null;
-    alignQuestion = false;
     cancelFlight();
   }
   function distance() {
@@ -165,33 +163,18 @@
     pinned = distance() <= 1;
   }
 
-  // The pending row and its accepted replacement share the client message id.
-  // Reserve only the unused part of the viewport, never a second screen below a long answer.
   function layout() {
     if (!scroller || !content) return;
-    const row = question && content.querySelector('[data-message="' + CSS.escape(question) + '"]');
-    const inset = bottomInset + 24;
-    let extra = 0;
-    if (row) {
-      const height = content.lastElementChild.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
-      extra = Math.max(0, scroller.clientHeight - inset - 12 - height);
-    }
-    content.style.paddingBottom = (inset + extra) + 'px';
+    content.style.paddingBottom = (bottomInset + 24) + 'px';
     if (loading || flight) return;
     if (replyAnchor?.isConnected) alignReply();
-    else if (row && alignQuestion)
-      scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
-    else if (!question && pinned) scroller.scrollTop = scroller.scrollHeight;
+    else if (!scrollRequest && pinned) scroller.scrollTop = scroller.scrollHeight;
     syncBottom();
   }
 
   $effect(() => {
-    const key = scrollRequest;
-    untrack(() => {
-      releaseAnchor();
-      question = key;
-      alignQuestion = !!key;
-    });
+    // Отправка отменяет прежний переход, даже если вопрос ещё не появился в ленте.
+    if (scrollRequest) releaseAnchor();
   });
   $effect(() => {
     void messages;
@@ -211,7 +194,7 @@
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
-    const atBottom = pinned && !question;
+    const atBottom = pinned && !scrollRequest;
     loading = true;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
@@ -220,7 +203,7 @@
       await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
-      if (atBottom && pinned) list.scrollTop = list.scrollHeight;
+      if (atBottom && pinned && !scrollRequest) list.scrollTop = list.scrollHeight;
       else if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
     } finally {
