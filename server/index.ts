@@ -1,3 +1,4 @@
+import { geoResponse } from './geo';
 import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
 import './voice-env';
@@ -325,7 +326,8 @@ function handleRequest(request: Request, server: any) {
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (url.pathname === '/movie-picker/' && request.method === 'GET') return moviePickerShell();
-    if (!auth.authorized(request)) {
+    const identity = auth.identity(request);
+    if (!identity) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -334,6 +336,7 @@ function handleRequest(request: Request, server: any) {
     const downloadHost = request.method === 'GET' && url.pathname.startsWith('/api/artifacts/') && url.pathname.endsWith('/download')
       ? url.searchParams.get('host') : null;
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
+    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, identity, request);
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
