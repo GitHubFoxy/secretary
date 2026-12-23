@@ -507,7 +507,7 @@ export class Session {
       const accepted = this.db.query<{delegated: ReportRoute}, [number]>(
         'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
       ).get(this.id);
-      const prior = this.db.query<{id:number},[number]>("SELECT id FROM request_steps WHERE session=? AND state='accepted' AND id=turn_id ORDER BY id DESC LIMIT 1").get(this.id);
+      const prior = this.db.query<{id:number},[number]>("SELECT id FROM request_steps WHERE session=? AND state='accepted' ORDER BY input DESC LIMIT 1").get(this.id);
       this.db.run("UPDATE request_steps SET state='unknown' WHERE session=? AND state='accepted'",[this.id]);
       if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
@@ -672,9 +672,13 @@ export class Session {
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
       if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
-        const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
-        if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
-          context.systemPrompt += '\nОбнаружены повторные сбои или пробелы в поручениях. При сверке вызови commitments. Проверь повторяемость перед skill_propose. Ничего не перезапускай.';
+        try {
+          const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
+          if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
+            context.systemPrompt += '\nОбнаружены повторные сбои или пробелы в поручениях. При сверке вызови commitments. Проверь повторяемость перед skill_propose. Ничего не перезапускай.';
+        } catch {
+          console.error('Не удалось проверить журнал поручений');
+        }
       }
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
@@ -877,7 +881,7 @@ export class Session {
         : turn.terminalFailure || failure ? 'failed' : awaitingCodexEnd || !completed ? 'unknown'
         : turn.noReply || !turn.answer ? 'silent' : taskOutcome(turn.answer);
       try {
-        finishStep(this.db,turn.items[0].id,state,turn.evidence,turn.answer);
+        finishStep(this.db,turn.items[0].id,state,turn.evidence,turn.answer,turn.inbox.latest);
       } catch {
         // A missing outcome is safer than blocking delivery of the report and the next turn.
         console.error('Не удалось записать исход поручения');
@@ -905,7 +909,7 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.({ ...turn.limit, sourceId:turn.items[0]?.id, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.({ ...turn.limit, sourceId:turn.inbox.latest ?? turn.items[0]?.id, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.

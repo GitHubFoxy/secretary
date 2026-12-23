@@ -1833,8 +1833,10 @@ test('commitments: уточнение принято до send, отказ и п
   expect(page.steps).toHaveLength(3);
   expect(page.steps[1]).toMatchObject({id:next,turn_id:first,rejected:expect.any(Number)});
   expect(page.steps[2]).toMatchObject({parent:next,kind:'send'});
-  calls[0].answer('Ответ');
+  calls[0].answer('Передам');
   await flush();
+  const {weekly} = await import('./commitments');
+  expect(weekly(sessions.db,0).steps.some(s=>s.gap==='promise_without_send')).toBe(false);
 });
 
 test('commitments: отказ журнала при завершении не оставляет занятый ход', async () => {
@@ -1887,6 +1889,9 @@ test('commitments: #485 лимит → рестарт → продолжение
     servers.push(a.server);
     const id = a.sessions.get(1).send('Проверить #485',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
     a.calls[0].start();
+    a.calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return 'accepted'});
+    const correction = a.sessions.get(1).send('Только на стенде',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+    await flush();
     const error = {codexErrorInfo:'usageLimitExceeded', resetsAt:Math.floor(Date.now()/1000)+3600};
     a.calls[0].options.onEvent({method:'error', params:{willRetry:false,error}});
     a.calls[0].options.onEvent({method:'turn/completed', params:{turn:{status:'failed',error}}});
@@ -1902,7 +1907,8 @@ test('commitments: #485 лимит → рестарт → продолжение
     b.calls[0].start();
     b.calls[0].answer('Проверил');
     await flush();
-    expect(weekly(b.db,0).steps[1]).toMatchObject({kind:'resume',parent:id,state:'reported'});
+    expect(weekly(b.db,0).steps[1]).toMatchObject({id:correction,turn_id:id,state:'limit'});
+    expect(weekly(b.db,0).steps[2]).toMatchObject({kind:'resume',parent:correction,state:'reported'});
     b.db.close();
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
@@ -1935,4 +1941,27 @@ test('commitments: #543, потерянный ACK, отмена и повтор�
   calls[2].start();
   calls[2].answer('Ответ');
   await flush();
+});
+
+test('commitments: рестарт между отправкой и ACK оставляет неизвестный исход без повтора', async () => {
+  const dir = mkdtempSync(join(tmpdir(),'commitment-'));
+  const file = join(dir,'db');
+  const {weekly} = await import('./commitments');
+  try {
+    const a = setup(undefined,undefined,undefined,undefined,[],undefined,file);
+    servers.push(a.server);
+    const uuid = crypto.randomUUID();
+    const text = 'Не запускать повторно';
+    a.sessions.get(1).send(text,[],false,false,undefined,[],uuid,undefined,false,{});
+    a.calls[0].options.onDispatching();
+    expect(weekly(a.db,0).steps[0].state).toBe('dispatching');
+    a.db.close();
+    const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
+    servers.push(b.server);
+    b.sessions.get(1).send(text,[],false,false,undefined,[],uuid,undefined,false,{});
+    await flush();
+    expect(b.calls).toHaveLength(0);
+    expect(weekly(b.db,0).steps).toMatchObject([{state:'unknown',text:null}]);
+    b.db.close();
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

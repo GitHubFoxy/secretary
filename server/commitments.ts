@@ -8,6 +8,7 @@ export function prepareCommitments(db: Database) {
     created INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'queued', input INTEGER,
     turn_id INTEGER, result INTEGER, report TEXT, schedule INTEGER, promise INTEGER, rejected INTEGER, verified INTEGER, deployed INTEGER, replaced INTEGER
   )`);
+  db.run("CREATE INDEX IF NOT EXISTS request_root ON request_steps(id) WHERE kind='request'");
   db.run('CREATE INDEX IF NOT EXISTS request_parent ON request_steps(parent)');
   db.run('CREATE INDEX IF NOT EXISTS request_turn ON request_steps(turn_id)');
   db.run('CREATE INDEX IF NOT EXISTS request_report ON request_steps(report) WHERE report IS NOT NULL');
@@ -16,7 +17,7 @@ export function prepareCommitments(db: Database) {
   END`);
 }
 
-export type Origin = {kind:'request'} | {kind:'send'|'resume'; parent:number} | {kind:'report'; report:string};
+export type Origin = {kind:'request'} | {kind:'send'|'resume'|'limit_notice'; parent:number} | {kind:'report'; report:string};
 
 export function track(db:Database, id:number, session:number, created:number, origin:Origin) {
   if (origin.kind === 'request') {
@@ -30,10 +31,10 @@ export function track(db:Database, id:number, session:number, created:number, or
     SELECT ?,?,?,?,id FROM request_steps WHERE id=?`,[id,session,created,origin.kind,parent]);
 }
 
-export function finishStep(db:Database, turn:number, state:string, cursor:number|undefined, answer:string) {
+export function finishStep(db:Database, turn:number, state:string, cursor:number|undefined, answer:string, latest = turn) {
   const promised = /(?:^|\s)(?:передам|поручу|делегирую|отправлю специалисту)(?:\s|[,.!]|$)/iu.test(answer);
-  db.run("UPDATE request_steps SET state=?,result=?,promise=? WHERE turn_id=? AND state='accepted'",
-    [state,cursor ?? null,Number(promised),turn]);
+  db.run("UPDATE request_steps SET state=?,result=?,promise=(id=? AND ?) WHERE turn_id=? AND state='accepted'",
+    [state,cursor ?? null,latest,Number(promised),turn]);
 }
 
 // Only a separate, accepted Owner message can attest success. Never parse agent reports as proof.
@@ -102,7 +103,7 @@ export function weekly(db: Database, after:number, before = Number.MAX_SAFE_INTE
     before: requests.length===30 ? requests[0].id : null,
     steps: steps.map(({pending,...s})=>{
       const state = s.state==='queued' ? pending===1 ? 'dispatching' : pending===0 ? 'queued' : 'unknown' : s.state;
-      const deployment = /выкати|вылож|разверни|задеплой|деплой|выкладк/iu.test(s.text ?? '');
+      const deployment = /выкати|вылож|разверни|задеплой|деплой|выкладк|deploy|на рабочий host/iu.test(s.text ?? '');
       const outcome = s.replaced ? 'superseded' : s.verified && (!deployment || s.deployed) ? 'succeeded' : undefined;
       const gap = outcome || state==='cancelled' ? undefined
         : ['queued','dispatching','accepted'].includes(state) ? (now-s.created>30*60000 ? 'stalled' : undefined)

@@ -408,7 +408,8 @@ export class Sessions {
       const schedule = this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился',
         undefined, new Date(at).toISOString(), now, route);
       if (sourceId) this.db.run("UPDATE request_steps SET schedule=? WHERE id=? AND state='limit'",[schedule.id,sourceId]);
-      if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)));
+      if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
+        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
     };
     session.onComplete = (answer, source, reportId) => {
       const discard = () => this.reports.discard(reportId);
