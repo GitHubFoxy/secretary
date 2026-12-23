@@ -198,3 +198,13 @@ test('#204 отмена после fired до notify подтверждаетс�
     expect(snapshot.reminders[0].observed).toBe(phase==='posted'?'posted':'cancelled');
   }
 });
+
+test('#204 владелец может отменить доставку при заблокированном канале после fired',async () => {
+  const {db,sync,post} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  await sync([{id,rev,kind:'fired',seq:1,eventId:'a'},{id,rev,kind:'paused',reason:'channel',seq:2,eventId:'b'}]);
+  const result = await post({op:'cancel',id,rev});
+  expect(result.reminders[0]).toMatchObject({desired:'cancel',observed:'pending'});
+});

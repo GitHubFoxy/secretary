@@ -38,7 +38,8 @@ export function geoRequest(db: Database, source: string, input: string) {
       return 'Телефон занят очисткой дома или уже хранит пять напоминаний. Оставил черновик.';
     return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Для настройки открой карточку на телефоне.');
   }
-  const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
+  const rules = db.query(`SELECT * FROM geo_rules WHERE desired IN ('active','draft')
+    OR (? AND desired='complete' AND observed='fired') ORDER BY rowid DESC`).all(cancel ? 1 : 0) as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
   if (edit || status || office) {
     // In MCP the current user event is already committed. Direct chat commits it afterwards.
@@ -127,7 +128,8 @@ function change(db:Database,data:any) {
     check(rule?.desired==='draft' && assign(db,id,data.deviceId));
     return;
   }
-  check(rule && !delivered.has(rule.observed) && ['draft','active'].includes(rule.desired));
+  check(rule && ((op==='cancel' && rule.desired==='complete' && rule.observed==='fired') ||
+    (!delivered.has(rule.observed) && ['draft','active'].includes(rule.desired))));
   check(op==='cancel' || op==='edit');
   const text = op==='edit' ? data.text?.trim() : rule.text;
   check(text && text.length<=500);
@@ -160,6 +162,10 @@ function receive(db:Database,deviceId:string,event:any) {
     check(rule.desired==='forget' && rule.rev===rev);
     db.query("UPDATE geo_rules SET observed='forgotten',lastAckAt=? WHERE id=?").run(Date.now(),id);
     db.query('UPDATE geo_commands SET ack=1 WHERE id=? AND rev=?').run(id,rev);
+    return eventId;
+  }
+  if (rule.observed==='fired' && kind==='paused' && rev===rule.rev && seq>rule.seq) {
+    db.query('UPDATE geo_rules SET reason=?,seq=?,lastAckAt=? WHERE id=?').run(reason,seq,Date.now(),id);
     return eventId;
   }
   const final = delivered.has(kind);
