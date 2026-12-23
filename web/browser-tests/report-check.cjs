@@ -63,9 +63,39 @@ async function checkReturn(browser, width, count) {
   await page.close();
 }
 
+async function checkPreview(browser, width) {
+  const touch = width < 600;
+  const page = await browser.newPage({viewport:{width,height:844},hasTouch:touch,isMobile:touch});
+  page.setDefaultTimeout(4000);
+  const act = locator => touch ? locator.tap() : locator.click();
+  const shot = state => process.argv[3] && page.screenshot({path:path.join(process.argv[3], width+'-single-'+state+'.png')});
+  const messages = ['**Готово.** [Скачать план](https://example.org/plan)',
+    '**Проверка завершена.**\n\n- Сборка прошла\n- Макеты обновлены\n- Данные сохранены\n- Ссылки проверены\n- Документация готова\n\n[Полный отчёт](https://example.org/details)',
+    '**Результаты** [Сводка](https://example.org/summary) — ' + 'Проверили длинную строку с переносами. '.repeat(18)]
+    .map((text,i) => ({kind:'report',cursor:i+1,text,report:{id:i+2,harness:'codex'}}));
+  await openChat(page, messages, ['План','Дизайн','Аналитика'].map((name,i)=>({name,id:i+2,status:'idle',harness:'codex'})));
+  const compact = page.locator('.compact .md');
+  await compact.last().waitFor();
+  assert.deepEqual(await compact.evaluateAll(nodes => nodes.map(n=>Math.round(n.clientHeight/parseFloat(getComputedStyle(n).lineHeight)))),[1,5,5]);
+  await shot('preview');
+  await act(page.getByText('Проверка завершена.',{exact:true}));
+  const link = page.getByRole('link',{name:'Полный отчёт'});
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'),'https://example.org/details');
+  assert.equal(await compact.count(),2);
+  await shot('expanded');
+  await link.evaluate(el=>el.addEventListener('click',e=>e.preventDefault()));
+  await act(link);
+  assert.equal(await compact.count(),2);
+  await page.close();
+}
+
 (async () => {
   const browser = await chromium.launch({headless:!process.env.DISPLAY, executablePath:process.env.CHROMIUM || '/usr/bin/chromium'});
   try {
+    for (const width of [390,1280]) {
+      await checkPreview(browser, width);
+    }
     for (const width of [390,1280]) for (const count of [1,20,43]) await checkReturn(browser, width, count);
   } finally {
     await browser.close();

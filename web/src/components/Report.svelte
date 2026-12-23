@@ -60,6 +60,34 @@
   </div>
   {#if message.caption}<div role="status" class="mb-1 text-xs text-neutral-400">{message.caption}</div>{/if}
   <div class="relative min-w-0">
-    <div bind:this={preview} class={expanded ? '' : 'max-h-24 overflow-hidden'}><Markdown text={message.text} /></div>
+    <div bind:this={preview} class:compact={!expanded}><Markdown text={message.text} /></div>
   </div>
 </div>
+
+<style>
+  /* В превью все элементы Markdown участвуют в одном потоке строк. */
+  .compact :global(.md) {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 5;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+  .compact :global(.md *) {
+    display: inline;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: inherit;
+    line-height: inherit;
+    white-space: normal;
+    vertical-align: baseline;
+  }
+  .compact :global(.md button) { display: none; }
+  .compact :global(.md li)::before { content: '• '; }
+  .compact :global(.md :is(p, li, tr, pre, h1, h2, h3, h4, h5, h6):not(:last-child))::after {
+    content: '\A';
+    white-space: pre;
+  }
+  .compact :global(.md :is(td, th):not(:last-child))::after { content: ' · '; }
+</style>

@@ -294,3 +294,9 @@ test('процесс Specialist добавляется один раз и пос
   ensurePersona(dir);
   expect(existsSync(path)).toBe(false);
 });
+
+test('Codex показывает только части своего final_answer до завершения элемента', async () => {
+  const turn = run(codexTurn,'STREAM');
+  expect(await turn.result).toBe(true);
+  expect(turn.previews).toEqual(['Первая','Первая часть',null]);
+});
