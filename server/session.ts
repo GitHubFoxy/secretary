@@ -152,7 +152,6 @@ export class Session {
     return turn.pilot.proposal.submit(args);
   }
 
-  get todoKey() { return this.acceptedItem ? this.turn?.todoKey : undefined; }
   get preview() { return this.turn?.preview; }
 
   private clearPreview(turn: ActiveTurn) {
@@ -327,6 +326,8 @@ export class Session {
   }
 
   // The message is stored before returning: the client only gets a confirmation for a stored message.
+  get todoKey() { return this.acceptedItem ? this.turn?.todoKey : undefined; }
+
   deliveryStatus(queueId: number) {
     return this.queue.status(queueId);
   }
