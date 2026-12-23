@@ -142,3 +142,13 @@ test('#204 старое подтверждение удаления не дол�
   expect(await post({op:'forget',id,rev:forgotten.rev})).toBe(409);
   expect((await sync()).reminders[0].desired).toBe('active');
 });
+
+test('#204 получение fired без отмены завершает правило, не посылая телефону отмену',async () => {
+  const {db,sync} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const event = {id,rev,kind:'fired',seq:1,eventId:'a'};
+  expect((await sync([event])).reminders[0].desired).toBe('complete');
+  expect((await sync([{...event,seq:2,eventId:'b',kind:'posted'}])).reminders[0].desired).toBe('complete');
+});

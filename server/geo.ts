@@ -109,8 +109,8 @@ function change(db:Database,data:any) {
     check(rule?.deviceId && rule.desired!=='forget');
     db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
     const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
-      observed=CASE WHEN observed IN ('posted','done','uncertain','fired') THEN observed ELSE 'pending' END,
-      reason=NULL WHERE deviceId=? AND observed!='forgotten' RETURNING id`).all(rule.deviceId) as {id:string}[];
+      observed=CASE WHEN observed IN (${[...delivered].map(()=>'?').join(',')}) THEN observed ELSE 'pending' END,
+      reason=NULL WHERE deviceId=? AND observed!='forgotten' RETURNING id`).all(...delivered,rule.deviceId) as {id:string}[];
     for (const item of affected) command(db,item.id);
     return;
   }
@@ -165,7 +165,8 @@ function receive(db:Database,deviceId:string,event:any) {
     version = placeVersion;
     db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
   }
-  const desired = rule.desired==='forget' ? 'forget' : cancelled || final ? 'cancel' : rule.desired;
+  const desired = rule.desired !== 'active' ? rule.desired :
+    cancelled ? 'cancel' : final ? 'complete' : 'active';
   db.query(`UPDATE geo_rules SET observed=?,seq=max(seq,?),placeVersion=?,lastAckAt=?,
     reason=?,desired=? WHERE id=?`).run(kind,seq,version,Date.now(),reason,desired,id);
   db.query('UPDATE geo_commands SET ack=1 WHERE id=? AND rev=?').run(id,rev);
