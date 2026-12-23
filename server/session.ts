@@ -315,7 +315,6 @@ export class Session {
     this.onComplete = undefined;
   }
 
-  // An ordinary message waits for the turn to end. An immediate one interrupts the running turn and goes next.
   // The message is stored before returning: the client only gets a confirmation for a stored message.
   deliveryStatus(queueId: number) {
     return this.queue.status(queueId);
@@ -328,7 +327,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string} = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -339,7 +338,10 @@ export class Session {
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : []), ...(independentVoice ? ['independentVoice'] : []), ...(mode === 'steer' ? [mode] : [])])).digest('hex');
+    // Hash the request, never whether a turn happened to be running on the first attempt.
+    const chatSteer = typeof ownerInput === 'object' && ownerInput.steer && !!clientMessageId &&
+      !immediate && !voice && !callId && !images.length && !files.length;
+    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : []), ...(independentVoice ? ['independentVoice'] : []), ...(chatSteer ? ['chat-steer'] : mode === 'steer' ? [mode] : [])])).digest('hex');
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
@@ -351,6 +353,9 @@ export class Session {
     }
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
+    if (chatSteer && this.turn) {
+      mode = this.turn.voice || this.turn.pilot || !this.turn.items.length ? 'follow_up' : 'steer';
+    }
     let cleared: ReturnType<typeof acceptDraft>;
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
@@ -397,6 +402,7 @@ export class Session {
   cancelQueued(id: unknown) {
     if (this.row.node_id === null) throw new Error('Отмена доступна только на Node');
     this.queue.cancel(id, this.turn?.items ?? []);
+    this.turn?.inbox.pump();
   }
 
   sendQueued(id: unknown) {

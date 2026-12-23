@@ -140,7 +140,7 @@ async function run(browser) {
         sent.map((m) => m.text),
         texts,
       );
-      assert.ok(sent.every((m) => m.immediate === false));
+      assert.ok(sent.every((m) => m.immediate === false && m.mode === 'steer'));
       const ids = sent.map((m) => m.clientMessageId);
       assert.equal(new Set(ids).size, texts.length);
       const pending = ids.slice(stage === 'after' ? 1 : 0);
