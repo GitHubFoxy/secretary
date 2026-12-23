@@ -298,7 +298,7 @@
     const cancelled = () => !connected || !sessionsReceived || !historyLoaded || historyLoading ||
       sessionUnavailable || !messageReceipts || hostChanged || historyHost !== host || connectionEpoch !== epoch ||
       selected !== id || current?.id !== id || remote || !history.includes(source);
-    if (source && !cancelled()) scrollRequest = source.retryPhotoId;
+    if (source?.retryPhotoId && !cancelled()) scrollRequest = source.retryPhotoId;
     return retryCancelledPhoto(delivery, host, id, source, cancelled);
   }
   setContext('retryCancelledPhoto', {

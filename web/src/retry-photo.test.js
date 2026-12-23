@@ -61,7 +61,7 @@ test('без подтверждённой отмены фото или при с
   const delivery = makeDelivery();
   for (const change of [
     {kind:'user'}, {kind:'uncertain'}, {kind:'preparing'}, {kind:'report'}, {kind:'system'},
-    {report:{id:5}}, {canRetryPhoto:undefined}, {clientMessageId:undefined},
+    {report:{id:5}}, {canRetryPhoto:undefined}, {retryPhotoId:undefined}, {clientMessageId:undefined},
     {images:[]}, {images:[{data:'AA==',video:{time:0}}]},
   ]) await expect(retry(delivery, {...source, ...change})).rejects.toThrow('недоступно');
   let stale = false;

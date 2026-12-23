@@ -186,7 +186,7 @@
           {:else}{deliveryCaption(m, connected)}{/if}</span>
       {/if}
       {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
-      {#if m.kind === 'cancelled' && m.canRetryPhoto && m.clientMessageId && !m.report && !voice}
+      {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
         <RetryPhoto {sessionId} message={m} {connected} />
       {/if}
       {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
