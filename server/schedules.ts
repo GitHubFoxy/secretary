@@ -94,7 +94,10 @@ export class Schedules {
         continue;
       }
       const next = row.cron ? nextCron(row.cron, now) : null;
-      session.enqueueScheduled(`[по расписанию] ${row.text}\nЗапланировано: ${new Date(row.next_run!).toISOString()}`, () => {
+      session.enqueueScheduled(`[по расписанию] ${row.text}\nЗапланировано: ${new Date(row.next_run!).toISOString()}`, id => {
+        if (!row.cron) this.db.run(`INSERT INTO request_steps(id,session,created,kind,parent)
+          SELECT ?,session,?,'resume',id FROM request_steps WHERE schedule=? AND session=? AND state='limit'`,
+          [id,now,row.id,row.session_id]);
         if (row.cron) this.db.query('UPDATE schedules SET next_run = ?, last_run = ? WHERE id = ?').run(next, row.next_run, row.id);
         else this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
       }, row.delegated);

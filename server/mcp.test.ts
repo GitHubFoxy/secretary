@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -892,13 +892,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'commitments'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string)=>name !== 'commitments').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1067,7 +1067,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'commitments'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);
@@ -1774,3 +1774,165 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
     expect(calls).toHaveLength(1);
   });
 }
+
+test('commitments: HTTP MCP → Specialist → Worker → возврат в #1, повтор UUID и граница доступа', async () => {
+  const {sessions,server,calls,callTool} = setup();
+  servers.push(server);
+  const owner = sessions.get(1);
+  const ask = (text:string) => owner.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  const first = ask('Проверь пульсацию и выложи');
+  calls[0].start();
+  const send = {name:'UI',folder:'/tmp/p',message:'Проверь фон',mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  const child = (await callTool(1,'send',send)).data;
+  expect(child.id).toBeGreaterThan(1);
+  expect((await callTool(1,'send',send)).data.id).toBe(child.id);
+  calls[1].start();
+  expect((await callTool(child.id,'commitments')).isError).toBe(true);
+  const worker = await callTool(child.id,'send',{name:'CSS',message:'Проверь CSS',mode:'follow_up',clientMessageId:crypto.randomUUID()});
+  expect(worker.isError).toBe(false);
+  calls[2].start();
+  calls[0].answer('Передам');
+  calls[1].answer('Жду');
+  await flush();
+  calls[2].answer('PRIVATE_WORKER_RESULT');
+  await flush();
+  for (let i=3;i<calls.length;i++) {
+    calls[i].start();
+    calls[i].answer('Ответ');
+    await flush();
+  }
+  expect((await callTool(1,'commitments')).isError).toBe(true);
+  ask('Что я просил за неделю?');
+  calls.at(-1)!.start();
+  const page = (await callTool(1,'commitments')).data;
+  expect(page.steps.filter((s:any)=>s.kind==='send')).toHaveLength(2);
+  expect(page.steps[0]).toMatchObject({id:first,state:'reported',gap:'deployment_unconfirmed'});
+  expect(page.steps[1]).toMatchObject({session:child.id,parent:first});
+  expect(page.steps[2]).toMatchObject({session:worker.data.id,parent:child.queueId});
+  expect(page.steps.some((s:any)=>s.session===1 && s.kind==='report' && s.input)).toBe(true);
+  expect(JSON.stringify(page)).not.toContain('PRIVATE_WORKER_RESULT');
+  calls.at(-1)!.answer('Ответ');
+  await flush();
+});
+
+test('commitments: уточнение принято до send, отказ и повторное подключение с тем же UUID', async () => {
+  const {sessions,server,calls,callTool} = setup();
+  servers.push(server);
+  const owner = sessions.get(1);
+  const send = (text:string,id=crypto.randomUUID()) => owner.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true});
+  const first = send('Шапка');
+  calls[0].start();
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return 'accepted'});
+  const uuid = crypto.randomUUID();
+  const next = send('Только яркость',uuid);
+  await flush();
+  send('Только яркость',uuid);
+  expect((await callTool(1,'send',{id:9876,message:'Проверь'})).isError).toBe(true);
+  await callTool(1,'send',{name:'UI',folder:'/tmp/p',message:'Проверь яркость'});
+  const page = (await callTool(1,'commitments')).data;
+  expect(page.steps).toHaveLength(3);
+  expect(page.steps[1]).toMatchObject({id:next,turn_id:first,rejected:expect.any(Number)});
+  expect(page.steps[2]).toMatchObject({parent:next,kind:'send'});
+  calls[0].answer('Ответ');
+  await flush();
+});
+
+test('commitments: отказ журнала при завершении не оставляет занятый ход', async () => {
+  const {db,sessions,server,calls} = setup();
+  servers.push(server);
+  const owner = sessions.get(1);
+  owner.send('Фон',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  db.run("CREATE TRIGGER broken BEFORE UPDATE OF result ON request_steps BEGIN SELECT RAISE(ABORT,'disk'); END");
+  owner.send('Дальше');
+  calls[0].answer('Ответ');
+  await flush();
+  expect(calls[1].text).toContain('Дальше');
+  calls[1].start();
+  calls[1].answer('Ответ');
+  await flush();
+});
+
+test('commitments: обещание, длинная просьба, проверка, выкладка и замена требуют разных доказательств', async () => {
+  const {db,sessions,server,calls} = setup();
+  servers.push(server);
+  const {weekly} = await import('./commitments');
+  const ask = async (text:string, answer='Ответ') => {
+    const id = sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    calls.at(-1)!.start();
+    calls.at(-1)!.answer(answer);
+    await flush();
+    return id;
+  };
+  const id = await ask('Исправь фон ' + ' '.repeat(510) + 'и выложи','Передам специалисту');
+  const root = () => weekly(db,0).steps[0];
+  expect(root().gap).toBe('promise_without_send');
+  await ask('Проверено #'+id+': не работает');
+  expect(root().verified).toBeNull();
+  await ask('Проверено по просьбе №'+id);
+  expect(root().outcome).toBeUndefined();
+  await ask('Выложено по просьбе №'+id);
+  expect(root().outcome).toBe('succeeded');
+  const old = await ask('Вместо этого исправь #543');
+  await ask('Заменяю по просьбе №'+old);
+  expect(weekly(db,0).steps.find(s=>s.id===old)?.outcome).toBe('superseded');
+});
+
+test('commitments: #485 лимит → рестарт → продолжение, исходная команда не повторяется', async () => {
+  const dir = mkdtempSync(join(tmpdir(),'commitment-'));
+  const file = join(dir,'db');
+  const {weekly} = await import('./commitments');
+  try {
+    const a = setup(undefined,undefined,undefined,undefined,[],undefined,file);
+    servers.push(a.server);
+    const id = a.sessions.get(1).send('Проверить #485',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    a.calls[0].start();
+    const error = {codexErrorInfo:'usageLimitExceeded', resetsAt:Math.floor(Date.now()/1000)+3600};
+    a.calls[0].options.onEvent({method:'error', params:{willRetry:false,error}});
+    a.calls[0].options.onEvent({method:'turn/completed', params:{turn:{status:'failed',error}}});
+    a.calls[0].end(false);
+    await flush();
+    expect(weekly(a.db,0).steps[0].state).toBe('limit');
+    a.db.close();
+    const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
+    servers.push(b.server);
+    for(let i=0;i<2;i++) b.sessions.schedules.tick(Date.now()+7200000);
+    expect(b.calls).toHaveLength(1);
+    expect(b.calls[0].text).toContain('Лимит подписки сбросился');
+    b.calls[0].start();
+    b.calls[0].answer('Проверил');
+    await flush();
+    expect(weekly(b.db,0).steps[1]).toMatchObject({kind:'resume',parent:id,state:'reported'});
+    b.db.close();
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('commitments: #543, потерянный ACK, отмена и повторная ошибка не становятся успехом', async () => {
+  const {db,sessions,server,calls} = setup();
+  servers.push(server);
+  const {weekly} = await import('./commitments');
+  const owner = sessions.get(1);
+  const ask = (text:string,steer=false) => owner.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer});
+  ask('Проверь #543');
+  calls[0].start();
+  const cancel = ask('PRIVATE_CANCEL');
+  owner.queue.cancel(cancel,[]);
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch(); throw Error('ACK')});
+  ask('PRIVATE_UNKNOWN',true);
+  await flush();
+  calls[0].answer('Ошибка');
+  await flush();
+  ask('Проверь снова');
+  calls[1].start();
+  calls[1].answer('Ошибка');
+  await flush();
+  const page = weekly(db,0);
+  expect(page.steps.map(s=>s.state)).toEqual(['failed','cancelled','unknown','failed']);
+  expect(JSON.stringify(page)).not.toContain('PRIVATE_');
+  expect(page.repeatedFailures[0].turns).toHaveLength(2);
+  ask('Итог');
+  expect(calls[2].options.systemPrompt).toContain('Обнаружены повторные сбои');
+  calls[2].start();
+  calls[2].answer('Ответ');
+  await flush();
+});

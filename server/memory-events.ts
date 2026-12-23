@@ -12,7 +12,7 @@ export class MemoryEvents {
 
   filter(event: any) {
     const update = event.params?.update;
-    if (update?.sessionUpdate === 'tool_call' && /memory_search/i.test(update.title)) {
+    if (update?.sessionUpdate === 'tool_call' && /memory_search|commitments/i.test(update.title)) {
       this.calls.add(update.toolCallId);
     }
     if (update?.toolCallId && this.calls.has(update.toolCallId)) return;
@@ -26,19 +26,19 @@ export class MemoryEvents {
     const blocks = event.message?.content;
     if (Array.isArray(blocks)) {
       for (const block of blocks) {
-        if (block?.type === 'tool_use' && block.name === 'mcp__secretary__memory_search')
+        if (block?.type === 'tool_use' && ['mcp__secretary__memory_search','mcp__secretary__commitments'].includes(block.name))
           this.calls.add(block.id);
       }
       if (blocks.some(b => b?.type === 'tool_result' && this.calls.has(b.tool_use_id))) return;
     }
     const item = event.params?.item;
-    if (item?.type === 'mcpToolCall' && item.tool === 'memory_search') {
+    if (item?.type === 'mcpToolCall' && ['memory_search','commitments'].includes(item.tool)) {
       return;
     }
     if (!this.privateInput) return event;
     // A terminal Codex frame may contain the entire list of completed items.
     return JSON.parse(JSON.stringify(event, (_, value) => {
-      if (value?.type === 'mcpToolCall' && value.tool === 'memory_search') return undefined;
+      if (value?.type === 'mcpToolCall' && ['memory_search','commitments'].includes(value.tool)) return undefined;
       if (this.input && typeof value === 'string') return value.replaceAll(this.input, '');
       return value;
     }));

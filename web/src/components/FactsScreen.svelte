@@ -149,6 +149,11 @@
             <h2 class="font-medium">Факты · {data.facts.length}</h2>
             <button class="btn" disabled={busy} onclick={() => edit()}>Добавить факт</button>
           </div>
+          {#each data.suggestions ?? [] as suggestion (suggestion.value)}
+            <button class="btn" disabled={busy} onclick={() => edit(suggestion)}>
+              Повторяющееся предпочтение. Проверить и добавить — {suggestion.value}
+            </button>
+          {/each}
           {#each data.facts as fact (fact.key)}
             <article class="rounded-xl border border-neutral-800 bg-neutral-900/50 px-3 pt-3">
               <h3 class="font-medium text-white">{fact.key}</h3>

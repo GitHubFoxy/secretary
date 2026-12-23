@@ -9,8 +9,10 @@ export class TurnInbox {
   private sending?: Promise<void>;
   private closed = false;
   dispatched?: Message;
+  latest?: number;
+  ownerClarified = false;
 
-  constructor(private queue: MessageQueue, private route: ReportRoute) {}
+  constructor(private queue: MessageQueue, private route: ReportRoute, private turnId?:number) {}
 
   offer(item: Message) {
     if (this.closed) return;
@@ -64,7 +66,9 @@ export class TurnInbox {
       }
       if (!this.queue.has(item)) return;
       if (result === 'accepted' && this.dispatched) {
-        this.queue.accept([item], () => {});
+        this.queue.accept([item], () => {}, this.turnId);
+        if (item.plainMessage) this.latest = item.id;
+        if (item.ownerInput) this.ownerClarified = true;
       } else {
         // Only a definitive refusal can undo the dispatch marker.
         this.closed = true;

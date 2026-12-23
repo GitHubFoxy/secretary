@@ -1,4 +1,5 @@
 import { writeEvent } from './database';
+import { preferences } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { AutoSkills } from './auto-skills';
 import { Facts } from './facts';
@@ -56,7 +57,9 @@ export class FactAccess {
     const {scope} = this.binding(row);
     const projects = this.sessions.list().filter(s => this.eligible(s) && isSpecialist(s)).map(s =>
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
-    return {scope, projects, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts:this.facts.list(scope), canJoin:this.canJoin(row, scope)};
+    const facts = this.facts.list(scope);
+    const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
+    return {scope, projects, suggestions, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
   decide(cmd: Target & {action:string; version:number; revision:number}) {
@@ -113,6 +116,7 @@ export class FactAccess {
       if (!write()) return false;
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
+        this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
         this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
         this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
           (SELECT MAX(rowid) FROM events WHERE session_id=?),0) WHERE session_id=?`, [id,id]);
