@@ -26,7 +26,7 @@ async function request(command) {
   const auto = { enabled: true, revision: 3, versions: [{
     id: 2, state: 'pending', instruction: 'Проверить количество', capabilities: ['summary.text'], permissions: [],
   }] };
-  return { scope, projects, auto: command.id === 1 ? auto : undefined, facts: imported ? [imported] : facts, canJoin: command.id === 2 && scope === 'a' };
+  return { scope, projects, suggestions: command.id===1 ? [{value:'Мне удобнее кратко'}] : [], auto: command.id === 1 ? auto : undefined, facts: imported ? [imported] : facts, canJoin: command.id === 2 && scope === 'a' };
 }
 
 const file = 'memory.md', text = 'До\r\n  Проверить  сборку\r\nи тесты  \r\nПосле';
@@ -36,7 +36,7 @@ window.fetch = async (url, options) => {
   if (url === '/settings/memory?name=' + file) return { ok: true, json: async () => ({ text, version: 'v3' }) };
   return { ok: true, json: async () => ({}) };
 };
-mount(ProfileScreen, { target: document.body, props: { request } });
+mount(ProfileScreen, { context: new Map([['hostFetch', window.fetch]]), target: document.body, props: { request } });
 
 function check(ok, message) {
   if (!ok) throw Error(message);
@@ -71,6 +71,12 @@ export async function run(snapshot = async () => {}) {
   find('summary').click();
   await click('Одобрить');
   mutation('autoSkillDecision', { action: 'approve', version: 2, revision: 3 });
+  await click('Повторяющееся предпочтение. Проверить и добавить — Мне удобнее кратко');
+  check(find('textarea').value==='Мне удобнее кратко' && !calls.some(c=>c.type==='factSave'), 'Нужно подтверждение');
+  fill('input','Стиль');
+  await tick();
+  await click('Сохранить факт');
+  mutation('factSave',{key:'Стиль',value:'Мне удобнее кратко',version:0});
   await click('Добавить факт');
   fill('input', 'Язык');
   fill('textarea', 'я'.repeat(301));

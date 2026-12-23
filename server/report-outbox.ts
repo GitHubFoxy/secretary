@@ -50,7 +50,8 @@ export class ReportOutbox {
     // A standalone Specialist can reply only to the Secretary recorded by the Host.
     const delegated = source.parent_id === null && parent.id === SECRETARY_ID && isSpecialist(source) && !isInternal(source);
     if ((!delegated && source.parent_id !== parent.id) || parent.info.orphaned_worker) return commit();
-    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { mode:'steer', commit });
-    else parent.enqueueReport(report.text, commit);
+    const origin = {kind:'report' as const, report:report.id};
+    if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { origin, mode:'steer', commit });
+    else parent.enqueueReport(report.text, commit, false, origin);
   }
 }

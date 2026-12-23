@@ -112,6 +112,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return sessions.facts.skills.run(args.text);
       },
     ]] : []),
+    ...(isSecretary && !independentVoice ? [[
+      'commitments', 'Просьбы владельца за последние 7 суток и цепочки доставки. before — курсор следующей страницы.', {before:{type:'integer',minimum:1}}, [],
+      async ({sessions}:ToolContext, args:any) => sessions.get(SECRETARY_ID).commitments(args.before),
+    ]] : []),
     ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
       async ({sessions, callerId}: ToolContext, args: any) => {
         if (typeof args.query !== 'string') throw new Error('Укажите query');
@@ -191,6 +195,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           throw new Error('Группа доступна только при создании Worker локальным Specialist');
         if ((args.group || lead) && (!mode || !clientMessageId)) throw new Error('Для группы нужны mode и clientMessageId');
         if (lead && args.folder !== undefined) throw new Error('Группа наследует рабочую папку');
+        const parent = independentVoice ? undefined : sessions.get(callerId).requestSource;
         if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
         if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
         if (immediate !== undefined && (typeof immediate !== 'boolean' || mode !== undefined)) throw new Error('Укажите boolean immediate без mode');
@@ -214,7 +219,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           if (isSecretary) {
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
-            const result = sessions.sendToSpecialist(args.id, args.message, { delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
+            const result = sessions.sendToSpecialist(args.id, args.message, { parent, delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
             if (mode !== undefined || clientMessageId === undefined) return result;
             const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
               'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
@@ -224,10 +229,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           const target = resolveTarget(args.id);
           if (mode !== undefined) {
             target.requireAccess();
-            const receipt = target.sendDelegated(args.message, mode, clientMessageId);
+            const receipt = target.sendDelegated(args.message, mode, clientMessageId, false, false, parent);
             return { id: target.id, status: status(target), ...receipt };
           }
-          target.send(args.message, undefined, immediate);
+          target.sendLegacy(args.message, immediate, parent);
           return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
@@ -290,8 +295,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           phase = 'send';
           let receipt;
           if (independentVoice) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
-          else if (mode === undefined) child.send(args.message);
-          else receipt = child.sendDelegated(args.message, mode, clientMessageId);
+          else if (mode === undefined) child.sendLegacy(args.message, false, parent);
+          else receipt = child.sendDelegated(args.message, mode, clientMessageId, false, false, parent);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
           // A lost response from create or send does not prove that the operation failed.
@@ -544,7 +549,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task')
       : transport === 'internal' || (isSecretary && sessions.voiceMcp)
-        ? tools.filter(tool => tool.name !== 'skill_propose' && tool.name !== 'begin_delegation') : tools;
+        ? tools.filter(tool => tool.name !== 'skill_propose' && tool.name !== 'begin_delegation' && tool.name !== 'commitments') : tools;
   }
 
   async function execute(name: string, args: Record<string, unknown>): Promise<any> {
@@ -587,7 +592,11 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     }
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels }, args);
+    const source = name === 'send' && transport !== 'internal' ? sessions.get(callerId).requestSource : undefined;
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels }, args).catch(error => {
+      if (source) sessions.db.run('UPDATE request_steps SET rejected=? WHERE id=?',[Date.now(),source]);
+      throw error;
+    });
     if (name === 'apps' && ['update', 'pin', 'unpin', 'delete'].includes(String(args.action))) onAppsChanged();
     return result;
   }

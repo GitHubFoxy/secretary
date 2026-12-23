@@ -220,7 +220,9 @@ test('Машина в шапке открывает полный путь без
         assert(await running.evaluate(el => el.scrollWidth <= el.clientWidth));
         if (session.node_id) assert((await header.getByText(/MacBook Air/).boundingBox()).width > 20);
         const work = await running.boundingBox();
-        assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 1);
+        assert.equal(await button.getAttribute('aria-haspopup'), 'dialog');
+        assert.equal(await header.getByRole('button',{name:'Мои дела'}).count(), 1);
+        assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 2);
         assert(work.x + work.width <= (await button.boundingBox()).x);
         assert((await header.boundingBox()).height <= 60);
         await shot(n === 1 ? 'running' : 'running-' + n);

@@ -1,4 +1,5 @@
 import { prepareTodos } from './todos';
+import { prepareCommitments } from './commitments';
 import { chatMessage } from './chat';
 import { Database } from 'bun:sqlite';
 import { indexEvent, prepareSearch } from './search';
@@ -131,6 +132,7 @@ export function openDatabase(path: string) {
   db.run(`CREATE TABLE IF NOT EXISTS draft_versions (session_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, edit TEXT NOT NULL)`);
   db.run(`CREATE TABLE IF NOT EXISTS drafts (session_id INTEGER PRIMARY KEY, text TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   prepareTodos(db);
+  prepareCommitments(db);
   prepareSearch(db);
   return db;
 }

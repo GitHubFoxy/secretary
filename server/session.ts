@@ -1,4 +1,5 @@
 import { acceptDraft } from './drafts';
+import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
 import { MemoryEvents } from './memory-events';
 import { confirmReply, flushReplies } from './replies';
@@ -69,6 +70,8 @@ type ActiveTurn = {
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
   reportId?: string;
+  evidence?: number;
+  ownerEvidence?: {cursor:number; text:string};
   errorReport?: string;
   answer: string;
   reply?: { cursor: number; receipt?: PromiseWithResolvers<boolean> };
@@ -111,6 +114,7 @@ export class Session {
       return this.reports.discard(turn.reportId);
     }
     turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
+    this.db.run('UPDATE request_steps SET report=? WHERE id=?',[turn.reportId,turn.inbox.latest ?? turn.items[0].id]);
   }
 
   readonly queue: MessageQueue;
@@ -122,7 +126,7 @@ export class Session {
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string) => void;
-  onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute }, source?: string, recipient?: number) => void;
+  onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
 
   constructor(
     private db: Database,
@@ -162,6 +166,19 @@ export class Session {
     return !!this.turn && !this.stopped && !this.turn.stop.signal.aborted && !this.turn.interrupt.signal.aborted;
   }
 
+  commitments(before?:number) {
+    if (this.id !== SECRETARY_ID || !this.requestSource || !(this.acceptedItem?.ownerInput || this.turn?.inbox.ownerClarified))
+      throw new Error('Нужен принятый текстовый запрос владельца');
+    const page = weekly(this.db, this.facts.afterEvent(this.id), before);
+    this.turn?.memoryEvents?.retrieved(page.steps.flatMap(s => s.text ? [{value:s.text}] : []));
+    return page;
+  }
+
+  get requestSource() {
+    const item = this.acceptedItem;
+    if (item && !this.inPilot && !item.callId && !item.voice) return this.turn?.inbox.latest ?? item.id;
+  }
+
   get preview() { return this.turn?.preview; }
 
   private clearPreview(turn: ActiveTurn) {
@@ -183,9 +200,9 @@ export class Session {
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  enqueueReport(text: string, commit?: () => void, callReport = false) {
+  enqueueReport(text: string, commit?: () => void, callReport = false, origin?:Origin) {
     this.requireAccess();
-    const message = this.queue.add(text, [], false, false, undefined, [], { callReport, mode:'steer', commit });
+    const message = this.queue.add(text, [], false, false, undefined, [], { origin, callReport, mode:'steer', commit });
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(false);
@@ -236,6 +253,7 @@ export class Session {
     })();
     if (intro) turn.delegationIntro = text;
     else if (turn.replies) {
+      turn.ownerEvidence = {cursor,text};
       turn.replies.pending = undefined;
       turn.replies.sent.add(text);
     }
@@ -383,14 +401,18 @@ export class Session {
     return this.queue.status(queueId);
   }
 
-  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false, independentVoice = false) {
+  sendLegacy(text:string, immediate = false, parent?:number) {
+    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
+  }
+
+  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false, independentVoice = false, parent?:number) {
     this.requireAccess();
-    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice);
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent);
     if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -422,6 +444,7 @@ export class Session {
     let cleared: ReturnType<typeof acceptDraft>;
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
+      origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       route: reportRoute(delegated, independentVoice),
       plainMessage:true, clientMessageId, callId, mode,
       commit: digest === undefined ? undefined : pendingId => {
@@ -537,7 +560,7 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit?: () => void, route = ReportRoute.Parent) {
+  enqueueScheduled(text: string, commit?: (id:number) => void, route = ReportRoute.Parent) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
     this.queue.add(text, [], false, false, undefined, [], { commit, route });
@@ -551,8 +574,10 @@ export class Session {
       const accepted = this.db.query<{delegated: ReportRoute}, [number]>(
         'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
       ).get(this.id);
+      const prior = this.db.query<{id:number},[number]>("SELECT id FROM request_steps WHERE session=? AND state='accepted' ORDER BY input DESC LIMIT 1").get(this.id);
+      this.db.run("UPDATE request_steps SET state='unknown' WHERE session=? AND state='accepted'",[this.id]);
       if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
-      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system: true, route: accepted.delegated });
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();
   }
 
@@ -693,7 +718,7 @@ export class Session {
       return;
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
-    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -725,6 +750,15 @@ export class Session {
       const text = compact ? '/compact' : history + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
+      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
+        try {
+          const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
+          if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
+            context.systemPrompt += '\nОбнаружены повторные сбои или пробелы в поручениях. При сверке вызови commitments. Проверь повторяемость перед skill_propose. Ничего не перезапускай.';
+        } catch {
+          console.error('Не удалось проверить журнал поручений');
+        }
+      }
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
@@ -797,6 +831,7 @@ export class Session {
           const final = failed || internal ? '' : answer?.final ?? turn.answer;
           if (callId && turn.delivery === 'accepted') event = {...event, callId, cascade:true};
           const cursor = terminal ? this.writeTerminal(turn, event, final) : writeEvent(this.db, this.id, event);
+          if (answer?.final && !internal) turn.evidence = cursor;
           if (failed || answer?.error) turn.terminalFailure = true;
           if (answer) turn.noReply = answer.noReply || !!(answer.final && repeatedIntro(turn, answer.final));
           if (!internal && answer?.final) turn.answered = true;
@@ -905,14 +940,14 @@ export class Session {
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
     }
     try {
-      this.finish(turn, completed, failure);
+      this.finish(turn, completed, failure, awaitingCodexEnd);
     } finally {
       // A discarded or failed turn never committed the observed reply.
       turn.reply?.receipt?.resolve(false);
     }
   }
 
-  private finish(turn: ActiveTurn, completed: boolean, failure?: string) {
+  private finish(turn: ActiveTurn, completed: boolean, failure?: string, awaitingCodexEnd = false) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
     if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
     // Anything still pending after the turn ended did not reach the harness and goes back to waiting.
@@ -930,6 +965,18 @@ export class Session {
       } catch {
         // Optional skill learning must never strand an accepted turn or its queue.
         console.error('Не удалось сохранить результат обучения автонавыка');
+      }
+    }
+    if (turn.delivery === 'accepted' && turn.items.length && !turn.pilot) {
+      const state = turn.limit ? 'limit' : turn.stop.signal.aborted || turn.userInterrupt ? 'cancelled'
+        : turn.terminalFailure || failure ? 'failed' : awaitingCodexEnd || !completed ? 'unknown'
+        : turn.ownerEvidence ? taskOutcome(turn.ownerEvidence.text)
+        : turn.noReply || !turn.answer ? 'silent' : taskOutcome(turn.answer);
+      try {
+        finishStep(this.db,turn.items[0].id,state,turn.ownerEvidence?.cursor ?? turn.evidence,turn.ownerEvidence?.text ?? turn.answer,turn.inbox.latest);
+      } catch {
+        // A missing outcome is safer than blocking delivery of the report and the next turn.
+        console.error('Не удалось записать исход поручения');
       }
     }
     this.clearPreview(turn);
@@ -955,7 +1002,7 @@ export class Session {
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
     if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
-      try { this.onUsageLimit?.({ ...turn.limit, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
+      try { this.onUsageLimit?.({ ...turn.limit, sourceId:turn.inbox.latest ?? turn.items[0]?.id, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.

@@ -1,3 +1,5 @@
+import { SECRETARY_ID } from './session-id';
+import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { chatReport } from './chat';
 import { writeEvent } from './database';
@@ -148,13 +150,14 @@ export class MessageQueue {
   }
 
   // Urgent messages stand before ordinary ones, each group in arrival order.
-  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
+  add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { origin, ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { origin?: Origin; ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const receivedAt = Date.now();
     const saved = this.db.transaction(() => {
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, receivedAt, ownerInput, plainMessage, system, callReport, callId, mode,
         delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
+      if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
       return row;
     })();
@@ -230,8 +233,8 @@ export class MessageQueue {
     this.db.transaction(() => { for (const item of batch) this.db.query('UPDATE pending_messages SET in_flight = 1 WHERE id = ?').run(item.id); })();
   }
 
-  accept(batch: Message[], commit: () => void) {
-    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit });
+  accept(batch: Message[], commit: () => void, turnId = batch[0]?.id) {
+    this.resolve(batch, item => ({ type: item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit, turnId });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
@@ -260,7 +263,7 @@ export class MessageQueue {
     this.items = [];
   }
 
-  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit }: { commit?: () => void; afterCommit?: (() => void)[] } = {}) {
+  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit, turnId }: { turnId?:number; commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
     const events = live.map(item => ({ ...eventOf(item), ...(item.isolated && {summaryPilot:true}), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
@@ -274,6 +277,13 @@ export class MessageQueue {
           this.db.query('UPDATE voice_operations SET status=? WHERE client_id=? AND target=?').run(status,item.clientMessageId,this.sessionId);
         }
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
+        if (item.isolated) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);
+        else {
+          if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) attest(this.db,item.text,cursors[i],item.id);
+          const type = (events[i] as {type:string}).type;
+          this.db.run('UPDATE request_steps SET input=?,turn_id=?,state=? WHERE id=?',
+            [cursors[i],turnId ?? null,turnId ? 'accepted' : type==='cancelled' ? 'cancelled' : 'unknown',item.id]);
+        }
         this.db.query('DELETE FROM pending_messages WHERE id = ?').run(item.id);
       });
       commit?.();

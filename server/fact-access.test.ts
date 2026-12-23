@@ -151,3 +151,31 @@ test('правка ждёт все треды проекта, затем сбр�
   expect((await ask(other.id)).resume).toBeTruthy();
   db.close();
 });
+
+test('commitments: повтор предпочтения требует одобрения, забывание закрывает историю и подсказки', async () => {
+  const {db,sessions,facts,target,create,ask} = setup();
+  const {weekly} = await import('./commitments');
+  const owner = sessions.get(1);
+  const value = 'Я предпочитаю короткие ответы';
+  for (let i=0;i<2;i++) {
+    owner.send(value,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    await Bun.sleep(0);
+  }
+  expect(facts.view(1).suggestions).toEqual([{value}]);
+  expect(facts.search(1,'короткие')).toEqual([]);
+  const a = await create(), b = await create();
+  expect(facts.view(a.id).suggestions).toBeUndefined();
+  facts.save({...target(1),key:'стиль',value,version:0},markdown);
+  expect(facts.view(1).suggestions).toEqual([]);
+  expect(facts.search(1,'короткие')[0].value).toBe(value);
+  expect(facts.search(a.id,'короткие')).toEqual([]);
+  facts.save({...target(a.id),...input},markdown);
+  facts.join({...target(b.id),from:a.id,fromScope:target(a.id).scope});
+  expect((await ask(b.id)).text).toContain('BLUEBIRD');
+  facts.forget({...target(1),key:'стиль',version:facts.view(1).facts[0].version});
+  expect(facts.view(1).suggestions).toEqual([]);
+  expect(weekly(db,0).steps).toEqual([]);
+  owner.send('Новая просьба',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  expect(weekly(db,facts.afterEvent(1),undefined,Date.now()+3600000).steps[0].gap).toBe('stalled');
+  await Bun.sleep(0);
+});
