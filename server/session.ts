@@ -1,4 +1,4 @@
-import { geoRequest } from './geo';
+import { geoRequest, geoTool } from './geo';
 import { acceptDraft } from './drafts';
 import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
@@ -165,6 +165,14 @@ export class Session {
 
   get managingGroup() {
     return !!this.turn && !this.stopped && !this.turn.stop.signal.aborted && !this.turn.interrupt.signal.aborted;
+  }
+
+  geoReminders(args:Record<string,unknown>) {
+    const item = this.acceptedItem;
+    if (this.id!==SECRETARY_ID || !item?.ownerInput || !item.clientMessageId || this.inPilot ||
+        (item.callId && !this.callSource) || this.turn?.inbox.latest)
+      throw new Error('Нужна принятая реплика владельца');
+    return geoTool(this.db,item.clientMessageId,item.text,args);
   }
 
   commitments(before?:number) {

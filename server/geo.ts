@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 
 // A Host database belongs to one Owner. Location and radio data stay on the phone.
 export function initGeo(db: Database) {
+  db.run('CREATE TABLE IF NOT EXISTS geo_requests(source TEXT PRIMARY KEY, answer TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE NOT NULL, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)');
   db.run('CREATE TABLE IF NOT EXISTS geo_commands(id TEXT, rev INTEGER, deviceId TEXT, operation TEXT, ack INTEGER, PRIMARY KEY(id,rev))');
   db.run('CREATE TABLE IF NOT EXISTS geo_receipts(eventId TEXT PRIMARY KEY, payload TEXT NOT NULL)');
@@ -173,4 +174,20 @@ export async function geoResponse(db:Database,host:string,identity:string,reques
       return new Response(null,{status:409});
     throw error;
   }
+}
+
+// The model may request an operation, but cannot supply a place, text or turn ID.
+export function geoTool(db:Database,source:string,input:string,args:Record<string,unknown>) {
+  if (Object.keys(args).length!==1) throw new Error('Укажи только op');
+  if (args.op==='read') return db.query(`SELECT ${columns} FROM geo_rules ORDER BY rowid DESC`).all();
+  if (args.op!=='apply') throw new Error('Неизвестная операция');
+  return db.transaction(()=>{
+    const prior = db.query('SELECT answer FROM geo_requests WHERE source=?').get(source) as {answer:string}|null;
+    if (prior) return prior.answer;
+    const phrase = input.trim().replace(/^напомни (.+?),? когда (?:я )?(?:приду|вернусь|приеду) домой[.!]?$/iu,'Когда приду домой, напомни $1');
+    const answer = geoRequest(db,source,phrase);
+    if (!answer) throw new Error('Нет однозначной просьбы о возвращении домой');
+    db.query('INSERT INTO geo_requests VALUES(?,?)').run(source,answer);
+    return answer;
+  })();
 }

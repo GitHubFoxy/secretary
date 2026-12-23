@@ -3775,3 +3775,24 @@ test('#204 просьба Owner в чате и финальная расшифр
     'Купить продукты. Где твой дом?', 'Купить продукты. Где твой дом?',
   ]);
 });
+
+test('#204 MCP использует только поручение принятого хода Owner и не выполняет его повторно',async () => {
+  const {sessions,calls} = setup();
+  const api = createDispatcher(sessions);
+  const main = sessions.get(1);
+  const request = 'Напомни купить хлеб, когда вернусь домой';
+  main.send(request);
+  await tick();
+  calls[0].start();
+  await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
+  calls[0].end(true);
+  await tick();
+  main.send(request,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  await tick();
+  calls[1].start();
+  await expect(api.execute('geo_reminders',{op:'apply',text:'другое'})).rejects.toThrow();
+  for (let i=0;i<2;i++) expect(await api.execute('geo_reminders',{op:'apply'})).toContain('Купить хлеб');
+  expect(await api.execute('geo_reminders',{op:'read'})).toHaveLength(1);
+  calls[1].end(true);
+  await tick();
+});
