@@ -136,6 +136,7 @@ export function openDatabase(path: string) {
   prepareCommitments(db);
   prepareSearch(db);
   initGeo(db);
+  addColumn('geo_rules', 'lastTurn TEXT');
   return db;
 }
 

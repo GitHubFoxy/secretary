@@ -4,7 +4,16 @@ import type { Database } from 'bun:sqlite';
 // A Host database belongs to one Owner. Location and radio data stay on the phone.
 export function initGeo(db: Database) {
   db.run('CREATE TABLE IF NOT EXISTS geo_requests(source TEXT PRIMARY KEY, answer TEXT NOT NULL)');
-  db.run('CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)');
+  const deviceSchema = 'CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)';
+  if (db.query(`SELECT 1 FROM pragma_table_info('geo_devices') WHERE name='identity' AND "notnull"=1`).get()) {
+    // The first pilot required a credential even for retired installations.
+    db.transaction(()=>{
+      db.run('ALTER TABLE geo_devices RENAME TO geo_devices_old');
+      db.run(deviceSchema);
+      db.run('INSERT INTO geo_devices SELECT deviceId,identity,name,placeVersion FROM geo_devices_old');
+      db.run('DROP TABLE geo_devices_old');
+    })();
+  } else db.run(deviceSchema);
   db.run('CREATE TABLE IF NOT EXISTS geo_commands(id TEXT, rev INTEGER, deviceId TEXT, operation TEXT, ack INTEGER, PRIMARY KEY(id,rev))');
   db.run('CREATE TABLE IF NOT EXISTS geo_receipts(eventId TEXT PRIMARY KEY, payload TEXT NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS geo_rules (

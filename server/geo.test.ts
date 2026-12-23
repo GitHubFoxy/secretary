@@ -1,11 +1,14 @@
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { expect,test } from 'bun:test';
 import { openDatabase,writeEvent } from './database';
 import { geoRequest, geoResponse } from './geo';
 
 const host = 'test-host';
 const ask = 'Когда приду домой, напомни купить продукты';
-function setup() {
-  const db = openDatabase(':memory:');
+function setup(path=':memory:') {
+  const db = openDatabase(path);
   const deviceId = crypto.randomUUID();
   const post = async (data:object,identity='phone',target=host) => {
     const response = await geoResponse(db,host,identity,new Request('https://example.org/api/geo',{
@@ -221,4 +224,24 @@ test('#204 при нескольких правилах уточнение ме�
   expect((await sync()).reminders).toMatchObject([
     {text:'Взять договор',placeId:'office'}, {text:'Купить продукты',placeId:'home'},
   ]);
+});
+
+test('#204 обновление схемы пилота сохраняет прежнюю карточку, позволяет уточнение и повторную установку', async () => {
+  const folder = mkdtempSync(tmpdir()+'/geo-migrate-');
+  try {
+    const path = folder+'/test.sqlite';
+    const old = new Database(path);
+    old.run('CREATE TABLE geo_devices(deviceId TEXT PRIMARY KEY,identity TEXT UNIQUE NOT NULL,name TEXT NOT NULL,placeVersion INTEGER DEFAULT 0)');
+    old.run("INSERT INTO geo_devices VALUES('old','phone','Test',0)");
+    old.run(`CREATE TABLE geo_rules(id TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL,text TEXT NOT NULL,
+      rev INTEGER DEFAULT 1,deviceId TEXT,placeId TEXT DEFAULT 'home',placeVersion INTEGER DEFAULT 0,
+      desired TEXT DEFAULT 'active',observed TEXT DEFAULT 'pending',reason TEXT,lastAckAt INTEGER,seq INTEGER DEFAULT 0)`);
+    old.run("INSERT INTO geo_rules(id,source,text,deviceId) VALUES('test','1','Продукты','old')");
+    old.close();
+    const {db,sync} = setup(path);
+    writeEvent(db,1,{type:'user',clientMessageId:'1',message:{content:ask}});
+    expect(geoRequest(db,'2','Лучше напомни взять хлеб')).toContain('подтверждения');
+    expect((await sync()).reminders).toEqual([]);
+    db.close();
+  } finally { rmSync(folder,{recursive:true,force:true}); }
 });
