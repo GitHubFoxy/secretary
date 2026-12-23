@@ -106,3 +106,14 @@ test('текст из браузера ждёт без ручной отправ
   expect(splitQueue([item], 'running').waiting[0]).toMatchObject({sendNow:false,caption:'Ожидает передачи'});
   expect(splitQueue([{...item, delivering:true}], 'running').waiting[0]).toMatchObject({sendNow:false,caption:'Передаётся…'});
 });
+
+test('уточнение остаётся в ленте с исходным UUID до подтверждения', () => {
+  const item = {id:23, clientMessageId:'uuid', text:'Уточнение', ownerInput:true, mode:'steer'};
+  const rows = (patch, status='running') => splitQueue([{...item,...patch}],status).inline[0];
+  expect(rows({})).toMatchObject({key:'uuid',kind:'user',text:'Уточнение',deliveryLabel:'В очереди · ожидает передачи'});
+  expect(rows({delivering:true})).toMatchObject({key:'uuid',deliveryLabel:'Передаётся…'});
+  expect(rows({mode:undefined,delivering:true,images:[{type:'image/png'}]}).images).toHaveLength(1);
+  for (const patch of [{retrying:true},{uncertain:true},{ownerInput:false},{mode:'follow_up'}])
+    expect(rows(patch)?.deliveryLabel).toBeUndefined();
+  expect(rows({}, 'interrupted')?.deliveryLabel).toBeUndefined();
+});

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { SECRETARY_ID } from './session-id';
 import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
+import { messageDigest } from './message-receipt';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
 import { editArtifact } from './artifacts';
@@ -426,7 +426,13 @@ export class Session {
     // Hash the request, never whether a turn happened to be running on the first attempt.
     const chatSteer = typeof ownerInput === 'object' && ownerInput.steer && !!clientMessageId &&
       !immediate && !voice && !callId && !images.length && !files.length;
-    const digest = clientMessageId === undefined ? undefined : createHash('sha256').update(JSON.stringify([text, images, files, immediate, voice, ...(callId ? [callId] : []), ...(delegated ? ['delegated'] : []), ...(independentVoice ? ['independentVoice'] : []), ...(chatSteer ? ['chat-steer'] : mode === 'steer' ? [mode] : [])])).digest('hex');
+    const digest = clientMessageId === undefined ? undefined : messageDigest(
+      text, images, files, immediate, voice,
+      ...(callId ? [callId] : []),
+      ...(delegated ? ['delegated'] : []),
+      ...(independentVoice ? ['independentVoice'] : []),
+      ...(chatSteer ? ['chat-steer'] : mode === 'steer' ? [mode] : []),
+    );
     const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
     if (receipt) {
       if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');

@@ -26,6 +26,7 @@
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
+  import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
   import { createVoiceDelivery } from './voice-delivery.js';
@@ -289,6 +290,21 @@
     window.history.replaceState(window.history.state,'',url);
   }
   setContext('openArtifact', showArtifact);
+  let connectionEpoch = 0;
+  function resendPhoto(id, row) {
+    const host = historyHost, epoch = connectionEpoch;
+    // The rendered album combines previews and originals. Send the original arrays.
+    const source = history.find(m => m.cursor === row.cursor && m.clientMessageId === row.clientMessageId);
+    const cancelled = () => !connected || !sessionsReceived || !historyLoaded || historyLoading ||
+      sessionUnavailable || !messageReceipts || hostChanged || historyHost !== host || connectionEpoch !== epoch ||
+      selected !== id || current?.id !== id || remote || !history.includes(source);
+    if (source?.retryPhotoId && !cancelled()) scrollRequest = source.retryPhotoId;
+    return retryCancelledPhoto(delivery, host, id, source, cancelled);
+  }
+  setContext('retryCancelledPhoto', {
+    sent: (id, row) => photoRetried(historyHost, id, row.clientMessageId),
+    send: resendPhoto,
+  });
   setContext('visualAnswer', async (id,cursor,text)=>{
     const host = historyHost;
     const cancelled = ()=>!host || hostChanged || historyHost!==host || selected!==id || readOnly || !messageReceipts;
@@ -360,6 +376,7 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      connectionEpoch++;
       pendingNodes = undefined;
       android.reset();
       clearTimeout(attemptTimer);
@@ -975,11 +992,11 @@
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
   $: pending = splitQueue(queue.filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
-  ), current?.status, failedIds);
-  $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
+  ), current?.status, failedIds, remote);
+  $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
-  $: pendingHere = pending.waiting.length + preparingHere.length;
+  $: pendingHere = pending.waiting.length + pendingRows.length;
   $: messages = [
 
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),

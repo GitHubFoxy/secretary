@@ -1,6 +1,7 @@
 <script>
   import { getContext } from 'svelte';
   const openArtifact = getContext('openArtifact');
+  import RetryPhoto from './RetryPhoto.svelte';
   import Visual from './Visual.svelte';
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
@@ -175,6 +176,9 @@
           {/if}
         </div>
       {/if}
+      {#if m.deliveryLabel}
+        <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
+      {/if}
       {#if m.kind === 'preparing'}
         <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
             <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
@@ -182,6 +186,9 @@
           {:else}{deliveryCaption(m, connected)}{/if}</span>
       {/if}
       {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
+      {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
+        <RetryPhoto {sessionId} message={m} {connected} />
+      {/if}
       {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.kind === 'preparing' && m.cancellable}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>

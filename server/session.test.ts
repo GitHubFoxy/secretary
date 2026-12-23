@@ -3760,3 +3760,86 @@ for (const experimental of [false,true]) for (const enabled of [true,false]) {
     db.close();
   });
 }
+
+test('повтор фото доступен только для отменённого сообщения Owner с квитанцией этой Session', async () => {
+  const {db,sessions,calls,create,published} = setup();
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const id = crypto.randomUUID();
+  const target = sessions.get(1);
+  target.send('подпись', [photo], false, false, undefined, [], id, undefined, false, {});
+  sessions.stop(1);
+  calls.at(-1)!.end(false);
+  await tick();
+  const cancelled = published.find(e => e.type === 'cancelled');
+  const live = (event:object, session = 1) => chatMessage(event, '', session, db);
+  expect(live(cancelled)).toMatchObject({kind:'cancelled', clientMessageId:id, canRetryPhoto:true});
+  expect(chatPage(db,1).messages.at(-1)).toMatchObject({canRetryPhoto:true, images:[photo], text:'подпись'});
+  expect(live(cancelled,2)).not.toHaveProperty('canRetryPhoto');
+  for (const change of [
+    {clientMessageId:undefined}, {clientMessageId:crypto.randomUUID()}, {queueId:0},
+    {type:'delivery_uncertain'}, {type:'user'}, {text:'подмена'}, {images:[]},
+    {mode:'follow_up'}, {plainMessage:false}, {report:{id:2}}, {reportId:2}, {system:true},
+  ]) expect(live({...cancelled,...change})).not.toHaveProperty('canRetryPhoto');
+
+  db.run("UPDATE request_steps SET state='unknown' WHERE id=?", [cancelled.queueId]);
+  expect(live(cancelled)).not.toHaveProperty('canRetryPhoto');
+
+  const other = await create();
+  for (const [immediate,voice] of [[true,false],[false,true],[false,false]]) {
+    other.send('', [photo], immediate, voice, undefined, [], crypto.randomUUID(), undefined, false, {});
+    sessions.stop(other.id);
+    calls.at(-1)!.end(false);
+    await tick();
+    const last = chatPage(db,other.id).messages.at(-1);
+    expect(last?.kind).toBe('cancelled');
+    expect(last?.kind === 'cancelled' && !!last.canRetryPhoto).toBe(!immediate && !voice);
+  }
+  const parent = cancelled.queueId;
+  other.send('поручение', [photo], false, false, undefined, [], crypto.randomUUID(), undefined,
+    false, false, false, undefined, false, parent);
+  sessions.stop(other.id);
+  calls.at(-1)!.end(false);
+  await tick();
+  const delegated = chatPage(db,other.id).messages.at(-1);
+  expect(delegated).toMatchObject({kind:'cancelled', text:'поручение'});
+  expect(delegated).not.toHaveProperty('canRetryPhoto');
+
+  for (const accepted of [false, true]) {
+    const next = crypto.randomUUID();
+    target.send('ещё', [photo], false, false, undefined, [], next, undefined, false, {});
+    if (accepted) calls.at(-1)!.start();
+    else calls.at(-1)!.options.onDispatching();
+    sessions.stop(1);
+    calls.at(-1)!.end(false);
+    await tick();
+    const row = chatPage(db,1).messages.find(m => 'clientMessageId' in m && m.clientMessageId === next);
+    expect(row).toMatchObject({kind:accepted ? 'user' : 'uncertain', text:'ещё'});
+    expect(row).not.toHaveProperty('canRetryPhoto');
+  }
+  db.close();
+});
+
+test('две копии отменённого фото дают одну замену независимо от вкладки', async () => {
+  const {db,sessions,calls} = setup();
+  const target = sessions.get(1);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const id = crypto.randomUUID();
+  const send = (key:string) => target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  send(id);
+  sessions.stop(1);
+  calls.at(-1)!.end(false);
+  await tick();
+  const read = () => chatPage(db,1).messages.find(m => m.kind==='cancelled');
+  const a = read(), b = read();
+  if (a?.kind!=='cancelled' || b?.kind!=='cancelled') throw Error('нет отмены');
+  expect(a.retryPhotoId).toBeDefined();
+  expect(a.retryPhotoId).not.toBe(id);
+  send(a.retryPhotoId!);
+  calls.at(-1)!.start();
+  send(b.retryPhotoId!);
+  expect(calls).toHaveLength(2);
+  expect(read()).not.toHaveProperty('canRetryPhoto');
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='user')).toHaveLength(1);
+  calls.at(-1)!.end(true);
+  await tick();
+});
