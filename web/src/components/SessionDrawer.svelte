@@ -7,7 +7,7 @@
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onstopgroup, onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   function follow(event, id) {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -146,13 +146,6 @@
       </button>
     {/if}
   </div>
-  {#if s.group_lead && !s.hidden && (unfolded || !workers.length) && s.status !== 'stopped'}
-    <button class="ml-6 self-start rounded px-2 py-1 text-xs text-red-300 hover:bg-neutral-800 disabled:opacity-40"
-      disabled={!connected} aria-label={`Остановить группу ${title}`}
-      onclick={() => { if (confirm(`Остановить «${title}» и всех исполнителей? Очередь группы будет отменена.`)) onstopgroup(s.id); }}>
-      Остановить группу
-    </button>
-  {/if}
   {#if unfolded}
     <div class="ml-3.5 mt-0.5 mb-1 flex flex-col gap-0.5 border-l border-neutral-800 pl-2.5">
       {#each workers as w (w.session.id)}{@render sessionRow(w, true)}{/each}
