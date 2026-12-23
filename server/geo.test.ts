@@ -1,5 +1,5 @@
 import { expect,test } from 'bun:test';
-import { openDatabase } from './database';
+import { openDatabase,writeEvent } from './database';
 import { geoRequest, geoResponse } from './geo';
 
 const host = 'test-host';
@@ -79,6 +79,7 @@ test('#204 неподдерживаемые условия, уточнения �
   expect(geoRequest(db,'0',ask+' после шести')).toContain('один раз');
   expect((await sync()).reminders).toHaveLength(0);
   geoRequest(db,'1',ask);
+  writeEvent(db,1,{type:'user',clientMessageId:'1',message:{content:ask}});
   geoRequest(db,'2','Лучше напомни купить молоко');
   expect((await sync()).reminders[0].text).toBe('Купить молоко');
   geoRequest(db,'3',ask);
@@ -125,6 +126,7 @@ test('#204 ответ о состоянии ссылается на послед
   geoRequest(db,'1',ask);
   const [{id,rev}] = (await sync()).reminders;
   await sync([{id,rev,kind:'registered',seq:1,eventId:'a',placeVersion:1},{id,rev,kind:'armed',seq:2,eventId:'b'}]);
+  writeEvent(db,1,{type:'user',clientMessageId:'1',message:{content:ask}});
   expect(geoRequest(db,'2','А ты поставил?')).toContain('Жду возвращения домой');
   expect(geoRequest(db,'3',ask)).toContain('Жду подтверждения телефона');
 });

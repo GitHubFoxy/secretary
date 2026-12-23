@@ -1,3 +1,4 @@
+import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
 
 // A Host database belongs to one Owner. Location and radio data stay on the phone.
@@ -7,7 +8,7 @@ export function initGeo(db: Database) {
   db.run('CREATE TABLE IF NOT EXISTS geo_commands(id TEXT, rev INTEGER, deviceId TEXT, operation TEXT, ack INTEGER, PRIMARY KEY(id,rev))');
   db.run('CREATE TABLE IF NOT EXISTS geo_receipts(eventId TEXT PRIMARY KEY, payload TEXT NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS geo_rules (
-    id TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL, text TEXT NOT NULL,
+    id TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL, lastTurn TEXT, text TEXT NOT NULL,
     rev INTEGER NOT NULL DEFAULT 1, deviceId TEXT, placeId TEXT NOT NULL DEFAULT 'home',
     placeVersion INTEGER NOT NULL DEFAULT 0, desired TEXT NOT NULL DEFAULT 'draft',
     observed TEXT NOT NULL DEFAULT 'pending', reason TEXT, lastAckAt INTEGER, seq INTEGER DEFAULT 0
@@ -38,6 +39,14 @@ export function geoRequest(db: Database, source: string, input: string) {
   }
   const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
+  if (edit || status) {
+    // In MCP the current user event is already committed. Direct chat commits it afterwards.
+    const previous = db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
+      WHERE session_id=? AND json_extract(json,'$.type')='user'
+        AND json_extract(json,'$.clientMessageId') IS NOT ? ORDER BY rowid DESC LIMIT 1`).get(SECRETARY_ID,source) as {turn:string|null}|null;
+    if (!previous?.turn || rules.length!==1 || (rules[0].lastTurn ?? rules[0].source)!==previous.turn) return;
+    db.query('UPDATE geo_rules SET lastTurn=? WHERE id=?').run(source,rules[0].id);
+  }
   const matches = cancel ? rules.filter(r=>r.text.toLowerCase().includes(cancel[1].toLowerCase())) : rules;
   if (!matches.length) return;
   if (matches.length>1) return 'Какое напоминание? '+matches.map(r=>r.text).join(', ');
@@ -57,7 +66,7 @@ export function geoRequest(db: Database, source: string, input: string) {
 }
 
 type Rule = {
-  id:string; text:string; deviceId:string|null; rev:number; desired:string; observed:string;
+  id:string; source:string; lastTurn:string|null; text:string; deviceId:string|null; rev:number; desired:string; observed:string;
   placeVersion:number; seq:number; lastAckAt:number|null;
 };
 const columns = 'id,text,deviceId,rev,desired,observed,placeId,placeVersion,reason,lastAckAt';

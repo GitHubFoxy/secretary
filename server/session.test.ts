@@ -3796,3 +3796,21 @@ test('#204 MCP использует только поручение принят
   calls[1].end(true);
   await tick();
 });
+
+test('#204 уточнение о другой задаче не меняет напоминание при возвращении',async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  const send = (text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  send('Когда приду домой, напомни купить продукты');
+  send('Напомни о встрече в пять');
+  await tick();
+  calls[0].start();
+  calls[0].end(true);
+  await tick();
+  send('Лучше напомни купить молоко');
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  calls[1].end(true);
+  await tick();
+});
