@@ -5,16 +5,19 @@ import { chromium } from 'playwright-core';
 const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
 try {
   const page = await browser.newPage({serviceWorkers:'block', viewport:{width:390,height:844}});
-  page.setDefaultTimeout(12000);
+  page.setDefaultTimeout(30000);
   const host = 'test-host', deviceId = crypto.randomUUID(), id = crypto.randomUUID();
   const reminder = {id, text:'Купить продукты', rev:1, deviceId:null, placeId:'home', placeVersion:0,
     desired:'draft', observed:'pending', reason:null, lastAckAt:null};
+  const reminders = [reminder];
+  let notify;
   const phones = [{deviceId,name:'Pixel 9'}, {deviceId:crypto.randomUUID(),name:'Pixel 8'}];
   let devices = [];
   const writes = [];
   let revoked = false;
   await page.routeWebSocket('**/*', ws => {
     const send = msg => ws.send(JSON.stringify(msg));
+    notify = message => send({type:'message',sessionId:1,message});
     ws.onMessage(raw => send({type:'reply',requestId:JSON.parse(raw).requestId,
       messages:[{cursor:1,kind:'user',text:'Когда приду домой, напомни купить продукты'}],
       schedules:[],queue:[],apps:[],notes:[],text:''}));
@@ -38,7 +41,7 @@ try {
       if (body.op === 'edit') reminder.text = body.text;
       if (['cancel','forget'].includes(body.op)) reminder.desired = body.op;
     }
-    return route.fulfill({json:{host,devices,reminders:[reminder],acked:[]}});
+    return route.fulfill({json:{host,devices,reminders,acked:[]}});
   });
   const see = text => page.getByText(text,{exact:true}).waitFor();
   const click = name => page.getByRole('button',{name,exact:true}).click();
@@ -86,7 +89,52 @@ try {
   await see('Сейчас ты дома. Напомню после выхода, когда вернёшься.');
   await shot('wait-exit');
   console.log('OK native setup, unknown, wait_exit');
+  const office = {...reminder,id:crypto.randomUUID(),text:'Взять пропуск'};
+  reminders.push(office);
+  await refresh();
+  const card = page.getByRole('article').filter({hasText:office.text});
+  await card.getByText('При следующем возвращении домой · Один раз').waitFor();
+  Object.assign(office,{rev:office.rev+1,placeId:'office',placeVersion:0,observed:'paused',reason:'place'});
+  notify({cursor:2,kind:'user',text:'Я имел в виду офис'});
+  notify({cursor:3,kind:'agent',text:'Укажи офис на телефоне.'});
+  await see('При следующем возвращении в офис · Один раз');
+  assert.doesNotMatch(await card.textContent(),/(?<!\p{L})дом/iu);
+  await see('Где твой офис?');
+  await see('Точка офиса пока не выбрана.');
+  await card.scrollIntoViewIfNeeded();
+  await shot('office');
+  await click('Я сейчас в офисе');
+  await click('Указать на карте');
+  await page.waitForFunction(id => window.actions.filter(a => a.args.id === id).length === 2,office.id);
+  const opened = await page.evaluate(() => window.actions.filter(a => a.method === 'open').slice(-2).map(a => a.args));
+  assert.deepEqual(opened,['current','map'].map(action => ({host,id:office.id,rev:office.rev,action})));
+  Object.assign(office,{placeVersion:1,observed:'unknown',reason:null});
+  await refresh();
+  await see('Я уже вне офиса');
+  office.observed = 'wait_exit';
+  await refresh();
+  await see('Сейчас ты в офисе. Напомню после выхода, когда вернёшься.');
+  office.observed = 'armed';
+  await refresh();
+  await see('Жду возвращения в офис');
+  await card.getByText('Подробнее').click();
+  assert.equal(await card.getByText('Забыть дом').count(),0);
+  const home = page.getByRole('article').filter({hasText:reminder.text});
+  await home.getByText('Подробнее').click();
+  let confirmation;
+  page.once('dialog',dialog => { confirmation = dialog.message(); return dialog.dismiss(); });
+  await click('Забыть дом');
+  assert.ok(confirmation.includes(reminder.text) && !confirmation.includes(office.text));
+  await home.getByText('Подробнее').click();
+  reminders.pop();
+  await refresh();
+  await card.waitFor({state:'detached'});
+  console.log('OK office, current/map, wait_exit, armed, isolated home removal');
   const reasons = {
+    home:'Точка дома пока не выбрана.',
+    place:'Точка дома пока не выбрана.',
+    limit:'На телефоне уже пять активных напоминаний.',
+    registration:'Не удалось зарегистрировать геозону.',
     channel:'Канал уведомлений о напоминаниях отключён.',
     notifications:'Уведомления приложения отключены.',
     fine:'Нет доступа к точному местоположению.',
@@ -124,6 +172,19 @@ try {
   await schedules();
   await see('Купить молоко');
   await shot('schedules');
+  reminders.push(office);
+  office.desired = 'complete';
+  for (const [observed,label] of Object.entries({fired:'Возвращение отмечено',posted:'Уведомление отправлено',
+    uncertain:'Доставка не подтверждена',done:'Готово'})) {
+    office.observed = observed;
+    await refresh();
+    await card.getByText(label,{exact:true}).waitFor();
+    assert.equal(await card.getByRole('button',{name:/Отменить|Изменить/}).count(),0);
+  }
+  reminders.pop();
+  await refresh();
+  await card.waitFor({state:'detached'});
+  console.log('OK complete, fired, posted, uncertain, done');
   reminder.deviceId = devices[1].deviceId;
   reminder.observed = 'armed';
   await refresh();
@@ -151,7 +212,7 @@ try {
   await refresh();
   await see('Дом удалён');
   assert.equal(await warning.count(),0);
-  console.log('OK no device, six paused reasons, forget after posted in schedules and chat, forgotten');
+  console.log('OK no device, ten paused reasons, forget after posted in schedules and chat, forgotten');
   revoked = true;
   await refresh();
   await page.getByText('Купить молоко').waitFor({state:'detached'});

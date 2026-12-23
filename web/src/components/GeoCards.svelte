@@ -4,12 +4,14 @@
   let { all = false } = $props();
   let editing = $state(null);
   const finished = ['cancelled','done','forgotten','posted'];
+  const places = {
+    home:{name:'дом', destination:'домой', inside:'дома', genitive:'дома'},
+    office:{name:'офис', destination:'в офис', inside:'в офисе', genitive:'офиса'}
+  };
   const status = {
     pending:'Жду подтверждения телефона',
     registered:'Телефон подтвердил регистрацию',
-    wait_exit:'Сейчас ты дома. Напомню после выхода, когда вернёшься.',
     unknown:'Пока не удалось определить, вышел ли ты из зоны. Первый приход можно пропустить.',
-    armed:'Жду возвращения домой',
     missed:'Возможен пропущенный приход. Жду нового выхода.',
     paused:'Приостановлено',
     fired:'Возвращение отмечено',
@@ -20,7 +22,15 @@
     forgotten:'Дом удалён'
   };
 
+  function description(observed, place) {
+    if (observed === 'wait_exit') return `Сейчас ты ${place.inside}. Напомню после выхода, когда вернёшься.`;
+    if (observed === 'armed') return `Жду возвращения ${place.destination}`;
+    return status[observed];
+  }
+
   const pausedReasons = {
+    limit:'На телефоне уже пять активных напоминаний.',
+    registration:'Не удалось зарегистрировать геозону.',
     channel:'Канал уведомлений о напоминаниях отключён.',
     notifications:'Уведомления приложения отключены.',
     fine:'Нет доступа к точному местоположению.',
@@ -29,12 +39,17 @@
     gms:'Сервисы Google Play недоступны.'
   };
 
+  function pauseReason(reason, place) {
+    if (reason === 'home' || reason === 'place') return `Точка ${place.genitive} пока не выбрана.`;
+    return pausedReasons[reason] ?? 'Проверь настройки телефона.';
+  }
+
   function awaitingRemoval(item) {
-    return item.desired === 'forget' && item.observed !== 'forgotten';
+    return item.placeId === 'home' && item.desired === 'forget' && item.observed !== 'forgotten';
   }
 
   function forget(item) {
-    const linked = geo.reminders.filter(r => r.deviceId === item.deviceId && r.desired === 'active');
+    const linked = geo.reminders.filter(r => r.placeId === 'home' && r.deviceId === item.deviceId && r.desired === 'active');
     const list = linked.map(r => '• ' + r.text).join('\n');
     if (confirm('Забыть дом на этом телефоне? Связанные напоминания будут отменены. История чата сохранится. Без связи удаление отложится.\n' + list))
       run({op:'forget',id:item.id,rev:item.rev});
@@ -42,18 +57,19 @@
 </script>
 
 {#each geo.reminders.filter(r => all || awaitingRemoval(r) || !finished.includes(r.observed)) as item (item.id)}
+  {@const place = places[item.placeId]}
   {@const editable = ['draft','active'].includes(item.desired) && !finished.includes(item.observed) && !['fired','uncertain'].includes(item.observed)}
   {@const pending = item.observed === 'pending'}
   {@const local = item.deviceId && item.deviceId === geo.deviceId}
   {@const open = action => run({action,id:item.id,rev:item.rev})}
   <article class="mx-auto my-2 max-w-3xl rounded-2xl border border-neutral-800 bg-neutral-900 p-3 text-sm text-neutral-300 [overflow-wrap:anywhere]">
-    <p class="text-xs text-emerald-300">При следующем возвращении домой · Один раз</p>
+    <p class="text-xs text-emerald-300">При следующем возвращении {place.destination} · Один раз</p>
     <h3 class="my-1 text-base font-semibold text-white">{item.text}</h3>
     {#if item.deviceId}
       <p class="text-neutral-400">{geo.devices.find(d => d.deviceId === item.deviceId)?.name ?? 'Телефон недоступен'}</p>
     {/if}
     {#if awaitingRemoval(item)}
-      {#if !pending}<p>{status[item.observed]}</p>{/if}
+      {#if !pending}<p>{description(item.observed, place)}</p>{/if}
       <p class="text-amber-300">Телефон ещё не подтвердил удаление дома</p>
     {:else if pending && item.desired === 'cancel'}
       <p>Жду подтверждения отмены</p>
@@ -61,29 +77,29 @@
       {#if geo.devices.length}
         <p>Выбери телефон</p>
       {:else}
-        <p>Где твой дом?</p>
+        <p>Где твой {place.name}?</p>
         <p>Открой приложение на Android с Google Play services.</p>
       {/if}
       {#each geo.devices as device}
         <button disabled={geo.busy} onclick={() => run({op:'assign',id:item.id,rev:item.rev,deviceId:device.deviceId})}>{device.name}</button>
       {/each}
     {:else}
-      <p>{status[item.observed]}</p>
+      <p>{description(item.observed, place)}</p>
       {#if item.observed === 'paused'}
-        <p class="text-amber-300">{pausedReasons[item.reason] ?? 'Проверь настройки телефона.'}</p>
+        <p class="text-amber-300">{pauseReason(item.reason, place)}</p>
       {/if}
       {#if editable && !item.placeVersion}
         {#if local}
-          <p>Где твой дом?</p>
-          <button disabled={geo.busy} onclick={() => open('current')}>Я сейчас дома</button>
+          <p>Где твой {place.name}?</p>
+          <button disabled={geo.busy} onclick={() => open('current')}>Я сейчас {place.inside}</button>
           <button disabled={geo.busy} onclick={() => open('map')}>Указать на карте</button>
         {:else}
-          <p>Открой приложение на телефоне, чтобы подтвердить дом.</p>
+          <p>Открой приложение на телефоне, чтобы подтвердить {place.name}.</p>
         {/if}
       {:else if editable && local && item.observed === 'unknown'}
-        <button disabled={geo.busy} onclick={() => open('outside')}>Я уже вне дома</button>
+        <button disabled={geo.busy} onclick={() => open('outside')}>Я уже вне {place.genitive}</button>
       {/if}
-      {#if local && item.observed === 'paused'}
+      {#if local && item.observed === 'paused' && !['home','place','limit'].includes(item.reason)}
         <button disabled={geo.busy} onclick={() => open('settings')}>Настройки</button>
       {/if}
     {/if}
@@ -112,7 +128,7 @@
       <p>Без связи телефон не узнает об отмене или отзыве доступа до синхронизации.</p>
       <p>Последнее подтверждение: {item.lastAckAt ? new Date(item.lastAckAt).toLocaleString('ru-RU') : 'пока нет'}</p>
       {#if item.reason}<p>Код причины: {item.reason}</p>{/if}
-      {#if item.deviceId && item.desired !== 'forget'}
+      {#if item.placeId === 'home' && item.deviceId && item.desired !== 'forget'}
         <button disabled={geo.busy} onclick={() => forget(item)}>Забыть дом</button>
       {/if}
     </details>
