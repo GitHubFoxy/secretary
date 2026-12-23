@@ -24,7 +24,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       let caller;
       try { caller = sessions.get(callerId).info; } catch { return new Response('Session not found', { status: 404 }); }
       const isSecretary = caller.id === SECRETARY_ID;
-      if (!isSecretary && !isSpecialist(caller)) return new Response('Forbidden', { status: 403 });
+      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
       const record = isSecretary && !secretary.inPilot ? secretary.delegationRecorder() : undefined;
@@ -53,20 +53,21 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
         const delegation = msg.params?.name === 'send' || msg.params?.name === 'delegate';
         try {
           reauthorize();
+          if (record && delegation) secretary.beginDelegation();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
           if (record && delegation) {
             const { id, status, delivery, queueId } = result;
             // An old UUID receipt can lack a queue id. Another message may own the current thread status.
             const state = delivery ?? (queueId === undefined ? status : queueId === null ? 'uncertain'
               : sessions.get(id).deliveryStatus(queueId) ?? 'uncertain');
-            record(id, state === 'cancelled' || state === 'uncertain' || state === 'queued' ? state : 'accepted');
+            record(id, state === 'cancelled' || state === 'uncertain' || state === 'queued' || state === 'dispatching' ? state : 'accepted', queueId, msg.params.arguments?.clientMessageId);
           }
           return ok({ content: [{ type: 'text', text: JSON.stringify(result) }] });
         }
         catch (error) {
           if (record && delegation) {
             const id = msg.params.arguments?.id;
-            record(Number.isSafeInteger(id) && id > 0 ? id : 0, 'error');
+            record(Number.isSafeInteger(id) && id > 0 ? id : 0, 'error', undefined, msg.params.arguments?.clientMessageId);
           }
           const text = nodeId === null ? String(error)
             : remoteTools.has(msg.params?.name) ? 'Операция Worker недоступна' : 'Неизвестный инструмент';

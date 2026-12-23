@@ -225,7 +225,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   sendQueued: cmd => { sessions.get(cmd.id).sendQueued(cmd.messageId); },
   speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
-  stop: cmd => { stopSpeech(); sessions.stop(cmd.id); },
+  stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
