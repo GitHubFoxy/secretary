@@ -389,6 +389,14 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       const caller = sessions.get(callerId);
       return caller.previewHtml(root,args,args.path && hostPath(args.path,caller.info.folder));
     }],
+    ['html_render', 'Показать интерактивную визуализацию прямо в чате. HTML-фрагмент со встроенными style и script до 64 КиБ. Виртуальный DOM, SVG, события click/input/change. secretary.answer(текст) предлагает владельцу ответ для проверки. Нет сети, хранилищ, canvas, таймеров, браузерных API.', {
+      title:{type:'string',minLength:1,maxLength:100},html:{type:'string',minLength:1,maxLength:65536},
+    }, ['title','html'], async ({sessions,callerId}:ToolContext,{title,html}:any)=>{
+      if (typeof title !== 'string' || !title.trim() || title.length>100 || typeof html !== 'string' || !html.trim() || Buffer.byteLength(html)>65536)
+        throw new Error('Нужны заголовок и HTML до 64 КиБ');
+      sessions.get(callerId).emit({type:'visual',title:title.trim(),html});
+      return {displayed:true};
+    }],
     ['publish_html', 'Опубликовать HTML-файл или каталог с index.html на 24 часа. Ссылка доступна каждому, у кого она есть.', { path: { type: 'string', minLength: 1 } }, ['path'],
       async ({ sessions, callerId, root, previewBase }: ToolContext, args: any) => {
         if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('Укажите path');

@@ -269,7 +269,7 @@
       {#if m.kind === 'call'}
         <CallRecord call={m} {loadTranscript} />
       {:else}
-        <MessageItem {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
+        <MessageItem {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
       {/if}
     {/each}
   </div>

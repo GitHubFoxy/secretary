@@ -7,6 +7,7 @@ const buildId = randomUUID();
 const sha256 = source => createHash('sha256').update(source).digest('hex');
 
 export default defineConfig({
+  worker: {rollupOptions:{output:{inlineDynamicImports:true}}},
   define: { __SECRETARY_BUILD_ID__: JSON.stringify(buildId) },
   plugins: [svelte(), tailwindcss(), {
     name: 'secretary-build-version',
