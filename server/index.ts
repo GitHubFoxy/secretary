@@ -437,5 +437,8 @@ function handleRequest(request: Request, server: any) {
     if (url.pathname === '/ws') return server.upgrade(request) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
+    // Only the isolated interpreter worker needs WebAssembly compilation.
+    if (/^\/assets\/visual\.worker-[\w-]+\.js$/.test(path))
+      return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), {headers:{'Content-Security-Policy':"default-src 'none'; script-src 'wasm-unsafe-eval'"}});
     return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), { headers: { 'Cache-Control': ['/index.html', '/build-version.json', '/sw.js'].includes(path) ? 'no-store' : 'no-cache' } });
 }

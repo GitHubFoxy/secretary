@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -1774,3 +1774,19 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
     expect(calls).toHaveLength(1);
   });
 }
+
+test('html_render creates one private message in the invoking chat, ordinary Markdown remains text', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const title = 'Расчёт';
+  const html = '<b>1</b><script>secretary.answer("test")</script>';
+  const call = (html:string)=>env.callTool(1,'html_render',{title,html});
+  expect((await call(' ')).isError).toBe(true);
+  expect((await call('я'.repeat(32769))).isError).toBe(true);
+  expect((await call(html)).isError).toBe(false);
+  env.sessions.get(1).emit({type:'owner_reply',text:html});
+  const history=env.sessions.chatHistory(1,10);
+  expect(history.filter(m=>m.kind==='visual')).toHaveLength(1);
+  expect(history.find(m=>m.kind==='visual')).toMatchObject({title,html});
+  expect(history.at(-1)).toMatchObject({kind:'agent',text:html});
+});

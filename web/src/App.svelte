@@ -1,4 +1,5 @@
 <script>
+  import {submitAnswer} from './visual.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -272,6 +273,13 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  setContext('visualAnswer', async (id,cursor,text)=>{
+    const host = historyHost;
+    const cancelled = ()=>!host || hostChanged || historyHost!==host || selected!==id || readOnly || !messageReceipts;
+    if (cancelled() || !Number.isSafeInteger(cursor)) throw Error();
+    await submitAnswer(host,id,cursor,text,key=>
+      delivery.submit(id,key,()=>({text,mode:'steer',immediate:false}),undefined,{cancelled}));
+  });
   // Components capture their key at mount so teardown still saves to the original Host.
   $: routeHost = cacheChat ? undefined : historyHost || null;
   setContext('storageKey', key => storageKey(key, routeHost));
@@ -293,7 +301,7 @@
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
-      document.querySelector('iframe, dialog[open], [aria-modal="true"], input[type=password], button:active') ||
+      document.querySelector('iframe:not([data-visual]), .visual.expanded, .visual[data-dirty], dialog[open], [aria-modal="true"], input[type=password], button:active') ||
       [...document.querySelectorAll('audio,video')].some(media => !media.paused);
   }
   function updateSnapshot() {

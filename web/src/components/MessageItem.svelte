@@ -1,4 +1,5 @@
 <script>
+  import Visual from './Visual.svelte';
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
@@ -14,7 +15,7 @@
   import { fileSize } from '../file-size.js';
   import { harnessInfo, modelLabel } from '../agents.js';
 
-  let { onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+  let { sessionId, onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
@@ -191,6 +192,8 @@
         </div>
       {/if}
     </div>
+  {:else if m.kind === 'visual'}
+    <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}

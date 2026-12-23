@@ -2,7 +2,8 @@ import { syncSkills } from './skills';
 import { findOwnerBlock, stripOwnerBlocks } from './owner';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 
-const HTML_TOOLS = `- Для временного HTML-превью на 24 часа вызови \`publish_html\` с путём к файлу или каталогу с index.html. Ссылка на превью или приложение доступна всем, кто её получил.
+const HTML_TOOLS = `- Для интерактивной визуализации прямо в сообщении вызови html_render с title и html. Один HTML-фрагмент со встроенными style, SVG и обычным script. Используй document.querySelector, addEventListener (click/input/change), textContent. Нет сети, внешних ресурсов, canvas, таймеров или доступа к чату. Пример: <input id="n"><script>document.querySelector('#n').addEventListener('input',e=>secretary.answer('Количество: '+e.target.value))</script>. Только владелец подтверждает отправку. Не дублируй код в Markdown.
+- Для временного HTML-превью на 24 часа вызови \`publish_html\` с путём к файлу или каталогу с index.html. Ссылка на превью или приложение доступна всем, кто её получил.
 - Статическое приложение опубликуй через \`apps\` с action=create, name и path. Чтобы показать его снова, вызови open с id. Оба действия добавляют карточку в чат.
 - Приложения общие для всего Host. Через \`apps\` можно без отдельного подтверждения получить список (list) или сведения (get), обновить название или файлы (update), закрепить без ограничения срока (pin), открепить (unpin) или удалить (delete).`;
 
