@@ -54,7 +54,12 @@ async function check(browser,width) {
   await area.fill(' \n\t'.repeat(10));
   await area.evaluate(t=>t.form.requestSubmit());
   assert.equal(await height(),empty);
-  await page.getByRole('button',{name:'Голосовое сообщение',exact:true}).waitFor();
+  const mic = page.getByRole('button',{name:'Голосовое сообщение',exact:true});
+  await mic.waitFor();
+  await page.getByRole('button',{name:'Прикрепить',exact:true}).waitFor();
+  const field = await area.boundingBox();
+  const record = await mic.boundingBox();
+  assert.ok(record.x - field.x - field.width <= 12, 'Пустое поле должно доходить до микрофона');
   await shot('blank');
   const code = 'Проверь код\n\n    if ok:\n        run()\n\nКонец';
   await paste('  \n'+code+'\n  ');
