@@ -87,6 +87,7 @@ const delivered = new Set(['fired','posted','done','uncertain']);
 const statuses = new Set([...delivered,'registered','paused','wait_exit','unknown','armed','missed','cancelled','forgotten']);
 function change(db:Database,data:any) {
   const {id,rev,op} = data;
+  check(typeof id==='string' && Number.isSafeInteger(rev));
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
   if (op==='forget') {
     check(rule?.deviceId);
@@ -112,7 +113,9 @@ function change(db:Database,data:any) {
 }
 
 function receive(db:Database,deviceId:string,event:any) {
+  check(Object.keys(event).every(k=>['eventId','id','rev','seq','kind','placeVersion','reason'].includes(k)));
   const {eventId,id,rev,seq,kind,placeVersion} = event;
+  check(typeof id==='string' && (placeVersion===undefined || Number.isSafeInteger(placeVersion)));
   check(typeof eventId === 'string' && /^[\w-]{1,128}$/.test(eventId) && Number.isSafeInteger(seq) && seq>0);
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND deviceId=?').get(id,deviceId) as Rule|null;
   check(rule && Number.isSafeInteger(rev) && statuses.has(kind));
@@ -158,6 +161,7 @@ function exchange(db:Database,host:string,identity:string,data:any) {
   let acked:string[] = [];
   if (data && data.op!=='sync') change(db,data);
   else if (data) {
+    check(Object.keys(data).every(k=>['op','deviceId','name','version','events'].includes(k)));
     const {deviceId,name,version,events} = data;
     check(data.op==='sync' && version===1 && typeof deviceId==='string' && /^[a-f0-9-]{36}$/i.test(deviceId));
     check(typeof name==='string' && name.length<=100 && Array.isArray(events));

@@ -104,3 +104,16 @@ test('#204 отзыв дома сохраняет факт показа и от�
   expect(result.reminders[0].observed).toBe('forgotten');
   expect(result.acked).toEqual(['d']);
 });
+
+test('#204 привязка и ACK изолированы по Host, ошибки в пакете не оставляют частичных изменений',async () => {
+  const {db,sync,post,deviceId} = setup();
+  expect(await post({op:'sync',version:1,deviceId,name:'X',events:[]},'phone','wrong')).toBe(409);
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const ack = {eventId:'a',id,rev,kind:'registered',seq:1,placeVersion:1};
+  expect(await sync([ack,{...ack,id:'unknown',eventId:'b'}])).toBe(409);
+  expect((await sync()).reminders[0].observed).toBe('pending');
+  expect(await sync([{...ack,lat:50,lng:60}])).toBe(409);
+  expect((await sync([ack])).acked).toEqual(['a']);
+  expect(await sync([{...ack,kind:'armed',seq:2,eventId:'b',placeVersion:undefined}],'phone',crypto.randomUUID())).toBe(409);
+});
