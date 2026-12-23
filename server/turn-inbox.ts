@@ -9,6 +9,7 @@ export class TurnInbox {
   private sending?: Promise<void>;
   private closed = false;
   dispatched?: Message;
+  acceptedOwner?: Message;
   latest?: number;
   ownerClarified = false;
 
@@ -69,6 +70,7 @@ export class TurnInbox {
         this.queue.accept([item], () => {}, this.turnId);
         if (item.plainMessage) this.latest = item.id;
         if (item.ownerInput) this.ownerClarified = true;
+        if (item.plainMessage && !item.callId && !item.voice) this.acceptedOwner = item;
       } else {
         // Only a definitive refusal can undo the dispatch marker.
         this.closed = true;

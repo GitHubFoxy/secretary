@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -1098,13 +1098,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'commitments'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string)=>name !== 'commitments').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1273,7 +1273,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'commitments'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);
@@ -1441,7 +1441,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   sessions.resumePending(node.id);
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered).toMatchObject([{text:`Специалист #${mac.id} — принято сервером.`}]);
+  expect(delivered).toMatchObject([{text:'Сейчас разберусь.'}]);
   expect(calls[2].text).toContain(`[report #${mac.id} codex /Users/test] pong`);
   calls[2].start();
   calls[2].answer('NO_REPLY');
@@ -1481,7 +1481,7 @@ for (const mode of [false,true]) test('делегирование с NO_REPLY о
   }
   const visible = () => chatPage(db,1).messages.filter(m=>m.kind==='agent' && !m.progress);
   const messages = visible();
-  expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Специалист #'+target.id+' — в очереди.'));
+  expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Сейчас разберусь.'));
   expect(visible()).toEqual(messages);
   expect(messages.map(m=>m.cursor)).toEqual(delivered.map(m=>m.cursor));
   expect(new Set(messages.map(m=>m.cursor)).size).toBe(2);
@@ -1500,14 +1500,15 @@ for (const mode of [false,true]) test('делегирование не дубл�
   await Bun.sleep(0);
   main.enqueueScheduled('[report #2 claude /tmp] внутренний отчёт');
   calls[2].start();
+  expect((await callTool(1,'begin_delegation',{text:'Лишняя'})).isError).toBe(true);
   await callTool(1,'send',{id:child.data.id,message:'уточнение'});
   calls[2].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Уже передал']);
-  expect(sessions.chatHistory(1,20).filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Уже передал']);
+  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.']);
+  expect(sessions.chatHistory(1,20).filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Сейчас разберусь.']);
 });
 
-test('делегирование показывает принятие сервером или безопасную ошибку, не раскрывает аргументы', async()=>{
+test('делегирование показывает начальную реплику и безопасную ошибку, не раскрывает аргументы', async()=>{
   const {sessions,server,calls,callTool,delivered} = setup();
   servers.push(server);
   const main = sessions.get(1);
@@ -1516,13 +1517,13 @@ test('делегирование показывает принятие серв�
   const target = await callTool(1,'send',{name:'Код доступа 123456',folder:'/tmp',message:'секретный текст'});
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered[0]?.text).toBe('Специалист #'+target.data.id+' — принято сервером.');
+  expect(delivered[0]?.text).toBe('Сейчас разберусь.');
   main.send('отправь ещё');
   calls[2].start();
   expect((await callTool(1,'send',{id:999,message:'секретный текст'})).isError).toBe(true);
   calls[2].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Специалист #'+target.data.id+' — принято сервером.', 'Специалист #999 — ошибка отправки.']);
+  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.', 'Сейчас разберусь.', 'Специалист #999 — ошибка отправки.']);
 });
 
 test('одно подтверждение сохраняет разные исходы для одного адресата и число отказов без id', async () => {
@@ -1537,7 +1538,7 @@ test('одно подтверждение сохраняет разные исх
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
   expect(delivered.map(m => m.text)).toEqual([
-    `Специалист #${id} — принято сервером. Специалист #${id} — ошибка отправки. Делегирование — ошибка отправки (×2).`,
+    'Сейчас разберусь.', `Специалист #${id} — ошибка отправки. Делегирование — ошибка отправки (×2).`,
   ]);
 });
 
@@ -1556,7 +1557,7 @@ for (const mode of [false, true]) test('сбой и промежуточный N
     turn.options.onEvent({method:'turn/completed', params:{turn:{status}}});
     turn.end(scenario !== 'abort');
     await Bun.sleep(0);
-    expect(delivered).toEqual([]);
+    expect(delivered.map(m => m.text)).toEqual(Array(['commentary','failed','abort'].indexOf(scenario)+1).fill('Сейчас разберусь.'));
   }
 });
 test('после забывания факта read скрывает старый контекст и в raw, сохраняя новые события', async () => {
@@ -1937,7 +1938,7 @@ for (const mode of ['follow_up', undefined]) test('#206: чужое сообще
   expect((await callTool(1, 'read', {id:target.id, queueId:first.data.queueId})).data.delivery).toBe('accepted');
   calls[1].answer('NO_REPLY');
   await flush();
-  expect(delivered.map(m => m.text)).toEqual(['Специалист #'+target.id+' — принято сервером.']);
+  expect(delivered.map(m => m.text)).toEqual(['Сейчас разберусь.']);
   expect(target.queue.list().map(m => m.text)).toEqual(['второе']);
 });
 
@@ -1955,7 +1956,7 @@ test('#206: старая квитанция без номера сообщени
   expect(replay.data.queueId).toBeNull();
   calls[1].answer('NO_REPLY');
   await flush();
-  expect(delivered.map(m => m.text)).toEqual(['Специалист #'+target.id+' — доставка не подтверждена.']);
+  expect(delivered.map(m => m.text)).toEqual(['Сейчас разберусь.', 'Специалист #'+target.id+' — доставка не подтверждена.']);
   expect(calls).toHaveLength(2);
 });
 
@@ -1981,6 +1982,75 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
   });
 }
 
+for (const mode of [false, true]) test('одна реплика до send, повтор UUID, два адресата и итог, reply_to_user='+mode, async () => {
+  const {db,sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  const begin = (text:string) => callTool(1,'begin_delegation',{text});
+  expect((await begin('Checking.')).isError).toBe(true);
+  main.send('Check two projects');
+  calls[0].start();
+  expect((await begin('NO_REPLY')).isError).toBe(true);
+  expect((await begin('Checking.')).data).toEqual({delivered:true});
+  await begin('Again.');
+  expect(delivered.map(m=>m.text)).toEqual(['Checking.']);
+  expect(calls).toHaveLength(1);
+  const args = {name:'One',folder:'/tmp',message:'do it',mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  const first = await callTool(1,'send',args);
+  expect(first.isError).toBe(false);
+  expect((await callTool(1,'send',args)).data.id).toBe(first.data.id);
+  expect((await callTool(1,'send',{...args,name:'Two',clientMessageId:crypto.randomUUID()})).isError).toBe(false);
+  expect(calls).toHaveLength(3);
+  const final = 'Checked both. One needs approval.';
+  if (mode) await callTool(1,'reply_to_user',{text:final});
+  calls[0].answer(mode?'NO_REPLY':final);
+  await Bun.sleep(0);
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Checking.',final]);
+  expect(db.query("select count(*) from events where json_extract(json,'$.type')='delegation_status'").values()).toEqual([[3]]);
+});
+
+for (const mode of [false,true]) test('скрытое «Передал» не скрывает отказ, повтор UUID заменяет старую ошибку, режим '+mode, async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('проверь');
+  calls[0].start();
+  const args = {id:2,message:'проверка',mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  expect((await callTool(1,'send',args)).isError).toBe(true);
+  if (mode) await callTool(1,'reply_to_user',{text:'Передал'});
+  calls[0].answer('Уже передал');
+  await Bun.sleep(0);
+  expect(delivered.at(-1)?.text).toBe('Специалист #2 — ошибка отправки.');
+  main.send('повтори');
+  calls[1].start();
+  expect((await callTool(1,'send',args)).isError).toBe(true);
+  const target = await sessions.create({folder:'/tmp',name:'Проект',harness:'claude',model:'opus',reasoning:null});
+  expect(target.id).toBe(args.id);
+  expect((await callTool(1,'send',args)).isError).toBe(false);
+  calls[1].answer('NO_REPLY');
+  await Bun.sleep(0);
+  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
+});
+
+test('просьба через steer во время отчёта разрешает начальную реплику только после принятия', async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.enqueueReport('[report #2 claude /tmp] готово');
+  calls[0].start();
+  const begin = () => callTool(1,'begin_delegation',{text:'Проверю.'});
+  expect((await begin()).isError).toBe(true);
+  main.send('проверь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  expect((await begin()).isError).toBe(true);
+  calls[0].options.onSteer!(async (_, dispatch) => { dispatch(); return 'accepted'; });
+  await Bun.sleep(0);
+  expect((await begin()).isError).toBe(false);
+  expect(delivered.map(m=>m.text)).toEqual(['Проверю.']);
+});
+
+
 for (const mode of [false,true]) test('координация: свободный родитель, уточнение занятому Worker и возврат по отчёту, reply_to_user=' + mode, async () => {
   const {sessions,server,calls,callTool,delivered} = setup();
   servers.push(server);
@@ -1988,6 +2058,7 @@ for (const mode of [false,true]) test('координация: свободны�
   const main = sessions.get(1);
   main.send('Проверь шапку');
   calls[0].start();
+  await callTool(1,'begin_delegation',{text:'Проверю шапку.'});
   const specialist = (await callTool(1,'send',{name:'UI',folder:'/tmp/ui',message:'Проверь шапку',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
   calls[1].start();
   const worker = (await callTool(specialist,'send',{name:'Телефон',message:'Проверь WebView',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
@@ -2000,7 +2071,7 @@ for (const mode of [false,true]) test('координация: свободны�
   expect(main.info.status).toBe('idle');
   expect(sessions.get(specialist).info.status).toBe('idle');
   expect(calls).toHaveLength(3);
-  expect(delivered.map(m=>m.text)).toEqual([`Специалист #${specialist} — принято сервером.`]);
+  expect(delivered.map(m=>m.text)).toEqual(["Проверю шапку."]);
 
   main.send('Только яркость');
   calls[3].start();
@@ -2028,4 +2099,126 @@ for (const mode of [false,true]) test('координация: свободны�
   calls[6].answer('NO_REPLY');
   await flush();
   expect(calls).toHaveLength(7);
+});
+
+test('Worker Groups: две фичи, уточнение, независимое ревью и остановка одной группы', async () => {
+  const { sessions, server, calls, rpc, callTool, db } = setup(undefined,undefined,undefined,undefined,
+    [{id:'private', name:'Другая машина', online:true, harnesses:['claude']}]);
+  servers.push(server);
+  const specialist = (await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null})).id;
+  const task = (name:string, message:string) => ({name, message, mode:'follow_up', clientMessageId:crypto.randomUUID()});
+  const send = async (id:number, args:Record<string,unknown>) => {
+    const result = await callTool(id, 'send', args);
+    expect(result.isError).toBe(false);
+    return result.data;
+  };
+  const request = {...task('Шапка','Только яркость'), group:true};
+  const a = (await send(specialist, request)).id;
+  calls[0].start();
+  const b = (await send(specialist, {...task('Очередь','Без дублей'), group:true})).id;
+  calls[1].start();
+  expect((await send(specialist, request)).id).toBe(a);
+  expect(calls).toHaveLength(2);
+  expect(calls[0].options.mcpRole).toBe('worker');
+  expect((await rpc(a,'tools/list')).body.result.tools.map((t:any)=>t.name).sort()).toEqual(['list','read','send','stop']);
+  expect((await callTool(a,'send',{...task('Ещё','Нет'),group:true})).isError).toBe(true);
+  expect((await callTool(a,'send',{name:'Без UUID',message:'Нет'})).isError).toBe(true);
+  const review = task('Ревью','Проверь шапку');
+  const child = (await send(a,review)).id;
+  calls[2].start();
+  expect((await send(a,review)).id).toBe(child);
+  expect(calls[2].options.mcpToken).toBeUndefined();
+  expect((await callTool(a,'read',{id:child,raw:true})).isError).toBe(true);
+  expect((await callTool(a,'note_list')).isError).toBe(true);
+  const other = (await send(b,task('Тесты','Проверь очередь'))).id;
+  calls[3].start();
+  for (const name of ['read','stop','send']) {
+    expect((await callTool(a,name,{id:other,...task('Нет','Нет')})).isError).toBe(true);
+  }
+  expect((await callTool(a,'list')).data.nodes).toBeUndefined();
+  expect((await callTool(a,'list')).data.sessions.map((s:any)=>s.id)).toEqual([child]);
+  const seen:string[] = [];
+  for (const i of [0,2]) calls[i].options.onSteer!(async (text,dispatch)=>{dispatch();seen.push(text);return 'accepted'});
+  for (const [from,id] of [[specialist,a],[a,child]]) {
+    const correction = {id, mode:'steer', message:'Без изменения размера', clientMessageId:crypto.randomUUID()};
+    await send(from,correction);
+    await send(from,correction);
+    await flush();
+  }
+  expect(seen).toEqual(['Без изменения размера','Без изменения размера']);
+  const queued = await send(b,{id:other, message:'Проверить ещё раз', mode:'follow_up', clientMessageId:crypto.randomUUID()});
+  sessions.schedules.add(other,'продолжение',undefined,new Date(Date.now()+60000).toISOString());
+  expect((await callTool(specialist,'stop',{id:b})).isError).toBe(false);
+  expect(calls[1].options.stop.aborted).toBe(true);
+  expect(calls[3].options.stop.aborted).toBe(true);
+  expect(sessions.get(other).deliveryStatus(queued.queueId)).toBe('cancelled');
+  expect(db.query('SELECT 1 FROM schedules WHERE session_id=? AND next_run IS NOT NULL').get(other)).toBeNull();
+  expect((await rpc(b,'tools/list')).status).toBe(401);
+  calls[1].end(false);
+  calls[3].end(false);
+  calls[0].answer('NO_REPLY');
+  await flush();
+  expect(calls).toHaveLength(4);
+  calls[2].answer('Ревью: размер 6×6');
+  await flush();
+  expect(calls[4].text).toContain('[report #'+child+' ');
+  calls[4].start();
+  calls[4].answer('Проверено 6×6, изменение яркости');
+  await flush();
+  expect(calls[5].text).toContain('[report #'+a+' ');
+  expect(calls[5].text).toContain('Проверено 6×6');
+  calls[5].start();
+  calls[5].answer('NO_REPLY');
+  await flush();
+  expect(calls).toHaveLength(6);
+});
+
+test('Worker Groups: stop Specialist во время проверки модели отменяет создание', async () => {
+  const {sessions,server,calls,callTool} = setup();
+  servers.push(server);
+  const specialist = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  sessions.check = async () => { started.resolve(); await release.promise; };
+  const creation = callTool(specialist.id,'send',{group:true, name:'Фича', message:'Начни', mode:'follow_up', clientMessageId:crypto.randomUUID()});
+  await started.promise;
+  sessions.stop(specialist.id);
+  release.resolve();
+  expect((await creation).isError).toBe(true);
+  expect(sessions.children(specialist.id)).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+});
+
+test('Worker Groups: рестарт сохраняет состав, требования, уточнения и UUID каждого уровня', async () => {
+  const root = await mkdtemp(join(tmpdir(),'feature-group-'));
+  const open = () => setup(root,undefined,undefined,undefined,[],undefined,join(root,'state.db'));
+  const group = {name:'А',message:'Исходное требование',group:true,mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  const review = {name:'Проверка',message:'Проверь',mode:'follow_up',clientMessageId:crypto.randomUUID()};
+  let env = open();
+  try {
+    const specialist = (await env.sessions.create({folder:root,harness:'claude',model:'opus',reasoning:null})).id;
+    const lead = (await env.callTool(specialist,'send',group)).data;
+    env.calls[0].start();
+    const child = (await env.callTool(lead.id,'send',review)).data;
+    env.calls[1].start();
+    env.calls[0].answer('NO_REPLY');
+    await flush();
+    env.server.stop(true);
+    env.db.close();
+    env = open();
+    expect((await env.callTool(specialist,'send',group)).data).toMatchObject({id:lead.id,queueId:lead.queueId});
+    expect(env.calls).toHaveLength(0);
+    const correction = {id:lead.id,message:'Уточнение',mode:'steer',clientMessageId:crypto.randomUUID()};
+    await env.callTool(specialist,'send',correction);
+    env.calls[0].start();
+    expect((await env.callTool(lead.id,'send',review)).data).toMatchObject({id:child.id,queueId:child.queueId});
+    const result = await env.callTool(lead.id,'list');
+    expect(result.data.requirements.map((r:any)=>r.text)).toEqual([group.message,correction.message]);
+    expect(env.calls).toHaveLength(1);
+    expect(env.sessions.children(lead.id)).toHaveLength(1);
+  } finally {
+    env.server.stop(true);
+    env.db.close();
+    await rm(root,{recursive:true,force:true});
+  }
 });

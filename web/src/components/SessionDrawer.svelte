@@ -7,7 +7,7 @@
   import { Capacitor } from '@capacitor/core';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onstopgroup, onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   function follow(event, id) {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -48,8 +48,15 @@
   const secretaryId = $derived(secretary?.id);
   function groups(list) {
     const ids = new Set(list.map(s => s.id));
-    return list.filter(s => !s.parent_id || s.parent_id === secretaryId || !ids.has(s.parent_id))
-      .map(s => ({ session: s, workers: list.filter(w => w.parent_id === s.id) }));
+    function node(session) {
+      const workers = list.filter(w => w.parent_id === session.id).map(node);
+      return {
+        session, workers,
+        selectedBelow: workers.some(w => w.session.id === selected || w.selectedBelow),
+        unreadBelow: workers.reduce((n,w) => n + (unread[w.session.id] ?? 0) + w.unreadBelow, 0),
+      };
+    }
+    return list.filter(s => !s.parent_id || s.parent_id === secretaryId || !ids.has(s.parent_id)).map(node);
   }
   const visibleGroups = $derived(groups(sessions.filter(s => !s.internal && !s.hidden)));
   const hiddenSessions = $derived(sessions.filter(s => !s.internal && s.hidden));
@@ -89,17 +96,21 @@
   <span class="flex items-center gap-1 truncate text-xs text-neutral-500"><Icon name={s.harness} class="size-3 shrink-0 {harnessInfo(s.harness).accent}" />{modelLabel(s.model)}{#if s.reasoning}<span>· {s.reasoning}</span>{/if}</span>
 {/snippet}
 
-{#snippet sessionRow(s, worker = false, workers = [])}
+{#snippet sessionRow(node, worker = false)}
+  {@const { session:s, workers } = node}
   {@const title = s.name || `Сессия #${s.id}`}
   {@const active = selected === s.id}
-  {@const unfolded = expanded.has(s.id) || workers.some(w => w.id === selected)}
+  {@const unfolded = expanded.has(s.id) || node.selectedBelow}
   <div class="group flex items-center rounded-lg transition-colors {active ? 'bg-neutral-900 ring-1 ring-neutral-800' : 'hover:bg-neutral-900/70'}">
     <a href={sessionHref(s.id)} class="min-w-0 flex-1 cursor-pointer rounded-lg text-left {worker ? 'px-2.5 py-1.5' : 'px-3 py-2'}" onclick={e => follow(e, s.id)}>
       <span class="flex min-w-0 items-center gap-2">
         <span class="size-1.5 shrink-0 rounded-full {dotClass[s.status] ?? 'bg-neutral-600'}" aria-hidden="true" title={statusText[s.status] ?? s.status}></span>
         <span class="min-w-0 flex-1 truncate {worker ? 'text-xs' : 'text-sm'} {active ? 'text-neutral-100' : worker ? 'text-neutral-400' : 'text-neutral-200'}">{title}</span>
-        {@render badge((unread[s.id] ?? 0) + (unfolded ? 0 : workers.reduce((n,w) => n + (unread[w.id] ?? 0), 0)))}
+        {@render badge((unread[s.id] ?? 0) + (unfolded ? 0 : node.unreadBelow))}
       </span>
+      {#if s.group_lead}
+        <span class="block pl-3.5 text-xs text-neutral-400">Ответственный</span>
+      {/if}
       {#if active || s.node_id != null || nodes.length}
         <span class="flex items-baseline gap-1 whitespace-nowrap pl-3.5 text-xs text-neutral-400">
           {#if s.node_id != null || nodes.length}
@@ -135,9 +146,16 @@
       </button>
     {/if}
   </div>
+  {#if s.group_lead && !s.hidden && (unfolded || !workers.length) && s.status !== 'stopped'}
+    <button class="ml-6 self-start rounded px-2 py-1 text-xs text-red-300 hover:bg-neutral-800 disabled:opacity-40"
+      disabled={!connected} aria-label={`Остановить группу ${title}`}
+      onclick={() => { if (confirm(`Остановить «${title}» и всех исполнителей? Очередь группы будет отменена.`)) onstopgroup(s.id); }}>
+      Остановить группу
+    </button>
+  {/if}
   {#if unfolded}
     <div class="ml-3.5 mt-0.5 mb-1 flex flex-col gap-0.5 border-l border-neutral-800 pl-2.5">
-      {#each workers as w (w.id)}{@render sessionRow(w, true)}{/each}
+      {#each workers as w (w.session.id)}{@render sessionRow(w, true)}{/each}
     </div>
   {/if}
 {/snippet}
@@ -157,7 +175,7 @@
     </div>
     <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
       {#each visibleGroups as g (g.session.id)}
-        <div class="flex flex-col gap-0.5">{@render sessionRow(g.session, false, g.workers)}</div>
+        <div class="flex flex-col gap-0.5">{@render sessionRow(g)}</div>
       {/each}
       {#if hiddenSessions.length}
         <div class="mt-2 border-t border-neutral-900 pt-2">
@@ -168,7 +186,7 @@
           {#if hiddenOpen}
             <div class="mt-1 flex flex-col gap-1">
               {#each hiddenGroups as g (g.session.id)}
-                <div class="flex flex-col gap-0.5">{@render sessionRow(g.session, false, g.workers)}</div>
+                <div class="flex flex-col gap-0.5">{@render sessionRow(g)}</div>
               {/each}
             </div>
           {/if}
