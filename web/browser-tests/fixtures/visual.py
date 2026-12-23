@@ -43,10 +43,10 @@ for line in sys.stdin:
         if 'маршрут' in text:
             message("commentary", "Считаю расстояние…")
             call("html_render", title="Дистанция прогулки",html="""<style>
-body{background:#f4f3ea;color:#133a30;padding:20px}p{margin:0}b{font: bold 34px Georgia}input{width:100%}button{margin-top:12px;width:100%}
-</style><p>Пешком · набережная</p><b>3 км</b>
+.sky{overflow:hidden;border-radius:26px;background:linear-gradient(#102040,#384075)}body{background:#f4f3ea;color:#133a30;padding:20px}p{margin:0}b{font: bold 34px Georgia}input{width:100%}button{margin-top:12px;width:100%}
+</style><section class="sky"><p>Пешком · набережная</p><b>3 км</b>
 <svg viewBox="0 0 300 90"><path d="M5 80 Q80 0 150 60 T295 15" fill="none" stroke="#abd3b3" stroke-width="10"/><circle cx="90" cy="40" r="11" fill="#087860"/></svg>
-<input type="range" min="1" max="10" value="3"><button>Выбрать</button><small></small>
+<input type="range" min="1" max="10" value="3"><button>Выбрать</button><small></small><nav><time>22:00</time></nav></section>
 <script>
 const input=document.querySelector('input');
 const output=document.querySelector('b');

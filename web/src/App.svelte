@@ -317,7 +317,7 @@
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
-      document.querySelector('iframe:not([data-visual]), .visual.expanded, .visual[data-dirty], dialog[open], [aria-modal="true"], input[type=password], button:active') ||
+      document.querySelector('iframe:not([data-visual]), .visual[data-dirty], dialog[open], [aria-modal="true"], input[type=password], button:active') ||
       [...document.querySelectorAll('audio,video')].some(media => !media.paused);
   }
   function updateSnapshot() {

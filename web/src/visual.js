@@ -1,5 +1,5 @@
 // Treat every byte of the VM's output as untrusted. Construct nodes without parsing markup.
-const htmlTags = new Set('div header footer main section article aside h1 h2 h3 h4 p small strong em b i span br hr pre code ul ol li table thead tbody tr th td label input button select option textarea output progress meter details summary style'.split(' '));
+const htmlTags = new Set('div header footer nav time main section article aside h1 h2 h3 h4 p small strong em b i span br hr pre code ul ol li table thead tbody tr th td label input button select option textarea output progress meter details summary style'.split(' '));
 const svgTags = new Set('svg g line circle ellipse rect text tspan path polygon polyline'.split(' '));
 const attributes = new Set('class style title role aria-label aria-hidden placeholder value min max step disabled selected checked rows cols colspan rowspan open width height viewBox viewbox x y x1 y1 x2 y2 cx cy rx ry r points d fill stroke stroke-width stroke-linecap text-anchor font-size font-weight transform opacity'.split(' '));
 const inputTypes = new Set(['number','range','text','checkbox','color','date','time']);
