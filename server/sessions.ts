@@ -247,7 +247,7 @@ export class Sessions {
     const entry = {parentId, cancelled:false};
     this.creating.add(entry);
     return {
-      check() { if (entry.cancelled) throw new Error('Создание отменено'); },
+      check() { if (entry.cancelled) throw new Error('Поручение отменено'); },
       [Symbol.dispose]: () => { this.creating.delete(entry); },
     };
   }
