@@ -101,8 +101,9 @@ test('#204 отзыв дома сохраняет факт показа и от�
   expect(rules).toHaveLength(1);
   expect(rules[0]).toMatchObject({observed:'posted',desired:'forget',placeVersion:0});
   const result = await sync([{id,rev:rules[0].rev,eventId:'d',seq:4,kind:'forgotten'}]);
-  expect(result.reminders[0].observed).toBe('forgotten');
+  expect(result.reminders).toHaveLength(0);
   expect(result.acked).toEqual(['d']);
+  expect((await sync()).reminders).toHaveLength(0);
 });
 
 test('#204 привязка и ACK изолированы по Host, ошибки в пакете не оставляют частичных изменений',async () => {

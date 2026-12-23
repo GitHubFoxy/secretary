@@ -171,7 +171,7 @@ function exchange(db:Database,host:string,identity:string,data:any) {
     acked = events.map(event=>receive(db,deviceId,event));
     if (added.changes) assignSingle(db);
   }
-  const reminders = db.query(`SELECT ${columns} FROM geo_rules WHERE ? IS NULL OR deviceId=? ORDER BY rowid DESC`).all(phone,phone);
+  const reminders = db.query(`SELECT ${columns} FROM geo_rules WHERE ? IS NULL OR (deviceId=? AND observed!='forgotten') ORDER BY rowid DESC`).all(phone,phone);
   return {host,devices:devices(db),reminders,acked};
 }
 
