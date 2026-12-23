@@ -171,3 +171,26 @@ test('возврат к исходному тексту после отправ�
   expect(id).not.toBe(first.draftId);
   expect(commands[2]).toMatchObject({draftId:id,text:'А',retryRevision:undefined});
 });
+
+test('правка без соединения не отменяет приём исходной версии на другом устройстве', async () => {
+  for (const draftId of ['initial',crypto.randomUUID()]) {
+    const original = {text:'А',draftId,revision:1};
+    let text, online = true;
+    const client = createDrafts({selected:()=>1,setText:value=>text=value,request:async cmd=>{
+      if (!online) throw Object.assign(Error(), {disconnected:true});
+      if (cmd.type === 'draft') return original;
+      return cmd.draftId === draftId ? {...original,revision:2,text:'',unchanged:true} : {...cmd,revision:3};
+    }});
+    client.reconnect(true);
+    await Promise.resolve();
+    online = false;
+    client.schedule(text = 'АБ'); client.save(1);
+    await Promise.resolve();
+    client.schedule(text = 'А'); client.save(1);
+    await Promise.resolve();
+    online = true;
+    client.reconnect(true);
+    await Promise.resolve();
+    expect(text).toBe('');
+  }
+});

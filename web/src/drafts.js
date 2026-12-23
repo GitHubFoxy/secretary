@@ -22,7 +22,8 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     clearTimeout(entry.timer);
     entry.saving = true;
     // Once a different write may have reached Host, undo is a new edit even if its ACK is lost.
-    if (selected() === id && saved?.draftId !== entry.draftId) saved = undefined;
+    const previous = selected() === id ? saved : undefined;
+    if (previous && previous.draftId !== entry.draftId) saved = undefined;
     const retryRevision = entry.retryRevision;
     const base = revisions.get(id) ?? 0;
     request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision}).then(result => {
@@ -38,6 +39,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       entry.saving = false;
       // An offline edit that never reached the socket is a fresh write, not a replay.
       if (err.dispatched) entry.retryRevision ??= base;
+      else if (err.disconnected && pending.get(id) === entry && selected() === id && !entry.sent) saved = previous;
       if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`);
     });
   }
