@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { chatPage, chatMessage, reportText, usageLimit } from './chat';
+import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
 
 test('события обоих harness превращаются в сообщения чата', () => {
   expect(chatMessage({ type: 'result', result: 'ответ', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
@@ -251,4 +251,23 @@ test('Claude and both ACP adapters expose writing and one result, never thought 
   }
   expect(chatMessage({type:'assistant',message:{content:[{type:'thinking',thinking:'PRIVATE'},{type:'text',text:'PRIVATE'}]}})).toEqual({kind:'writing'});
   expect(chatMessage({type:'result',result:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
+});
+
+test('история отличает скрытое продолжение от исходного хода даже после idle', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+  const step = {method:'item/started',params:{item:{type:'commandExecution',id:'cmd'}}};
+  const running = {type:'status',status:'running'};
+  for (const event of [running,step,{type:'owner_reply',text:'Проверяю'},step,
+      {type:'status',status:'interrupted'},running,{type:'error',message:'Проверка'},step,{type:'status',status:'idle'}]) {
+    db.run("INSERT INTO events VALUES(1,?,'')", [JSON.stringify(event)]);
+  }
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='step').map(m=>m.journalSince)).toEqual([1,1,6]);
+  expect(chatPage(db,1).messages.find(m=>m.kind==='error')).toMatchObject({journalSince:6});
+  db.run("INSERT INTO events VALUES(1,?,'')", [JSON.stringify({type:'usage_limit', resetsAt:1234567890000})]);
+  const limit = chatPage(db,1).messages.at(-1);
+  expect(limit).toMatchObject({kind:'error', journalSince:6});
+  expect(journalStart(db, 1, 10, undefined)).toBe(limit?.kind === 'error' && limit.journalSince);
+  expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
+  db.close();
 });

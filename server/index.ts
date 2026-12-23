@@ -17,7 +17,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
-import { chatPage, chatMessage, hasCallTurns, isCallTurn } from './chat';
+import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -88,6 +88,9 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const message = chatMessage(event, time, session.id);
+    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+      message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
+    }
     if (event.callId && event.type === 'agent_preview') return;
     if (message && isCallTurn(event, message)) {
       if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});

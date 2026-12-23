@@ -17,8 +17,8 @@ export type ChatMessage =
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
-  | { kind: 'error'; text: string; clientMessageIds?: string[] }
-  | { kind: 'step'; tool: string; calls: Call[]; time?: number }
+  | { kind: 'error'; journalSince?: number; text: string; clientMessageIds?: string[] }
+  | { kind: 'step'; journalSince?: number; tool: string; calls: Call[]; time?: number }
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
   | { kind: 'writing' }
@@ -294,9 +294,19 @@ function callState(db: Database, sessionId: number, callId: string) {
   return {callId, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, callId), ...(call.interrupted ? {interrupted:true} : {})};
 }
 
+// Some errors (notably usage_limit) are published after runningSince is cleared.
+export function journalStart(db: Database, sessionId: number, cursor: number, runningSince?: number) {
+  if (runningSince !== undefined && cursor > runningSince) return runningSince;
+  const start = db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid<?
+    AND json_extract(json,'$.type')='status' AND json_extract(json,'$.status')='running'
+    ORDER BY rowid DESC LIMIT 1`).get(sessionId,cursor) as {rowid:number} | null;
+  return start?.rowid;
+}
+
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
+  let journalSince: number | undefined;
   while (true) {
     const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
     for (const row of rows) {
@@ -312,6 +322,14 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       const message = chatMessage(event, row.time, sessionId);
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
+      if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
+        // Pages run backwards. Reuse the start cursor until we cross it, even
+        // when a restored turn has no visible user message.
+        if (journalSince === undefined || cursor < journalSince) {
+          journalSince = journalStart(db, sessionId, cursor) ?? 0;
+        }
+        if (journalSince) message.journalSince = journalSince;
+      }
       yield {...message, cursor};
     }
     if (rows.length < 200) return;

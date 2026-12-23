@@ -127,3 +127,40 @@ test('отмена ожидающего сообщения не прерывае
   expect(journal.cancelled).toBeFalsy();
   expect(journal.steps.map(row=>row.status)).toEqual(['ok','ok']);
 });
+
+test('реплика внутри вызова сохраняется рядом с единым журналом после синхронизации', () => {
+  const send = {kind:'step', cursor:10, journalSince:9, key:'send', tool:'mcp__secretary__send', calls:[{id:a}]};
+  const intro = {kind:'agent', cursor:11, text:'Сейчас проверю'};
+  const sent = {kind:'stepResult', cursor:12, calls:[{id:a, status:'ok'}]};
+  const read = {kind:'step', cursor:13, journalSince:9, tool:'mcp__secretary__read', calls:[{id:b}]};
+  const done = {...answer, cursor:15};
+  const items = [send,intro,sent,read,{...result,cursor:14},done];
+  for (const list of [items,cacheHistory(items)]) {
+    const rows = groupSteps(list,true,false);
+    expect(rows.map(r=>r.kind)).toEqual(['steps','agent','agent']);
+    expect(rows.slice(1)).toEqual([intro,done]);
+    expect(rows[0].steps.map(s=>s.status)).toEqual(['ok','failed']);
+    expect(rows[0].failed).toBe(true);
+    expect(groupSteps(list,false,false)).toEqual([intro,done]);
+  }
+  expect(groupSteps(items.slice(0,4),true,true)[0].steps.map(s=>s.status)).toEqual(['ok','running']);
+  for (const list of [
+    [send,intro,sent,{...read,journalSince:12}],
+    [{...send,journalSince:undefined},intro,sent,{...read,journalSince:undefined}],
+    [send,intro,sent,done,{...read,journalSince:15}], [send,intro,sent,{kind:'user'},read],
+    [send,intro,{kind:'stepEnd',since:9},sent,read], [send,intro,sent,{kind:'error'},read],
+  ]) expect(groupSteps(list,true,false).filter(m=>m.kind==='steps')).toHaveLength(2);
+  expect(groupSteps([send,intro,sent,read],true,true,12).filter(m=>m.kind==='steps')).toHaveLength(2);
+});
+
+test('ошибка до первого шага нового хода не портит предыдущий журнал', () => {
+  const ok = {...step, journalSince:2, calls:[{tool:'Bash',status:'ok'}]};
+  const failure = {kind:'error', cursor:8, text:'Ошибка сжатия'};
+  for (const prefix of [[ok], [ok,answer]]) {
+    const next = {...failure,journalSince:7};
+    const rows = groupSteps(cacheHistory([...prefix,next]),true,false);
+    expect(rows[0].failed).toBeFalsy();
+    expect(rows.at(-1)).toEqual(next);
+    expect(groupSteps([...prefix,{...failure,journalSince:2}],true,false)[0].failed).toBe(true);
+  }
+});
