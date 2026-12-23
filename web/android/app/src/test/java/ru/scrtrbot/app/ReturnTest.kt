@@ -31,4 +31,19 @@ class ReturnTest {
         assertEquals("fired", armed.step("enter", "wait_exit", 2, true).phase)
         assertEquals("wait_exit", Visit("wait_exit", 1).step("enter", "wait_exit", 2, true).phase)
     }
+    @Test fun exitRetryIsBoundToOneRegistrationAndMeasurement() {
+        val retry = ExitCheck("first", 3, 10)
+        assertTrue(retry.accepts("first", 3, 10, 11))
+        assertFalse(retry.accepts("second", 3, 10, 11))
+        assertFalse(retry.accepts("first", 4, 10, 11))
+        assertFalse(retry.accepts("first", 3, 12, 13))
+        assertFalse(retry.accepts("first", 3, 10, 10))
+    }
+
+    @Test fun productionWaitsForDwellEvenWithSavedBindings() {
+        var read = false
+        assertFalse(radioMatch { read = true; true })
+        assertFalse(read)
+        assertTrue(radioMatch(enabled = true) { true })
+    }
 }

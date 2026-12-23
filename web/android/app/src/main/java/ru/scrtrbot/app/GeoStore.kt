@@ -48,15 +48,28 @@ class GeoStore(val ctx: Context) : AutoCloseable {
     val rules get() = data.getJSONObject("rules")
     val events get() = data.getJSONArray("events")
     val device get() = data.getString("deviceId")
-    val home get() = data.optJSONObject("home")
+    fun center(rule: JSONObject) = data.optJSONObject(rule.placeKey())
+    val removals = mutableMapOf<String, String>().apply {
+        data.optJSONObject("removals")?.let { saved ->
+            saved.keys().forEach { put(it, saved.getString(it)) }
+        }
+    }
 
     fun save() {
+        data.put("removals", JSONObject(removals))
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         db.execSQL("REPLACE INTO state VALUES(1,?)", arrayOf(cipher.iv + cipher.doFinal(data.toString().toByteArray())))
     }
 
     fun erase() {
+        if (removals.isNotEmpty()) {
+            data.keys().asSequence().toList().forEach { data.remove(it) }
+            data.put("deviceId", uuid()).put("rules", JSONObject()).put("events", JSONArray())
+            removals.keys.toList().forEach { removals[it] = "" }
+            save()
+            return
+        }
         db.delete("state", null, null)
         keys.deleteEntry(alias)
     }
@@ -67,7 +80,7 @@ class GeoStore(val ctx: Context) : AutoCloseable {
         val event = JSONObject().put("eventId", uuid()).put("id", rule.getString("id"))
             .put("rev", rule.getLong("rev")).put("seq", seq).put("kind", kind)
         if (reason.isNotEmpty()) event.put("reason", reason)
-        if (kind == "registered") event.put("placeVersion", home!!.getLong("version"))
+        if (kind == "registered") event.put("placeVersion", center(rule)!!.getLong("version"))
         events.put(event)
     }
 

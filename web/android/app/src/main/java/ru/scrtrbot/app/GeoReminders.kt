@@ -11,7 +11,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 private val geoHttp = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
     .callTimeout(10, TimeUnit.SECONDS).build()
@@ -21,9 +20,75 @@ fun clearGeo(context: Context) {
     geoQueue.execute { GeoStore(app).use { it.clearRules() } }
 }
 
+private var syncingDevice: String? = null
+
+fun startGeo(context: Context) {
+    val app = context.applicationContext
+    geoQueue.execute {
+        GeoStore(app).use { store ->
+            store.drainRemovals()
+            val address = HostAddress.get(app) ?: return@use
+            val host = store.data.optString("host")
+            if (host.isNotEmpty()) store.syncGeo(address, host, null)
+        }
+    }
+}
+
+private fun GeoStore.syncGeo(address: String, host: String, client: PluginCall?) {
+    val app = ctx
+    val installation = device
+    val saved = data.optString("host")
+    check(saved.isEmpty() || saved == host)
+    if (syncingDevice == installation) {
+        client?.reject("Синхронизация уже идёт")
+        return
+    }
+    val cookie = CookieManager.getInstance().getCookie(address)?.split(';')?.map { it.trim() }
+        ?.firstOrNull { it.matches(Regex("secretary=[a-f0-9]{64}")) }
+    val payload = JSONObject().put("op", "sync").put("version", 1).put("name", Build.MODEL)
+        .put("deviceId", installation).put("events", events)
+    val builder = Request.Builder().url("$address/api/geo").header("X-Secretary-Host", host)
+    if (cookie != null) builder.header("Cookie", cookie)
+    val request = builder.post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+    if (saved.isEmpty()) save()
+    syncingDevice = installation
+
+    fun finish(status: Int?, body: JSONObject?) {
+        geoQueue.execute {
+            if (syncingDevice == installation) syncingDevice = null
+            try {
+                GeoStore(app).use { store ->
+                    check(store.device == installation && HostAddress.get(app) == address)
+                    // Android 15 force-stop invalidates the mutable broadcast token.
+                    val decision = startup(status, app.fenceIntent(android.app.PendingIntent.FLAG_NO_CREATE) != null)
+                    if (decision == Startup.REVOKE) {
+                        store.clearRules()
+                    } else if (status == 200 && body?.optString("host") == host) {
+                        store.data.put("host", host)
+                        store.applySnapshot(body, decision == Startup.REPAIR)
+                        client?.resolve(JSObject().put("deviceId", installation))
+                        return@execute
+                    } else if (client == null) {
+                        store.refresh(decision == Startup.REPAIR)
+                    }
+                    client?.reject("Не удалось синхронизировать")
+                }
+            } catch (_: Exception) {
+                client?.reject("Не удалось проверить напоминания")
+            }
+        }
+    }
+    geoHttp.newCall(request).enqueue(object : Callback {
+        override fun onFailure(call: Call, e: java.io.IOException) = finish(null, null)
+        override fun onResponse(call: Call, response: Response) {
+            val body = response.use { runCatching { JSONObject(it.body!!.string()) }.getOrNull() }
+            finish(response.code, body)
+        }
+    })
+}
+
 @CapacitorPlugin(name = "GeoReminders")
 class GeoReminders : Plugin() {
-    private val syncing = AtomicBoolean()
 
     private fun checked(call: PluginCall, action: (String, String, Context) -> Unit) {
         activity.runOnUiThread {
@@ -48,48 +113,7 @@ class GeoReminders : Plugin() {
 
     @PluginMethod
     fun sync(call: PluginCall) = checked(call) { address, host, app ->
-        val cookie = CookieManager.getInstance().getCookie(address)?.split(';')?.map { it.trim() }
-            ?.firstOrNull { it.matches(Regex("secretary=[a-f0-9]{64}")) }
-        if (cookie == null) {
-            GeoStore(app).use { it.clearRules() }
-            error("logout")
-        }
-        val payload = GeoStore(app).use { store ->
-            val saved = store.data.optString("host")
-            check(saved.isEmpty() || saved == host)
-            store.save()
-            JSONObject().put("op", "sync").put("version", 1).put("name", Build.MODEL)
-                .put("deviceId", store.device).put("events", store.events)
-        }
-        val request = Request.Builder().url("$address/api/geo").header("Cookie", cookie)
-            .header("X-Secretary-Host", host)
-            .post(payload.toString().toRequestBody("application/json".toMediaType())).build()
-        check(syncing.compareAndSet(false, true))
-        geoHttp.newCall(request).enqueue(object : Callback {
-            override fun onFailure(c: Call, e: java.io.IOException) {
-                syncing.set(false)
-                call.reject("Нет связи с Host")
-            }
-            override fun onResponse(c: Call, response: Response) {
-                val body = response.use { runCatching { JSONObject(it.body!!.string()) }.getOrNull() }
-                geoQueue.execute {
-                    try {
-                        GeoStore(app).use { store ->
-                            check(store.device == payload.getString("deviceId") && HostAddress.get(app) == address)
-                            if (response.code == 401) store.clearRules()
-                            check(response.isSuccessful && body?.getString("host") == host)
-                            store.data.put("host", host)
-                            store.applySnapshot(body!!)
-                            call.resolve(JSObject().put("deviceId", store.device))
-                        }
-                    } catch (_: Exception) {
-                        call.reject("Не удалось синхронизировать")
-                    } finally {
-                        syncing.set(false)
-                    }
-                }
-            }
-        })
+        GeoStore(app).use { it.syncGeo(address, host, call) }
     }
 
     @PluginMethod

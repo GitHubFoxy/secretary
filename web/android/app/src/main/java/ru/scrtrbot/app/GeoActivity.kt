@@ -16,9 +16,12 @@ class GeoActivity : Activity() {
     private var rev = 0
     private var action: String? = null
     private var busy = false
+    private var displayed = ""
+    private var place = "дом"
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        startGeo(this)
         id = intent.getStringExtra("id")
         rev = intent.getIntExtra("rev", 0)
         action = intent.getStringExtra("action")
@@ -59,11 +62,18 @@ class GeoActivity : Activity() {
         geoQueue.execute {
             GeoStore(applicationContext).use { store ->
                 val all = store.rules
-                val home = store.home
+                val selected = id?.let { all.optJSONObject(it) }
+                val center = selected?.let { store.center(it) }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    title("При возвращении домой")
-                    val rule = id?.let { all.optJSONObject(it) }
+                    val rule = selected
+                    val office = rule?.optString("placeId") == "office"
+                    place = if (office) "офис" else "дом"
+                    title(when {
+                        id == null -> "Геонапоминания"
+                        office -> "При возвращении в офис"
+                        else -> "При возвращении домой"
+                    })
                     if (id == null) {
                         all.keys().forEach { key ->
                             val item = all.getJSONObject(key)
@@ -77,7 +87,8 @@ class GeoActivity : Activity() {
                         note("Напоминание изменилось. Открой карточку заново.")
                     } else {
                         rev = rule.getInt("rev")
-                        render(rule, home)
+                        displayed = rule.getString("phase")
+                        render(rule, center)
                     }
                 }
             }
@@ -87,10 +98,11 @@ class GeoActivity : Activity() {
     private fun edit(change: GeoStore.(JSONObject) -> Unit) {
         if (busy) return
         busy = true
+        val expected = displayed
         geoQueue.execute {
             GeoStore(applicationContext).use { store ->
                 val rule = store.rules.optJSONObject(id!!) ?: return@use
-                if (rule.getInt("rev") != rev) return@use
+                if (rule.getInt("rev") != rev || !canEdit(expected, rule.getString("phase"))) return@use
                 store.change(rule)
                 store.save()
                 store.refresh()
@@ -99,11 +111,20 @@ class GeoActivity : Activity() {
         }
     }
 
-    private fun render(rule: JSONObject, home: JSONObject?) {
+    private fun render(rule: JSONObject, center: JSONObject?) {
         note(rule.optString("text"))
         val phase = rule.getString("phase")
         if (phase in listOf("posted", "uncertain")) {
-            if (phase == "uncertain") note("Доставка не подтверждена")
+            if (shouldNotify(phase, rule.optString("desired"), manual = true)) {
+                note("Доставка не подтверждена. Уведомление могло уже прозвучать.")
+                if (blocked() == null) {
+                    button("Показать уведомление ещё раз") { edit {
+                        deliver(it, manual = true)
+                    } }
+                } else button("Настройки приложения") {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                }
+            }
             button("Готово") { edit {
                 stop(it, true)
                 it.put("phase", "done")
@@ -115,7 +136,8 @@ class GeoActivity : Activity() {
         button("Отменить напоминание") { edit {
             stop(it, true)
             it.put("phase", "cancelled").remove("text")
-            emit(it, "cancelled")
+            if (it.optString("placeId") == "office") data.remove(it.placeKey())
+            awaitRemoval(it, "cancelled")
         } }
         if (action == "cancel") return
         if (rule.getString("desired") == "draft") return note("Черновик. Дождись назначения телефона.")
@@ -140,7 +162,7 @@ class GeoActivity : Activity() {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, packageName).putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL))
             }
             "gms" -> note("Нужны Google Play services")
-            null -> if (home == null) {
+            null -> if (center == null) {
                 val map = action == "map"
                 if (map) note("Карта © OpenStreetMap. При загрузке тайлов поставщик узнает отображаемую область и IP.")
                 button(if (map) "Открыть карту" else "Определить текущую точку") {
@@ -167,12 +189,26 @@ class GeoActivity : Activity() {
     }
 
     private fun confirm(lat: Double, lon: Double, map: Boolean) {
-        title("Сохранить эту точку как дом?")
+        title("Сохранить эту точку как $place?")
         val center = JSONObject().put("lat", lat).put("lon", lon).put("secret", uuid())
         val view = HomeMap(this, center, map)
         panel.addView(view, LinearLayout.LayoutParams(-1, (240 * resources.displayMetrics.density).toInt()))
-        note(if (map) "© OpenStreetMap contributors · Коснись карты для выбора дома. Радиус 150 м." else "Текущая точка · радиус 150 м")
+        note(if (map) "© OpenStreetMap contributors · Коснись карты для выбора точки. Радиус 150 м." else "Текущая точка · радиус 150 м")
+        if (RADIO_PILOT && place == "дом") offerRadio(center)
+        button("Сохранить как $place и включить") {
+            if (!view.ready) return@button
+            edit { rule ->
+                if (this.center(rule) == null && rule.getString("phase") !in finished && rule.optLong("place") == 0L) {
+                    val version = data.optLong("version") + 1
+                    data.put("version", version).put(rule.placeKey(), center.put("version", version))
+                }
+            }
+        }
+    }
+
+    private fun offerRadio(center: JSONObject) {
         val bindings = JSONObject()
+        center.put("bindings", bindings)
         if (Build.VERSION.SDK_INT >= 31 && !allowed(BLUETOOTH_CONNECT)) {
             note("Необязательно. Если дома есть стационарное Bluetooth-устройство, можно подтвердить подключение к нему.")
             permission("Разрешить доступ к Bluetooth", BLUETOOTH_CONNECT)
@@ -184,16 +220,6 @@ class GeoActivity : Activity() {
                     if (checked) bindings.put(binding.digest, true) else bindings.remove(binding.digest)
                 }
             })
-        }
-        button("Сохранить как дом и включить") {
-            if (!view.ready) return@button
-            center.put("bindings", bindings)
-            edit { rule ->
-                if (home == null && rule.getString("phase") !in finished && rule.optLong("place") == 0L) {
-                    val version = data.optLong("version") + 1
-                    data.put("version", version).put("home", center.put("version", version))
-                }
-            }
         }
     }
 }

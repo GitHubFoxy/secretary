@@ -48,8 +48,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(DownloadsPlugin::class.java)
         registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
-        val app = applicationContext
-        geoQueue.execute { GeoStore(app).use { it.refresh(true) } }
+        startGeo(this)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 (view as ComposerWebView).endCallAudio()

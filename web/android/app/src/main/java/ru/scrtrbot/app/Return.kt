@@ -24,3 +24,12 @@ data class Visit(val phase: String, val last: Long) {
         return Visit(next, time)
     }
 }
+
+data class ExitCheck(val request: String, val boot: Int, val last: Long) {
+    fun accepts(active: String, epoch: Int, latest: Long, measured: Long) =
+        request == active && boot == epoch && latest == last && measured > last
+}
+
+// Enable only in controlled comparisons against DWELL until field validation.
+const val RADIO_PILOT = false
+fun radioMatch(enabled: Boolean = RADIO_PILOT, connected: () -> Boolean) = enabled && connected()

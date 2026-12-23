@@ -22,7 +22,7 @@ fun Context.boot() = Settings.Global.getInt(contentResolver, Settings.Global.BOO
 fun Context.blocked(): String? {
     val notifications = getSystemService(NotificationManager::class.java)
     if (Build.VERSION.SDK_INT >= 26) {
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Возвращение домой", NotificationManager.IMPORTANCE_DEFAULT))
+        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Геонапоминания", NotificationManager.IMPORTANCE_DEFAULT))
         if (notifications.getNotificationChannel(CHANNEL).importance == 0) return "channel"
     }
     return when {
@@ -38,7 +38,7 @@ fun Context.blocked(): String? {
 fun GeoStore.stop(rule: JSONObject, cancel: Boolean) {
     val request = rule.remove("request") as? String
     rule.remove("registering")
-    if (request != null) LocationServices.getGeofencingClient(ctx).removeGeofences(listOf(request))
+    if (request != null) removals[request] = rule.getString("id")
     if (cancel) ctx.getSystemService(NotificationManager::class.java).cancel(rule.getString("id"), 204)
 }
 
@@ -58,13 +58,16 @@ fun JSONObject.position(fix: Location?): String {
 }
 
 @SuppressLint("MissingPermission")
-fun Context.measure(result: (Location?) -> Unit) {
-    val request = CurrentLocationRequest.Builder().setDurationMillis(10000).setMaxUpdateAgeMillis(60000)
+fun Context.measure(maxAge: Long = 60000, result: (Location?) -> Unit) {
+    val request = CurrentLocationRequest.Builder().setDurationMillis(10000).setMaxUpdateAgeMillis(maxAge)
         .setPriority(Priority.PRIORITY_HIGH_ACCURACY).build()
     LocationServices.getFusedLocationProviderClient(this)
         .getCurrentLocation(request, CancellationTokenSource().token)
         .addOnCompleteListener { result(if (it.isSuccessful) it.result else null) }
 }
+
+// A persisted "registering" without an in-process task is an interrupted registration.
+val registering = mutableSetOf<String>()
 
 fun GeoStore.refresh(reset: Boolean = false) {
     var count = 0
@@ -74,23 +77,32 @@ fun GeoStore.refresh(reset: Boolean = false) {
         if (phase == "fired") deliver(rule)
         if (phase in finished || rule.optString("desired") != "active") return@forEach
         val place = rule.optLong("place")
+        val center = center(rule)
         val reason = when {
-            home == null -> "home"
-            place != 0L && place != home!!.getLong("version") -> "place"
+            center == null -> rule.optString("placeId", "home")
+            place != 0L && place != center.getLong("version") -> "place"
             ++count > 5 -> "limit"
             else -> ctx.blocked()
         }
         if (reason != null) pause(rule, reason)
-        else if (reset || !rule.has("request") || ctx.boot() != rule.optInt("boot")) register(rule)
+        else if (reset || !rule.has("request") || ctx.boot() != rule.optInt("boot") ||
+            rule.optBoolean("registering") && rule.optString("request") !in registering) register(rule)
     }
+    drainRemovals()
+}
+
+fun Context.fenceIntent(flags: Int): PendingIntent? {
+    val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+    return PendingIntent.getBroadcast(this, 204, Intent(this, GeoReceiver::class.java), mutable or flags)
 }
 
 @SuppressLint("MissingPermission")
 private fun GeoStore.register(rule: JSONObject) {
-    val center = home!!
+    val center = center(rule)!!
     val id = rule.getString("id")
-    if (!rule.optBoolean("registering")) stop(rule, false)
+    if (!rule.optBoolean("registering") || ctx.boot() != rule.optInt("boot")) stop(rule, false)
     val request = rule.optString("request").ifEmpty { uuid() }
+    if (!registering.add(request)) return
     rule.put("request", request).put("registering", true).put("boot", ctx.boot())
         .put("last", SystemClock.elapsedRealtimeNanos())
     save()
@@ -98,15 +110,20 @@ private fun GeoStore.register(rule: JSONObject) {
         .setCircularRegion(center.getDouble("lat"), center.getDouble("lon"), HOME_RADIUS)
         .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT or Geofence.GEOFENCE_TRANSITION_DWELL)
         .setLoiteringDelay(120000).setExpirationDuration(Geofence.NEVER_EXPIRE).build()
-    val pending = PendingIntent.getBroadcast(ctx, 204, Intent(ctx, GeoReceiver::class.java),
-        if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+    val pending = ctx.fenceIntent(0)!!
     val app = ctx
     fun complete(success: Boolean, fix: Location?) {
         geoQueue.execute {
             GeoStore(app).use { store ->
+                registering.remove(request)
+                store.drainRemovals()
                 val current = store.rules.optJSONObject(id) ?: return@use
                 if (current.optString("request") != request || !current.optBoolean("registering")) return@use
-                if (!success) return@use store.pause(current, "registration")
+                if (!success) {
+                    store.pause(current, "registration")
+                    store.drainRemovals()
+                    return@use
+                }
                 val position = center.position(fix)
                 current.put("last", SystemClock.elapsedRealtimeNanos())
                 val missed = current.optString("phase") in listOf("armed", "candidate") && position == "wait_exit"
@@ -132,6 +149,7 @@ class GeoReceiver : BroadcastReceiver() {
         geoQueue.execute {
             try {
                 GeoStore(context.applicationContext).use { store ->
+                    store.drainRemovals()
                     if (store.rules.length() == 0) return@use
                     if (intent.action != null) return@use store.refresh(intent.action != LocationManager.MODE_CHANGED_ACTION)
                     val event = GeofencingEvent.fromIntent(intent) ?: return@use
@@ -156,18 +174,42 @@ class GeoReceiver : BroadcastReceiver() {
 }
 
 private fun GeoStore.transition(rule: JSONObject, signal: String, fix: Location) {
-    ctx.blocked()?.let { return pause(rule, it) }
-    val center = home ?: return
+    ctx.blocked()?.let {
+        pause(rule, it)
+        drainRemovals()
+        return
+    }
+    val center = center(rule) ?: return
     val current = Visit(rule.getString("phase"), rule.getLong("last"))
     val position = center.position(fix)
     val next = current.step(signal, position, fix.elapsedRealtimeNanos,
-        signal == "enter" && position == "wait_exit" && ctx.matchesRadio(center))
+        signal == "enter" && position == "wait_exit" && radioMatch { ctx.matchesRadio(center) })
     rule.put("last", next.last).put("phase", next.phase)
     if (next.phase != current.phase && next.phase != "candidate") emit(rule, next.phase)
     save()
     if (next.phase == "fired") {
         stop(rule, false)
         save()
+        drainRemovals()
         deliver(rule)
+    } else if (signal == "exit" && position == "unknown" && fix.fresh() && next.last > current.last) {
+        checkExit(rule)
+    }
+}
+
+private fun GeoStore.checkExit(rule: JSONObject) {
+    val check = ExitCheck(rule.getString("request"), rule.getInt("boot"), rule.getLong("last"))
+    val id = rule.getString("id")
+    val app = ctx
+    app.measure(maxAge = 0) { fix ->
+        if (fix == null) return@measure
+        geoQueue.execute {
+            GeoStore(app).use { store ->
+                val active = store.rules.optJSONObject(id) ?: return@use
+                if (!check.accepts(active.optString("request"), app.boot(), active.optLong("last"), fix.elapsedRealtimeNanos)) return@use
+                if (active.optInt("boot") != check.boot || store.center(active)?.position(fix) != "armed") return@use
+                store.transition(active, "exit", fix)
+            }
+        }
     }
 }
