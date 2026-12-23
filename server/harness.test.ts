@@ -276,6 +276,25 @@ test('opencode: длинный ответ не пересылается полн
   expect(snapshots.reduce((size, text) => size + text.length, 0)).toBeLessThan(34 * answer.length);
 });
 
+test('процесс Specialist добавляется один раз и после удаления не возвращается', () => {
+  const dir = join(root, 'workflow');
+  mkdirSync(dir);
+  const path = join(dir, 'specialists.md');
+  const owner = 'Не публикуй без разрешения.';
+  writeFileSync(path, owner);
+  ensurePersona(dir);
+  ensurePersona(dir);
+  const text = readFileSync(path,'utf8');
+  expect(text.startsWith(owner)).toBe(true);
+  expect(text.match(/Research →/g)).toHaveLength(1);
+  writeFileSync(path, owner);
+  ensurePersona(dir);
+  expect(readFileSync(path,'utf8')).toBe(owner);
+  rmSync(path);
+  ensurePersona(dir);
+  expect(existsSync(path)).toBe(false);
+});
+
 test('Codex показывает только части своего final_answer до завершения элемента', async () => {
   const turn = run(codexTurn,'STREAM');
   expect(await turn.result).toBe(true);

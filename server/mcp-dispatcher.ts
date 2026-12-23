@@ -51,7 +51,7 @@ type ToolContext = {
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
-function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, camera = false, nodeId: string | null = null, independentVoice = false) {
+function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = false, camera = false, nodeId: string | null = null, independentVoice = false, lead = false) {
   const remote = nodeId !== null;
   const target = isSecretary ? 'Specialist' : 'Worker';
   const targetGen = isSecretary ? 'Specialists' : 'твоих Workers';
@@ -144,11 +144,15 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     [
       'list',
-      remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
+      lead ? 'Твои исполнители и принятые требования фичи с уточнениями.' : remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
       { hidden: { type: 'boolean', description: 'Показать только скрытые владельцем' } },
       [],
       async ({ sessions, callerId, allowed, availableModels }: ToolContext, args: any) => {
         const all = sessions.list().filter(s => (isSecretary ? s.id !== callerId && allowed.includes(s.id) : s.parent_id === callerId) && !!s.hidden === (args.hidden === true));
+        if (lead) {
+          const requirements = sessions.get(callerId).groupRequirements(sessions.facts.afterEvent(callerId));
+          return { sessions: all, requirements };
+        }
         const nodes = sessions.nodes;
         if (remote) {
           const children = all.filter(s => s.node_id === nodeId).map(({ id, name, folder, harness, model, reasoning, status }) =>
@@ -171,8 +175,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         clientMessageId: { type: 'string', format: 'uuid', pattern: clientUuid.source, description: 'UUID v4 в нижнем регистре. Требует mode, кроме отправки существующему Specialist. После обрыва повтори идентичный запрос с тем же UUID. Без ключа возможен дубль.' },
         immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
-        folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' },
+        ...(!lead ? { folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' } } : {}),
         ...(isSecretary ? { node: { type: 'string', description: 'Имя Node из list для нового Specialist. Без node используется Host.' } } : {}),
+        ...(!isSecretary && !remote && !lead ? { group: { type:'boolean', description:'Только при создании с mode и UUID. Назначить Worker ответственным за фичу с правом создавать исполнителей одного уровня.' } } : {}),
         ...(!isSecretary && !remote ? { worktree: { type: 'boolean', description: 'Создать Worker в отдельном git worktree от текущего HEAD; без id и folder' } } : {}),
         harness: { type: 'string', enum: harnesses, description: 'Harness (по умолчанию — см. описание send)' },
         model: { type: 'string', description: 'Модель из list (по умолчанию — см. описание send)' },
@@ -182,6 +187,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       async ({ sessions, callerId, root, resolveTarget, allowed, recheckSend }: ToolContext, args: any) => {
         if (typeof args.message !== 'string' || !args.message.trim()) throw new Error('Пустое сообщение');
         const { mode, immediate, clientMessageId } = args;
+        if ('group' in args && (args.group !== true || isSecretary || remote || lead || args.id !== undefined))
+          throw new Error('Группа доступна только при создании Worker локальным Specialist');
+        if ((args.group || lead) && (!mode || !clientMessageId)) throw new Error('Для группы нужны mode и clientMessageId');
+        if (lead && args.folder !== undefined) throw new Error('Группа наследует рабочую папку');
         if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
         if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
         if (immediate !== undefined && (typeof immediate !== 'boolean' || mode !== undefined)) throw new Error('Укажите boolean immediate без mode');
@@ -258,15 +267,18 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           const reasoning = typeof args.reasoning === 'string' && args.reasoning.trim()
             ? args.reasoning.trim()
             : (sameHarness && model === base.model ? base.reasoning : null);
-          const settings = { nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
+          const settings = { groupLead: args.group === true, nodeId: destination, harness, model, reasoning, folder, parentId: callerId, name: args.name.trim() };
           if (args.worktree === true) {
             await sessions.check(settings);
+            reservation.check();
             recheckSend();
             worktree = await createWorktree(folder);
+            reservation.check();
             recheckSend();
           }
           phase = 'create';
           child = await sessions.create({ ...settings, folder: worktree?.folder ?? folder, branch: worktree?.branch });
+          reservation.check();
           recheckSend();
           if (sessions.get(child.id) !== child || child.info.parent_id !== callerId) throw new Error('Сессия изменилась');
           if (child.info.node_id !== destination) throw new Error('Неверная машина сессии');
@@ -304,12 +316,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     [
       'read',
-      remote ? 'Прочитать текст сообщений своего Worker.' : `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
+      remote || lead ? 'Прочитать текст сообщений своего Worker.' : `Прочитать последние сообщения ${target} по id. По умолчанию возвращает последние 10 очищенных сообщений диалога (user, agent, report, error); передай raw: true для сырых событий.`,
       {
         id: { type: 'number', description: `id ${target}` },
         queueId: { type: 'integer', minimum: 1, description: 'Вместо истории вернуть delivery сообщения из send по id и queueId.' },
         limit: { type: 'number', description: 'Сколько сообщений вернуть (1–100, по умолчанию 10)' },
-        ...(!remote ? { raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' } } : {}),
+        ...(!remote && !lead ? { raw: { type: 'boolean', description: 'Вернуть сырые события harness вместо очищенных сообщений' } } : {}),
       },
       ['id'],
       async ({ sessions, callerId, resolveTarget }: ToolContext, args: any) => {
@@ -323,7 +335,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return { id: target.id, queueId, delivery };
         }
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
-        if (remote) {
+        if (remote || lead) {
           if (args.raw) throw new Error('Сырые события недоступны');
           return sessions.chatHistory(target.id, limit).flatMap(m =>
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
@@ -505,12 +517,14 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   function definitions() {
     if (pilot()) return [];
     const caller = sessions.get(callerId).info;
-    if (!isSecretary && !isSpecialist(caller)) throw new Error('Нет доступа к MCP');
+    const lead = sessions.isGroupLead(caller);
+    if (!isSecretary && !isSpecialist(caller) && !lead) throw new Error('Нет доступа к MCP');
     const nodeId = caller.node_id;
     const nodes = sessions.nodes;
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
-    const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal');
+    const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead);
+    if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)));
 
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
