@@ -121,6 +121,9 @@ export function openDatabase(path: string) {
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
   addColumn('schedules', 'delegated INTEGER NOT NULL DEFAULT 0');
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
+  db.run(`CREATE TABLE IF NOT EXISTS html_versions (
+    id TEXT NOT NULL, session_id INTEGER NOT NULL, version INTEGER NOT NULL, title TEXT NOT NULL,
+    html TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP, restoredFrom INTEGER, PRIMARY KEY(id,version))`);
   db.run(`CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, text TEXT NOT NULL, updated_at TEXT NOT NULL)`);
   addColumn('notes', "title TEXT NOT NULL DEFAULT ''");
   db.run(`CREATE TABLE IF NOT EXISTS draft_versions (session_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, edit TEXT NOT NULL)`);

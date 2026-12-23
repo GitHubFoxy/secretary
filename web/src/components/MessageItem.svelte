@@ -1,4 +1,6 @@
 <script>
+  import { getContext } from 'svelte';
+  const openArtifact = getContext('openArtifact');
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
@@ -191,6 +193,12 @@
         </div>
       {/if}
     </div>
+  {:else if m.kind === 'artifact'}
+    <button class="flex w-full max-w-md items-center gap-3 rounded-2xl border border-neutral-700 bg-neutral-900 p-4 text-left hover:bg-neutral-800" onclick={()=>openArtifact(m.id)}>
+      <span class="rounded-lg bg-neutral-800 p-3 font-mono text-emerald-300">&lt;/&gt;</span>
+      <span class="min-w-0 flex-1"><strong class="block truncate">{m.title}</strong><small class="text-neutral-400">Приватный HTML · Версия {m.version}</small></span>
+      <span>Открыть</span>
+    </button>
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}

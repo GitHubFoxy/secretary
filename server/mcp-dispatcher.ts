@@ -363,6 +363,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { name: file.name, size: file.size };
       },
     ],
+    ['preview_html', 'Приватный HTML этого чата. create: title и path к автономному HTML до 3 МБ. list: документы. checkout: id → копия и version. update: id, path, baseVersion. В просмотре скрипты и внешние ресурсы отключены.', {
+      action:{type:'string',enum:['create','list','checkout','update']}, id:{type:'string'}, title:{type:'string'}, path:{type:'string'}, baseVersion:{type:'integer'},
+    }, ['action'], async ({sessions,callerId,root}:ToolContext,args:any) => {
+      const caller = sessions.get(callerId);
+      return caller.previewHtml(root,args,args.path && hostPath(args.path,caller.info.folder));
+    }],
     ['publish_html', 'Опубликовать HTML-файл или каталог с index.html на 24 часа. Ссылка доступна каждому, у кого она есть.', { path: { type: 'string', minLength: 1 } }, ['path'],
       async ({ sessions, callerId, root, previewBase }: ToolContext, args: any) => {
         if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('Укажите path');
