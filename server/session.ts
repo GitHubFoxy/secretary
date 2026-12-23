@@ -58,6 +58,7 @@ type ActiveTurn = {
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
+  todoKey?: string;
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
   reportId?: string;
@@ -149,6 +150,8 @@ export class Session {
       throw new Error('Нет принятого хода поправки');
     return turn.pilot.proposal.submit(args);
   }
+
+  get todoKey() { return this.acceptedItem ? this.turn?.todoKey : undefined; }
 
   get acceptedItem() {
     const turn = this.turn;
@@ -660,7 +663,10 @@ export class Session {
         turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
       } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
+      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
+        turn.todoKey = crypto.randomUUID();
       const options: TurnOptions = {
+        todoKey:turn.todoKey,
         ...turn.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),

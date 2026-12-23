@@ -1,6 +1,6 @@
 <script>
   import Icon from './Icon.svelte';
-  let { unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, onnotes, notesCount = 0 } = $props();
+  let { unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, ontodo, onnotes, notesCount = 0 } = $props();
   const plural = new Intl.PluralRules('ru');
   const agents = {one:'агент', few:'агента', many:'агентов'};
   const showWorking = $derived(secretary && working > 0 && onworking);
@@ -51,6 +51,7 @@
       {#if warning}<span aria-hidden="true" class="absolute right-0 top-0 rounded-full bg-amber-300 px-1 text-[10px] font-bold text-black">!</span>{/if}
     </button>
   {/if}
+  <button class="grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg bg-transparent text-neutral-300 hover:text-white focus-visible:outline-white" aria-label="Мои дела" aria-haspopup="dialog" onclick={ontodo}><Icon name="check" /></button>
   <button class="icon-btn relative" aria-label="Заметки: {notesCount}" onclick={onnotes}><Icon name="notes" /><span class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-neutral-100 px-1 text-[10px] font-semibold leading-none text-neutral-950">{notesCount}</span></button>
   <button class="icon-btn size-11 bg-neutral-800 text-white hover:bg-neutral-700 focus-visible:outline-white disabled:text-neutral-400" disabled={!oncall || !connected} aria-label={calling ? 'Вернуться к звонку' : 'Позвонить'} title={calling ? 'Вернуться к звонку' : 'Позвонить Secretary'} onclick={oncall}>
     <Icon name="phone" />

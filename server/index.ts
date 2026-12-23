@@ -30,6 +30,7 @@ import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session';
+import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
@@ -53,6 +54,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
@@ -162,6 +164,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!('unchanged' in state)) publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
     return state;
   },
+  todo: cmd => todo.run(cmd),
+  todoGrant: () => todo.grant(),
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
@@ -280,7 +284,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { android, onAppsChanged: appsChanged, cameraFrame: camera.request });
+serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
