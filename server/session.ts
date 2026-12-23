@@ -1,3 +1,4 @@
+import { acceptDraft } from './drafts';
 import { taskOutcome } from './task-outcome';
 import { MemoryEvents } from './memory-events';
 import { confirmReply, flushReplies } from './replies';
@@ -303,6 +304,7 @@ export class Session {
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
+      this.db.query('DELETE FROM draft_versions WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM drafts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM fact_bindings WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM sessions WHERE id = ?').run(this.id);
@@ -326,7 +328,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string} = false, delegated = false, mode?: DeliveryMode, independentVoice = false) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -349,6 +351,7 @@ export class Session {
     }
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
+    let cleared: ReturnType<typeof acceptDraft>;
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       route: reportRoute(delegated, independentVoice),
@@ -358,9 +361,11 @@ export class Session {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
           writeEvent(this.db, this.id, { type: 'context_reset' });
         }
+        if (typeof ownerInput === 'object' && typeof ownerInput.draftId === 'string') cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
     });
+    if (cleared) this.publish({type:'draftChanged', ...cleared});
     if (resetContext) this.clearResume();
     this.stopped = false;
     const active = this.turn;

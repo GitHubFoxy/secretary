@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { openDatabase, recall, writeEvent } from './database';
-import { getDraft, saveDraft } from './drafts';
+import { draftState, getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import type { Turn, TurnOptions } from './harness';
 import type { Session } from './session';
@@ -509,6 +509,28 @@ test('черновик сохраняется и удаляется вместе
   saveDraft(db, session.id, 'снова');
   sessions.delete(session.id);
   expect(db.query('SELECT * FROM drafts WHERE session_id = ?').get(session.id)).toBeNull();
+});
+
+test('приём сообщения очищает только отправленную версию черновика в транзакции очереди', async () => {
+  const {db, create, published} = setup();
+  const session = await create();
+  const first = saveDraft(db, session.id, 'текст');
+  const key = crypto.randomUUID();
+  const send = (draftId:string) => session.send('текст', [], false, false, undefined, [], key, undefined, false, {draftId});
+  db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON message_receipts BEGIN SELECT RAISE(ABORT, 'rejected'); END");
+  expect(() => send(first.draftId)).toThrow('rejected');
+  expect(draftState(db, session.id)).toEqual(first);
+  db.exec('DROP TRIGGER reject_receipt');
+  send(first.draftId);
+  expect(getDraft(db, session.id)).toBe('');
+  expect(published.filter(e => e.type === 'draftChanged')).toEqual([expect.objectContaining({accepted:first.draftId, revision:2, text:''})]);
+  saveDraft(db, session.id, 'текст', first.draftId);
+  expect(getDraft(db, session.id)).toBe('');
+  const next = saveDraft(db, session.id, 'текст');
+  send(next.draftId);
+  session.send('текст', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {draftId:first.draftId});
+  saveDraft(db, session.id, 'текст', first.draftId, 0);
+  expect(draftState(db, session.id)).toEqual(next);
 });
 
 test('сжатие требует свободную непустую Session и сохраняет событие harness', async () => {
