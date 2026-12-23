@@ -163,3 +163,22 @@ test('#204 повторная установка с прежней автори�
   geoRequest(db,'2',ask);
   expect((await sync([],'phone',next)).reminders).toHaveLength(1);
 });
+
+test('#204 офис меняет место одного правила без изменения общего дома',async () => {
+  const {db,sync,post} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const registered = {id,rev,kind:'registered',seq:1,eventId:'home',placeVersion:11};
+  await sync([registered]);
+  writeEvent(db,1,{type:'user',clientMessageId:'1',message:{content:ask}});
+  expect(geoRequest(db,'2','Я имел в виду офис')).toContain('офис');
+  const [office] = (await sync()).reminders;
+  expect(office).toMatchObject({id,placeId:'office',placeVersion:0,observed:'pending',rev:rev+1});
+  await sync([{...registered,rev:office.rev,seq:2,eventId:'office',placeVersion:22}]);
+  geoRequest(db,'3',ask);
+  const [home] = (await sync()).reminders;
+  expect(home).toMatchObject({placeId:'home',placeVersion:11});
+  await post({op:'forget',id:home.id,rev:home.rev});
+  expect((await sync()).reminders[1]).toMatchObject({desired:'active',placeId:'office',placeVersion:22});
+});

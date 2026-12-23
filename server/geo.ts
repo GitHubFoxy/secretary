@@ -21,8 +21,9 @@ export function geoRequest(db: Database, source: string, input: string) {
   const edit = /^лучше напомни (?:мне )?(.+)$/iu.exec(phrase);
   const cancel = /^отмени (?:напоминание )?про (.+)$/iu.exec(phrase);
   const forget = /^забудь дом$/iu.test(phrase);
+  const office = /^я имел(?:а)? в виду офис$/iu.test(phrase);
   const status = /^а ты поставил$/iu.test(phrase);
-  if (!match && !edit && !cancel && !forget && !status) return;
+  if (!match && !edit && !cancel && !forget && !status && !office) return;
   if (/(?:кажд(?:ый раз|ую|ое)|ежедневно|после |в \d|по будням|если |завтра|сегодня|через \d)/iu.test(phrase))
     return 'Могу напомнить один раз при следующем возвращении без дополнительных условий. Подойдёт?';
   const task = (match ?? edit)?.[1]?.trim() ?? '';
@@ -39,7 +40,7 @@ export function geoRequest(db: Database, source: string, input: string) {
   }
   const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
-  if (edit || status) {
+  if (edit || status || office) {
     // In MCP the current user event is already committed. Direct chat commits it afterwards.
     const previous = db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
       WHERE session_id=? AND json_extract(json,'$.type')='user'
@@ -51,6 +52,14 @@ export function geoRequest(db: Database, source: string, input: string) {
   if (!matches.length) return;
   if (matches.length>1) return 'Какое напоминание? '+matches.map(r=>r.text).join(', ');
   const rule = matches[0];
+  if (office) {
+    if (rule.placeId==='home') {
+      db.query(`UPDATE geo_rules SET placeId='office',placeVersion=0,rev=rev+1,
+        observed='pending',reason=NULL WHERE id=?`).run(rule.id);
+      if (rule.deviceId) command(db,rule.id);
+    }
+    return 'Подтверди офис на телефоне. Место изменится только у этого напоминания.';
+  }
   if (status) {
     if (!rule.lastAckAt || rule.observed==='pending') return 'Телефон пока не подтвердил.';
     const responses:Record<string,string> = {
@@ -67,7 +76,7 @@ export function geoRequest(db: Database, source: string, input: string) {
 
 type Rule = {
   id:string; source:string; lastTurn:string|null; text:string; deviceId:string|null; rev:number; desired:string; observed:string;
-  placeVersion:number; seq:number; lastAckAt:number|null;
+  placeId:string; placeVersion:number; seq:number; lastAckAt:number|null;
 };
 const columns = 'id,text,deviceId,rev,desired,observed,placeId,placeVersion,reason,lastAckAt';
 function devices(db: Database) {
@@ -82,7 +91,7 @@ function assign(db:Database,id:string,deviceId:string) {
   if (db.query("SELECT 1 FROM geo_rules WHERE deviceId=? AND desired='forget' AND observed!='forgotten'").get(deviceId)) return false;
   const {count} = db.query("SELECT count(*) AS count FROM geo_rules WHERE deviceId=? AND desired='active'").get(deviceId) as {count:number};
   if (count>=5) return false;
-  db.query("UPDATE geo_rules SET deviceId=?,placeVersion=?,desired='active',rev=rev+1 WHERE id=?").run(deviceId,phone.placeVersion,id);
+  db.query("UPDATE geo_rules SET deviceId=?,placeVersion=CASE WHEN placeId='home' THEN ? ELSE 0 END,desired='active',rev=rev+1 WHERE id=?").run(deviceId,phone.placeVersion,id);
   command(db,id);
   return true;
 }
@@ -106,11 +115,11 @@ function change(db:Database,data:any) {
   check(typeof id==='string' && Number.isSafeInteger(rev));
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
   if (op==='forget') {
-    check(rule?.deviceId && rule.desired!=='forget');
+    check(rule?.deviceId && rule.placeId==='home' && rule.desired!=='forget');
     db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
     const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
       observed=CASE WHEN observed IN (${[...delivered].map(()=>'?').join(',')}) THEN observed ELSE 'pending' END,
-      reason=NULL WHERE deviceId=? AND observed!='forgotten' RETURNING id`).all(...delivered,rule.deviceId) as {id:string}[];
+      reason=NULL WHERE deviceId=? AND placeId='home' AND observed!='forgotten' RETURNING id`).all(...delivered,rule.deviceId) as {id:string}[];
     for (const item of affected) command(db,item.id);
     return;
   }
@@ -163,7 +172,7 @@ function receive(db:Database,deviceId:string,event:any) {
   if (kind==='registered') {
     check(!version || version===placeVersion);
     version = placeVersion;
-    db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
+    if (rule.placeId==='home') db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
   }
   const desired = rule.desired !== 'active' ? rule.desired :
     cancelled ? 'cancel' : final ? 'complete' : 'active';
