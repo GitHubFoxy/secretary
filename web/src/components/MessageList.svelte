@@ -2,19 +2,58 @@
   import CallRecord from './CallRecord.svelte';
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
-  import { setContext, tick } from 'svelte';
+  import { setContext, tick, untrack, onDestroy } from 'svelte';
   import { shouldPrefetch } from '../history-prefetch.js';
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = 0, reportState, replyTarget, onlocated, onseen, sessionId, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
   let pinned = $state(true);
   let loading = false;
   let replyAnchor;
-  function releaseAnchor() { replyAnchor = null; }
+  let question, alignQuestion = false;
+  let flight = $state(false);
+  let landing = $state(false);
+  let frame;
+  function cancelFlight() {
+    cancelAnimationFrame(frame);
+    flight = landing = false;
+  }
+  onDestroy(cancelFlight);
+  function releaseAnchor() {
+    replyAnchor = null;
+    alignQuestion = false;
+    cancelFlight();
+  }
+  function distance() {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  }
+  function goDown() {
+    releaseAnchor();
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      scroller.scrollTop = scroller.scrollHeight;
+      syncBottom();
+      return;
+    }
+    const start = performance.now(), from = scroller.scrollTop;
+    flight = true;
+    function step(now) {
+      const t = Math.min(1, Math.max(0, (now - start) / 420));
+      const end = scroller.scrollHeight - scroller.clientHeight;
+      scroller.scrollTop = from + (end - from) * (1 - (1 - t) ** 3);
+      if (distance() > 1) frame = requestAnimationFrame(step);
+      else {
+        scroller.scrollTop = scroller.scrollHeight;
+        flight = false;
+        landing = true;
+        syncBottom();
+      }
+    }
+    frame = requestAnimationFrame(step);
+  }
   function alignReply() {
     if (!replyAnchor?.isConnected) return;
     scroller.scrollTop += replyAnchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
@@ -30,6 +69,7 @@
     if (!replyTarget || !historyLoaded || historyLoading || !scroller) return;
     const row = scroller.querySelector(`[data-reply="${replyTarget}"]`);
     if (row) {
+      releaseAnchor();
       pinned = false;
       replyAnchor = row;
       alignReply();
@@ -113,6 +153,7 @@
     return { top:scroller.scrollTop, key:anchor?.dataset.message, offset:anchor?.getBoundingClientRect().top - top };
   }
   export function restorePosition(position) {
+    releaseAnchor();
     pinned = false;
     const anchor = position.key && [...content.children].find(el => el.dataset.message === position.key);
     if (anchor) scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset;
@@ -120,15 +161,43 @@
     syncBottom();
   }
 
-  // После сворачивания шагов высота списка может измениться без события scroll.
   function syncBottom() {
-    pinned = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    pinned = distance() <= 1;
+  }
+
+  // The pending row and its accepted replacement share the client message id.
+  // Reserve only the unused part of the viewport, never a second screen below a long answer.
+  function layout() {
+    if (!scroller || !content) return;
+    const row = question && content.querySelector('[data-message="' + CSS.escape(question) + '"]');
+    const inset = bottomInset + 24;
+    let extra = 0;
+    if (row) {
+      const height = content.lastElementChild.getBoundingClientRect().bottom - row.getBoundingClientRect().top;
+      extra = Math.max(0, scroller.clientHeight - inset - 12 - height);
+    }
+    content.style.paddingBottom = (inset + extra) + 'px';
+    if (loading || flight) return;
+    if (replyAnchor?.isConnected) alignReply();
+    else if (row && alignQuestion)
+      scroller.scrollTop += row.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+    else if (!question && pinned) scroller.scrollTop = scroller.scrollHeight;
+    syncBottom();
   }
 
   $effect(() => {
-    if (!scrollRequest || !scroller) return;
-    pinned = true;
-    scroller.scrollTop = scroller.scrollHeight;
+    const key = scrollRequest;
+    untrack(() => {
+      releaseAnchor();
+      question = key;
+      alignQuestion = !!key;
+    });
+  });
+  $effect(() => {
+    void messages;
+    void scrollRequest;
+    void bottomInset;
+    if (scroller && content) untrack(layout);
   });
 
   async function onscroll() {
@@ -142,7 +211,7 @@
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
-    const atBottom = pinned;
+    const atBottom = pinned && !question;
     loading = true;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
@@ -156,20 +225,13 @@
       else list.scrollTop += list.scrollHeight - height;
     } finally {
       loading = false;
-      if (scroller === list && list.isConnected) syncBottom();
+      if (scroller === list && list.isConnected) layout();
     }
   }
 
-  // Пока пользователь внизу, любое изменение размеров — новое сообщение, картинка, поле ввода, клавиатура — оставляет его внизу.
-  // Прокрутка мгновенная: плавную браузер прерывает в фоновой вкладке, и её промежуточные события сбрасывали pinned.
   $effect(() => {
     if (!scroller) return;
-    const observer = new ResizeObserver(() => {
-      if (!scroller || loading) return;
-      if (replyAnchor?.isConnected) alignReply();
-      else if (pinned) scroller.scrollTop = scroller.scrollHeight;
-      syncBottom();
-    });
+    const observer = new ResizeObserver(layout);
     observer.observe(scroller);
     observer.observe(content, {box:'border-box'});
     return () => observer.disconnect();
@@ -188,8 +250,8 @@
   if (['PageUp','PageDown','ArrowUp','ArrowDown','Home','End',' '].includes(e.key)) releaseAnchor();
 }} />
 
-<div bind:this={scroller} onwheel={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
-  <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6" style="padding-bottom: {bottomInset + 24}px">
+<div bind:this={scroller} onwheel={releaseAnchor} ontouchmove={releaseAnchor} onscroll={onscroll} class="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]" aria-live="polite">
+  <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
     {:else if messages.length === 0}
@@ -214,6 +276,25 @@
 </div>
 <!-- Поверх списка, а не в нём: строка в потоке сдвинула бы сообщения во время подгрузки. -->
 {#if historyLoadingOlder}<p role="status" class="pointer-events-none absolute left-1/2 top-2 z-20 -translate-x-1/2 rounded-full bg-neutral-800 px-3 py-1 text-xs text-neutral-300">Загрузка…</p>{/if}
-{#if !pinned}
-  <button type="button" aria-label="К последнему сообщению" class="absolute right-4 z-20 flex size-10 items-center justify-center rounded-full border border-neutral-700 bg-neutral-800 text-neutral-100 shadow-lg" style:bottom="{bottomInset + 12}px" onclick={() => { pinned = true; scroller.scrollTop = scroller.scrollHeight; }}><Icon name="chevron" /></button>
+{#if !pinned || flight || landing}
+  <button type="button" aria-label="К последнему сообщению" class:landing
+    class="down absolute right-4 z-20 flex size-10 cursor-pointer items-center justify-center rounded-full border border-neutral-700 bg-neutral-800 text-neutral-100 shadow-lg"
+    style:bottom="{bottomInset + 12}px" onclick={goDown} onanimationend={() => landing = false} onanimationcancel={() => landing = false}><Icon name="chevron" /></button>
 {/if}
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .down { transition: transform 160ms ease-out; }
+    @media (hover: hover) {
+      .down:hover { transform: translateY(-4px); }
+    }
+    .down:active { transform: translateY(1px) scale(1.09, .88); }
+    .landing { animation: land 400ms ease-in-out forwards; }
+    @keyframes land {
+      0% { transform: scale(1.06, .93); }
+      37% { transform: translateY(-9px) scale(.96, 1.05); }
+      72% { transform: translateY(0) scale(1.06, .94); opacity: 1; }
+      100% { transform: none; opacity: 0; }
+    }
+  }
+</style>

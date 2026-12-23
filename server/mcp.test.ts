@@ -1687,6 +1687,22 @@ test('note_save обновляет открытые заметки только 
   ]);
 });
 
+test('html_render creates one private message in the invoking chat, ordinary Markdown remains text', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const title = 'Расчёт';
+  const html = '<b>1</b><script>secretary.answer("test")</script>';
+  const call = (html:string)=>env.callTool(1,'html_render',{title,html});
+  expect((await call(' ')).isError).toBe(true);
+  expect((await call('я'.repeat(32769))).isError).toBe(true);
+  expect((await call(html)).isError).toBe(false);
+  env.sessions.get(1).emit({type:'owner_reply',text:html});
+  const history=env.sessions.chatHistory(1,10);
+  expect(history.filter(m=>m.kind==='visual')).toHaveLength(1);
+  expect(history.find(m=>m.kind==='visual')).toMatchObject({title,html});
+  expect(history.at(-1)).toMatchObject({kind:'agent',text:html});
+});
+
 test('independentVoice не передаёт ответ в #1 и не принимает обычный steer в голосовой ход', async () => {
   const { sessions, server, calls, callTool } = setup();
   servers.push(server);
@@ -1775,18 +1791,51 @@ for (const create of [true,false]) for (const voiceFirst of [true,false]) {
   });
 }
 
-test('html_render creates one private message in the invoking chat, ordinary Markdown remains text', async () => {
-  const env = setup();
-  servers.push(env.server);
-  const title = 'Расчёт';
-  const html = '<b>1</b><script>secretary.answer("test")</script>';
-  const call = (html:string)=>env.callTool(1,'html_render',{title,html});
-  expect((await call(' ')).isError).toBe(true);
-  expect((await call('я'.repeat(32769))).isError).toBe(true);
-  expect((await call(html)).isError).toBe(false);
-  env.sessions.get(1).emit({type:'owner_reply',text:html});
-  const history=env.sessions.chatHistory(1,10);
-  expect(history.filter(m=>m.kind==='visual')).toHaveLength(1);
-  expect(history.find(m=>m.kind==='visual')).toMatchObject({title,html});
-  expect(history.at(-1)).toMatchObject({kind:'agent',text:html});
+for (const mode of [false,true]) test('координация: свободный родитель, уточнение занятому Worker и возврат по отчёту, reply_to_user=' + mode, async () => {
+  const {sessions,server,calls,callTool,delivered} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.send('Проверь шапку');
+  calls[0].start();
+  const specialist = (await callTool(1,'send',{name:'UI',folder:'/tmp/ui',message:'Проверь шапку',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[1].start();
+  const worker = (await callTool(specialist,'send',{name:'Телефон',message:'Проверь WebView',mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[2].start();
+  const received:string[] = [];
+  calls[2].options.onSteer!(async (text,dispatch)=>{dispatch();received.push(text);return 'accepted'});
+  calls[0].answer('NO_REPLY');
+  calls[1].answer('NO_REPLY');
+  await flush();
+  expect(main.info.status).toBe('idle');
+  expect(sessions.get(specialist).info.status).toBe('idle');
+  expect(calls).toHaveLength(3);
+  expect(delivered.map(m=>m.text)).toEqual([`Специалист #${specialist} — принято сервером.`]);
+
+  main.send('Только яркость');
+  calls[3].start();
+  await callTool(1,'send',{id:specialist,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()});
+  calls[4].start();
+  const correction = {id:worker,message:'Только яркость',mode:'steer',clientMessageId:crypto.randomUUID()};
+  await callTool(specialist,'send',correction);
+  await callTool(specialist,'send',correction);
+  await flush();
+  expect(received).toEqual(['Только яркость']);
+  expect(calls[2].options.interrupt.aborted).toBe(false);
+  calls[3].answer('NO_REPLY');
+  calls[4].answer('NO_REPLY');
+  await flush();
+  calls[2].answer('Блокер: нет устройства');
+  await flush();
+  expect(calls[5].text).toContain('[report #'+worker+' ');
+  expect(calls[5].text).toContain('нет устройства');
+  calls[5].start();
+  calls[5].answer('Проверил в браузере. Нужен доступ к телефону.');
+  await flush();
+  expect(calls[6].text).toContain('[report #'+specialist+' ');
+  expect(calls[6].text).toContain('Нужен доступ');
+  calls[6].start();
+  calls[6].answer('NO_REPLY');
+  await flush();
+  expect(calls).toHaveLength(7);
 });

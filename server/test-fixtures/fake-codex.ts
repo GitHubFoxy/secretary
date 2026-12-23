@@ -75,6 +75,29 @@ createInterface({ input: process.stdin }).on('line', line => {
       return process.stdout.write(JSON.stringify({ id, result: { turn } }) + '\n' + JSON.stringify(completed) + '\n');
     }
     send({ id, result: { turn } });
+    if (text === 'STREAM') {
+      const current = {threadId:thread.id, turnId:turn.id};
+      const start = (phase:string) => send({method:'item/started',params:{...current,item:{type:'agentMessage', id:'reply', phase}}});
+      const delta = (delta:string, changes = {}) =>
+        send({method:'item/agentMessage/delta',params:{...current,itemId:'reply',delta,...changes}});
+      start('commentary');
+      delta('internal');
+      start('final_answer');
+      delta('  NO_');
+      delta('REPLY');
+      start('final_answer');
+      delta('[rep');
+      delta('ort #2 agent folder] internal');
+      start('final_answer');
+      delta('wrong', {turnId:'old'});
+      delta('wrong', {threadId:'other'});
+      delta('wrong', {itemId:'hidden'});
+      delta('Первая');
+      delta(' часть');
+      send({method:'item/completed',params:{...current,item:{type:'agentMessage',id:'reply',phase:'final_answer',text:'Первая часть'}}});
+      delta('late');
+      return send({method:'turn/completed',params:{...current,turn:{...turn,status:'completed'}}});
+    }
     if (text.includes('LONG')) { busy = turn.id; return; }
     send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: text === "ping" ? "pong" : `ANSWER ${text}` } } });
     send({ method: 'turn/completed', params: { turn: { ...turn, status: 'completed' } } });

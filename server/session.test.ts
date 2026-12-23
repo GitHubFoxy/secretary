@@ -1353,11 +1353,16 @@ test('предпросмотр ACP не сохраняется, в истори�
   s.send('вопрос');
   const call = calls[0];
   call.start();
+  call.options.onPreview?.('  NO_');
+  call.options.onPreview?.('[report #2 claude /tmp] private');
+  expect(s.preview).toBeUndefined();
   call.options.onPreview?.('начало');
-  call.options.onPreview?.(null);
+  expect(s.preview).toBe('начало');
   call.options.onEvent({ type: 'opencode_result', text: 'начало и конец', stopReason: 'end_turn' });
   call.end(true);
   await tick();
+  call.options.onPreview?.('поздно');
+  expect(s.preview).toBeUndefined();
   expect(published.filter(e => e.type === 'agent_preview').map(e => e.text)).toEqual(['начало', null]);
   expect(s.events().some(e => e.type === 'agent_preview')).toBe(false);
   expect(chatPage(db, s.id).messages).toMatchObject([{ kind: 'user' }, { kind: 'agent', text: 'начало и конец' }]);
@@ -3679,3 +3684,79 @@ test('браузер: отмена предыдущего сообщения н�
   calls[0].end(true); await tick();
   expect(calls).toHaveLength(1);
 });
+
+test('Reports: явный выбор переживает перезапуск, активный ход сохраняет свои инструкции', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reports-'));
+  const file = join(dir,'history.sqlite');
+  try {
+    let env = setup(openDatabase(file));
+    expect(env.sessions.intermediateReports).toBe(true);
+    for (const enabled of [false,true]) {
+      const main = env.sessions.get(1);
+      main.send('проверка');
+      const call = env.calls[0];
+      call.start();
+      env.sessions.setIntermediateReports(enabled);
+      expect(main.context.systemPrompt).toBe(call.options.systemPrompt);
+      call.answer('NO_REPLY');
+      await tick();
+      env.db.close();
+      env = setup(openDatabase(file));
+      expect(env.sessions.intermediateReports).toBe(enabled);
+      const before = call.options.systemPrompt!.split('\n');
+      const after = env.sessions.get(1).context.systemPrompt!.split('\n');
+      expect(after).toHaveLength(before.length);
+      expect(after.filter((line,i) => line !== before[i])).toEqual([expect.stringContaining('Пока задача выполняется')]);
+      expect(env.sessions.experimentalMode).toBe(false);
+    }
+    env.db.close();
+  } finally { rmSync(dir,{recursive:true,force:true}); }
+});
+
+for (const experimental of [false,true]) for (const enabled of [true,false]) {
+  test(`Reports: карточки, повтор, блокер, общий итог (progress=${enabled}, experimental=${experimental})`, async () => {
+    const {db,sessions,create,calls} = setup();
+    sessions.setExperimentalMode(experimental);
+    sessions.setIntermediateReports(enabled);
+    const main = sessions.get(1);
+    const first = await create({parentId:1});
+    const second = await create({parentId:1});
+    const progress = 'Исправление готово, проверка продолжается.';
+    const blocker = 'Нужен ваш выбор проекта.';
+    const final = 'Обе проверки пройдены.';
+    // Scripted harness answers exercise the actual delivery paths, not model reasoning.
+    for (const [source, report, response] of [
+      [first,'Ошибка устранена',enabled ? progress : ''],
+      [first,'Ошибка устранена',''],
+      [second,'Требуется выбор проекта',blocker],
+      [second,'Проверка завершена',final],
+    ] as const) {
+      source.send('проверить');
+      const worker = calls.at(-1)!;
+      expect(worker.options.systemPrompt).not.toContain('## Reports');
+      worker.start();
+      worker.answer(report);
+      await tick();
+      const call = calls.at(-1)!;
+      expect(call.text).toContain('[report #'+source.id+' ');
+      const prompt = call.options.systemPrompt!;
+      expect(prompt.match(/^## Reports$/gm)).toHaveLength(1);
+      expect(prompt.match(/^- Пока задача выполняется.*$/gm)).toEqual([
+        enabled ? expect.stringContaining('значимом прогрессе') : expect.stringContaining('NO_REPLY')
+      ]);
+      expect(prompt).toContain('Объединяй связанные отчёты');
+      expect(prompt).toContain('без новых сведений');
+      expect(prompt).toContain('решение владельца');
+      expect(prompt).toContain('всей задачи');
+      expect(prompt.includes('reply_to_user')).toBe(experimental);
+      call.start();
+      if (experimental && response) main.replyToUser(response);
+      call.answer(experimental || !response ? 'NO_REPLY' : response);
+      await tick();
+    }
+    const messages = chatPage(db,1).messages;
+    expect(messages.filter(m=>m.kind==='report')).toHaveLength(4);
+    expect(messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(enabled ? [progress,blocker,final] : [blocker,final]);
+    db.close();
+  });
+}
