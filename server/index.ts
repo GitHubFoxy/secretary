@@ -1,3 +1,4 @@
+import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -76,6 +77,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor, queuedAt) {
+    if (event.type === 'html_document') publish({type:'artifact_changed',id:event.id});
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
@@ -324,11 +326,18 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
-    const expectedHost = request.headers.get('X-Secretary-Host');
+    // Android DownloadManager forwards the login cookie but cannot set our custom header.
+    const downloadHost = request.method === 'GET' && url.pathname.startsWith('/api/artifacts/') && url.pathname.endsWith('/download')
+      ? url.searchParams.get('host') : null;
+    const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
+    if (url.pathname.startsWith('/api/artifacts/')) {
+      if (!expectedHost) return new Response(null,{status:403});
+      return artifactResponse(db,request,url.pathname,id=>publish({type:'artifact_changed',id}));
+    }
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
     if ((url.pathname === '/apps' && request.method === 'GET') || (app && request.method === 'POST')) {
       const result = app ? setAppPinned(app[1], app[2] === 'pin') : listApps();

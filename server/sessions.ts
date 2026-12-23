@@ -1,3 +1,4 @@
+import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
@@ -142,6 +143,7 @@ export class Sessions {
   load(secretaryFolder: string) {
     restoreReplies(this.db);
     this.folder = secretaryFolder;
+    resumeCheckouts(secretaryFolder);
     const emit = (id: number, event: object) => this.get(id).emit(event);
     this.approvals = { skills: new Skills(secretaryFolder, emit, () => this.facts.skills.enabled), secrets: new Secrets(secretaryFolder, emit), sudo: new Sudo(emit) };
     this.db.transaction(() => {
@@ -312,6 +314,7 @@ export class Sessions {
     const session = this.get(id);
     this.facts.beforeDelete(session.info);
     session.delete();
+    if (this.folder) discardCheckouts(this.folder,session.id);
     this.all.delete(session.id);
     this.tokens.delete(session.id);
     this.options.publish?.(unreadCounts(this.db));

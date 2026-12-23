@@ -2,7 +2,8 @@ import { syncSkills } from './skills';
 import { findOwnerBlock, stripOwnerBlocks } from './owner';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 
-const HTML_TOOLS = `- Для временного HTML-превью на 24 часа вызови \`publish_html\` с путём к файлу или каталогу с index.html. Ссылка на превью или приложение доступна всем, кто её получил.
+const HTML_TOOLS = `- По умолчанию создавай HTML через \`preview_html\` (create, title, path). Один автономный файл UTF-8 со встроенными стилями и картинками data:, без JS и внешних ресурсов. Для правок используй list → checkout по id → отредактируй копию → update с тем же id и baseVersion из checkout. Покажи результат карточкой инструмента. Никогда не передавай приватный документ в publish_html или apps. Публичная публикация только по явной просьбе владельца.
+- Для временного HTML-превью на 24 часа вызови \`publish_html\` с путём к файлу или каталогу с index.html. Ссылка на превью или приложение доступна всем, кто её получил.
 - Статическое приложение опубликуй через \`apps\` с action=create, name и path. Чтобы показать его снова, вызови open с id. Оба действия добавляют карточку в чат.
 - Приложения общие для всего Host. Через \`apps\` можно без отдельного подтверждения получить список (list) или сведения (get), обновить название или файлы (update), закрепить без ограничения срока (pin), открепить (unpin) или удалить (delete).`;
 

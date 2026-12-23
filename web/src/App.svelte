@@ -1,4 +1,5 @@
 <script>
+  import ArtifactDialog from './components/ArtifactDialog.svelte';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -273,6 +274,17 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const initialDocument = launchParams.get('artifact');
+  let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
+  let artifactRevision = 0;
+  function showArtifact(id) {
+    artifactId = id;
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('artifact',id);
+    else url.searchParams.delete('artifact');
+    window.history.replaceState(window.history.state,'',url);
+  }
+  setContext('openArtifact', showArtifact);
   // Components capture their key at mount so teardown still saves to the original Host.
   $: routeHost = cacheChat ? undefined : historyHost || null;
   setContext('storageKey', key => storageKey(key, routeHost));
@@ -524,7 +536,9 @@
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
+    if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
       reconnecting = false;
@@ -1215,4 +1229,10 @@
     <button class="py-3" onclick={connection.connect}>Проверить подключение</button>
     <button class="py-3 text-neutral-300" onclick={() => location.reload()}>Перезагрузить без сохранения</button>
   </dialog>
+{/if}
+
+{#if artifactId && connected && historyHost && !hostChanged}
+  {#key artifactId}
+    <ArtifactDialog host={historyHost} id={artifactId} revision={artifactRevision} close={()=>showArtifact(null)} />
+  {/key}
 {/if}
