@@ -35,15 +35,21 @@ function devices(db: Database) {
 function command(db: Database,id:string) {
   db.query('INSERT INTO geo_commands(id,rev,deviceId,operation) SELECT id,rev,deviceId,desired FROM geo_rules WHERE id=?').run(id);
 }
+function assign(db:Database,id:string,deviceId:string) {
+  const phone = devices(db).find(p=>p.deviceId===deviceId);
+  check(phone);
+  const {count} = db.query("SELECT count(*) AS count FROM geo_rules WHERE deviceId=? AND desired='active'").get(deviceId) as {count:number};
+  if (count>=5) return false;
+  db.query("UPDATE geo_rules SET deviceId=?,placeVersion=?,desired='active',rev=rev+1 WHERE id=?").run(deviceId,phone.placeVersion,id);
+  command(db,id);
+  return true;
+}
 function assignSingle(db: Database) {
   const phones = devices(db);
   if (phones.length !== 1) return;
-  const {deviceId,placeVersion} = phones[0];
+
   const waiting = db.query("SELECT id FROM geo_rules WHERE desired='draft' ORDER BY rowid").all() as {id:string}[];
-  for (const {id} of waiting) {
-    db.query("UPDATE geo_rules SET deviceId=?,placeVersion=?,desired='active',rev=rev+1 WHERE id=?").run(deviceId,placeVersion,id);
-    command(db,id);
-  }
+  for (const {id} of waiting) if (!assign(db,id,phones[0].deviceId)) break;
 }
 
 class Conflict extends Error {}
@@ -56,6 +62,18 @@ const statuses = new Set([...delivered,'registered','paused','wait_exit','unknow
 function change(db:Database,data:any) {
   const {id,rev,op} = data;
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
+  if (op==='forget') {
+    check(rule?.deviceId);
+    db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
+    const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
+      observed='pending',reason=NULL WHERE deviceId=? RETURNING id`).all(rule.deviceId) as {id:string}[];
+    for (const item of affected) command(db,item.id);
+    return;
+  }
+  if (op==='assign') {
+    check(rule?.desired==='draft' && assign(db,id,data.deviceId));
+    return;
+  }
   check(rule && !delivered.has(rule.observed) && ['draft','active'].includes(rule.desired));
   check(op==='cancel' || op==='edit');
   const text = op==='edit' ? data.text?.trim() : rule.text;
@@ -94,7 +112,7 @@ function receive(db:Database,deviceId:string,event:any) {
     version = placeVersion;
     db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
   }
-  const desired = cancelled || final ? 'cancel' : rule.desired;
+  const desired = rule.desired==='forget' ? 'forget' : cancelled || final ? 'cancel' : rule.desired;
   db.query(`UPDATE geo_rules SET observed=?,seq=max(seq,?),placeVersion=?,lastAckAt=?,
     reason=?,desired=? WHERE id=?`).run(kind,seq,version,Date.now(),reason,desired,id);
   db.query('UPDATE geo_commands SET ack=1 WHERE id=? AND rev=?').run(id,rev);
@@ -109,11 +127,11 @@ function exchange(db:Database,host:string,identity:string,data:any) {
     const {deviceId,name,version,events} = data;
     check(data.op==='sync' && version===1 && typeof deviceId==='string' && /^[a-f0-9-]{36}$/i.test(deviceId));
     check(typeof name==='string' && name.length<=100 && Array.isArray(events));
-    db.query('INSERT OR IGNORE INTO geo_devices(deviceId,identity,name) VALUES(?,?,?)').run(deviceId,identity,name);
+    const added = db.query('INSERT OR IGNORE INTO geo_devices(deviceId,identity,name) VALUES(?,?,?)').run(deviceId,identity,name);
     check(db.query('SELECT 1 FROM geo_devices WHERE deviceId=? AND identity=?').get(deviceId,identity));
     phone = deviceId;
     acked = events.map(event=>receive(db,deviceId,event));
-    assignSingle(db);
+    if (added.changes) assignSingle(db);
   }
   const reminders = db.query(`SELECT ${columns} FROM geo_rules WHERE ? IS NULL OR deviceId=? ORDER BY rowid DESC`).all(phone,phone);
   return {host,devices:devices(db),reminders,acked};

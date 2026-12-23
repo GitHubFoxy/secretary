@@ -51,3 +51,24 @@ test('#204 отмена после правки не теряет офлайн-�
   expect((await sync([posted,fired])).reminders[0]).toMatchObject({observed:'posted',desired:'cancel'});
   expect(await sync([{...posted,kind:'armed'}])).toBe(409);
 });
+
+test('#204 два телефона требуют выбора, шестое правило остаётся черновиком, забывание охватывает все связанные',async () => {
+  const {db,sync,post,deviceId} = setup();
+  await sync();
+  const other = crypto.randomUUID();
+  await sync([],'second',other);
+  for (let i=0;i<6;i++) geoRequest(db,String(i),ask);
+  const list = async () => (await geoResponse(db,host,'pc',new Request('https://example.org/api/geo',{headers:{'X-Secretary-Host':host}}))).json();
+  const rules = (await list()).reminders;
+  expect((await sync()).reminders).toHaveLength(0);
+  for (const [i,{id,rev}] of rules.entries()) {
+    const result = await post({op:'assign',deviceId,id,rev});
+    if (i===5) expect(result).toBe(409);
+    else expect(result.reminders[i].desired).toBe('active');
+  }
+  expect((await sync([],'second',other)).reminders).toHaveLength(0);
+  const [{id,rev}] = (await sync()).reminders;
+  expect(await post({op:'assign',deviceId:other,id,rev})).toBe(409);
+  await post({op:'forget',id,rev});
+  expect((await sync()).reminders.map((r:any)=>r.desired)).toEqual(Array(5).fill('forget'));
+});
