@@ -94,7 +94,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
-    return {...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
+    return {...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
   async function send(sent) {
     if (active.has(sent.id)) return;

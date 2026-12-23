@@ -76,7 +76,7 @@ async function run(browser, mode) {
       if (batch.length > 1) fs.writeFileSync(home + "/hold", "");
       for (const [index, text] of batch.entries()) {
         await input.fill(text);
-        if (index) await page.getByLabel("Добавить в очередь", {exact:true}).click();
+        if (index) await page.getByLabel("Отправить", {exact:true}).click();
         else await input.press("Enter");
         texts.push(text);
       }

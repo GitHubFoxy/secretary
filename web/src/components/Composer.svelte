@@ -474,8 +474,8 @@
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
       disabled={!canSubmit}
-      aria-label={comment ? 'Отправить фото с комментарием' : running ? 'Добавить в очередь' : 'Отправить'}
-      title={comment ? 'Отправить фото с комментарием' : running ? 'Отправить после текущего хода' : 'Отправить'}
+      aria-label={comment ? 'Отправить фото с комментарием' : 'Отправить'}
+      title={comment ? 'Отправить фото с комментарием' : running && !images.length ? 'Уточнить текущую задачу, если возможно' : 'Отправить'}
     >
       <Icon name="send" class="size-5" />
     </button>

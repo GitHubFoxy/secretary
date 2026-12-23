@@ -16,7 +16,8 @@ export function reportRoute(delegated: boolean, independentVoice: boolean) {
 }
 
 function priority(item: Message) {
-  return item.urgent ? 0 : item.mode === 'steer' ? 1 : 2;
+  // Browser clarifications stay behind earlier chat messages, including uploads and an unaccepted launch.
+  return item.urgent ? 0 : item.mode === 'steer' && !item.ownerInput ? 1 : 2;
 }
 
 export type Message = { isolated?: boolean; receivedAt?: number; ownerInput?: boolean; route: ReportRoute; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };

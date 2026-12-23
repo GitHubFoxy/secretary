@@ -3592,3 +3592,49 @@ test('сбой публикации раннего прочтения не от�
   expect(seen).toEqual([cursor]);
   expect(published.some(event => event.type === 'secretary_reply')).toBe(false);
 });
+
+test('браузер: уточнения до и после ACK остаются в одном ходе, по одному и без прерывания', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  const send = (text:string, key:string = crypto.randomUUID()) =>
+    s.send(text, [], false, false, undefined, [], key, undefined, false, {steer:true});
+  const first = crypto.randomUUID(), second = crypto.randomUUID();
+  send('A', first);
+  send('B', second);
+  send('C');
+  expect(s.queue.list().map(m=>m.text)).toEqual(['A','B','C']);
+  calls[0].start();
+  const received:string[] = [];
+  const ack = Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    received.push(text);
+    return text === 'B' ? ack.promise : 'accepted';
+  });
+  send('B', second);
+  send('D');
+  await tick();
+  expect(received).toEqual(['B']);
+  expect(history(s)).toEqual(['user A']);
+  ack.resolve('accepted');
+  await tick();
+  expect(received).toEqual(['B','C','D']);
+  expect(history(s)).toEqual(['user A','user B','user C','user D']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('готово'); await tick();
+  send('A', first); send('B', second);
+  expect(calls).toHaveLength(1);
+});
+
+test('браузер: без канала уточнение ждёт следующего хода без прерывания', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  s.send('A'); calls[0].start();
+  s.send('B', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  expect(s.queue.list()[0]).toMatchObject({text:'B',mode:'steer',delivering:false});
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('готово'); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(history(s)).toEqual(['user A','user B']);
+});
