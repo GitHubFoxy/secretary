@@ -275,3 +275,9 @@ test('opencode: длинный ответ не пересылается полн
   expect(snapshots.at(-1)!.length).toBeGreaterThan(answer.length * 0.95);
   expect(snapshots.reduce((size, text) => size + text.length, 0)).toBeLessThan(34 * answer.length);
 });
+
+test('Codex показывает только части своего final_answer до завершения элемента', async () => {
+  const turn = run(codexTurn,'STREAM');
+  expect(await turn.result).toBe(true);
+  expect(turn.previews).toEqual(['Первая','Первая часть',null]);
+});
