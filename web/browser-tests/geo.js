@@ -44,4 +44,32 @@ try {
   assert.deepEqual(writes,[{op:'assign',id,rev:1,deviceId}]);
   await see('Открой приложение на телефоне, чтобы подтвердить дом.');
   console.log('OK draft, assign');
+  await page.addInitScript(deviceId => {
+    window.androidBridge = {};
+    window.actions = [];
+    window.Capacitor = {
+      PluginHeaders:[{name:'GeoReminders',methods:['open','sync'].map(name => ({name,rtype:'promise'}))}],
+      async nativePromise(plugin,method,args) {
+        window.actions.push({plugin,method,args});
+        return {deviceId};
+      }
+    };
+  }, deviceId);
+  await page.reload();
+  await see('Где твой дом?');
+  await shot('home');
+  await click('Указать на карте');
+  await page.waitForFunction(() => window.actions.some(a => a.method === 'open'));
+  const actions = await page.evaluate(() => window.actions);
+  assert.deepEqual(actions[0],{plugin:'GeoReminders',method:'sync',args:{host}});
+  assert.deepEqual(actions.find(a => a.method === 'open'),{plugin:'GeoReminders',method:'open',args:{host,id,rev:2,action:'map'}});
+  Object.assign(reminder,{placeVersion:1,observed:'unknown',lastAckAt:Date.now()});
+  const refresh = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await refresh();
+  await click('Я уже вне дома');
+  Object.assign(reminder,{observed:'wait_exit'});
+  await refresh();
+  await see('Сейчас ты дома. Напомню после выхода, когда вернёшься.');
+  await shot('wait-exit');
+  console.log('OK native setup, unknown, wait_exit');
 } finally { await browser.close(); }

@@ -26,6 +26,7 @@
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
+  import { createGeo } from './geo.svelte.js';
   import GeoCards from './components/GeoCards.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
@@ -279,6 +280,7 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
   let artifactRevision = 0;
@@ -363,6 +365,7 @@
     onClose: () => {
       pendingNodes = undefined;
       android.reset();
+      geo.connect(null);
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
       reconnecting = false;
@@ -592,6 +595,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
         pendingNodes = undefined;
@@ -1048,7 +1052,7 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -1203,7 +1207,7 @@
 
     {#if connected && historyHost && current?.secretary}
       {#key historyHost}
-        <div class="max-h-[36dvh] overflow-y-auto"><GeoCards host={historyHost} /></div>
+        <div class="max-h-[36dvh] overflow-y-auto"><GeoCards /></div>
       {/key}
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
