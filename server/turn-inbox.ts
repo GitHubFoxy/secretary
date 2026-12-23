@@ -31,7 +31,7 @@ export class TurnInbox {
     await this.sending;
   }
 
-  private pump() {
+  pump() {
     if (this.closed || !this.channel || this.sending) return;
     const item = this.queue.peek('steer')[0];
     if (!item || item.urgent || !this.waiting.has(item)) return;

@@ -3657,3 +3657,25 @@ test('браузер: приоритетное уточнение не выте�
   calls[0].answer('готово'); await tick();
   expect(calls).toHaveLength(1);
 });
+
+test('браузер: отмена предыдущего сообщения на Node разблокирует уточнения без нового ввода', async () => {
+  const {create, calls} = machines();
+  const remote = await create({nodeId:'n'});
+  remote.send('A');
+  calls[0].start();
+  const received:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    received.push(text);
+    return 'accepted';
+  });
+  const blocker = remote.send('X');
+  for (const text of ['B','C']) remote.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  await tick();
+  expect(received).toEqual([]);
+  remote.cancelQueued(blocker);
+  await tick();
+  expect(received).toEqual(['B','C']);
+  calls[0].end(true); await tick();
+  expect(calls).toHaveLength(1);
+});

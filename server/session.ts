@@ -402,6 +402,7 @@ export class Session {
   cancelQueued(id: unknown) {
     if (this.row.node_id === null) throw new Error('Отмена доступна только на Node');
     this.queue.cancel(id, this.turn?.items ?? []);
+    this.turn?.inbox.pump();
   }
 
   sendQueued(id: unknown) {
