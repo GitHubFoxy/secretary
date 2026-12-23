@@ -24,4 +24,11 @@ class ReturnTest {
         assertEquals("fired", fired.phase)
         assertEquals(fired, fired.step("exit", "armed", 10))
     }
+    @Test fun onlyConfirmedRadioInsideSpeedsUpEnter() {
+        val armed = Visit("armed", 1)
+        assertEquals("candidate", armed.step("enter", "wait_exit", 2, false).phase)
+        assertEquals("candidate", armed.step("enter", "unknown", 2, true).phase)
+        assertEquals("fired", armed.step("enter", "wait_exit", 2, true).phase)
+        assertEquals("wait_exit", Visit("wait_exit", 1).step("enter", "wait_exit", 2, true).phase)
+    }
 }
