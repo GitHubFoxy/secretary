@@ -33,7 +33,7 @@ export function geoRequest(db: Database, source: string, input: string) {
     const phones = devices(db);
     if (phones.length>1) return 'На каком телефоне напомнить?';
     if (phones.length && db.query("SELECT 1 FROM geo_rules WHERE source=? AND desired='draft'").get(source))
-      return 'На телефоне уже пять напоминаний. Оставил черновик.';
+      return 'Телефон занят очисткой дома или уже хранит пять напоминаний. Оставил черновик.';
     return text + (phones[0]?.placeVersion ? '. Жду подтверждения телефона.' : '. Где твой дом?');
   }
   const rules = db.query("SELECT * FROM geo_rules WHERE desired IN ('active','draft') ORDER BY rowid DESC").all() as Rule[];
@@ -63,6 +63,7 @@ function command(db: Database,id:string) {
 function assign(db:Database,id:string,deviceId:string) {
   const phone = devices(db).find(p=>p.deviceId===deviceId);
   check(phone);
+  if (db.query("SELECT 1 FROM geo_rules WHERE deviceId=? AND desired='forget' AND observed!='forgotten'").get(deviceId)) return false;
   const {count} = db.query("SELECT count(*) AS count FROM geo_rules WHERE deviceId=? AND desired='active'").get(deviceId) as {count:number};
   if (count>=5) return false;
   db.query("UPDATE geo_rules SET deviceId=?,placeVersion=?,desired='active',rev=rev+1 WHERE id=?").run(deviceId,phone.placeVersion,id);
@@ -91,7 +92,8 @@ function change(db:Database,data:any) {
     check(rule?.deviceId);
     db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
     const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
-      observed='pending',reason=NULL WHERE deviceId=? RETURNING id`).all(rule.deviceId) as {id:string}[];
+      observed=CASE WHEN observed IN ('posted','done','uncertain','fired') THEN observed ELSE 'pending' END,
+      reason=NULL WHERE deviceId=? AND observed!='forgotten' RETURNING id`).all(rule.deviceId) as {id:string}[];
     for (const item of affected) command(db,item.id);
     return;
   }
@@ -125,8 +127,15 @@ function receive(db:Database,deviceId:string,event:any) {
     return eventId;
   }
   db.query('INSERT INTO geo_receipts VALUES(?,?)').run(eventId,payload);
+  if (rule.observed==='forgotten') return eventId;
+  if (kind==='forgotten') {
+    check(rule.desired==='forget' && rule.rev===rev);
+    db.query("UPDATE geo_rules SET observed='forgotten',lastAckAt=? WHERE id=?").run(Date.now(),id);
+    db.query('UPDATE geo_commands SET ack=1 WHERE id=? AND rev=?').run(id,rev);
+    return eventId;
+  }
   const final = delivered.has(kind);
-  const cancelled = kind==='cancelled' || kind==='forgotten';
+  const cancelled = kind==='cancelled';
   // A local cancellation or delivery can race an unacknowledged remote edit.
   if (!final && !cancelled && (rev!==rule.rev || rule.desired!=='active')) return eventId;
   if (delivered.has(rule.observed) && !final) return eventId;

@@ -87,3 +87,20 @@ test('#204 неподдерживаемые условия, уточнения �
   expect((await sync()).reminders.map((r:any)=>r.desired)).toEqual(['cancel','active']);
   expect(geoRequest(db,'6','Забудь дом')).toContain('подтверди');
 });
+
+test('#204 отзыв дома сохраняет факт показа и отвергает старую регистрацию, до очистки нельзя назначать новые правила',async () => {
+  const {db,sync,post} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const event = {id,rev,kind:'registered',seq:1,eventId:'a',placeVersion:1};
+  await sync([event,{...event,kind:'posted',eventId:'b',seq:2}]);
+  await post({op:'forget',id,rev});
+  geoRequest(db,'2',ask);
+  const rules = (await sync([{...event,eventId:'c',seq:3}])).reminders;
+  expect(rules).toHaveLength(1);
+  expect(rules[0]).toMatchObject({observed:'posted',desired:'forget',placeVersion:0});
+  const result = await sync([{id,rev:rules[0].rev,eventId:'d',seq:4,kind:'forgotten'}]);
+  expect(result.reminders[0].observed).toBe('forgotten');
+  expect(result.acked).toEqual(['d']);
+});
