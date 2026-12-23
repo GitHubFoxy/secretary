@@ -254,7 +254,7 @@
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
   function setQueue(items) { queue = Array.isArray(items) ? items : []; }
   let agentPreview = '', supportsPreview = false;
-  let messageReceipts = false, optimisticMessages = false, scrollRequest = 0;
+  let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
     replies.resetHost();
     hostChanged = true;
@@ -438,7 +438,7 @@
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
-      history = []; setQueue([]); agentPreview = ''; message = '';
+      history = []; setQueue([]); agentPreview = ''; scrollRequest = null; message = '';
       machineOpen = false;
       selected = id;
       drafts.select(id);
@@ -629,6 +629,7 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
+      if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
       }
@@ -665,7 +666,7 @@
       if (!remote) images = [];
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
-    scrollRequest++;
+    if (sent.sessionId === selected) scrollRequest = sent.id;
     await delivery.send(sent);
   }
   function restorePreparing(id) {
@@ -731,7 +732,7 @@
     if (item.kind === 'voice') update({error:''});
     else {
       if (!call && item.id === selected) {
-        scrollRequest++;
+        scrollRequest = item.key;
         if (item.images?.length && item.text) item.draftId = drafts.take(item.id);
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];

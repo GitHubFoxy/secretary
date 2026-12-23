@@ -192,6 +192,9 @@ export class Nodes {
         case 'sessionId':
           if (clean(msg.id,512)) o.onSessionId(msg.id);
           break;
+        case 'preview':
+          if (turn.accepted && (msg.text === null || typeof msg.text === 'string')) o.onPreview?.(msg.text);
+          break;
         case 'event':
           if (harnessEvent(turn.harness,msg.event)) o.onEvent(msg.event);
           break;
@@ -253,7 +256,7 @@ export class Nodes {
       }});
       o.stop.addEventListener('abort',stop);
       o.interrupt.addEventListener('abort',interrupt);
-      this.write(link,{type:'start',steer:!!o.onSteer,turnId,sessionId,harness,text,
+      this.write(link,{type:'start',preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
         options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
     });
   }

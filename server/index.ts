@@ -165,8 +165,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
-  read: cmd => {
+  read: (cmd, send) => {
     const session = sessions.get(cmd.id);
+    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
     return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
   },
   streamAsr: (cmd, send) => {

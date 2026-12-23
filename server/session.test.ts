@@ -1353,11 +1353,16 @@ test('предпросмотр ACP не сохраняется, в истори�
   s.send('вопрос');
   const call = calls[0];
   call.start();
+  call.options.onPreview?.('  NO_');
+  call.options.onPreview?.('[report #2 claude /tmp] private');
+  expect(s.preview).toBeUndefined();
   call.options.onPreview?.('начало');
-  call.options.onPreview?.(null);
+  expect(s.preview).toBe('начало');
   call.options.onEvent({ type: 'opencode_result', text: 'начало и конец', stopReason: 'end_turn' });
   call.end(true);
   await tick();
+  call.options.onPreview?.('поздно');
+  expect(s.preview).toBeUndefined();
   expect(published.filter(e => e.type === 'agent_preview').map(e => e.text)).toEqual(['начало', null]);
   expect(s.events().some(e => e.type === 'agent_preview')).toBe(false);
   expect(chatPage(db, s.id).messages).toMatchObject([{ kind: 'user' }, { kind: 'agent', text: 'начало и конец' }]);
