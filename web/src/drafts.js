@@ -21,6 +21,8 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     if (!entry || entry.saving) return;
     clearTimeout(entry.timer);
     entry.saving = true;
+    // Once a different write may have reached Host, undo is a new edit even if its ACK is lost.
+    if (selected() === id && saved?.draftId !== entry.draftId) saved = undefined;
     const retryRevision = entry.retryRevision;
     const base = revisions.get(id) ?? 0;
     request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision}).then(result => {
@@ -44,7 +46,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     if (id === null) return;
     clearTimeout(pending.get(id)?.timer);
     // Edits undone before debounce still refer to the displayed version.
-    const same = saved?.text === text && saved.draftId !== 'initial' && !pending.get(id)?.saving;
+    const same = saved?.text === text;
     const entry = same ? {text, draftId:saved.draftId, retryRevision:saved.revision} : {text, draftId:crypto.randomUUID()};
     visible = entry.draftId;
     pending.set(id, entry);

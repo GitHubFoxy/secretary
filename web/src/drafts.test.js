@@ -145,3 +145,29 @@ test('после пропавшего ACK новое изменение офла
   expect(count).toBe(3);
   expect(text).toBe('АБ');
 });
+
+test('возврат к исходному тексту после отправки промежуточного изменения создаёт новую версию', async () => {
+  const commands = [];
+  const first = {draftId:'initial',text:'А',revision:0};
+  const drafts = createDrafts({selected:()=>1, setText:()=>{}, request:async cmd=>{
+    if (cmd.type === 'draft') return first;
+    commands.push(cmd);
+    if (cmd.text === 'АБ') throw Object.assign(Error(), {disconnected:true, dispatched:true});
+    return {...cmd,revision:2};
+  }});
+  drafts.reconnect(true);
+  await Promise.resolve();
+  drafts.schedule('АБ');
+  drafts.schedule('А');
+  drafts.save(1);
+  await Promise.resolve();
+  expect(commands[0].draftId).toBe(first.draftId);
+  drafts.schedule('АБ');
+  drafts.save(1);
+  await Promise.resolve();
+  drafts.schedule('А');
+  const id = drafts.take(1);
+  await Promise.resolve();
+  expect(id).not.toBe(first.draftId);
+  expect(commands[2]).toMatchObject({draftId:id,text:'А',retryRevision:undefined});
+});
