@@ -14,12 +14,12 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { GROUP_PROMPT, EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { allowedModel, allowedModels } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
-export type NewSession = SessionSettings & { folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
+export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
 type Options = {
   nodes?: {
@@ -88,12 +88,18 @@ export class Sessions {
     return true;
   }
 
+  isGroupLead(row: SessionRow) {
+    if (!row.group_lead || row.orphaned_worker || row.node_id !== null || !row.parent_id) return false;
+    const parent = this.all.get(row.parent_id)?.info;
+    return !!parent && isSpecialist(parent) && parent.node_id === null;
+  }
+
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
     const token = session?.inPilot ? session.skillToken : session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
-    return row.id === SECRETARY_ID || isSpecialist(row);
+    return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && this.isGroupLead(row));
   }
 
   constructor(readonly db: Database, private options: Options) {
@@ -225,16 +231,25 @@ export class Sessions {
     const descendants = this.children(session.id);
     for (const child of descendants) descendants.push(...this.children(child.id));
     session.stop(descendants);
+    const stopped = new Set([session.id, ...descendants.map(s => s.id)]);
+    for (const entry of this.creating) {
+      if (stopped.has(entry.parentId)) entry.cancelled = true;
+    }
+    // Reject delayed HTTP bodies, including those that haven't reserved a child yet.
+    for (const id of stopped) if (this.tokens.has(id) && id !== SECRETARY_ID) this.renewToken(id);
   }
 
-  private creating = new Set<{parentId:number}>();
+  private creating = new Set<{parentId:number; cancelled:boolean}>();
 
   // Cover both model validation and MCP worktree preparation before a child row exists.
   reserveChild(parentId: number) {
     this.get(parentId).requireAccess();
-    const entry = {parentId};
+    const entry = {parentId, cancelled:false};
     this.creating.add(entry);
-    return { [Symbol.dispose]: () => { this.creating.delete(entry); } };
+    return {
+      check() { if (entry.cancelled) throw new Error('Создание отменено'); },
+      [Symbol.dispose]: () => { this.creating.delete(entry); },
+    };
   }
 
   creatingChild(parentId: number) {
@@ -249,8 +264,11 @@ export class Sessions {
       nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
       if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
         throw new Error('Worker должен работать на машине своего Specialist');
+      if (settings.groupLead && (!parent || !isSpecialist(parent) || nodeId !== null))
+        throw new Error('Группу создаёт только Specialist на Host');
       using reservation = parent ? this.reserveChild(parent.id) : null;
       await this.check(settings, nodeId);
+      reservation?.check();
       if (parent) this.get(parent.id).requireAccess();
       if (nodeId === null) {
         if (/^(?:[a-z]:|\\|\/\/)/i.test(settings.folder) || settings.folder.includes('\0'))
@@ -312,7 +330,7 @@ export class Sessions {
   }
 
   private insert(s: NewSession) {
-    const result = this.db.query("INSERT INTO sessions (harness, model, folder, status, parent_id, name, reasoning, branch, node_id) VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?)").run(s.harness, s.model, s.folder, s.parentId ?? null, s.name ?? null, s.reasoning, s.branch ?? null, s.nodeId ?? null);
+    const result = this.db.query("INSERT INTO sessions (harness, model, folder, status, parent_id, name, reasoning, branch, node_id, group_lead) VALUES (?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?)").run(s.harness, s.model, s.folder, s.parentId ?? null, s.name ?? null, s.reasoning, s.branch ?? null, s.nodeId ?? null, Number(!!s.groupLead));
     return this.attach(this.db.query('SELECT * FROM sessions WHERE id = ?').get(Number(result.lastInsertRowid)) as SessionRow);
   }
 
@@ -381,6 +399,10 @@ export class Sessions {
         return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt };
       }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };
+      if (this.isGroupLead(r)) {
+        if (restrictTools !== undefined) this.renewToken(r.id);
+        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id), systemPrompt: GROUP_PROMPT };
+      }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));
     this.all.set(session.id, session);

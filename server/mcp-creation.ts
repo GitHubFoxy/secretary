@@ -10,7 +10,7 @@ export function checkCreator(sessions: Sessions, callerId: number, nodeId: strin
   const caller = sessions.get(callerId);
   caller.requireAccess();
   const row = caller.info;
-  if (row.hidden || row.node_id !== nodeId || (callerId !== SECRETARY_ID && !isSpecialist(row))) {
+  if (row.hidden || row.node_id !== nodeId || (callerId !== SECRETARY_ID && !isSpecialist(row) && !sessions.isGroupLead(row))) {
     throw new Error('Создание недоступно');
   }
 }

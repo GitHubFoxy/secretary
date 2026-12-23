@@ -22,7 +22,7 @@ import { TurnInbox } from './turn-inbox';
 export type { DeliveryMode } from './queue';
 import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
-export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; orphaned_worker?: number };
+export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; group_lead?: number; orphaned_worker?: number };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
@@ -150,6 +150,10 @@ export class Session {
     return turn.pilot.proposal.submit(args);
   }
 
+  get managingGroup() {
+    return !!this.turn && !this.stopped && !this.turn.stop.signal.aborted && !this.turn.interrupt.signal.aborted;
+  }
+
   get acceptedItem() {
     const turn = this.turn;
     if (!turn || turn.delivery !== 'accepted' || turn.interrupt.signal.aborted || turn.stop.signal.aborted || turn.items.length !== 1) return;
@@ -248,6 +252,17 @@ export class Session {
   }
   get id() { return this.row.id; }
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
+  // Reuse accepted inputs and the same memory boundary as read. No private copy of the chat.
+  groupRequirements(after: number) {
+    return this.db.query(`
+      SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
+      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot}
+        AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
+        AND json_extract(json,'$.queueId') IS NOT NULL
+      ORDER BY rowid
+    `).all(this.id, after);
+  }
+
   eventsForMcp(limit: number, after: number) {
     const rows = this.db.query<{json:string}, [number, number, number]>(`
       SELECT json FROM events
@@ -448,6 +463,9 @@ export class Session {
     this.db.transaction(() => {
       for (const session of tree) {
         session.clearCheckpoint();
+        // A pending limit continuation must not resurrect a cancelled feature.
+        if (session.row.group_lead || this.db.query('SELECT 1 FROM sessions WHERE id=? AND group_lead=1').get(session.row.parent_id))
+          this.db.query('UPDATE schedules SET next_run=NULL WHERE session_id=?').run(session.id);
         const turn = session.turn;
         this.reports.cancelSession(session.id);
         session.queue.dropAll(item => turn && (turn.inbox.dispatched === item || (turn.delivery !== 'waiting' && turn.items.includes(item)))
