@@ -244,6 +244,7 @@
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
   let experimentalMode = false;
+  let intermediateReports = true;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
     // Имя не критично: при ошибке остаётся нейтральный «Профиль».
@@ -519,6 +520,7 @@
       return realtime.event(msg);
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
+    if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
@@ -535,6 +537,7 @@
       }
       hostChanged = false;
       experimentalMode = msg.experimentalMode === true;
+      intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
@@ -1065,6 +1068,8 @@
     {assistantStatus}
     {sessions}
     {ownerName}
+    {intermediateReports}
+    onreportschange={enabled => command({type:'setIntermediateReports', enabled})}
     {experimentalMode}
     onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}
