@@ -294,6 +294,15 @@ function callState(db: Database, sessionId: number, callId: string) {
   return {callId, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, callId), ...(call.interrupted ? {interrupted:true} : {})};
 }
 
+// Some errors (notably usage_limit) are published after runningSince is cleared.
+export function journalStart(db: Database, sessionId: number, cursor: number, runningSince?: number) {
+  if (runningSince !== undefined && cursor > runningSince) return runningSince;
+  const start = db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid<?
+    AND json_extract(json,'$.type')='status' AND json_extract(json,'$.status')='running'
+    ORDER BY rowid DESC LIMIT 1`).get(sessionId,cursor) as {rowid:number} | null;
+  return start?.rowid;
+}
+
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
@@ -317,10 +326,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
         // Pages run backwards. Reuse the start cursor until we cross it, even
         // when a restored turn has no visible user message.
         if (journalSince === undefined || cursor < journalSince) {
-          const start = db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid<?
-            AND json_extract(json,'$.type')='status' AND json_extract(json,'$.status')='running'
-            ORDER BY rowid DESC LIMIT 1`).get(sessionId,cursor) as {rowid:number} | null;
-          journalSince = start?.rowid ?? 0;
+          journalSince = journalStart(db, sessionId, cursor) ?? 0;
         }
         if (journalSince) message.journalSince = journalSince;
       }
