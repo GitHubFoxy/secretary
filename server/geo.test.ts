@@ -33,3 +33,21 @@ test('#204 один телефон получает черновик, тольк
     expect(snapshot.reminders[0]).toMatchObject({observed:'registered',placeVersion:1});
   }
 });
+
+test('#204 отмена после правки не теряет офлайн-показ прежней версии', async () => {
+  const {db,sync,post} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const [{id,rev}] = (await sync()).reminders;
+  const edit = {op:'edit',id,rev,text:'Молоко'};
+  const updated = (await post(edit)).reminders[0];
+  expect(updated.text).toBe('Молоко');
+  expect(await post(edit)).toBe(409);
+  expect((await post({op:'cancel',id,rev:updated.rev})).reminders[0]).toMatchObject({desired:'cancel',observed:'pending'});
+  const event = {id,rev,kind:'registered',seq:1,eventId:'a',placeVersion:1};
+  expect((await sync([event])).reminders[0].observed).toBe('pending');
+  const fired = {...event,seq:2,eventId:'b',kind:'fired'};
+  const posted = {...event,seq:3,eventId:'c',kind:'posted'};
+  expect((await sync([posted,fired])).reminders[0]).toMatchObject({observed:'posted',desired:'cancel'});
+  expect(await sync([{...posted,kind:'armed'}])).toBe(409);
+});

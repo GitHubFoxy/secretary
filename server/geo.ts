@@ -51,20 +51,52 @@ function check(ok:unknown): asserts ok {
   if (!ok) throw new Conflict();
 }
 
+const delivered = new Set(['fired','posted','done','uncertain']);
+const statuses = new Set([...delivered,'registered','paused','wait_exit','unknown','armed','missed','cancelled','forgotten']);
+function change(db:Database,data:any) {
+  const {id,rev,op} = data;
+  const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
+  check(rule && !delivered.has(rule.observed) && ['draft','active'].includes(rule.desired));
+  check(op==='cancel' || op==='edit');
+  const text = op==='edit' ? data.text?.trim() : rule.text;
+  check(text && text.length<=500);
+  const desired = op==='cancel' ? 'cancel' : rule.desired;
+  const observed = !rule.deviceId && op==='cancel' ? 'cancelled' : 'pending';
+  db.query('UPDATE geo_rules SET rev=rev+1,text=?,desired=?,observed=?,reason=NULL WHERE id=?').run(text,desired,observed,id);
+  if (rule.deviceId) command(db,id);
+}
+
 function receive(db:Database,deviceId:string,event:any) {
   const {eventId,id,rev,seq,kind,placeVersion} = event;
   check(typeof eventId === 'string' && /^[\w-]{1,128}$/.test(eventId) && Number.isSafeInteger(seq) && seq>0);
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND deviceId=?').get(id,deviceId) as Rule|null;
-  check(rule && rule.rev === rev && kind === 'registered' && Number.isSafeInteger(placeVersion) && placeVersion>0);
-  const payload = JSON.stringify([deviceId,id,rev,seq,kind,placeVersion]);
+  check(rule && Number.isSafeInteger(rev) && statuses.has(kind));
+  check(db.query('SELECT 1 FROM geo_commands WHERE deviceId=? AND id=? AND rev=?').get(deviceId,id,rev));
+  check(kind!=='registered' || (Number.isSafeInteger(placeVersion) && placeVersion>0));
+  const reason = event.reason ?? null;
+  check(reason===null || (typeof reason==='string' && /^[a-zA-Z0-9_-]{1,64}$/.test(reason)));
+  const payload = JSON.stringify([deviceId,id,rev,seq,kind,placeVersion,reason]);
   const prior = db.query('SELECT payload FROM geo_receipts WHERE eventId=?').get(eventId) as {payload:string}|null;
   if (prior) {
     check(prior.payload === payload);
     return eventId;
   }
   db.query('INSERT INTO geo_receipts VALUES(?,?)').run(eventId,payload);
-  db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(placeVersion,deviceId);
-  db.query('UPDATE geo_rules SET observed=?,seq=?,placeVersion=?,lastAckAt=? WHERE id=?').run(kind,seq,placeVersion,Date.now(),id);
+  const final = delivered.has(kind);
+  const cancelled = kind==='cancelled' || kind==='forgotten';
+  // A local cancellation or delivery can race an unacknowledged remote edit.
+  if (!final && !cancelled && (rev!==rule.rev || rule.desired!=='active')) return eventId;
+  if (delivered.has(rule.observed) && !final) return eventId;
+  if (seq<=rule.seq && (!final || delivered.has(rule.observed))) return eventId;
+  let version = rule.placeVersion;
+  if (kind==='registered') {
+    check(!version || version===placeVersion);
+    version = placeVersion;
+    db.query('UPDATE geo_devices SET placeVersion=? WHERE deviceId=?').run(version,deviceId);
+  }
+  const desired = cancelled || final ? 'cancel' : rule.desired;
+  db.query(`UPDATE geo_rules SET observed=?,seq=max(seq,?),placeVersion=?,lastAckAt=?,
+    reason=?,desired=? WHERE id=?`).run(kind,seq,version,Date.now(),reason,desired,id);
   db.query('UPDATE geo_commands SET ack=1 WHERE id=? AND rev=?').run(id,rev);
   return eventId;
 }
@@ -72,7 +104,8 @@ function receive(db:Database,deviceId:string,event:any) {
 function exchange(db:Database,host:string,identity:string,data:any) {
   let phone:string|null = null;
   let acked:string[] = [];
-  if (data) {
+  if (data && data.op!=='sync') change(db,data);
+  else if (data) {
     const {deviceId,name,version,events} = data;
     check(data.op==='sync' && version===1 && typeof deviceId==='string' && /^[a-f0-9-]{36}$/i.test(deviceId));
     check(typeof name==='string' && name.length<=100 && Array.isArray(events));
