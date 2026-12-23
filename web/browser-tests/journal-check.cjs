@@ -233,14 +233,15 @@ async function run(browser, touch, scenario) {
     const final = 'Готово. Проверил службу и очередь.';
     const title = 'Ход завершён · 2';
     const sendCall = {tool:'mcp__secretary__send', action:'delegate', id:'0000000000000001'};
-    const readCall = {tool:'Bash', action:'queue', id:'0000000000000002'};
+    const readCall = {tool:'mcp__secretary__read', id:'0000000000000002'};
     status('running');
-    push({kind:'step',tool:sendCall.tool,calls:[sendCall]});
+    push({kind:'step',journalSince:sessions[0].runningSince,tool:sendCall.tool,calls:[sendCall]});
     push({kind:'agent', text:intro});
     await rows.getByText(intro,{exact:true}).waitFor();
     push({kind:'stepResult',calls:[{id:sendCall.id,status:'ok'}]});
-    push({kind:'step',tool:readCall.tool,calls:[readCall]});
+    push({kind:'step',journalSince:sessions[0].runningSince,tool:readCall.tool,calls:[readCall]});
     await button('В работе · 2').waitFor();
+    check(!await page.getByText('Выполняю задачу…',{exact:true}).count(),'Двойной индикатор');
     push({kind:'stepResult',calls:[{id:readCall.id,status:'ok'}]});
     push({kind:'agent',text:final});
     status('idle');

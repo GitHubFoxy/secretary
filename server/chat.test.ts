@@ -252,3 +252,17 @@ test('Claude and both ACP adapters expose writing and one result, never thought 
   expect(chatMessage({type:'assistant',message:{content:[{type:'thinking',thinking:'PRIVATE'},{type:'text',text:'PRIVATE'}]}})).toEqual({kind:'writing'});
   expect(chatMessage({type:'result',result:'Ответ'})).toEqual({kind:'agent',text:'Ответ'});
 });
+
+test('история отличает скрытое продолжение от исходного хода даже после idle', () => {
+  const db = new Database(':memory:');
+  db.run('CREATE TABLE events (session_id INTEGER, json TEXT, time TEXT)');
+  const step = {method:'item/started',params:{item:{type:'commandExecution',id:'cmd'}}};
+  const running = {type:'status',status:'running'};
+  for (const event of [running,step,{type:'owner_reply',text:'Проверяю'},step,
+      {type:'status',status:'interrupted'},running,step,{type:'status',status:'idle'}]) {
+    db.run("INSERT INTO events VALUES(1,?,'')", [JSON.stringify(event)]);
+  }
+  expect(chatPage(db,1).messages.filter(m=>m.kind==='step').map(m=>m.journalSince)).toEqual([1,1,6]);
+  expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
+  db.close();
+});

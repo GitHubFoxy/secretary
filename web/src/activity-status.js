@@ -31,7 +31,11 @@ function progressEvent(item) {
   const clean = {kind:item.kind, cursor:item.cursor};
   if (item.kind === 'stepEnd') return {...clean, since:Number.isSafeInteger(item.since) ? item.since : item.cursor};
   if (item.kind === 'writing') return clean;
-  if (item.kind === 'step') clean.tool = publicTool(item.tool);
+  if (item.kind === 'step') {
+    clean.tool = publicTool(item.tool);
+    if (Number.isSafeInteger(item.journalSince) && item.journalSince > 0 && item.journalSince < item.cursor)
+      clean.journalSince = item.journalSince;
+  }
   if (Number.isSafeInteger(item.time) && item.time > 0 && item.time < 8640000000000000) clean.time = item.time;
   if (Array.isArray(item.calls)) clean.calls = item.calls.map(cleanCall);
   return clean;
@@ -55,7 +59,7 @@ function describe(call, fallback) {
 
 export function groupSteps(items, enabled, running, since = 0) {
   const grouped = [], pending = new Map();
-  let group, beforeReply;
+  let group, journalSince;
   const seen = new Map();
   for (const item of items) {
     if (item.kind === 'user' || item.kind === 'report') seen.clear();
@@ -80,11 +84,10 @@ export function groupSteps(items, enabled, running, since = 0) {
       if (item.kind === 'user') pending.clear();
       if (item.kind === 'cancelled') { grouped.push(item); continue; }
       if (item.kind === 'error' && group) group.failed = true;
-      // A reply may be emitted inside a tool call. Only its matching result
-      // can reconnect the journal across the reply, never text or timing.
-      beforeReply = item.kind === 'agent' && item.text && !item.files && !item.preview ? group : undefined;
       grouped.push(item);
-      group = undefined;
+      // A plain reply can arrive in the middle of a turn. Only keep the
+      // journal open when the Host can identify the next step's turn.
+      if (!journalSince || item.kind !== 'agent' || !item.text || item.files || item.preview) group = undefined;
       continue;
     }
     if (!enabled) continue;
@@ -93,7 +96,6 @@ export function groupSteps(items, enabled, running, since = 0) {
       for (const {group} of pending.values()) if (group.cursor > event.since) group.cancelled = true;
       if (group && group.cursor > event.since) group.cancelled = true;
       pending.clear();
-      beforeReply = undefined;
       group = undefined;
       continue;
     }
@@ -101,8 +103,7 @@ export function groupSteps(items, enabled, running, since = 0) {
       for (const call of event.calls ?? []) {
         const match = pending.get(call.id);
         if (!match) continue;
-        if (match.group === beforeReply && call.status) group = beforeReply;
-        const {row} = match;
+        const {row, group} = match;
         if (call.action) row.label = actionLabel(call.action);
         if (!row.tool && call.tool && call.tool !== 'tool') Object.assign(row, describe(call));
         if (call.status) {
@@ -111,12 +112,16 @@ export function groupSteps(items, enabled, running, since = 0) {
         }
         if (call.durationMs !== undefined) row.durationMs = call.durationMs;
         if (call.exitCode !== undefined) row.exitCode = call.exitCode;
-        if (row.status === 'failed') match.group.failed = true;
+        if (row.status === 'failed') group.failed = true;
       }
       continue;
     }
-    beforeReply = undefined;
     const current = item.cursor > since;
+    if (journalSince !== event.journalSince) {
+      pending.clear();
+      group = undefined;
+      journalSince = event.journalSince;
+    }
     if (!group || group.current !== current) {
       group = {kind:'steps', key:item.key, cursor:item.cursor, steps:[], current};
       grouped.push(group);
