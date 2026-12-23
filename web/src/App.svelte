@@ -400,7 +400,9 @@
     },
   });
   let draftBusy = false;
-  const drafts = createDrafts({inDelivery:(id, draftId) => preparing.some(item => item.sessionId === id && item.draftId === draftId), onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+  const drafts = createDrafts({inDelivery:(id, draftId) => preparing.some(item => item.sessionId === id && item.draftId === draftId) ||
+      voiceMessages.some(item => item.id === id && item.draftId === draftId),
+    onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
   const scheduleDraft = drafts.schedule;
   function sessionHref(id) {
     const url = new URL(location.href);
@@ -729,7 +731,7 @@
     else {
       if (!call && item.id === selected) {
         scrollRequest++;
-        if (item.images?.length && item.text) { scheduleDraft(''); drafts.save(item.id); }
+        if (item.images?.length && item.text) item.draftId = drafts.take(item.id);
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
@@ -752,7 +754,7 @@
         if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
         if (item.images?.length) {
-          const sent = {images:item.images, text, immediate:false};
+          const sent = {images:item.images, text, immediate:false, draftId:item.draftId};
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});

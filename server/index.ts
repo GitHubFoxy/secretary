@@ -158,8 +158,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   draftSave: cmd => {
     const session = sessions.get(cmd.id);
     if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки');
-    const state = saveDraft(db, session.id, cmd.text, cmd.draftId);
-    publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
+    const state = saveDraft(db, session.id, cmd.text, cmd.draftId, cmd.retryRevision);
+    if (!('unchanged' in state)) publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
     return state;
   },
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },

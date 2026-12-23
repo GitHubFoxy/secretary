@@ -529,6 +529,7 @@ test('приём сообщения очищает только отправле
   const next = saveDraft(db, session.id, 'текст');
   send(next.draftId);
   session.send('текст', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {draftId:first.draftId});
+  saveDraft(db, session.id, 'текст', first.draftId, 0);
   expect(draftState(db, session.id)).toEqual(next);
 });
 

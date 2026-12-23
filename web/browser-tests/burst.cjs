@@ -35,6 +35,32 @@ async function until(test) {
   }
   throw Error('timeout ' + trace());
 }
+async function drafts(browser, desktop, token) {
+  const phone = await browser.newPage({isMobile:true, hasTouch:true, viewport:{width:390,height:844}, serviceWorkers:'block'});
+  await phone.context().addCookies([{url,name:'secretary',value:token}]);
+  await phone.goto(url);
+  const input = page => page.locator('#message');
+  const value = (page,text) => page.waitForFunction(text => document.querySelector('#message')?.value === text, text, {timeout:8000});
+  for (const [sender, reader, text] of [[desktop,phone,'desktop draft'],[phone,desktop,'mobile draft']]) {
+    await value(reader,'');
+    await input(reader).blur();
+    await input(sender).fill(text);
+    await value(reader,text);
+    await input(reader).focus();
+    if (sender === desktop) await input(sender).press('Enter');
+    else await sender.getByRole('button',{name:'Отправить',exact:true}).tap();
+    await value(reader,'');
+    await value(sender,'');
+    await sender.getByText('OK-' + text,{exact:true}).waitFor();
+    await until(() => sql('select status from sessions where id=1') === 'idle');
+    assert.equal(sql('select count(*) from drafts where session_id=1'), '0');
+    await reader.reload();
+    await value(reader,'');
+    console.log(text, 'accepted, cleared on both clients');
+  }
+  await phone.close();
+}
+
 async function run(browser) {
   await started;
   const token = require('node:crypto').randomBytes(32).toString('hex');
@@ -80,6 +106,7 @@ async function run(browser) {
   await page.goto(url);
   const input = page.getByPlaceholder('Напишите сообщение');
   await input.waitFor();
+  await drafts(browser, page, token);
   for (const experimental of [false, true]) {
     sql("insert or replace into owner_settings values ('experimentalMode'," + Number(experimental) + ')');
     for (const [stage, series] of [

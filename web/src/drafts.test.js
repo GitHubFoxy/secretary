@@ -60,3 +60,64 @@ test('принятая версия исчезает и в сфокусиров�
   client.receive(old,false);
   expect(text).toBe('');
 });
+
+test('два клиента: отправка до таймера, затем новый ввод того же текста до подтверждения', async () => {
+  const clients = [], writes = [];
+  let server = {revision:0, text:'', draftId:'initial'};
+  function client() {
+    let text = '';
+    const draft = createDrafts({
+      selected:()=>1, setText:t=>text=t,
+      request:async cmd => {
+        if (cmd.type === 'draft') return server;
+        writes.push(cmd.text);
+        server = {revision:server.revision+1, text:cmd.text, draftId:cmd.draftId};
+        for (const other of clients) other.receive({type:'draftChanged',sessionId:1,from:cmd.from,...server},false);
+        return server;
+      },
+    });
+    clients.push(draft);
+    draft.reconnect(true);
+    return {get text(){return text;}, type(value){text=value; draft.schedule(text);}, send(){text=''; return draft.take(1);}, draft};
+  }
+  const desktop = client(), phone = client();
+  await Promise.resolve();
+  for (const [sender,reader] of [[desktop,phone],[phone,desktop]]) {
+    sender.type('текст');
+    const sent = sender.send();
+    expect(reader.text).toBe('текст');
+    sender.type('текст');
+    server = {revision:server.revision+1, text:'', draftId:sent, accepted:sent};
+    for (const tab of clients) tab.receive({type:'draftChanged',sessionId:1,...server},true);
+    expect(reader.text).toBe('');
+    expect(sender.text).toBe('текст');
+    sender.draft.save(1);
+    await Promise.resolve();
+    expect(reader.text).toBe('текст');
+    expect(server.draftId).not.toBe(sent);
+  }
+  expect(writes).toEqual(['текст','текст','текст','текст']);
+});
+
+test('отправка из офлайна сохраняет изменённую версию до повтора доставки', async () => {
+  const commands = [];
+  let online = true, text;
+  const drafts = createDrafts({selected:()=>1, setText:t=>text=t, request:async cmd=>{
+    commands.push(cmd);
+    if (!online) throw Object.assign(Error(), {disconnected:true});
+    return {text:cmd.text ?? 'старый',revision:cmd.text ? 2 : 1,draftId:cmd.draftId ?? 'old'};
+  }});
+  drafts.reconnect(true);
+  await Promise.resolve();
+  online = false;
+  drafts.schedule('обновлённый');
+  const draftId = drafts.take(1);
+  await Promise.resolve();
+  online = true;
+  text = '';
+  drafts.reconnect(true);
+  await Promise.resolve();
+  expect(commands.at(-1)).toMatchObject({type:'draftSave',text:'обновлённый',draftId,retryRevision:1});
+  expect(text).toBe('');
+  expect(drafts.busy).toBe(false);
+});

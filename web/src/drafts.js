@@ -21,9 +21,16 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     if (!entry || entry.saving) return;
     clearTimeout(entry.timer);
     entry.saving = true;
-    request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId}).then(result => {
-      observe(id, result);
-      if (pending.get(id) === entry) clear(id);
+    const retryRevision = entry.base;
+    entry.base ??= revisions.get(id) ?? 0;
+    request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision}).then(result => {
+      const current = observe(id, result);
+      if (pending.get(id) !== entry) return;
+      clear(id);
+      if (current && result?.unchanged && selected() === id && !entry.sent) {
+        visible = result.draftId;
+        setText(result.text);
+      }
     }, err => {
       entry.saving = false;
       if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`);
@@ -60,16 +67,18 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       const draftId = visible;
       visible = undefined;
       if (versioned) {
+        const entry = pending.get(id);
+        if (entry) entry.sent = true;
         save(id);
-        clear(id);
         return draftId;
       }
       schedule('');
       save(id);
     },
     select(id) {
-      visible = pending.get(id)?.draftId;
-      if (pending.has(id)) { token++; setText(pending.get(id).text); }
+      const entry = pending.get(id);
+      visible = entry?.sent ? undefined : entry?.draftId;
+      if (entry) { token++; setText(entry.sent ? '' : entry.text); }
       else load(id);
     },
     reconnect(versions = false) {

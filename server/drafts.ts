@@ -10,11 +10,12 @@ export function draftState(db: Database, sessionId: number) {
   return {text:getDraft(db, sessionId), revision:state?.revision ?? 0, draftId:state?.draftId ?? 'initial'};
 }
 
-export function saveDraft(db: Database, sessionId: number, text: unknown, draftId: string = crypto.randomUUID()) {
+export function saveDraft(db: Database, sessionId: number, text: unknown, draftId: string = crypto.randomUUID(), retryRevision?: number) {
   if (typeof text !== 'string' || typeof draftId !== 'string' || !/^[a-f0-9-]{36}$/.test(draftId)) throw new Error('Некорректный черновик');
   return db.transaction(() => {
     const current = draftState(db, sessionId);
-    if (current.draftId === draftId) return current;
+    // A disconnected tab may replay a write whose ACK was lost, after another tab sent or edited it.
+    if (current.draftId === draftId || (retryRevision !== undefined && retryRevision !== current.revision)) return {...current, unchanged:true};
     if (!text) db.query('DELETE FROM drafts WHERE session_id = ?').run(sessionId);
     else db.query('INSERT INTO drafts VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at').run(sessionId, text, new Date().toISOString());
     const revision = current.revision + 1;

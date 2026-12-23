@@ -358,7 +358,7 @@
     onvoice(sent);
     comment = null;
     images = images.filter(image => !sent.images.includes(image));
-    if (value === sent.text) { value = ''; oninput?.(''); }
+    if (value === sent.text) value = '';
   }
 
   // На сенсорном экране (основной ввод — палец) Enter переносит строку, отправка — кнопкой.
