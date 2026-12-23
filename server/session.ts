@@ -14,6 +14,7 @@ import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
+import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { validateImages } from './images';
@@ -65,6 +66,7 @@ type ActiveTurn = {
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
   userInterrupt?: { requestId?: string };
+  todoKey?: string;
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
   reportId?: string;
@@ -379,6 +381,7 @@ export class Session {
       this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
+      this.db.query('DELETE FROM html_versions WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM draft_versions WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM drafts WHERE session_id = ?').run(this.id);
@@ -392,6 +395,8 @@ export class Session {
   }
 
   // The message is stored before returning: the client only gets a confirmation for a stored message.
+  get todoKey() { return this.acceptedItem ? this.turn?.todoKey : undefined; }
+
   deliveryStatus(queueId: number) {
     return this.queue.status(queueId);
   }
@@ -618,6 +623,17 @@ export class Session {
 
   get pendingReply() { return this.turn?.reply; }
 
+  previewHtml(root:string, args:any, file?:string) {
+    const {result,event,cursor} = this.db.transaction(() => {
+      const result = editArtifact(this.db,this.id,root,args,file);
+      if (Array.isArray(result) || args.action === 'checkout') return {result};
+      const event = {type:'html_document',...result};
+      return {result,event,cursor:writeEvent(this.db,this.id,event)};
+    })();
+    if (event) this.publish(event,cursor);
+    return result;
+  }
+
   emit(event: unknown) {
     const cursor = writeEvent(this.db, this.id, event);
     this.publish(event, cursor);
@@ -756,7 +772,10 @@ export class Session {
         turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
       } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
+      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
+        turn.todoKey = crypto.randomUUID();
       const options: TurnOptions = {
+        todoKey:turn.todoKey,
         ...turn.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),

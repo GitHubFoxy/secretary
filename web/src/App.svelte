@@ -1,4 +1,6 @@
 <script>
+  import ArtifactDialog from './components/ArtifactDialog.svelte';
+  import {submitAnswer} from './visual.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -20,6 +22,7 @@
   import WorkingSheet from './components/WorkingSheet.svelte';
   import TopBar from './components/TopBar.svelte';
   import { cacheHistory, activityStatus, groupSteps, progressEnabled, saveProgress } from './activity-status.js';
+  import UserTodo from './components/UserTodo.svelte';
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
@@ -244,6 +247,7 @@
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
   let experimentalMode = false;
+  let todoOpen = false, todoRevision = 0;
   let intermediateReports = true;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
   async function loadOwner() {
@@ -258,6 +262,7 @@
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
     replies.resetHost();
+    todoOpen = false;
     hostChanged = true;
     pendingNodes = undefined;
     connection.disconnect();
@@ -273,6 +278,24 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const initialDocument = launchParams.get('artifact');
+  let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
+  let artifactRevision = 0;
+  function showArtifact(id) {
+    artifactId = id;
+    const url = new URL(location.href);
+    if (id) url.searchParams.set('artifact',id);
+    else url.searchParams.delete('artifact');
+    window.history.replaceState(window.history.state,'',url);
+  }
+  setContext('openArtifact', showArtifact);
+  setContext('visualAnswer', async (id,cursor,text)=>{
+    const host = historyHost;
+    const cancelled = ()=>!host || hostChanged || historyHost!==host || selected!==id || readOnly || !messageReceipts;
+    if (cancelled() || !Number.isSafeInteger(cursor)) throw Error();
+    await submitAnswer(host,id,cursor,text,key=>
+      delivery.submit(id,key,()=>({text,mode:'steer',immediate:false}),undefined,{cancelled}));
+  });
   // Components capture their key at mount so teardown still saves to the original Host.
   $: routeHost = cacheChat ? undefined : historyHost || null;
   setContext('storageKey', key => storageKey(key, routeHost));
@@ -294,7 +317,7 @@
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
-      document.querySelector('iframe, dialog[open], [aria-modal="true"], input[type=password], button:active') ||
+      document.querySelector('iframe:not([data-visual]), .visual.expanded, .visual[data-dirty], dialog[open], [aria-modal="true"], input[type=password], button:active') ||
       [...document.querySelectorAll('audio,video')].some(media => !media.paused);
   }
   function updateSnapshot() {
@@ -524,14 +547,16 @@
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
+    if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
       reconnecting = false;
       // A shared gateway may reconnect this document to another database with matching thread IDs.
       if (historyHost !== undefined && historyHost !== msg.replyHost &&
           (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
-           voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || notesOpen || profileOpen)) {
+           voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || todoOpen || notesOpen || profileOpen)) {
         lockHost();
         return;
       }
@@ -593,6 +618,7 @@
     if (camera.receive(msg)) return;
     drafts.receive(msg, document.activeElement?.id === 'message');
     if (msg.type === 'apps_changed' || (msg.type === 'message' && msg.message.preview?.id)) apps.refresh();
+    if (msg.type === 'todosChanged') todoRevision++;
     if (shouldReloadNotes(msg, selected, current?.secretary)) notesRevision++;
     if (msg.type.startsWith('speech_') && msg.voiceTimingId && !voiceMode && !overlay) {
       finishVoiceTiming(msg.voiceTimingId);
@@ -981,7 +1007,7 @@
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
   $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
-    !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen;
+    !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
@@ -1098,6 +1124,7 @@
       {connected} {reconnecting}
       onmenu={() => (drawerOpen = true)}
       oncall={sessions.some(s => s.secretary) ? openVoiceMode : null} calling={voiceMode}
+      ontodo={() => todoOpen=true}
       {notesCount}
       onnotes={() => (notesOpen = !notesOpen)}
       onsettings={openSettings}
@@ -1117,6 +1144,9 @@
           <p class="mt-1 text-amber-300">{current.harness} недоступен. Задания в очереди запустятся автоматически, когда агент станет доступен.</p>
         {/if}
       </Modal>
+    {/if}
+    {#if todoOpen}
+      <UserTodo {connection} {connected} revision={todoRevision} onclose={()=>todoOpen=false} />
     {/if}
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
@@ -1215,4 +1245,10 @@
     <button class="py-3" onclick={connection.connect}>Проверить подключение</button>
     <button class="py-3 text-neutral-300" onclick={() => location.reload()}>Перезагрузить без сохранения</button>
   </dialog>
+{/if}
+
+{#if artifactId && connected && historyHost && !hostChanged}
+  {#key artifactId}
+    <ArtifactDialog host={historyHost} id={artifactId} revision={artifactRevision} close={()=>showArtifact(null)} />
+  {/key}
 {/if}

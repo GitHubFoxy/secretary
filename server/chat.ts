@@ -8,6 +8,8 @@ import type { FileAttachment } from './files';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
+  | { kind: 'artifact'; id:string; title:string; version:number }
+  | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
@@ -245,6 +247,8 @@ export function chatMessage(event: any, time = '', sessionId?: number): ChatMess
     return { kind: 'error', text: friendlyErrorMessage(event.params.turn.error.message || 'Неизвестная ошибка') };
   }
   if (event?.type === 'model_switch') return { kind: 'switch', from: event.from, to: event.to };
+  if (event?.type === 'html_document') return {kind:'artifact',id:event.id,title:event.title,version:event.version};
+  if (event?.type === 'visual') return {kind:'visual',title:event.title,html:event.html};
   if (event?.type === 'agent_preview' && typeof event.url === 'string') {
     const { id, name, url, pinned, expires_at } = event;
     const preview = id == null ? { url, expires_at } : { id, name, url, pinned, expires_at };

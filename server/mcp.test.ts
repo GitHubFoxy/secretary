@@ -1,7 +1,7 @@
 import { AndroidActions } from './android';
 import { chatPage } from './chat';
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from './database';
@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -1881,6 +1881,54 @@ test('HTTP MCP голосового хода выбирает только те�
   await flush();
 });
 
+test('preview_html keeps edits in one chat, rejects stale writes and never publishes HTML', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'html-'));
+  try {
+    const env = setup(root,'https://preview.example.com');
+    servers.push(env.server);
+    const other = (await env.callTool(1,'send',{name:'Проект',folder:root,message:'старт'})).data.id;
+    const path = join(root,'one.html');
+    await writeFile(path,'<p>private source</p>');
+    const call = (action:string, props = {}, caller = 1) => env.callTool(caller,'preview_html',{action,...props});
+    const {id} = (await call('create',{title:'One',path})).data;
+    expect(id).toBeString();
+    expect((await call('list',{},other)).data).toEqual([]);
+    expect((await call('checkout',{id},other)).isError).toBe(true);
+    expect((await call('update',{id,path,baseVersion:1},other)).isError).toBe(true);
+    const copy = (await call('checkout',{id})).data;
+    expect(await readFile(copy.path,'utf8')).toBe('<p>private source</p>');
+    await writeFile(copy.path,'<p>new source</p>');
+    expect((await call('update',{id,path:copy.path,baseVersion:1})).data.version).toBe(2);
+    expect((await call('update',{id,path,baseVersion:1})).isError).toBe(true);
+    const chat = env.sessions.chatHistory(1,10);
+    expect(chat.filter((m:any)=>m.kind==='artifact').map((m:any)=>m.version)).toEqual([1,2]);
+    expect(JSON.stringify(chat)).not.toContain('private source');
+    expect(await readdir(root)).not.toContain('preview');
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
+test('private HTML creation rolls back with a failed card and deletion removes versions and checkouts', async () => {
+  const root = await mkdtemp(join(tmpdir(),'html-'));
+  try {
+    const {db,sessions,server} = setup(root);
+    servers.push(server);
+    const chat = await sessions.create({folder:root,harness:'claude',model:'opus',reasoning:null});
+    const path = join(root,'source.html');
+    await writeFile(path,'<h1>One</h1>');
+    const create = () => chat.previewHtml(root,{action:'create',title:'One'},path);
+    db.run("CREATE TRIGGER reject_card BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT,'no card'); END");
+    expect(create).toThrow('no card');
+    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
+    db.run('DROP TRIGGER reject_card');
+    const {id} = create() as {id:string};
+    const copy = chat.previewHtml(root,{action:'checkout',id}) as {path:string};
+    sessions.delete(chat.id);
+    expect(db.query('SELECT id FROM html_versions').get()).toBeNull();
+    expect(await Bun.file(copy.path).exists()).toBe(false);
+    expect(await readFile(path,'utf8')).toBe('<h1>One</h1>');
+  } finally { await rm(root,{recursive:true,force:true}); }
+});
+
 test('note_save обновляет открытые заметки только после успешной записи в своей сессии', async () => {
   const p = setup();
   servers.push(p.server);
@@ -1892,6 +1940,22 @@ test('note_save обновляет открытые заметки только 
   expect(p.events.filter((e:any) => e.type === 'notesChanged')).toEqual([
     {type:'notesChanged', sessionId:1}, {type:'notesChanged', sessionId:id},
   ]);
+});
+
+test('html_render creates one private message in the invoking chat, ordinary Markdown remains text', async () => {
+  const env = setup();
+  servers.push(env.server);
+  const title = 'Расчёт';
+  const html = '<b>1</b><script>secretary.answer("test")</script>';
+  const call = (html:string)=>env.callTool(1,'html_render',{title,html});
+  expect((await call(' ')).isError).toBe(true);
+  expect((await call('я'.repeat(32769))).isError).toBe(true);
+  expect((await call(html)).isError).toBe(false);
+  env.sessions.get(1).emit({type:'owner_reply',text:html});
+  const history=env.sessions.chatHistory(1,10);
+  expect(history.filter(m=>m.kind==='visual')).toHaveLength(1);
+  expect(history.find(m=>m.kind==='visual')).toMatchObject({title,html});
+  expect(history.at(-1)).toMatchObject({kind:'agent',text:html});
 });
 
 test('independentVoice не передаёт ответ в #1 и не принимает обычный steer в голосовой ход', async () => {
@@ -1940,6 +2004,47 @@ for (const mode of ['follow_up', undefined]) test('#206: чужое сообще
   await flush();
   expect(delivered.map(m => m.text)).toEqual(['Сейчас разберусь.']);
   expect(target.queue.list().map(m => m.text)).toEqual(['второе']);
+});
+
+test('личные дела доступны CLI принятого хода #1, без MCP и доступа Specialist',async()=>{
+  const {todoAccess}=await import('./todos');
+  const {db,sessions,server,calls,rpc} = setup();
+  servers.push(server);
+  const todo=todoAccess(db,()=>{});
+  const local=serveMcp(sessions,{port:0,todo});
+  servers.push(local);
+  const request=async(key:string)=> (await fetch(local.url+'todo',{method:'POST',
+    headers:{authorization:'Bearer '+key},body:JSON.stringify({action:'list'})})).status;
+  const child=await sessions.create({folder:'/tmp/project',parentId:1,harness:'claude',model:'opus',reasoning:null});
+  const send=(id:number)=>sessions.get(id).send('Личные дела',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  send(1);
+  const key=calls[0].options.todoKey!;
+  expect(key).toBeTruthy();
+  expect(await request(key)).toBe(403);
+  calls[0].start();
+  expect(await request(key)).toBe(200);
+  send(child.id);
+  calls[1].start();
+  expect(calls[1].options.todoKey).toBeUndefined();
+  expect(await request(child.context.mcpToken!)).toBe(403);
+  const {spawnHarness} = await import('./harness');
+  for (const [i,expected] of [[0,0],[1,1]]) {
+    const proc = spawnHarness(['bash','./secretary','todo','list'],join(import.meta.dir,'..'),calls[i].options,
+      {...process.env,USER_TODO_ACCESS:key,SECRETARY_MCP_PORT:String(local.port)});
+    expect(await proc.child.exited).toBe(expected);
+    if (!expected) expect(await new Response(proc.child.stdout).json()).toEqual({items:[]});
+    await proc.close();
+  }
+  for (const id of [1,child.id]) expect((await rpc(id,'tools/list')).body.result.tools.some((t:any)=>t.name.includes('todo'))).toBe(false);
+  calls[0].answer('Ответ');
+  await flush();
+  expect(await request(key)).toBe(403);
+  const old=todo.grant();
+  expect(await request(old.key)).toBe(200);
+  todo.grant();
+  expect(await request(old.key)).toBe(403);
+  calls[1].answer('NO_REPLY');
+  await flush();
 });
 
 test('#206: старая квитанция без номера сообщения не наследует состояние треда', async () => {

@@ -1,3 +1,4 @@
+import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -30,6 +31,7 @@ import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session';
+import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
 import { opencodeLimits } from './opencode-limits';
@@ -53,6 +55,7 @@ const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
 const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
 let speechTarget: ((message: object) => void) | undefined;
@@ -76,6 +79,7 @@ const sessions = new Sessions(db, {
   onChange: publishSessions, publish,
   // The browser gets chat messages, the queue and interrupt results; other raw events stay in SQLite.
   onEvent(session, event, cursor, queuedAt) {
+    if (event.type === 'html_document') publish({type:'artifact_changed',id:event.id});
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
@@ -163,6 +167,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!('unchanged' in state)) publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
     return state;
   },
+  todo: cmd => todo.run(cmd),
+  todoGrant: () => todo.grant(),
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
@@ -282,7 +288,7 @@ const server = Bun.serve({
 // Loading and resuming sessions can publish events.
 sessions.load(secretaryFolder);
 const appsChanged = () => publish({ type: 'apps_changed' });
-serveMcp(sessions, { android, onAppsChanged: appsChanged, cameraFrame: camera.request });
+serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
@@ -324,11 +330,18 @@ function handleRequest(request: Request, server: any) {
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
-    const expectedHost = request.headers.get('X-Secretary-Host');
+    // Android DownloadManager forwards the login cookie but cannot set our custom header.
+    const downloadHost = request.method === 'GET' && url.pathname.startsWith('/api/artifacts/') && url.pathname.endsWith('/download')
+      ? url.searchParams.get('host') : null;
+    const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
+    if (url.pathname.startsWith('/api/artifacts/')) {
+      if (!expectedHost) return new Response(null,{status:403});
+      return artifactResponse(db,request,url.pathname,id=>publish({type:'artifact_changed',id}));
+    }
     const app = url.pathname.match(/^\/apps\/([^/]+)\/(pin|unpin)$/);
     if ((url.pathname === '/apps' && request.method === 'GET') || (app && request.method === 'POST')) {
       const result = app ? setAppPinned(app[1], app[2] === 'pin') : listApps();
@@ -439,5 +452,8 @@ function handleRequest(request: Request, server: any) {
     if (url.pathname === '/ws') return server.upgrade(request) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
+    // Only the isolated interpreter worker needs WebAssembly compilation.
+    if (/^\/assets\/visual\.worker-[\w-]+\.js$/.test(path))
+      return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), {headers:{'Content-Security-Policy':"default-src 'none'; script-src 'wasm-unsafe-eval'"}});
     return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), { headers: { 'Cache-Control': ['/index.html', '/build-version.json', '/sw.js'].includes(path) ? 'no-store' : 'no-cache' } });
 }

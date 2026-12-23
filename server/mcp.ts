@@ -6,6 +6,7 @@ import type { Sessions } from './sessions';
 export { createDispatcher, issueUrl, toolsFor } from './mcp-dispatcher';
 
 export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFrame'> & {
+  todo?: ReturnType<typeof import('./todos').todoAccess>;
   cameraFrame?: (owner:(message:object)=>void)=>Promise<string>;
 } = {}) {
   const secretary = sessions.get(SECRETARY_ID);
@@ -16,6 +17,16 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const host = req.headers.get('host');
       if (host !== `127.0.0.1:${server.port}` || req.headers.has('origin')) return new Response('Forbidden', { status: 403 });
       const path = new URL(req.url).pathname;
+      // Loopback CLI only. Never register a personal list as a tool.
+      if (path === '/todo' && options.todo && req.method === 'POST') {
+        const allowed = () => options.todo!.authorized(req,secretary.todoKey);
+        if (!allowed()) return new Response(null,{status:403});
+        try {
+          const cmd = await req.json();
+          if (!allowed()) return new Response(null,{status:403});
+          return Response.json(options.todo.run(cmd),{headers:{'Cache-Control':'no-store'}});
+        } catch (error) { return new Response(String(error),{status:400}); }
+      }
       const match = /^\/mcp\/(\d+)$/.exec(path);
       if (!match || req.method !== 'POST') return new Response(null, { status: 405 });
       const callerId = match[1] ? Number(match[1]) : SECRETARY_ID;
