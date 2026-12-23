@@ -53,7 +53,13 @@ for line in sys.stdin:
                 emit(id=steer["id"], error=dict(code=-32601, message="Method not found"))
                 while (Path.home() / "hold").exists():
                     time.sleep(0.02)
-            call("send", id=42, message="PRIVATE-TASK-" + text)
+            if text != "normal":
+                call("begin_delegation", text="Сейчас разберусь.")
+                if text == "single":
+                    (Path.home() / "ready").touch()
+                    while not (Path.home() / "go").exists():
+                        time.sleep(0.02)
+                call("send", id=42, message="PRIVATE-TASK-" + text)
             if text == "fast3":
                 (Path.home() / "release").touch()
             if text == "normal":
