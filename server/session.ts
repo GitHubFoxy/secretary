@@ -12,7 +12,7 @@ import { SECRETARY_ID } from './session-id';
 import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
+import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
@@ -40,6 +40,7 @@ export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphane
 }
 
 type ActiveTurn = {
+  preview?: string;
   delegations?: Map<string, number>;
   noReply?: boolean;
   terminalFailure?: boolean;
@@ -63,6 +64,7 @@ type ActiveTurn = {
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
   reportId?: string;
   evidence?: number;
+  ownerEvidence?: {cursor:number; text:string};
   errorReport?: string;
   answer: string;
   reply?: { cursor: number; receipt?: PromiseWithResolvers<boolean> };
@@ -166,6 +168,14 @@ export class Session {
     if (item && !this.inPilot && !item.callId && !item.voice) return this.turn?.inbox.latest ?? item.id;
   }
 
+  get preview() { return this.turn?.preview; }
+
+  private clearPreview(turn: ActiveTurn) {
+    if (!turn.preview) return;
+    turn.preview = undefined;
+    this.publish({type:'agent_preview', text:null});
+  }
+
   get acceptedItem() {
     const turn = this.turn;
     if (!turn || turn.delivery !== 'accepted' || turn.interrupt.signal.aborted || turn.stop.signal.aborted || turn.items.length !== 1) return;
@@ -227,11 +237,11 @@ export class Session {
     const event = { type: 'owner_reply', text, ...(voice && {voice}) };
     const {cursor, batch} = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
-      turn.evidence = cursor;
       const batch = voice ? undefined : flushReplies(this.db, {cursor, sessionId:this.id, seen:false});
       return {cursor, batch};
     })();
     if (turn.replies) {
+      turn.ownerEvidence = {cursor,text};
       turn.replies.pending = undefined;
       turn.replies.sent.add(text);
     }
@@ -641,8 +651,9 @@ export class Session {
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
-    turn.interrupt.signal.addEventListener('abort', () => turn.inbox.bind(null));
-    turn.stop.signal.addEventListener('abort', () => turn.inbox.bind(null));
+    const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
+    turn.interrupt.signal.addEventListener('abort', close);
+    turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
     this.setStatus('running');
     const callId = items[0]?.callId;
@@ -722,7 +733,13 @@ export class Session {
           });
           turn.delivery = 'accepted';
         },
-        onPreview: turn.replies ? undefined : text => this.publish({ type: 'agent_preview', text, callId }),
+        onPreview: turn.replies || pilot || compact || turn.voice || sent.size ? undefined : text => {
+          if (this.turn !== turn || turn.delivery !== 'accepted') return;
+          if (!text || !visiblePreview(text) || turn.stop.signal.aborted || turn.interrupt.signal.aborted ||
+              memoryEvents.privateInput || turn.terminalFailure || turn.answered) return this.clearPreview(turn);
+          turn.preview = text;
+          this.publish({type:'agent_preview', text});
+        },
         onEvent: event => {
           event = memoryEvents.filter(event);
           if (!event) return;
@@ -760,6 +777,7 @@ export class Session {
           }
           if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
+          if (answer || terminal || memoryEvents.privateInput) this.clearPreview(turn);
         },
       };
       try {
@@ -879,14 +897,16 @@ export class Session {
     if (turn.delivery === 'accepted' && turn.items.length && !turn.pilot) {
       const state = turn.limit ? 'limit' : turn.stop.signal.aborted || turn.userInterrupt ? 'cancelled'
         : turn.terminalFailure || failure ? 'failed' : awaitingCodexEnd || !completed ? 'unknown'
+        : turn.ownerEvidence ? taskOutcome(turn.ownerEvidence.text)
         : turn.noReply || !turn.answer ? 'silent' : taskOutcome(turn.answer);
       try {
-        finishStep(this.db,turn.items[0].id,state,turn.evidence,turn.answer,turn.inbox.latest);
+        finishStep(this.db,turn.items[0].id,state,turn.ownerEvidence?.cursor ?? turn.evidence,turn.ownerEvidence?.text ?? turn.answer,turn.inbox.latest);
       } catch {
         // A missing outcome is safer than blocking delivery of the report and the next turn.
         console.error('Не удалось записать исход поручения');
       }
     }
+    this.clearPreview(turn);
     this.turn = undefined;
     if (!completed && !turn.errorReport && turn.reportId) this.reports.discard(turn.reportId);
     // A turn interrupted for an urgent message is not finished: status stays running, no report.

@@ -14,7 +14,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { EXPERIMENTAL_PROMPT, CALL_PROMPT, SPECIALIST_PROMPT, SECRETARY_PROMPT, specialistPrompt } from './persona';
+import { secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { allowedModel, allowedModels } from './model-policy';
 
@@ -31,7 +31,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number, queuedAt?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode'; enabled: boolean }) => void;
+  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode' | 'intermediateReports'; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -58,10 +58,17 @@ export class Sessions {
     return !!this.db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
   }
 
-  setExperimentalMode(enabled: unknown) {
+  get intermediateReports() {
+    return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
+  }
+
+  setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
+  setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
+
+  private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
-    this.db.query("INSERT OR REPLACE INTO owner_settings VALUES ('experimentalMode', ?)").run(Number(enabled));
-    this.options.publish?.({ type: 'experimentalMode', enabled });
+    this.db.query('INSERT OR REPLACE INTO owner_settings (name, enabled) VALUES (?, ?)').run(type, Number(enabled));
+    this.options.publish?.({ type, enabled });
   }
 
   replySeen(cursor: number, sessionId = SECRETARY_ID, replyHost?: string) {
@@ -376,8 +383,7 @@ export class Sessions {
       const token = this.tokens.get(r.id);
       if (r.id === SECRETARY_ID) {
         const experimentalMode = !restrictTools && !voice && this.experimentalMode;
-        const systemPrompt = voice ? SECRETARY_PROMPT + '\n\n' + CALL_PROMPT
-          : experimentalMode && !compact ? EXPERIMENTAL_PROMPT : SECRETARY_PROMPT;
+        const systemPrompt = voice ? VOICE_PROMPT : secretaryPrompt(this.intermediateReports, experimentalMode && !compact);
         return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'secretary', experimentalMode, systemPrompt };
       }
       if (isSpecialist(r)) return { mcpUrl: `${baseMcp}/${r.id}`, mcpToken: token, mcpRoot: this.folder, mcpRole: 'specialist', systemPrompt: r.node_id ? SPECIALIST_PROMPT : specialistPrompt(this.folder) };

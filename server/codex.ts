@@ -1,3 +1,4 @@
+import { visiblePreview } from './chat';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
 import { harnessTiming, onAbort, readJsonLines, spawnHarness, type Turn } from './harness';
@@ -44,6 +45,11 @@ export const codexTurn: Turn = async (options, text, images) => {
   let turnId: string | undefined;
   type Completion = { method: string; params: { turn: { status: string } } };
   const earlyCompletions = new Map<string, Completion>();
+  let preview: { id:string; text:string; published:number } | undefined;
+  function clearPreview() {
+    if (preview?.published) options.onPreview?.(null);
+    preview = undefined;
+  }
   let finished = false;
   let steering = false;
   const pending = new Set<Promise<unknown>>();
@@ -75,6 +81,25 @@ export const codexTurn: Turn = async (options, text, images) => {
         }
         if (options.compact || turn.id === turnId) complete(message);
         return;
+      }
+      const p = message.params;
+      if (options.onPreview && !finished && turnId && p?.threadId === threadId && p.turnId === turnId &&
+          !options.compact && !options.interrupt.aborted && !options.stop.aborted && !message.parent_tool_use_id) {
+        if (message.method === 'item/started' && p.item?.type === 'agentMessage') {
+          clearPreview();
+          if (p.item.phase === 'final_answer' && typeof p.item.id === 'string' && p.item.id)
+            preview = {id:p.item.id, text:'', published:0};
+        } else if (message.method === 'item/agentMessage/delta' && preview && p.itemId === preview.id && typeof p.delta === 'string') {
+          preview.text += p.delta;
+          if (preview.text.length >= preview.published * (33 / 32) && visiblePreview(preview.text)) {
+            preview.published = preview.text.length;
+            options.onPreview(preview.text);
+          }
+        } else if (message.method === 'item/completed' && preview && p.item?.id === preview.id) {
+          options.onEvent(message);
+          clearPreview();
+          return;
+        }
       }
       options.onEvent(message);
     },
@@ -157,6 +182,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
     throw error;
   } finally {
+    clearPreview();
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
     await Promise.allSettled(pending);

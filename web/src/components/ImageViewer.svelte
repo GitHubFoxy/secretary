@@ -24,7 +24,25 @@
     return {x:(a.clientX + b.clientX) / 2, y:(a.clientY + b.clientY) / 2,
       distance:Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)};
   }
+  let backgroundTap;
+  function start(event) {
+    backgroundTap = event.target === stage && !pointers.size && event.button === 0 && scale === 1 ? event : null;
+    if (!failed) {
+      stage.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, event);
+    }
+  }
+  function moved(event) {
+    return Math.hypot(event.clientX - backgroundTap.clientX, event.clientY - backgroundTap.clientY) > 7;
+  }
+  function finish(event) {
+    pointers.delete(event.pointerId);
+    if (backgroundTap?.pointerId === event.pointerId && !moved(event) && scale === 1 &&
+        document.elementFromPoint(event.clientX, event.clientY) === stage) dialog.close();
+    backgroundTap = null;
+  }
   function move(event) {
+    if (backgroundTap && moved(event)) backgroundTap = null;
     if (!pointers.has(event.pointerId)) return;
     const before = gesture();
     pointers.set(event.pointerId, event);
@@ -44,8 +62,9 @@
     <button type="button" aria-label="Закрыть" onclick={() => dialog.close()}><Icon name="close" /></button>
   </header>
   <div bind:this={stage} role="presentation" oncontextmenu={context} ontouchstart={begin} ontouchmove={cancel} ontouchend={end} ontouchcancel={cancel} class="flex min-h-0 flex-1 touch-none select-none items-center justify-center overflow-hidden"
-    onpointerdown={e => { if (!failed) { stage.setPointerCapture(e.pointerId); pointers.set(e.pointerId, e); } }}
-    onpointermove={move} onlostpointercapture={e => pointers.delete(e.pointerId)}
+    onpointerdown={start} onpointerup={finish} onpointermove={move}
+    onpointercancel={() => backgroundTap = null}
+    onlostpointercapture={e => pointers.delete(e.pointerId)}
     ondblclick={() => zoom(scale === 1 ? 2 : 1)}
     onwheel={e => { e.preventDefault(); zoom(scale * Math.exp(-e.deltaY / 500)); }}>
     {#if failed}

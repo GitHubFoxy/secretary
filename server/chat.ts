@@ -54,6 +54,13 @@ export function visibleAnswer(text: string | null | undefined): text is string {
   return !!text && !text.trimStart().startsWith('NO_REPLY');
 }
 
+// A partial control marker must not flash in the chat before its last byte arrives.
+export function visiblePreview(text: string) {
+  const start = text.trimStart();
+  return visibleAnswer(start) && !'NO_REPLY'.startsWith(start) &&
+    !'[report #'.startsWith(start) && !start.startsWith('[report #');
+}
+
 export function ownerReplyText(input: unknown) {
   const text = typeof input === 'string' ? input.trim() : '';
   return visibleAnswer(text) && !reportPattern.test(text) ? text : '';
