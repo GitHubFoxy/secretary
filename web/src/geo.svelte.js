@@ -9,6 +9,7 @@ export function createGeo(hostFetch) {
   function connect(nextHost) {
     generation++;
     host = nextHost;
+    queued = false;
     clearInterval(timer);
     document.removeEventListener('visibilitychange', refresh);
     Object.assign(state, {reminders:[], devices:[], deviceId:null, busy:false, error:''});
@@ -44,16 +45,25 @@ export function createGeo(hostFetch) {
           warning = 'Телефон не синхронизирован';
         }
       }
-      const response = await hostFetch('/api/geo', command ? {
+      const options = {cache:'no-store',signal:AbortSignal.timeout(15000)};
+      let response = await hostFetch('/api/geo', command ? {
+        ...options,
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(command)
-      } : {cache:'no-store'});
+      } : options);
+      if (generation !== current) return;
+      if (response.status === 409 && command) {
+        warning = 'Напоминание изменилось. Проверь актуальную версию.';
+        response = await hostFetch('/api/geo', options);
+        if (generation !== current) return;
+      }
+      if (response.status === 401) return connect(null);
       if (!response.ok) throw new Error();
       const snapshot = await response.json();
       if (generation !== current || snapshot.host !== host) return;
       state.reminders = snapshot.reminders;
       state.devices = snapshot.devices;
       state.error = warning;
-      if (command && plugin) queued = true;
+      if (command && plugin && !warning) queued = true;
     } catch {
       if (generation === current) state.error = 'Не удалось обновить напоминания';
     } finally {
@@ -64,5 +74,5 @@ export function createGeo(hostFetch) {
     }
   }
 
-  return {state, connect, run};
+  return {state, connect, run, refresh};
 }

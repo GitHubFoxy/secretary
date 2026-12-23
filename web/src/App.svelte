@@ -663,6 +663,7 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
+      if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
@@ -1207,7 +1208,7 @@
 
     {#if connected && historyHost && current?.secretary}
       {#key historyHost}
-        <div class="max-h-[36dvh] overflow-y-auto"><GeoCards /></div>
+        <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
       {/key}
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
