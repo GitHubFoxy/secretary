@@ -3,6 +3,7 @@
 </script>
 <script>
   import {getContext,onMount} from 'svelte';
+  import Icon from './Icon.svelte';
   import {paint} from '../visual.js';
   let {message, sessionId, connected} = $props();
   const send = getContext('visualAnswer');
@@ -11,7 +12,29 @@
   let dirty = $state(false), paused = $state(false);
   let proposal = $state(''), review = $state(''), sent = $state(''), error = $state('');
   let busy = $state(false), expanded = $state(false), failed = $state(false), height = $state(180);
-  const shell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><style>body{margin:0;padding:16px;font:15px system-ui;color:#172522;overflow-wrap:anywhere}*{box-sizing:border-box;max-width:100%}button,input,textarea,select{font:inherit;padding:8px;accent-color:#09715e}button{border:0;border-radius:10px;background:#096855;color:white;cursor:pointer}</style><body></body>`;
+  const shell = `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"><style>
+    :root{color-scheme:dark;--text:#e5e5e5;--muted:#a3a3a3;--control:#262626;--accent:#34d399}
+    *{box-sizing:border-box;max-width:100%}
+    body{display:flow-root;overflow-wrap:anywhere;-webkit-font-smoothing:antialiased}
+    html,body,body > :is(main,section,article,div):nth-child(1 of :not(style)):nth-last-child(1 of :not(style)){
+      margin:0!important;padding:0!important;border:0!important;border-radius:0!important;
+      background:transparent!important;box-shadow:none!important;color:var(--text)!important;
+      font:15px/1.55 ui-sans-serif,system-ui,sans-serif!important
+    }
+    :where(h1,h2,h3,h4,p){margin:0 0 .65em}
+    :where(h1,h2,h3,h4){font-size:1.125rem;line-height:1.35}
+    :where(small,footer){color:var(--muted);font-size:13px}
+    :where(button,input,textarea,select){font:inherit;color:inherit;accent-color:var(--accent)}
+    :where(button,select,textarea,input:not([type=range],[type=checkbox],[type=color])){
+      background:var(--control);border:1px solid #404040;border-radius:10px;padding:7px 12px;min-height:40px
+    }
+    :where(button){cursor:pointer}
+    :where(button:hover){background:#333}
+    :where(input[type=range]){width:100%;margin-inline:0}
+    :where(:focus-visible){outline:2px solid var(--accent);outline-offset:-2px}
+    :where(:first-child){margin-top:0}
+    :where(:last-child){margin-bottom:0}
+  </style><body></body>`;
 
   onMount(()=>{
     let worker, timer, resize, release, listeners;
@@ -31,7 +54,7 @@
     }
     const docReady = ()=>{
       const doc = frame.contentDocument;
-      resize = new ResizeObserver(()=>height=Math.min(440,Math.max(120,doc.body.offsetHeight+1)));
+      resize = new ResizeObserver(()=>height=Math.min(640,doc.body.offsetHeight+1));
       resize.observe(doc.body);
       visibility.observe(frame);
     };
@@ -100,24 +123,29 @@
 </script>
 
 <svelte:window onkeydown={e=>{if(e.key==='Escape' && !confirm.open) expanded=false;}}/>
-<section data-dirty={dirty || undefined} class="visual flex flex-col gap-2 rounded-2xl border border-neutral-700 bg-neutral-900 p-3" class:expanded>
-  <header class="flex items-center justify-between gap-2">
-    <strong class="truncate">{message.title}</strong>
-    {#if dirty && !busy}
-      <button class="ml-auto text-sm text-neutral-300" onclick={()=>{if(window.confirm('Сбросить ввод в этой визуализации?')) discard();}}>Сбросить</button>
-    {/if}
-    <button class="rounded-lg bg-neutral-800 px-3 py-2 text-sm" onclick={()=>expanded=!expanded}>{expanded?'Свернуть':'Развернуть'}</button>
-  </header>
+<section data-dirty={dirty || undefined} aria-label={message.title} class="visual flex flex-col gap-2" class:expanded>
+  <button class="toggle grid size-11 shrink-0 cursor-pointer place-items-center rounded-xl text-neutral-400 hover:bg-neutral-800 hover:text-white focus-visible:outline-white"
+    aria-label={expanded?'Свернуть':'Развернуть'} title={expanded?'Свернуть':'Развернуть'}
+    aria-expanded={expanded} onclick={()=>expanded=!expanded}>
+    <Icon name={expanded?'close':'expand'} class="size-4" />
+  </button>
   {#if failed}
     <p role="alert">Визуализация остановлена. Ошибка кода или превышен лимит.</p>
   {:else}
     {#if full}<p>Завершите или сбросьте ввод в одной из открытых визуализаций.</p>{/if}
     {#if paused}<button class="p-3" onclick={()=>restart()}>Запустить заново</button>{/if}
     <iframe data-visual hidden={paused} bind:this={frame} title="Визуализация" sandbox="allow-same-origin" referrerpolicy="no-referrer"
-      class="w-full rounded-xl bg-white" style:height={height+'px'}></iframe>
-    {#if proposal && !paused}
-      <button class="rounded-xl bg-emerald-800 p-3" disabled={!connected || busy || sent===proposal}
-        onclick={()=>{review=proposal;error='';confirm.showModal();}}>{sent===proposal?'Ответ отправлен':'Проверить ответ'}</button>
+      class="w-full border-0 bg-transparent" style:height={height+'px'}></iframe>
+    {#if dirty || proposal}
+      <div class="flex flex-wrap items-center gap-2">
+        {#if dirty && !busy}
+          <button class="min-h-10 text-sm text-neutral-400 hover:text-white" onclick={()=>{if(window.confirm('Сбросить ввод в этой визуализации?')) discard();}}>Сбросить</button>
+        {/if}
+        {#if proposal && !paused}
+          <button class="ml-auto min-h-10 rounded-xl bg-neutral-800 px-3 text-sm hover:bg-neutral-700" disabled={!connected || busy || sent===proposal}
+            onclick={()=>{review=proposal;error='';confirm.showModal();}}>{sent===proposal?'Ответ отправлен':'Проверить ответ'}</button>
+        {/if}
+      </div>
     {/if}
   {/if}
 </section>
@@ -131,6 +159,9 @@
   </div>
 </dialog>
 <style>
-  .expanded{position:fixed;inset:0;z-index:90;padding: max(16px,env(safe-area-inset-top)) 12px max(16px,env(safe-area-inset-bottom))}
+  .visual:not(.expanded){position:relative;width:85%;padding-inline:4px}
+  .visual:not(.expanded) .toggle{position:absolute;left:100%;top:0}
+  .expanded .toggle{align-self:flex-end}
+  .expanded{position:fixed;background:var(--color-neutral-950,#0a0a0a);inset:0;z-index:90;padding: max(16px,env(safe-area-inset-top)) 12px max(16px,env(safe-area-inset-bottom))}
   .expanded iframe{flex:1;min-height:0}
 </style>

@@ -68,8 +68,23 @@ async function run(browser) {
     if(page===phone)await page.goto(a.url);
     const frame=page.frameLocator('iframe[title="Визуализация"]');
     await frame.getByText('Автономно').waitFor();
+    const visual=page.locator('.visual');
+    const toggle=visual.getByRole('button',{name:'Развернуть',exact:true});
+    await toggle.waitFor();
+    assert.equal(await visual.getByText('Дистанция прогулки',{exact:true}).count(),0);
+    const geometry=await visual.evaluate(el=>{
+      const iframe=el.querySelector('iframe');
+      const body=iframe.contentDocument.body;
+      const button=el.querySelector('button').getBoundingClientRect();
+      return {
+        transparent:[el,iframe,body].every(n=>getComputedStyle(n).backgroundColor==='rgba(0, 0, 0, 0)'),
+        flush:getComputedStyle(body).padding==='0px' && el.clientWidth-iframe.clientWidth<=8,
+        fits:button.right<=innerWidth && button.width>=40 && button.height>=40,
+      };
+    });
+    assert.deepEqual(geometry,{transparent:true,flush:true,fits:true});
     await shot(page,name+'-inline');
-    await page.getByText('Развернуть',{exact:true}).click();
+    await toggle.click();
     for (let i=3;i<Number(km);i++) await frame.locator('input').press('ArrowRight');
     await frame.getByText(km+' км').waitFor();
     await frame.getByText('Выбрать').click();
@@ -85,7 +100,8 @@ async function run(browser) {
     }
     await page.getByText('Отправить в чат').dblclick({timeout:4000});
     await page.getByText('Ответ отправлен').waitFor();
-    await page.getByText('Свернуть',{exact:true}).click();
+    await page.getByRole('button',{name:'Свернуть',exact:true}).click();
+    await frame.getByText(km+' км').waitFor();
     await page.getByText('Принял ответ.').last().waitFor();
     await page.waitForTimeout(700);
     await shot(page,name+'-sent');
