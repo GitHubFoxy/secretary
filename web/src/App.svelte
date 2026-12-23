@@ -975,11 +975,11 @@
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
   $: pending = splitQueue(queue.filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
-  ), current?.status, failedIds);
-  $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
+  ), current?.status, failedIds, remote);
+  $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
-  $: pendingHere = pending.waiting.length + preparingHere.length;
+  $: pendingHere = pending.waiting.length + pendingRows.length;
   $: messages = [
 
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),

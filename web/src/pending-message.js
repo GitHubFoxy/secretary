@@ -1,6 +1,16 @@
+function inlineDelivery(item, status, remote) {
+  if (!item.clientMessageId || item.report || item.system || item.uncertain || item.retrying ||
+      (status === 'interrupted' && !item.delivering)) return;
+  if (item.delivering && (!item.mode || item.ownerInput)) return 'Передаётся…';
+  // Remote queues retain their cancellation control.
+  if (remote) return;
+  if (item.ownerInput && item.mode === 'steer') return 'В очереди · ожидает передачи';
+  if (!item.mode && status === 'idle') return 'Ожидает отправки';
+}
+
 // Host queues incoming worker reports alongside outgoing messages.
-export function splitQueue(items, status, failedIds = new Set()) {
-  const reports = [], waiting = [];
+export function splitQueue(items, status, failedIds = new Set(), remote = false) {
+  const reports = [], waiting = [], inline = [];
   for (const item of items) {
     const retry = status === 'interrupted' && !item.delivering;
     const sendNow = shouldShowSendNow({...item, sessionStatus:status});
@@ -13,13 +23,19 @@ export function splitQueue(items, status, failedIds = new Set()) {
       });
       continue;
     }
+    const deliveryLabel = inlineDelivery(item, status, remote);
+    if (deliveryLabel) {
+      inline.push({kind:'user', key:item.clientMessageId, text:item.text, deliveryLabel,
+        images:[...(item.images ?? []), ...(item.files ?? [])]});
+      continue;
+    }
     waiting.push({
       retry, delivering:item.delivering,
       key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
       sendNow, caption, mode:item.mode,
     });
   }
-  return { reports, waiting };
+  return { reports, waiting, inline };
 }
 
 function pendingCaption(item, status, retry, failedIds) {
