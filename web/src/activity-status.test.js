@@ -152,3 +152,15 @@ test('реплика внутри вызова сохраняется рядом
   ]) expect(groupSteps(list,true,false).filter(m=>m.kind==='steps')).toHaveLength(2);
   expect(groupSteps([send,intro,sent,read],true,true,12).filter(m=>m.kind==='steps')).toHaveLength(2);
 });
+
+test('ошибка до первого шага нового хода не портит предыдущий журнал', () => {
+  const ok = {...step, journalSince:2, calls:[{tool:'Bash',status:'ok'}]};
+  const failure = {kind:'error', cursor:8, text:'Ошибка сжатия'};
+  for (const prefix of [[ok], [ok,answer]]) {
+    const next = {...failure,journalSince:7};
+    const rows = groupSteps(cacheHistory([...prefix,next]),true,false);
+    expect(rows[0].failed).toBeFalsy();
+    expect(rows.at(-1)).toEqual(next);
+    expect(groupSteps([...prefix,{...failure,journalSince:2}],true,false)[0].failed).toBe(true);
+  }
+});

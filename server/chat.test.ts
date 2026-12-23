@@ -259,10 +259,11 @@ test('история отличает скрытое продолжение от
   const step = {method:'item/started',params:{item:{type:'commandExecution',id:'cmd'}}};
   const running = {type:'status',status:'running'};
   for (const event of [running,step,{type:'owner_reply',text:'Проверяю'},step,
-      {type:'status',status:'interrupted'},running,step,{type:'status',status:'idle'}]) {
+      {type:'status',status:'interrupted'},running,{type:'error',message:'Проверка'},step,{type:'status',status:'idle'}]) {
     db.run("INSERT INTO events VALUES(1,?,'')", [JSON.stringify(event)]);
   }
   expect(chatPage(db,1).messages.filter(m=>m.kind==='step').map(m=>m.journalSince)).toEqual([1,1,6]);
+  expect(chatPage(db,1).messages.find(m=>m.kind==='error')).toMatchObject({journalSince:6});
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
   db.close();
 });

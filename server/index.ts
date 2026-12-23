@@ -88,7 +88,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const message = chatMessage(event, time, session.id);
-    if (message?.kind === 'step') message.journalSince = session.runningSince;
+    if (message?.kind === 'step' || message?.kind === 'error') message.journalSince = session.runningSince;
     if (event.callId && event.type === 'agent_preview') return;
     if (message && isCallTurn(event, message)) {
       if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});

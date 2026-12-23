@@ -17,7 +17,7 @@ export type ChatMessage =
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
-  | { kind: 'error'; text: string; clientMessageIds?: string[] }
+  | { kind: 'error'; journalSince?: number; text: string; clientMessageIds?: string[] }
   | { kind: 'step'; journalSince?: number; tool: string; calls: Call[]; time?: number }
   | { kind: 'stepResult'; calls: Call[]; time?: number }
   | { kind: 'stepEnd'; since: number }
@@ -313,7 +313,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       const message = chatMessage(event, row.time, sessionId);
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
-      if (view === 'chat' && message.kind === 'step') {
+      if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
         // Pages run backwards. Reuse the start cursor until we cross it, even
         // when a restored turn has no visible user message.
         if (journalSince === undefined || cursor < journalSince) {

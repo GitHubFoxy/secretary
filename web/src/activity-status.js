@@ -83,7 +83,7 @@ export function groupSteps(items, enabled, running, since = 0) {
     if (!['step', 'stepResult', 'stepEnd'].includes(item.kind)) {
       if (item.kind === 'user') pending.clear();
       if (item.kind === 'cancelled') { grouped.push(item); continue; }
-      if (item.kind === 'error' && group) group.failed = true;
+      if (item.kind === 'error' && group && item.journalSince === journalSince) group.failed = true;
       grouped.push(item);
       // A plain reply can arrive in the middle of a turn. Only keep the
       // journal open when the Host can identify the next step's turn.
