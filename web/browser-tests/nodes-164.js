@@ -9,7 +9,6 @@ const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], o
 
 async function mockHost(page, extra = [], machine = laptop, messages = []) {
   const commands = [];
-  const stopped = Promise.withResolvers();
   const sessions = [{id:1, secretary:true, internal:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}, ...extra];
   let emit;
   await page.route('**/*', route => {
@@ -26,7 +25,6 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
       commands.push(cmd);
-      if (cmd.type === 'stop') stopped.resolve(cmd.id);
       const reply = {type:'reply', requestId:cmd.requestId};
       if (cmd.type === 'draft') reply.text = '';
       if (cmd.type === 'read') Object.assign(reply, {messages, queue:[]});
@@ -43,7 +41,7 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, stopped:stopped.promise, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
+  return {commands, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
     const workers = Array.from({length:count-1}, (_,i) => ({id:10+i, parent_id:id, name:'Worker '+i, harness:'codex', status:'running'}));
     emit({type:'sessions',sessions:[...sessions.map(s=>s.id===id?{...s,status:'running'}:s), ...workers]});
   }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
@@ -239,7 +237,7 @@ test('Машина в шапке открывает полный путь без
   }
 });
 
-for (const width of [320,390,1280]) test('Worker Groups: дерево и отмена одной фичи '+width, {timeout:15000}, async t => {
+for (const width of [320,390,1280]) test('Worker Groups: дерево без кнопки остановки '+width, {timeout:15000}, async t => {
   const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
   t.after(() => browser.close());
   const page = await browser.newPage({serviceWorkers:'block', hasTouch:width<600, isMobile:width<600, viewport:{width,height:820}});
@@ -262,11 +260,10 @@ for (const width of [320,390,1280]) test('Worker Groups: дерево и отм�
   await page.getByText('Ревью',{exact:true}).waitFor();
   assert.ok(await page.locator('nav').evaluate(n=>n.scrollWidth<=n.clientWidth));
   if (process.env.GROUP_SHOTS) await page.screenshot({path:join(process.env.GROUP_SHOTS,width+'.png')});
-  page.once('dialog',d=>d.dismiss());
-  await click(button('Остановить группу Очередь'));
+  assert.equal(await page.getByRole('button',{name:/Остановить группу/}).count(),0);
+  assert.equal(await page.getByText('Ответственный',{exact:true}).count(),2);
+  assert.ok(await button('Скрыть сессию Шапка из списка').isVisible());
+  await click(button('Свернуть Workers: 1').first());
+  assert.ok(await page.getByText('Тесты',{exact:true}).isVisible());
   assert.ok(!host.commands.some(c=>c.type==='stop'));
-  page.once('dialog',d=>d.accept());
-  await click(button('Остановить группу Очередь'));
-  assert.equal(await host.stopped,4);
-  assert.deepEqual(host.commands.filter(c=>c.type==='stop').map(c=>c.id),[4]);
 });
