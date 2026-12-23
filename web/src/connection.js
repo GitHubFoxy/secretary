@@ -3,7 +3,7 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map();
   function failWaiting() {
-    for (const {reject, timer} of waiting.values()) { if (timer != null) cancel(timer); reject(Object.assign(new Error('нет соединения'), {disconnected:true})); }
+    for (const {reject, timer} of waiting.values()) { if (timer != null) cancel(timer); reject(Object.assign(new Error('нет соединения'), {disconnected:true, dispatched:true})); }
     waiting.clear();
   }
   function connect() {

@@ -1,7 +1,7 @@
 export function createDrafts({request, selected, setText, onError, onBusy, inDelivery = () => false}) {
   const from = crypto.randomUUID();
   const pending = new Map(), revisions = new Map();
-  let token = 0, visible, versioned = false;
+  let token = 0, visible, saved, versioned = false;
 
   function clear(id) {
     clearTimeout(pending.get(id)?.timer);
@@ -21,18 +21,21 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     if (!entry || entry.saving) return;
     clearTimeout(entry.timer);
     entry.saving = true;
-    const retryRevision = entry.base;
-    entry.base ??= revisions.get(id) ?? 0;
+    const retryRevision = entry.retryRevision;
+    const base = revisions.get(id) ?? 0;
     request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision}).then(result => {
       const current = observe(id, result);
       if (pending.get(id) !== entry) return;
       clear(id);
-      if (current && result?.unchanged && selected() === id && !entry.sent) {
+      if (current && result?.draftId && selected() === id && !entry.sent) {
+        saved = result;
         visible = result.draftId;
-        setText(result.text);
+        if (result.unchanged) setText(result.text);
       }
     }, err => {
       entry.saving = false;
+      // An offline edit that never reached the socket is a fresh write, not a replay.
+      if (err.dispatched) entry.retryRevision ??= base;
       if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`);
     });
   }
@@ -40,7 +43,9 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     const id = selected();
     if (id === null) return;
     clearTimeout(pending.get(id)?.timer);
-    const entry = {text, draftId:crypto.randomUUID()};
+    // Edits undone before debounce still refer to the displayed version.
+    const same = saved?.text === text && saved.draftId !== 'initial' && !pending.get(id)?.saving;
+    const entry = same ? {text, draftId:saved.draftId, retryRevision:saved.revision} : {text, draftId:crypto.randomUUID()};
     visible = entry.draftId;
     pending.set(id, entry);
     onBusy?.(true);
@@ -53,6 +58,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       const result = await request({type:'draft', id});
       if (selected() !== id || current !== token || !observe(id, result)) return;
       if (result.draftId && inDelivery(id, result.draftId)) return;
+      saved = result.draftId ? result : undefined;
       visible = result.draftId;
       setText(result.text);
     } catch (err) { if (!err.disconnected) onError(err.message); }
@@ -65,7 +71,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       // Flush the actual draft before dispatch. Only Host acceptance may delete it.
       token++;
       const draftId = visible;
-      visible = undefined;
+      saved = visible = undefined;
       if (versioned) {
         const entry = pending.get(id);
         if (entry) entry.sent = true;
@@ -76,6 +82,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       save(id);
     },
     select(id) {
+      saved = undefined;
       const entry = pending.get(id);
       visible = entry?.sent ? undefined : entry?.draftId;
       if (entry) { token++; setText(entry.sent ? '' : entry.text); }
@@ -96,6 +103,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       if (id !== selected()) return;
       if (msg.accepted ? visible !== msg.accepted : editing) return;
       token++;
+      saved = msg.draftId ? msg : undefined;
       visible = msg.draftId;
       setText(msg.text);
     },

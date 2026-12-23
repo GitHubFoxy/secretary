@@ -117,7 +117,31 @@ test('отправка из офлайна сохраняет изменённу
   text = '';
   drafts.reconnect(true);
   await Promise.resolve();
-  expect(commands.at(-1)).toMatchObject({type:'draftSave',text:'обновлённый',draftId,retryRevision:1});
+  expect(commands.at(-1)).toMatchObject({type:'draftSave',text:'обновлённый',draftId,retryRevision:undefined});
   expect(text).toBe('');
   expect(drafts.busy).toBe(false);
+});
+
+test('после пропавшего ACK новое изменение офлайн не считается повтором старой записи', async () => {
+  let text, online = true, count = 0;
+  const drafts = createDrafts({selected:()=>1, setText:t=>text=t, request:async cmd=>{
+    if (cmd.type === 'draft') return {text:'',revision:0,draftId:'initial'};
+    if (++count === 1) throw Object.assign(Error(), {disconnected:true,dispatched:true});
+    if (!online) throw Object.assign(Error(), {disconnected:true});
+    return cmd.retryRevision === undefined
+      ? {text:cmd.text,revision:2,draftId:cmd.draftId}
+      : {text:'А',revision:1,draftId:'old',unchanged:true};
+  }});
+  drafts.reconnect(true);
+  await Promise.resolve();
+  drafts.schedule('А'); drafts.save(1);
+  await Promise.resolve();
+  online = false;
+  drafts.schedule(text = 'АБ'); drafts.save(1);
+  await Promise.resolve();
+  online = true;
+  drafts.reconnect(true);
+  await Promise.resolve();
+  expect(count).toBe(3);
+  expect(text).toBe('АБ');
 });
