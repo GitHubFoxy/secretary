@@ -55,7 +55,7 @@ function describe(call, fallback) {
 
 export function groupSteps(items, enabled, running, since = 0) {
   const grouped = [], pending = new Map();
-  let group;
+  let group, beforeReply;
   const seen = new Map();
   for (const item of items) {
     if (item.kind === 'user' || item.kind === 'report') seen.clear();
@@ -80,6 +80,9 @@ export function groupSteps(items, enabled, running, since = 0) {
       if (item.kind === 'user') pending.clear();
       if (item.kind === 'cancelled') { grouped.push(item); continue; }
       if (item.kind === 'error' && group) group.failed = true;
+      // A reply may be emitted inside a tool call. Only its matching result
+      // can reconnect the journal across the reply, never text or timing.
+      beforeReply = item.kind === 'agent' && item.text && !item.files && !item.preview ? group : undefined;
       grouped.push(item);
       group = undefined;
       continue;
@@ -90,6 +93,7 @@ export function groupSteps(items, enabled, running, since = 0) {
       for (const {group} of pending.values()) if (group.cursor > event.since) group.cancelled = true;
       if (group && group.cursor > event.since) group.cancelled = true;
       pending.clear();
+      beforeReply = undefined;
       group = undefined;
       continue;
     }
@@ -97,7 +101,8 @@ export function groupSteps(items, enabled, running, since = 0) {
       for (const call of event.calls ?? []) {
         const match = pending.get(call.id);
         if (!match) continue;
-        const {row, group} = match;
+        if (match.group === beforeReply && call.status) group = beforeReply;
+        const {row} = match;
         if (call.action) row.label = actionLabel(call.action);
         if (!row.tool && call.tool && call.tool !== 'tool') Object.assign(row, describe(call));
         if (call.status) {
@@ -106,10 +111,11 @@ export function groupSteps(items, enabled, running, since = 0) {
         }
         if (call.durationMs !== undefined) row.durationMs = call.durationMs;
         if (call.exitCode !== undefined) row.exitCode = call.exitCode;
-        if (row.status === 'failed') group.failed = true;
+        if (row.status === 'failed') match.group.failed = true;
       }
       continue;
     }
+    beforeReply = undefined;
     const current = item.cursor > since;
     if (!group || group.current !== current) {
       group = {kind:'steps', key:item.key, cursor:item.cursor, steps:[], current};
