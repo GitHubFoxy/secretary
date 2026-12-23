@@ -152,3 +152,14 @@ test('#204 получение fired без отмены завершает пр�
   expect((await sync([event])).reminders[0].desired).toBe('complete');
   expect((await sync([{...event,seq:2,eventId:'b',kind:'posted'}])).reminders[0].desired).toBe('complete');
 });
+
+test('#204 повторная установка с прежней авторизацией не наследует правил и отключает прежний UUID',async () => {
+  const {db,sync} = setup();
+  await sync();
+  geoRequest(db,'1',ask);
+  const next = crypto.randomUUID();
+  expect((await sync([],'phone',next)).reminders).toEqual([]);
+  expect(await sync()).toBe(409);
+  geoRequest(db,'2',ask);
+  expect((await sync([],'phone',next)).reminders).toHaveLength(1);
+});

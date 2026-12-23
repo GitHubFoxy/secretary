@@ -4,7 +4,7 @@ import type { Database } from 'bun:sqlite';
 // A Host database belongs to one Owner. Location and radio data stay on the phone.
 export function initGeo(db: Database) {
   db.run('CREATE TABLE IF NOT EXISTS geo_requests(source TEXT PRIMARY KEY, answer TEXT NOT NULL)');
-  db.run('CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE NOT NULL, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)');
+  db.run('CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)');
   db.run('CREATE TABLE IF NOT EXISTS geo_commands(id TEXT, rev INTEGER, deviceId TEXT, operation TEXT, ack INTEGER, PRIMARY KEY(id,rev))');
   db.run('CREATE TABLE IF NOT EXISTS geo_receipts(eventId TEXT PRIMARY KEY, payload TEXT NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS geo_rules (
@@ -71,7 +71,7 @@ type Rule = {
 };
 const columns = 'id,text,deviceId,rev,desired,observed,placeId,placeVersion,reason,lastAckAt';
 function devices(db: Database) {
-  return db.query('SELECT deviceId,name,placeVersion FROM geo_devices').all() as {deviceId:string,name:string,placeVersion:number}[];
+  return db.query('SELECT deviceId,name,placeVersion FROM geo_devices WHERE identity IS NOT NULL').all() as {deviceId:string,name:string,placeVersion:number}[];
 }
 function command(db: Database,id:string) {
   db.query('INSERT INTO geo_commands(id,rev,deviceId,operation) SELECT id,rev,deviceId,desired FROM geo_rules WHERE id=?').run(id);
@@ -182,6 +182,11 @@ function exchange(db:Database,host:string,identity:string,data:any) {
     const {deviceId,name,version,events} = data;
     check(data.op==='sync' && version===1 && typeof deviceId==='string' && /^[a-f0-9-]{36}$/i.test(deviceId));
     check(typeof name==='string' && name.length<=100 && Array.isArray(events));
+    // Keep retired UUIDs as tombstones. An old outbox must never reclaim a new installation.
+    if (!db.query('SELECT 1 FROM geo_devices WHERE deviceId=?').get(deviceId)) {
+      check(events.length===0);
+      db.query('UPDATE geo_devices SET identity=NULL,placeVersion=0 WHERE identity=?').run(identity);
+    }
     const added = db.query('INSERT OR IGNORE INTO geo_devices(deviceId,identity,name) VALUES(?,?,?)').run(deviceId,identity,name);
     check(db.query('SELECT 1 FROM geo_devices WHERE deviceId=? AND identity=?').get(deviceId,identity));
     phone = deviceId;
