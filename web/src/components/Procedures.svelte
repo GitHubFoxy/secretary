@@ -19,26 +19,42 @@
 <details class="rounded-xl border border-neutral-800 p-3">
   <summary>Процедурные навыки · {data.enabled ? 'включены' : 'выключены'}</summary>
   <fieldset disabled={busy}>
-    <p class="my-2 text-neutral-400">Только основной чат. Вычисления выполняются на Host без модели и инструментов. Для предложения нужны две разные задачи с одинаковой поправкой сразу после ответа.</p>
-    <button class="btn-ghost" onclick={()=>decide(data.enabled?'disable':'enable')}>{data.enabled?'Выключить':'Включить'}</button>
+    <p class="my-2 text-neutral-400">Только основной чат. Модель получает задачу без истории и инструментов. Для разбора передаются проверенные примеры и ваша поправка.</p>
+    {#if !data.available}<p class="text-amber-300">Нет проверенного изолированного адаптера для этой модели.</p>{/if}
+    <button class="btn-ghost" disabled={!data.enabled&&!data.available} onclick={()=>decide(data.enabled?'disable':'enable')}>{data.enabled?'Выключить':'Включить'}</button>
     {#if data.enabled}
+      {@const candidates = data.skills.filter(s=>s.archiveCandidate)}
+      <p class="my-2 text-neutral-400">Разборов за сутки {data.reviews} из 8 · до 30 секунд и 2048 выходных токенов на запрос</p>
+      {#each data.usage as row}
+        <p class="text-neutral-400">{row.purpose==='review'?'Разбор':row.purpose==='task'?'Задачи':'Консолидация'} · {row.calls} выз. · {row.input??'—'} вх. / {row.output??'—'} исх. токенов · до {row.ms} мс</p>
+      {/each}
+      <details class="my-3">
+        <summary>Как обучить</summary>
+        <p>Напишите «Процедура: название класса», затем с новой строки опишите задачу. Следующим сообщением в течение 30 минут отправьте «Исправь: правило» или «Подтверждаю: что сработало». Повторите на другом примере с тем же правилом.</p>
+        <p>После обычного ответа без приватной памяти укажите класс прямо в поправке, например «Исправь «редактура писем»: начни с просьбы». Так вы разрешаете передать задачу и ответ изолированной модели.</p>
+        <p>«Сохрани как навык: правило» запрашивает черновик по одному примеру. Для применения нужно одобрение. После этого достаточно написать название класса, двоеточие и задачу.</p>
+      </details>
+      <details class="my-3">
+        <summary>Проверить редко используемые навыки</summary>
+        <p>Предпросмотр без записи. Отметка через {data.staleDays} дн., предложение архива через {data.archiveDays} дн. Автоматический запуск отключён.</p>
+        <label>Дней до отметки <input type="number" class="field" min="1" max="3650" value={data.staleDays} onchange={event=>decide('threshold',undefined,Number(event.currentTarget.value))} /></label>
+        {#each candidates as candidate}<p>{candidate.kind}</p>{:else}<p>Нет кандидатов</p>{/each}
+        {#if candidates.length}
+          <button class="btn-ghost" onclick={()=>decide('curate')}>Архивировать перечисленные</button>
+        {/if}
+        {#if data.undo}<button class="btn-ghost" onclick={()=>decide('undoCurate')}>Отменить архивирование</button>{/if}
+      </details>
       {#each data.skills as s (s.kind)}
         {@const current = s.versions.find(v=>v.id===s.active)}
         <section class="mt-3 space-y-2 border-t border-neutral-800 pt-3">
           <h3 class="font-medium">{s.kind} · {s.archived?'архив':current?'версия '+s.active:'обучение'} {s.stale?'· давно не использовался':''}</h3>
-          <details class="text-neutral-400">
-            <summary>Как обучить</summary>
-            <p>Отправьте «{s.kind}: 3, 10, 3». Следующим сообщением в течение 30 минут отправьте «Исправь: {s.kind==='Сортировка'?'по убыванию':'среднее'}, без повторов, укажи количество».</p>
-            <p>Можно показать верный результат на этом примере — «Правильно: {s.kind==='Сортировка'?'10, 3':'16'}». Неоднозначные примеры пропускаются.</p>
-            <p>Чтобы предложить правило сразу, начните поправку со слов «Сохрани как навык: ». Применение всё равно требует одобрения.</p>
-            <p>Доступны {s.kind==='Сортировка'?'«по возрастанию», «по убыванию»':'«медиану», «среднее», «сумму»'}, «с повторами» или «без повторов». Последнюю часть про количество можно опустить.</p>
-          </details>
           <p class="text-neutral-400">Применений {s.uses} · Примеров {s.pending?s.pending.examples.length:s.signals} из 2</p>
           {#if s.pending}
             <div class="space-y-2 rounded-lg bg-neutral-900 p-3">
               <strong>{current?'Изменить процедуру':'Создать процедуру'}</strong>
               <p>Ответы № {s.pending.examples.join(', ')}</p>
-              <p class="whitespace-pre-line">Для 3, 10, 3 получится {s.pending.preview}</p>
+              <p>Основание — «{s.pending.source}»</p>
+              <p class="text-xs text-neutral-400">Версия для сравнения · {current?.id ?? 'новый навык'}</p>
               <p class="text-neutral-400">Дополнительных разрешений нет.</p>
               {#each diff(current?.files??{},s.pending.files) as line}
                 <p class:text-emerald-300={line.startsWith('+')} class:text-red-300={line.startsWith('−')}>{line}</p>
@@ -66,6 +82,7 @@
             <button class="btn-ghost" disabled={s.locked} onclick={()=>decide('unblock',s.kind)}>Разрешить отклонённые предложения ({s.blocked})</button>
           {/if}
           {#if current && !s.archived}
+            <button class="btn-ghost" disabled={!data.available||s.locked||s.pinned||s.pending||s.signals} onclick={()=>decide('consolidate',s.kind)}>Предложить сокращение через модель</button>
             <button class="btn-ghost" disabled={s.locked||s.pinned} onclick={()=>decide('archive',s.kind)}>В архив</button>
           {/if}
         </section>

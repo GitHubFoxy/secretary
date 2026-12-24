@@ -31,8 +31,12 @@ export type SummaryTurn = (options: Pick<TurnOptions,
   'model' | 'reasoning' | 'interrupt' | 'stop' | 'onDispatching' | 'onAccepted'> & {
   mcpUrl:string; mcpToken:string; systemPrompt:string;
 }, text:string) => Promise<string>;
+export type IsolatedProcedure = (input: {
+  model:string; systemPrompt:string; text:string; signal:AbortSignal;
+}) => Promise<string | {text:string; input:number; output:number}>;
 export type Turn = ((options: TurnOptions, text: string, images: Image[]) => Promise<boolean>) & {
   isolatedSummary?: SummaryTurn;
+  isolatedProcedure?: IsolatedProcedure;
 };
 
 export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000, remoteSteerDeadlineMs: 15_000 };

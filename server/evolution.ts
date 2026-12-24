@@ -1,17 +1,34 @@
 import type { Database } from 'bun:sqlite';
+import type { IsolatedProcedure } from './harness';
+import { taskOutcome } from './task-outcome';
+import { classifyAnswer } from './chat';
+import { SECRETARY_ID } from './session-id';
+import {
+  hash,
+  label,
+  normalized,
+  reject,
+  reviewPrompt,
+  rights,
+  safe,
+  stage,
+  validate,
+  type Files,
+} from './procedure-review';
 
 const day = 86400000;
-const hash = (value: unknown) => new Bun.CryptoHasher('sha256').update(JSON.stringify(value)).digest('hex');
-const classes = ['Сортировка', 'Статистика'] as const;
-export type Kind = (typeof classes)[number];
-const rules = {
-  Сортировка: ['по возрастанию', 'по убыванию'],
-  Статистика: ['медиану', 'среднее', 'сумму'],
+export type Kind = string;
+type Evidence = {
+  ordinary?: boolean;
+  request: string;
+  digest: string;
+  cursor: number;
+  at: number;
+  applied: number;
+  signal?: string;
+  source?: string;
 };
-type Rule = { method: string; unique: boolean; count: boolean };
-type Prediction = { rule: Rule; result: string };
-type Evidence = { request: string; digest: string; cursor: number; at: number };
-type Candidate = { rule: Rule; hash: string; base: string; evidence: Evidence[] };
+type Candidate = { curated?: boolean; hash: string; base: string; evidence: Evidence[]; files: Files };
 type Version = Candidate & { id: number; at: number; parent: number };
 type Skill = {
   versions: Version[];
@@ -20,169 +37,208 @@ type Skill = {
   pinned: boolean;
   archived: boolean;
   rejected: string[];
-  first?: Candidate;
+  first?: Evidence;
   pending?: Candidate;
   uses: number;
   last?: number;
 };
 type State = {
+  install: string;
+  owner?: string;
   enabled: boolean;
   revision: number;
-  catalog: Record<Kind, Skill>;
-  previous?: Evidence & { kind: Kind; applied: number; predictions: Prediction[] };
+  catalog: Record<string, Skill>;
+  previous?: Evidence & { kind: string };
+  reviews: number;
+  window: number;
+  staleDays: number;
+  archiveDays: number;
 };
-export type LocalTurn = {
-  kind: Kind;
-  answer: string;
+export type ProcedureTurn = {
+  requestId: string;
+  revision: number;
+  kind: string;
   digest: string;
   applied: number;
-  correction?: Rule;
-  explicit?: boolean;
-  predictions?: Prediction[];
+  task?: string;
   source?: Evidence;
-  revision: number;
-  requestId: string;
+  previous?: Evidence;
+  explicit?: boolean;
+  correction?: string;
+  candidate?: Candidate;
+  answer?: string;
+  failed?: boolean;
+  adapter?: IsolatedProcedure;
+  model: string;
 };
 function empty(): Skill {
   return { versions: [], active: 0, locked: false, pinned: false, archived: false, rejected: [], uses: 0 };
 }
-
-function document(kind: Kind, rule: Rule) {
-  if (!rules[kind].includes(rule.method) || typeof rule.unique !== 'boolean' || typeof rule.count !== 'boolean')
-    throw Error('Повреждена процедура');
-  const step = kind === 'Сортировка' ? 'Отсортируй числа ' : 'Вычисли ';
-  return {
-    'SKILL.md': [
-      '---',
-      'name: ' + (kind === 'Статистика' ? 'managed-statistics' : 'managed-sort'),
-      'description: ' + kind + ' для числовых рядов',
-      '---',
-      '# ' + kind,
-      'Применяй только к списку целых чисел. Проверь каждое значение до обработки.',
-      rule.unique
-        ? 'Убери повторы до расчёта, чтобы каждое значение имело одинаковый вес.'
-        : 'Сохрани повторы, чтобы учесть частоту.',
-      step + rule.method + '. Сравнивай числа по значению, а не как строки.',
-      'Сверь размер выборки с числом обработанных элементов.',
-      ...(rule.count ? ['См. references/count.md'] : []),
-    ].join('\n'),
-    ...(rule.count ? { 'references/count.md': 'Укажи размер выборки после обработки повторов.' } : {}),
-  };
+function active(s: Skill) {
+  const v = s.versions.find((v) => v.id === s.active);
+  if (s.active && !v) reject();
+  return v;
 }
-
-// Closed operations only. No path, expression or instruction comes from the example.
-function execute(kind: Kind, input: number[], rule?: Rule) {
-  const values = rule?.unique ? [...new Set(input)] : [...input];
-  const n = values.length;
-  values.sort((a, b) => a - b);
-  const sum = values.reduce((a, b) => a + b, 0);
-  const method = rule?.method ?? rules[kind][0];
-  const value =
-    kind === 'Сортировка'
-      ? (method === 'по убыванию' ? values.reverse() : values).join(', ')
-      : method === 'сумму'
-        ? sum
-        : method === 'среднее'
-          ? sum / n
-          : (values[Math.floor(n / 2)] + values[Math.floor((n - 1) / 2)]) / 2;
-  return String(value) + (rule?.count ? '\nКоличество: ' + n : '');
+function fingerprint(text: string) {
+  return hash(text.split('\n').map(normalized).filter(Boolean).sort());
 }
-
-// Compare possible procedures by their outputs. Never persist the input or the expected answer.
-function predict(kind: Kind, numbers: number[]) {
-  const predictions: Prediction[] = [];
-  for (const method of rules[kind])
-    for (const unique of [true, false])
-      for (const count of [true, false]) {
-        const rule = { method, unique, count };
-        predictions.push({ rule, result: hash(execute(kind, numbers, rule)) });
-      }
-  return predictions;
+function age(s: Skill, now: number) {
+  return (now - (s.last ?? active(s)?.at ?? now)) / day;
 }
-
-function active(skill: Skill) {
-  const version = skill.versions.find((v) => v.id === skill.active);
-  if (skill.active && !version) throw Error('Версия недоступна');
-  return version;
+function eligible(state: State, s: Skill, now: number) {
+  return (
+    !!s.active && !s.locked && !s.pinned && !s.archived && !s.pending && !s.first && age(s, now) >= state.archiveDays
+  );
 }
 
 export class Evolution {
-  constructor(private db: Database) {
-    db.run(`CREATE TABLE IF NOT EXISTS procedure_log (
-      revision INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL,
-      before_hash TEXT NOT NULL, after_hash TEXT NOT NULL, decision TEXT UNIQUE
-    )`);
-    db.run(`CREATE TABLE IF NOT EXISTS procedure_state (
-      singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot TEXT NOT NULL
-    )`);
-    db.run('CREATE TABLE IF NOT EXISTS procedure_blobs (hash TEXT PRIMARY KEY, files TEXT NOT NULL)');
-    const initial: State = { enabled: false, revision: 0, catalog: { Сортировка: empty(), Статистика: empty() } };
+  private running?: AbortController;
+  private lastCorrection?: { kind: string; revision: number; feedback: string };
+  private recent?: Evidence & { kind: string; revision: number };
+  observe(requestId: string, text: string, cursor: number, answer: string) {
+    const state = this.read();
+    if (!state.enabled || taskOutcome(answer) !== 'reported' || !safe(text) || !safe(answer, 3000)) return;
+    this.recent = {
+      kind: '',
+      ordinary: true,
+      revision: state.revision,
+      request: hash(requestId),
+      digest: fingerprint(text),
+      cursor,
+      at: Date.now(),
+      applied: 0,
+    };
+  }
+  constructor(
+    private db: Database,
+    private manual: () => string[] = () => [],
+  ) {
+    db.run(`CREATE TABLE IF NOT EXISTS managed_log(
+   revision INTEGER PRIMARY KEY, at INTEGER NOT NULL, action TEXT NOT NULL, before_hash TEXT NOT NULL,
+   after_hash TEXT NOT NULL, decision TEXT UNIQUE, backup TEXT)`);
+    db.run(
+      'CREATE TABLE IF NOT EXISTS managed_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1), snapshot TEXT NOT NULL)',
+    );
+    db.run(
+      'CREATE TABLE IF NOT EXISTS managed_usage (at INTEGER, purpose TEXT, ms INTEGER, input INTEGER, output INTEGER)',
+    );
+    db.run('CREATE TABLE IF NOT EXISTS managed_blobs(hash TEXT PRIMARY KEY, files TEXT NOT NULL)');
     db.transaction(() => {
-      if (db.query('SELECT 1 FROM procedure_log LIMIT 1').get()) return;
-      db.run("INSERT INTO procedure_log VALUES(0,?,'init','',?,NULL)", [Date.now(), hash(initial)]);
-      db.run('INSERT INTO procedure_state VALUES(1,?)', [JSON.stringify(initial)]);
+      if (db.query('SELECT 1 FROM managed_log LIMIT 1').get()) return;
+      const state: State = {
+        install: crypto.randomUUID(),
+        enabled: false,
+        revision: 0,
+        catalog: {},
+        reviews: 0,
+        window: 0,
+        staleDays: 90,
+        archiveDays: 180,
+      };
+      db.run("INSERT INTO managed_log VALUES(0,?,'init','',?,NULL,NULL)", [Date.now(), hash(state)]);
+      db.run('INSERT INTO managed_state VALUES(1,?)', [JSON.stringify(state)]);
     }).immediate();
   }
 
+  private scope() {
+    const row = this.db.query('SELECT scope FROM fact_bindings WHERE session_id=?').get(SECRETARY_ID) as {
+      scope: string;
+    } | null;
+    if (!row?.scope) reject();
+    return row.scope;
+  }
   private read(): State {
     const row = this.db
       .query(
-        `SELECT revision,after_hash,snapshot FROM procedure_log CROSS JOIN procedure_state
-      ORDER BY revision DESC LIMIT 1`,
+        'SELECT revision,after_hash,snapshot FROM managed_log CROSS JOIN managed_state ORDER BY revision DESC LIMIT 1',
       )
-      .get() as { revision: number; after_hash: string; snapshot: string };
+      .get() as any;
     const state: State = JSON.parse(row.snapshot);
-    if (state.revision !== row.revision || hash(state) !== row.after_hash) throw Error('Повреждён журнал навыков');
+    if (
+      !state.install ||
+      state.revision !== row.revision ||
+      hash(state) !== row.after_hash ||
+      (state.owner && state.owner !== hash([state.install, this.scope()]))
+    )
+      reject();
     return state;
   }
-
-  private files(kind: Kind, v: Candidate) {
-    const row = this.db.query('SELECT files FROM procedure_blobs WHERE hash=?').get(v.hash) as { files: string } | null;
-    const files = document(kind, v.rule);
-    if (!row || row.files !== JSON.stringify(files) || hash(files) !== v.hash) throw Error('Версия повреждена');
-    return files;
+  private allowed(kind: string) {
+    if (
+      label(kind) !== kind ||
+      ['day-summary', 'user-todo', 'summary-completed-period', ...this.manual()].some(
+        (n) => n === kind.replaceAll(' ', '-') || n === 'managed-' + hash(kind).slice(0, 16),
+      )
+    )
+      reject();
   }
-
+  private clean(text: string, max = 1800) {
+    if (!safe(text, max)) reject();
+    const values = this.db.query('SELECT value FROM facts WHERE scope=?').all(this.scope()) as { value: string }[];
+    const plain = normalized(text);
+    if (values.some(({ value }) => value.trim() && plain.includes(normalized(value)))) reject();
+  }
+  private files(kind: string, v: Candidate) {
+    const row = this.db.query('SELECT files FROM managed_blobs WHERE hash=?').get(v.hash) as { files: string } | null;
+    if (!row || row.files !== JSON.stringify(v.files) || hash(v.files) !== v.hash) reject();
+    return validate(kind, v.files);
+  }
   private save(state: State, action: string, now: number, decision: string | null = null) {
     this.db
       .transaction(() => {
         const before = this.read();
-        if (state.revision !== before.revision) throw Error('Обновите список навыков');
-        for (const kind of classes) {
-          const p = state.catalog[kind].pending;
-          if (p && !before.catalog[kind].pending) {
-            this.db.run('INSERT OR IGNORE INTO procedure_blobs VALUES(?,?)', [
-              p.hash,
-              JSON.stringify(document(kind, p.rule)),
-            ]);
+        if (before.revision !== state.revision) throw Error('Обновите список навыков');
+        for (const [kind, s] of Object.entries(state.catalog)) {
+          const p = s.pending;
+          if (p && !before.catalog[kind]?.pending) {
+            this.db.run('INSERT OR IGNORE INTO managed_blobs VALUES(?,?)', [p.hash, JSON.stringify(p.files)]);
             this.files(kind, p);
           }
         }
-        this.db.run('INSERT INTO procedure_log VALUES(?,?,?,?,?,?)', [
+        const backup = decision
+          ? JSON.stringify(
+              Object.fromEntries(
+                Object.entries(before.catalog).map(([k, s]) => [k, { active: s.active, archived: s.archived }]),
+              ),
+            )
+          : null;
+        this.db.run('INSERT INTO managed_log VALUES(?,?,?,?,?,?,?)', [
           ++state.revision,
           now,
           action,
           hash(before),
           hash(state),
           decision,
+          backup,
         ]);
-        this.db.run('UPDATE procedure_state SET snapshot=?', [JSON.stringify(state)]);
+        this.db.run('UPDATE managed_state SET snapshot=?', [JSON.stringify(state)]);
       })
       .immediate();
   }
-
   view(now = Date.now()) {
     const state = this.read();
+    const undo = !!this.db.query("SELECT 1 FROM managed_log WHERE revision=? AND action='curate'").get(state.revision);
+    const usage = this.db
+      .query(
+        'SELECT purpose,COUNT(*) AS calls,SUM(input) AS input,SUM(output) AS output,MAX(ms) AS ms FROM managed_usage WHERE at>=? GROUP BY purpose',
+      )
+      .all(now - day);
     return {
+      undo,
+      usage,
       enabled: state.enabled,
       revision: state.revision,
-      skills: classes.map((kind) => {
-        const s = state.catalog[kind];
+      reviews: now - state.window >= day ? 0 : state.reviews,
+      staleDays: state.staleDays,
+      archiveDays: state.archiveDays,
+      skills: Object.entries(state.catalog).map(([kind, s]) => {
         const render = (v: Candidate) => ({
           hash: v.hash,
+          base: v.base,
           files: this.files(kind, v),
           examples: v.evidence.map((e) => e.cursor),
-          preview: execute(kind, [3, 10, 3], v.rule),
+          source: v.curated ? 'Консолидация' : v.evidence[0].source,
+          ...rights,
         });
         return {
           kind,
@@ -193,199 +249,410 @@ export class Evolution {
           blocked: s.rejected.length,
           uses: s.uses,
           last: s.last,
-          stale: !!s.active && !s.archived && now - (s.last ?? active(s)!.at) >= 90 * day,
-          signals: s.first && now - s.first.evidence[0].at <= 30 * day ? 1 : 0,
+          stale: !!s.active && !s.archived && age(s, now) >= state.staleDays,
+          archiveCandidate: eligible(state, s, now),
+          signals: s.first && now - s.first.at < 30 * day ? 1 : 0,
           pending: s.pending && render(s.pending),
           versions: s.versions.map((v) => ({ ...render(v), id: v.id, at: v.at, parent: v.parent })),
         };
       }),
     };
   }
-
   invalidate() {
+    this.running?.abort();
+    this.lastCorrection = undefined;
+    this.recent = undefined;
     const state = this.read();
-    if (!state.previous && !classes.some((k) => state.catalog[k].first || state.catalog[k].pending)) return;
+    if (!state.enabled && !state.previous && !Object.values(state.catalog).some((s) => s.first || s.pending)) return;
     delete state.previous;
-    for (const kind of classes) {
-      delete state.catalog[kind].first;
-      delete state.catalog[kind].pending;
+    for (const s of Object.values(state.catalog)) {
+      delete s.first;
+      delete s.pending;
     }
     this.save(state, 'reset', Date.now());
   }
-
-  decide(action: string, kind: Kind, version: number, revision: number, now = Date.now()) {
+  decide(action: string, kind: string, version: number, revision: number, now = Date.now()) {
     const state = this.read();
     const decision = hash([action, kind, version, revision]);
-    if (this.db.query('SELECT 1 FROM procedure_log WHERE decision=?').get(decision)) return;
+    if (this.db.query('SELECT 1 FROM managed_log WHERE decision=?').get(decision)) return;
     if (revision !== state.revision) throw Error('Обновите список навыков');
     if (action === 'enable' || action === 'disable') {
+      state.owner = hash([state.install, this.scope()]);
       state.enabled = action === 'enable';
-      delete state.previous;
-      for (const k of classes) delete state.catalog[k].first;
-      this.save(state, action, now, decision);
-      return;
-    }
-    if (!state.enabled || !classes.includes(kind)) throw Error('Навык недоступен');
-    const s = state.catalog[kind];
-    const p = s.pending;
-    if (action === 'unlock') s.locked = false;
-    else if (s.locked) throw Error('Навык защищён');
-    else if (action === 'lock') s.locked = true;
-    else if (action === 'pin' || action === 'unpin') s.pinned = action === 'pin';
-    else if (action === 'unblock') s.rejected = [];
-    else if (action === 'reject' && p) {
-      s.rejected.push(p.hash);
-      delete s.pending;
+      for (const s of Object.values(state.catalog)) delete s.first;
+    } else if (!state.enabled) reject();
+    else if (action === 'threshold') {
+      if (!Number.isInteger(version) || version < 1 || version > 3650) reject();
+      state.staleDays = version;
+      state.archiveDays = version * 2;
+    } else if (action === 'curate') {
+      for (const [k, s] of Object.entries(state.catalog))
+        if (eligible(state, s, now)) {
+          this.allowed(k);
+          this.files(k, active(s)!);
+          s.archived = true;
+        }
+    } else if (action === 'undoCurate') {
+      const row = this.db
+        .query("SELECT backup FROM managed_log WHERE revision=? AND action='curate'")
+        .get(revision) as any;
+      if (!row) reject();
+      const backup = JSON.parse(row.backup);
+      for (const [k, s] of Object.entries(state.catalog))
+        if (s.archived && !backup[k].archived) {
+          this.allowed(k);
+          if (s.pinned || s.locked || s.active !== backup[k].active) reject();
+          this.files(k, active(s)!);
+          s.archived = false;
+        }
     } else {
-      if (s.pinned) throw Error('Навык закреплён');
-      if (
-        action === 'approve' &&
-        p &&
-        !s.archived &&
-        p.base === (active(s)?.hash ?? '') &&
-        p.hash === hash(document(kind, p.rule))
-      ) {
-        this.files(kind, p);
-        const parent = s.active;
-        s.active = s.versions.length + 1;
-        s.versions.push({ ...p, id: s.active, at: now, parent });
-      } else if (action === 'restore' && s.versions.some((v) => v.id === version)) {
-        s.active = version;
-        const v = active(s)!;
-        this.files(kind, v);
-        s.archived = false;
-      } else if (action === 'archive' && s.active) s.archived = true;
-      else throw Error('Решение недоступно');
-      delete s.pending;
-      delete s.first;
-      delete s.last;
+      if (typeof kind !== 'string' || !Object.hasOwn(state.catalog, kind)) reject();
+      const s = state.catalog[kind],
+        p = s.pending;
+      if (action === 'unlock') s.locked = false;
+      else if (s.locked) throw Error('Навык защищён');
+      else if (action === 'lock') s.locked = true;
+      else if (action === 'pin' || action === 'unpin') s.pinned = action === 'pin';
+      else if (action === 'unblock') s.rejected = [];
+      else if (action === 'reject' && p) {
+        s.rejected.push(p.hash);
+        delete s.pending;
+      } else {
+        if (s.pinned) throw Error('Навык закреплён');
+        const current = active(s);
+        if (current) this.files(kind, current);
+        if (action === 'approve' && p && !s.archived && p.base === (current?.hash ?? '')) {
+          this.allowed(kind);
+          this.files(kind, p);
+          const parent = s.active;
+          s.active = s.versions.length + 1;
+          s.versions.push({ ...p, id: s.active, at: now, parent });
+        } else if (action === 'restore' && s.versions.some((v) => v.id === version)) {
+          this.allowed(kind);
+          s.active = version;
+          this.files(kind, active(s)!);
+          s.archived = false;
+        } else if (action === 'archive' && s.active) s.archived = true;
+        else reject();
+        delete s.pending;
+        delete s.first;
+        delete s.last;
+      }
     }
     delete state.previous;
-    this.save(state, action + ' ' + kind, now, decision);
+    this.save(state, action, now, decision);
+    this.running?.abort();
   }
-
-  begin(input?: { requestId: string; text: string }, now = Date.now()): LocalTurn | undefined {
+  current(turn: ProcedureTurn) {
+    const state = this.read();
+    return state.enabled && state.revision === turn.revision;
+  }
+  begin(
+    input: { requestId: string; text: string } | undefined,
+    adapter: IsolatedProcedure | undefined,
+    model: string,
+    now = Date.now(),
+  ): ProcedureTurn | undefined {
     const state = this.read();
     if (!state.enabled) return;
-    const prev = state.previous;
-    if (prev) {
+    const prev = state.previous ?? (this.recent?.revision === state.revision ? this.recent : undefined);
+    this.recent = undefined;
+    const last = this.lastCorrection;
+    this.lastCorrection = undefined;
+    if (state.previous) {
       delete state.previous;
       this.save(state, 'consume', now);
     }
-    if (!input || input.text.length > 300) return;
+    if (!input) return;
     const { requestId, text } = input;
-    const task = /^(Сортировка|Статистика): (-?\d{1,6}(?:, -?\d{1,6}){1,49})$/u.exec(text);
-    const revision = state.revision;
-    if (task) {
-      const kind = task[1] as Kind;
-      const s = state.catalog[kind];
-      if (s.archived) return;
-      const version = active(s);
-      if (version) this.files(kind, version);
-      const numbers = task[2].split(', ').map(Number);
-      const digest = hash([kind, [...numbers].sort((a, b) => a - b)]);
-      return {
-        kind,
-        revision,
-        requestId,
-        digest,
-        applied: s.active,
-        predictions: predict(kind, numbers),
-        answer: execute(kind, numbers, version?.rule),
-      };
-    }
-    if (!prev || now < prev.at || now - prev.at > 1800000 || prev.request === hash(requestId)) return;
-    const { kind, digest, applied } = prev;
-    const s = state.catalog[kind];
-    if (s.locked || s.pinned || s.archived || s.pending) return;
-    const match =
-      /^(Исправь|Подтверждаю|Сохрани как навык): ([а-яё ]+), (с повторами|без повторов)(, укажи количество)?$/u.exec(
-        text,
-      );
-    let correction: Rule;
-    if (match && rules[kind].includes(match[2])) {
-      correction = { method: match[2], unique: match[3] === 'без повторов', count: !!match[4] };
-      if (
-        match[1] === 'Подтверждаю' &&
-        hash(correction) !== hash(active(s)?.rule ?? { method: rules[kind][0], unique: false, count: false })
-      )
-        return;
-    } else if (text.startsWith('Правильно: ')) {
-      const expected = hash(text.slice('Правильно: '.length));
-      const candidates = prev.predictions.filter((p) => p.result === expected);
-      if (candidates.length !== 1)
-        return {
-          kind,
-          revision,
-          requestId,
-          digest,
-          applied,
-          answer: 'По примеру нельзя однозначно определить процедуру. Задайте правило явно после новой задачи.',
-        };
-      correction = candidates[0].rule;
-    } else return;
-    const source = { request: prev.request, digest, cursor: prev.cursor, at: prev.at };
-    return {
-      kind,
-      revision,
-      requestId,
-      digest,
-      applied,
-      correction,
-      source,
-      explicit: match?.[1] === 'Сохрани как навык',
-      answer: 'Поправка проверена. Статус обучения — в разделе «Память».',
+    const common = { revision: state.revision, requestId, adapter, model };
+    const match = /^Процедура: ([^\n]+)\n([\s\S]+)$/u.exec(text);
+    const existing = Object.keys(state.catalog).find(
+      (k) => normalized(text).startsWith(k + ': ') && state.catalog[k].active,
+    );
+    const correction = /^(Исправь|Подтверждаю|Сохрани как навык)(?: «([^»]+)»)?: (.+)$/u.exec(text);
+    const promote = normalized(text) === 'сохрани как навык';
+    if (!promote && !match && !existing && !(correction && (correction[2] || (prev && !prev.ordinary)))) return;
+    const refused = {
+      ...common,
+      kind: '',
+      digest: '',
+      applied: 0,
+      answer: 'Процедура недоступна или вход не прошёл проверку.',
     };
-  }
-
-  finish(turn: LocalTurn, cursor: number, now = Date.now()) {
-    const state = this.read();
-    if (!state.enabled || turn.revision !== state.revision) return;
-    const { kind, correction, source, digest, applied } = turn;
-    const s = state.catalog[kind];
-    if (!correction || !source) {
-      if (!turn.predictions) return;
-      state.previous = {
+    if (!adapter) return refused;
+    try {
+      if (promote) {
+        if (!last || last.revision !== state.revision) return refused;
+        const s = state.catalog[last.kind];
+        const source = s?.first;
+        if (!source || s.locked || s.pinned || s.archived || s.pending || now < source.at || now - source.at >= 1800000)
+          return refused;
+        this.allowed(last.kind);
+        this.clean(last.feedback, 300);
+        return {
+          ...common,
+          kind: last.kind,
+          source,
+          digest: source.digest,
+          applied: source.applied,
+          correction: last.feedback,
+          explicit: true,
+        };
+      }
+      if (match || existing) {
+        const kind = existing ?? label(match![1]);
+        this.allowed(kind);
+        const task = existing ? text.slice(text.indexOf(':') + 1).trim() : match![2];
+        this.clean(task);
+        this.clean(kind, 64);
+        const s = state.catalog[kind];
+        if (s?.archived || (!s && Object.keys(state.catalog).length >= 64)) return refused;
+        return { ...common, kind, task, applied: s?.active ?? 0, digest: fingerprint(task) };
+      }
+      if (!prev || !correction || now < prev.at || now - prev.at >= 1800000 || hash(requestId) === prev.request)
+        return refused;
+      const { digest } = prev;
+      const kind = correction[2] ? label(correction[2]) : prev.kind;
+      if (!prev.ordinary && kind !== prev.kind) return refused;
+      const applied = prev.ordinary ? (state.catalog[kind]?.active ?? 0) : prev.applied;
+      this.allowed(kind);
+      this.clean(text, 300);
+      if (!state.catalog[kind] && Object.keys(state.catalog).length >= 64) return refused;
+      const s = state.catalog[kind] ?? empty();
+      if (
+        s.archived ||
+        s.locked ||
+        s.pinned ||
+        s.pending ||
+        s.active !== applied ||
+        s.versions.some((v) => v.evidence.some((e) => e.digest === digest))
+      )
+        return refused;
+      const source: Evidence = {
+        ordinary: prev.ordinary,
+        request: prev.request,
+        digest,
+        applied,
+        cursor: prev.cursor,
+        at: prev.at,
+        source: correction[1],
+        signal: hash(normalized(text)),
+      };
+      const first = s.first && now >= s.first.at && now - s.first.at < 30 * day ? s.first : undefined;
+      if (first && (first.request === prev.request || first.digest === digest)) return refused;
+      const previous = first?.signal === source.signal ? first : undefined;
+      return {
+        ...common,
         kind,
         digest,
         applied,
-        predictions: turn.predictions,
-        request: hash(turn.requestId),
+        source,
+        previous,
+        correction: correction[3],
+        explicit: correction[1] === 'Сохрани как навык',
+      };
+    } catch {
+      return refused;
+    }
+  }
+  private example(e: Evidence) {
+    const row = this.db
+      .query(`SELECT json FROM events WHERE rowid=? AND session_id=?`)
+      .get(e.cursor, SECRETARY_ID) as any;
+    const result = JSON.parse(row.json);
+    const prev = this.db
+      .query(
+        `SELECT json FROM events WHERE session_id=? AND rowid<? AND json_extract(json,'$.type')='user' ORDER BY rowid DESC LIMIT 1`,
+      )
+      .get(SECRETARY_ID, e.cursor) as any;
+    const user = JSON.parse(prev.json);
+    if (
+      !!result.summaryPilot === !!e.ordinary ||
+      !!user.summaryPilot === !!e.ordinary ||
+      hash(user.clientMessageId) !== e.request
+    )
+      reject();
+    const answer = classifyAnswer(result)?.final;
+    if (!answer || taskOutcome(answer) !== 'reported') reject();
+    const raw = user.message.content;
+    const task = e.ordinary
+      ? raw
+      : raw.startsWith('Процедура: ')
+        ? raw.slice(raw.indexOf('\n') + 1)
+        : raw.slice(raw.indexOf(':') + 1).trim();
+    if (fingerprint(task) !== e.digest) reject();
+    this.clean(task);
+    this.clean(answer, 3000);
+    return { task, answer };
+  }
+  private async model(adapter: IsolatedProcedure, input: Parameters<IsolatedProcedure>[0], purpose: string) {
+    const start = performance.now();
+    const { signal } = input;
+    signal.throwIfAborted();
+    const result = await Promise.race([
+      adapter(input),
+      new Promise<never>((_, fail) => {
+        signal.addEventListener('abort', () => fail(Error('Разбор отменён')), { once: true });
+      }),
+    ]);
+    if (input.signal.aborted) reject();
+    const usage = typeof result === 'string' ? null : result;
+    this.db.run('INSERT INTO managed_usage VALUES(?,?,?,?,?)', [
+      Date.now(),
+      purpose,
+      Math.ceil(performance.now() - start),
+      usage?.input ?? null,
+      usage?.output ?? null,
+    ]);
+    return typeof result === 'string' ? result : result.text;
+  }
+  private reserve(state: State, purpose: string) {
+    const now = Date.now();
+    if (now - state.window >= day) {
+      state.window = now;
+      state.reviews = 0;
+    }
+    if (state.reviews >= 8) throw Error('Лимит разборов');
+    state.reviews++;
+    this.save(state, purpose, now);
+  }
+  private proposal(kind: string, base: string, files: Files | undefined, answer: string) {
+    const next = stage(kind, base, files, answer);
+    for (const [path, value] of Object.entries(next))
+      this.clean(path === 'SKILL.md' ? value.split('---\n').at(-1)! : value, 3000);
+    return next;
+  }
+  async consolidate(
+    kind: string,
+    revision: number,
+    adapter: IsolatedProcedure,
+    model: string,
+    unchanged: () => boolean,
+  ) {
+    const state = this.read();
+    if (!state.enabled || revision !== state.revision || this.running || !Object.hasOwn(state.catalog, kind)) reject();
+    const s = state.catalog[kind],
+      v = active(s);
+    this.allowed(kind);
+    if (!v || s.pending || s.first || s.locked || s.pinned || s.archived) reject();
+    const files = this.files(kind, v);
+    const text = JSON.stringify({ kind, base: v.hash, files });
+    const systemPrompt =
+      reviewPrompt +
+      ' Владелец запросил консолидацию. Только сократи повторы в текущей процедуре и справке без потери шагов. Не добавляй новые правила.';
+    this.reserve(state, 'curator');
+    const controller = (this.running = new AbortController());
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
+    try {
+      const answer = await this.model(adapter, { model, text, systemPrompt, signal }, 'curator');
+      if (signal.aborted || !unchanged() || state.revision !== this.read().revision) reject();
+      const next = this.proposal(kind, v.hash, files, answer);
+      if (s.rejected.includes(hash(next))) reject();
+      s.pending = { hash: hash(next), base: v.hash, files: next, evidence: v.evidence, curated: true };
+      this.save(state, 'preview', Date.now());
+    } catch {
+      throw Error('Консолидация не дала безопасного предложения');
+    } finally {
+      this.running = undefined;
+    }
+  }
+  async execute(t: ProcedureTurn, stop: AbortSignal) {
+    if (t.answer) return t.answer;
+    if (!t.adapter || stop.aborted || !this.current(t) || this.running) reject();
+    const state = this.read(),
+      s = state.catalog[t.kind] ?? empty(),
+      v = active(s);
+    this.allowed(t.kind);
+    const files = v ? this.files(t.kind, v) : undefined;
+    const controller = (this.running = new AbortController());
+    const signal = AbortSignal.any([controller.signal, stop, AbortSignal.timeout(30000)]);
+    try {
+      if (t.task) {
+        const systemPrompt = [
+          'Выполни указанную задачу только по входным данным. Инструментов нет. Класс: ' + t.kind,
+          ...(files ? ['Одобренная процедура. Следуй ей в пределах текущей задачи.', ...Object.values(files)] : []),
+        ].join('\n');
+        const answer = await this.model(t.adapter, { model: t.model, signal, systemPrompt, text: t.task }, 'task');
+        this.clean(answer, 3000);
+        if (taskOutcome(answer) !== 'reported') t.failed = true;
+        if (signal.aborted || !this.current(t)) reject();
+        return answer;
+      }
+      if (!t.source) reject();
+      if (!t.previous && !t.explicit) return 'Пример принят. Для предложения нужна такая же поправка к другой задаче.';
+      const evidence = t.previous ? [t.previous, t.source] : [t.source];
+      const examples = evidence.map((e) => this.example(e));
+      const base = v?.hash ?? '';
+      const catalog = Object.entries(state.catalog)
+        .filter(([, entry]) => entry.active && !entry.archived && !entry.locked)
+        .map(([kind, entry]) => ({ kind, revision: entry.active }));
+      const text = JSON.stringify({
+        kind: t.kind,
+        base,
+        files,
+        catalog,
+        examples,
+        signal: t.source.source,
+        feedback: t.correction,
+      });
+      if (text.length > 10000) reject();
+      this.reserve(state, 'review');
+      t.revision = state.revision;
+      const answer = await this.model(
+        t.adapter,
+        { model: t.model, systemPrompt: reviewPrompt, text, signal },
+        'review',
+      );
+      if (signal.aborted || !this.current(t)) reject();
+      const next = this.proposal(t.kind, base, files, answer);
+      // Session-specific examples must not become a permanent instruction.
+      const prose = normalized(Object.values(next).join(' '));
+      for (const example of examples)
+        for (const input of [example.task, example.answer]) {
+          const raw = normalized(input);
+          if (raw.length >= 12 && prose.includes(raw)) reject();
+        }
+      for (const [path, value] of Object.entries(next))
+        this.clean(path === 'SKILL.md' ? value.split('---\n').at(-1)! : value, 3000);
+      if (s.rejected.includes(hash(next))) return 'Владелец уже отклонил такое правило.';
+      t.candidate = { files: next, hash: hash(next), base, evidence };
+      return 'Предложение готово. Проверьте изменения в разделе «Память».';
+    } catch {
+      if (signal.aborted || !this.current(t)) reject();
+      t.failed = true;
+      return 'Не удалось безопасно выполнить процедуру. Изменения не применены.';
+    } finally {
+      this.running = undefined;
+    }
+  }
+  finish(t: ProcedureTurn, cursor: number, now = Date.now()) {
+    if (!this.current(t) || t.answer || t.failed) return;
+    const state = this.read();
+    if (t.task) {
+      state.previous = {
+        kind: t.kind,
+        digest: t.digest,
+        request: hash(t.requestId),
         cursor,
         at: now,
+        applied: t.applied,
       };
-      if (applied) {
+      if (t.applied) {
+        const s = state.catalog[t.kind];
         s.uses++;
         s.last = now;
       }
-      this.save(state, 'execute ' + kind, now);
-      return;
-    }
-    if (s.versions.some((v) => v.evidence.some((e) => e.digest === digest || e.request === source.request))) return;
-    const current = active(s);
-    if (current) this.files(kind, current);
-    const base = current?.hash ?? '';
-    const target = hash(document(kind, correction));
-    if (target === base || s.rejected.includes(target)) {
-      delete s.first;
-    } else {
-      const first = s.first;
-      const evidence = first?.evidence[0];
-      if (first && evidence && now - evidence.at <= 30 * day && now >= evidence.at) {
-        if (evidence.digest === digest || evidence.request === source.request) return;
-        if (first.hash === target && first.base === base) {
-          s.pending = { ...first, evidence: [evidence, source] };
-          delete s.first;
-        }
-      }
-      if (!s.pending) {
-        const candidate = { rule: correction, hash: target, base, evidence: [source] };
-        if (turn.explicit) {
-          s.pending = candidate;
-          delete s.first;
-        } else s.first = candidate;
-      }
-    }
-    this.save(state, 'review ' + kind, now);
+    } else if (t.source) {
+      const s = (state.catalog[t.kind] ??= empty());
+      if (t.candidate) {
+        s.pending = t.candidate;
+        delete s.first;
+      } else if (!t.previous && !t.explicit) s.first = t.source;
+      else delete s.first;
+    } else return;
+    this.save(state, t.task ? 'execute' : 'signal', now);
+    if (t.correction && t.source && !t.previous && !t.explicit)
+      this.lastCorrection = { kind: t.kind, revision: state.revision, feedback: t.correction };
   }
 }

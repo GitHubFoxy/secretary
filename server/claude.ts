@@ -1,3 +1,4 @@
+import { isolatedClaude } from './procedure-claude';
 import { prepareMcp } from './external-mcp';
 import { onAbort, readJsonLines, spawnHarness, type Turn } from './harness';
 
@@ -44,3 +45,7 @@ export const claudeTurn: Turn = async (options, text, images) => {
   }
   return completed;
 };
+
+// Dedicated local inference only. Never reuse personal login, normal launch settings or MCP.
+if (process.env.SECRETARY_PROCEDURE_SOCKET)
+  claudeTurn.isolatedProcedure = isolatedClaude(process.env.SECRETARY_PROCEDURE_SOCKET);

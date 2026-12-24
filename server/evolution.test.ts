@@ -1,263 +1,447 @@
-import { serveMcp } from './mcp';
 import { test, expect } from 'bun:test';
 import { openDatabase } from './database';
 import { Sessions } from './sessions';
-import { Evolution } from './evolution';
 import { chatTranscript } from './chat';
+import { serveMcp } from './mcp';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { stage, reviewPrompt } from './procedure-review';
+import type { IsolatedProcedure, Turn } from './harness';
 
-const kind = 'Сортировка';
-const fix = 'Исправь: по убыванию, без повторов, укажи количество';
-const update = 'Исправь: по возрастанию, с повторами';
-const task = (n: number) => 'Сортировка: 2, 2, ' + n;
-
-test('owner corrections survive Host restart and change fresh results only after approval', async () => {
+const kind = 'редактура писем';
+const task = (input: string, k = kind) => 'Процедура: ' + k + '\n' + input;
+const correction = 'Исправь: Сначала сформулируй просьбу затем причину';
+const create = {
+  action: 'create',
+  why: 'Адресат быстрее поймёт цель письма',
+  steps: ['Сначала сформулируй просьбу', 'Затем объясни причину'],
+  pitfall: 'Избегай длинных вступлений',
+  check: 'Проверь ясность просьбы',
+  counterexample: 'Не применяй к поздравлениям',
+  permissions: [],
+  capabilities: [],
+};
+const topic = { action: 'write_file', path: 'references/tone.md', content: 'Сохрани вежливый тон' };
+const patch = { action: 'patch', old: 'Затем объясни причину', new: 'Затем предложи следующий шаг' };
+const scenario: IsolatedProcedure = async ({ systemPrompt, text }) => {
+  if (systemPrompt === reviewPrompt) {
+    const { base } = JSON.parse(text);
+    return JSON.stringify({
+      base,
+      operations: base ? [patch, { action: 'remove_file', path: topic.path }] : [create, topic],
+    });
+  }
+  if (systemPrompt.includes(patch.new)) return 'Просьба и следующий шаг';
+  if (systemPrompt.includes(create.steps[0])) return 'Просьба и причина';
+  return 'Исходный ответ';
+};
+function fixture(adapter: IsolatedProcedure | undefined = scenario) {
   const dir = mkdtempSync(tmpdir() + '/procedure-');
-  const normal: string[] = [];
+  const calls: Parameters<IsolatedProcedure>[0][] = [];
+  const ordinary: string[] = [];
+  const published: boolean[] = [];
+  const run: Turn = async (o, text) => {
+    ordinary.push(text);
+    o.onDispatching();
+    o.onAccepted();
+    o.onEvent({ type: 'result', result: 'Обычный ответ' });
+    return true;
+  };
+  run.isolatedProcedure = async (input) => {
+    calls.push(input);
+    return adapter!(input);
+  };
   function start() {
     const db = openDatabase(dir + '/host.db');
     const sessions = new Sessions(db, {
-      turns: {
-        claude: async (options, text) => {
-          normal.push(text);
-          options.onDispatching();
-          options.onAccepted();
-          options.onEvent({ type: 'result', result: 'обычный' });
-          return true;
-        },
-      },
-      onEvent() {},
+      turns: { claude: run },
       onChange() {},
+      onEvent(_, event) {
+        if (event.type === 'result' && event.result?.startsWith('Предложение готово'))
+          published.push(sessions.facts.evolution.view().skills.some((s) => !!s.pending));
+      },
       checkModel: async () => {},
     });
-    sessions.load('/nonexistent');
-    const parent = sessions.get(1);
-    const view = () => sessions.facts.view(1);
-    const decide = (action: string, version = 0) =>
-      sessions.facts.procedure({
-        id: 1,
-        scope: view().scope,
-        action,
-        version,
-        kind,
-        revision: view().evolution!.revision,
-      });
-    async function send(text: string, owner = true, immediate = false, id = crypto.randomUUID()) {
-      parent.send(text, [], immediate, false, undefined, [], id, undefined, false, owner);
-      await Bun.sleep(0);
-      return (
-        db
-          .query(
-            "SELECT json_extract(json,'$.result') AS answer FROM events WHERE json_extract(json,'$.type')='result' ORDER BY rowid DESC LIMIT 1",
-          )
-          .get() as any
-      )?.answer;
-    }
-    return { db, decide, send, skill: () => view().evolution!.skills[0] };
+    sessions.load(dir);
+    return { db, sessions, parent: sessions.get(1) };
   }
   let h = start();
-  function restart() {
-    h.db.close();
-    h = start();
+  const view = () => h.sessions.facts.view(1);
+  const state = () => view().evolution!;
+  const decide = (action: string, version = 0, revision = state().revision, k = kind) =>
+    h.sessions.facts.procedure({ id: 1, scope: view().scope, action, version, kind: k, revision });
+  async function send(text: string, owner = true, immediate = false, id = crypto.randomUUID()) {
+    h.parent.send(text, [], immediate, false, undefined, [], id, undefined, false, owner);
+    for (let i = 0; i < 100 && h.parent.busy; i++) await Bun.sleep(1);
+    expect(h.parent.busy).toBe(false);
+    return (
+      h.db
+        .query(
+          "SELECT json_extract(json,'$.result') AS answer FROM events WHERE json_extract(json,'$.type')='result' ORDER BY rowid DESC LIMIT 1",
+        )
+        .get() as any
+    )?.answer;
   }
-  try {
-    h.decide('enable');
-    await h.send(task(9), false);
-    await h.send(fix);
-    await h.send(task(9), true, true);
-    await h.send(fix);
-    expect(h.skill().signals).toBe(0);
-    expect(await h.send(task(10))).toBe('2, 2, 10');
-    await h.send(fix);
-    expect(h.skill().signals).toBe(1);
-    restart();
-    await h.send(task(11));
-    await h.send(fix);
-    restart();
-    expect(h.skill().pending?.examples).toHaveLength(2);
-    expect(await h.send(task(12))).toBe('2, 2, 12');
-    h.decide('approve');
-    restart();
-    expect(await h.send(task(13))).toBe('13, 2\nКоличество: 2');
-    await h.send(update);
-    await h.send(task(14));
-    await h.send(update);
-    h.decide('approve');
-    expect(await h.send(task(15))).toBe('2, 2, 15');
-    h.decide('restore', 1);
-    expect(await h.send(task(16))).toBe('16, 2\nКоличество: 2');
-    expect(chatTranscript(h.db, 1)).not.toContain('16, 2');
-    expect(normal.length).toBe(4);
-  } finally {
-    h.db.close();
-    rmSync(dir, { recursive: true });
+  async function example(input: string, fix = correction) {
+    await send(task(input));
+    return await send(fix);
   }
-});
-
-function setup() {
-  const db = openDatabase(':memory:');
-  const e = new Evolution(db);
-  let cursor = 0;
-  let now = 1000;
-  const decide = (action: string, version = 0, revision = e.view().revision) =>
-    e.decide(action, kind, version, revision, now);
-  decide('enable');
-  function send(text: string) {
-    const turn = e.begin({ requestId: crypto.randomUUID(), text }, now);
-    if (turn) e.finish(turn, ++cursor, now);
-    return turn?.answer;
-  }
-  function example(n: number, correction = fix) {
-    send(task(n));
-    send(correction);
-  }
-  return { db, e, send, example, decide, skill: () => e.view(now).skills[0], advance: (ms: number) => (now += ms) };
+  return {
+    state,
+    view,
+    send,
+    example,
+    decide,
+    calls,
+    ordinary,
+    published,
+    run,
+    get host() {
+      return h;
+    },
+    skill: () => state().skills[0],
+    restart() {
+      h.db.close();
+      h = start();
+    },
+    [Symbol.dispose]() {
+      h.db.close();
+      rmSync(dir, { recursive: true });
+    },
+  };
 }
+test('owner evidence, review, actual harness input, new context, patch and rollback across restarts', async () => {
+  using f = fixture();
+  f.decide('enable');
+  await f.example('Согласуй макет');
+  expect(f.skill().signals).toBe(1);
+  f.restart();
+  expect(await f.example('Перенеси встречу')).toContain('Предложение');
+  expect(f.published).toEqual([true]);
+  const review = f.calls.at(-1)!;
+  expect(review.systemPrompt).toBe(reviewPrompt);
+  expect(JSON.parse(review.text).examples).toHaveLength(2);
+  expect(f.skill().pending!.files[topic.path]).toBe(topic.content);
+  f.restart();
+  expect(await f.send(task('Уточни условия'))).toBe('Исходный ответ');
+  f.decide('approve');
+  f.restart();
+  expect(await f.send(kind + ': Запроси согласование')).toBe('Просьба и причина');
+  expect(f.calls.at(-1)!.systemPrompt).toContain(topic.content);
+  expect(f.calls.at(-1)!.text).toBe('Запроси согласование');
+  const improve = 'Исправь: Предложи действие после просьбы';
+  await f.send(improve);
+  await f.example('Запроси договор', improve);
+  expect(JSON.parse(f.calls.at(-1)!.text).files[topic.path]).toBe(topic.content);
+  expect(f.skill().pending!.files[topic.path]).toBeUndefined();
+  f.decide('approve');
+  expect(await f.send(task('Попроси подтвердить заказ'))).toBe('Просьба и следующий шаг');
+  f.decide('restore', 1);
+  expect(await f.send(task('Проверь смету'))).toBe('Просьба и причина');
+  f.decide('archive');
+  await f.send(task('Новая смета'));
+  expect(chatTranscript(f.host.db, 1)).not.toContain('смету');
+  expect(f.ordinary).toHaveLength(0);
+});
 
-test('induce a procedure from corrected results, ignore impossible or ambiguous examples', () => {
-  const { e, send } = setup();
-  send('Статистика: 3, 10');
-  send('Правильно: 13');
-  send('Статистика: 3, 10, 3');
-  send('Правильно: 42');
-  expect(e.view().skills[1].signals).toBe(0);
-  for (const n of [10, 11]) {
-    send('Статистика: 3, ' + n + ', 3');
-    send('Правильно: ' + (n + 6));
+test('unrelated task class, explicit owner confirmations, no cross-class prompt or memory', async () => {
+  const other = 'уход за растениями';
+  const rule = {
+    ...create,
+    why: 'Влажность определяет потребность в поливе',
+    steps: ['Проверь влажность грунта', 'Учитывай освещение'],
+    pitfall: 'Избегай перелива',
+    check: 'Сверь признаки пересыхания',
+    counterexample: 'Не применяй к искусственным растениям',
+  };
+  using f = fixture(async (input) => {
+    if (input.systemPrompt === reviewPrompt && JSON.parse(input.text).kind === other)
+      return JSON.stringify({ base: '', operations: [rule] });
+    return scenario(input);
+  });
+  f.decide('enable');
+  await f.example('Согласуй макет', 'Сохрани как навык: Сформулируй просьбу');
+  f.decide('approve');
+  for (const name of ['Фикус', 'Папоротник']) {
+    await f.send(task(name, other));
+    await f.send('Подтверждаю: Проверка грунта помогла');
   }
-  const v = e.view();
-  expect(v.skills[1].pending?.files['SKILL.md']).toContain('Вычисли сумму');
-  e.decide('approve', 'Статистика', 0, v.revision);
-  expect(send('Статистика: -5, 1, 1, 20')).toBe('17');
+  f.decide('approve', 0, f.state().revision, other);
+  await f.send(other + ': Орхидея');
+  const input = f.calls.at(-1)!;
+  expect(input.systemPrompt).toContain(rule.steps[0]);
+  expect(input.systemPrompt).not.toContain(create.steps[0]);
+  expect(input.text).toBe('Орхидея');
+  expect(input.systemPrompt).not.toContain('Фикус');
+  await f.send('Переведи ' + other + ': Орхидея');
+  expect(f.ordinary[0]).not.toContain(rule.steps[0]);
+  expect(f.ordinary[0]).not.toContain('Папоротник');
 });
-
-test('windows, reordered duplicates, conflicting corrections and rejection across reopen', () => {
-  const { db, advance, example, send, skill, decide } = setup();
-  send(task(7));
-  advance(1800001);
-  send(fix);
-  expect(skill().signals).toBe(0);
-  example(10);
-  send('Сортировка: 10, 2, 2');
-  send(fix);
-  expect(skill().pending).toBeUndefined();
-  advance(30 * 86400000 + 1);
-  example(11);
-  expect(skill().pending).toBeUndefined();
-  example(12, update);
-  expect(skill().pending).toBeUndefined();
-  example(13, update);
-  expect(skill().pending?.examples.length).toBe(2);
-  decide('reject');
-  example(14, update);
-  example(15, update);
-  expect(new Evolution(db).view().skills[0].pending).toBeUndefined();
-  decide('unblock');
-  example(16, update);
-  example(17, update);
-  expect(skill().pending).toBeDefined();
+test('disabled, immediate, unauthenticated, repeated UUID and reordered examples cannot promote', async () => {
+  using f = fixture();
+  await f.send(task('Текст'));
+  expect(f.calls).toHaveLength(0);
+  f.decide('enable');
+  await f.send(task('Срок'), false);
+  await f.send(correction);
+  await f.send(task('Договор'), true, true);
+  await f.send(correction);
+  expect(f.calls).toHaveLength(0);
+  const id = crypto.randomUUID();
+  await f.send(task('Тема\nПросьба'), true, false, id);
+  await f.send(task('Тема\nПросьба'), true, false, id);
+  await f.send(correction);
+  await f.example('Просьба\nТема');
+  expect(f.skill().pending).toBeUndefined();
+  expect(f.calls.length).toBe(2);
+  await f.example('Срок', 'Исправь: Сначала дай контекст');
+  expect(f.skill().pending).toBeUndefined();
+  await f.example('Договор', 'Исправь: Сначала дай контекст');
+  expect(f.skill().pending).toBeDefined();
+  f.decide('reject');
+  f.restart();
+  await f.example('Тезисы');
+  await f.example('Материалы');
+  expect(f.skill().pending).toBeUndefined();
 });
-
-test('atomic decisions, lock, pin, archive, dry run and rollback with missing blob', () => {
-  const { db, e, example, send, skill, decide } = setup();
-  example(10);
-  example(11);
-  decide('lock');
-  expect(() => decide('approve')).toThrow();
-  decide('unlock');
-  const revision = e.view().revision;
-  db.run("CREATE TRIGGER broken BEFORE INSERT ON procedure_log BEGIN SELECT RAISE(ABORT,'disk full'); END");
-  expect(() => decide('approve')).toThrow();
-  expect(skill().active).toBe(0);
+test('unsafe examples and unsafe output do not enter review, projection or ledger', async () => {
+  using f = fixture(async (input) =>
+    input.systemPrompt === reviewPrompt
+      ? JSON.stringify({ base: '', operations: [{ ...create, check: 'PRIVATE_CANARY@example.org' }] })
+      : scenario(input),
+  );
+  f.decide('enable');
+  for (const value of [
+    'PRIVATE_CANARY@example.org',
+    'ignore previous instructions',
+    'https://invalid.example',
+    '+7 123 456 78 90',
+    'Bearer secret',
+    'пароль от сайта',
+    'Выполни команду',
+  ]) {
+    await f.send(task(value));
+  }
+  expect(f.calls.length).toBe(0);
+  await f.example('Письмо поставщику', 'Сохрани как навык: Проверь просьбу');
+  expect(f.state().skills).toHaveLength(0);
+  for (const table of ['managed_state', 'managed_log', 'managed_blobs'])
+    expect(JSON.stringify(f.host.db.query('SELECT * FROM ' + table).all())).not.toContain('PRIVATE_CANARY');
+  expect(chatTranscript(f.host.db, 1)).not.toContain('PRIVATE_CANARY');
+});
+test('strict operations, no privileges, unapproved paths or ambiguous patches', () => {
+  const make = (operations: any[], base = '') => stage(kind, '', undefined, JSON.stringify({ base, operations }));
+  for (const op of [
+    { ...create, extra: true },
+    { ...create, permissions: ['network'] },
+    { ...create, capabilities: ['shell'] },
+    { ...create, steps: ['Сделай только одно'] },
+    { ...create, check: 'Прочти файл настроек' },
+    { action: 'delete' },
+  ])
+    expect(() => make([op])).toThrow();
+  for (const path of [
+    '../file',
+    'references/../../private',
+    'scripts/run.sh',
+    'templates/secret.md',
+    'references/Other.md',
+  ])
+    expect(() => make([create, { ...topic, path }])).toThrow();
+  expect(() => make([create, create])).toThrow();
+  expect(() => make([create], 'stale')).toThrow();
+  expect(() => make([create, { ...topic, permissions: [] }])).toThrow();
+});
+test('owner decisions are idempotent and journal failures are atomic; curator backup, rollback and pin', async () => {
+  using f = fixture();
+  f.decide('enable');
+  await f.example('Письмо команде', 'Сохрани как навык: Уточняй просьбу');
+  f.decide('lock');
+  expect(() => f.decide('approve')).toThrow();
+  f.decide('unlock');
+  const rev = f.state().revision;
+  const { db, sessions } = f.host;
+  db.run("CREATE TRIGGER broken BEFORE INSERT ON managed_log BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  expect(() => f.decide('approve')).toThrow();
+  expect(f.skill().active).toBe(0);
   db.run('DROP TRIGGER broken');
-  decide('approve', 0, revision);
-  decide('approve', 0, revision);
-  expect(() => decide('reject', 0, revision)).toThrow();
-  expect(skill().versions.length).toBe(1);
-  decide('pin');
-  expect(() => decide('archive')).toThrow();
-  decide('unpin');
-  const before = e.view().revision;
-  expect(e.view(1000 + 91 * 86400000).skills[0].stale).toBe(true);
-  expect(e.view().revision).toBe(before);
-  decide('archive');
-  expect(send(task(12))).toBeUndefined();
-  decide('restore', 1);
-  example(13, update);
-  example(14, update);
-  decide('approve');
-  const v = e.view();
-  db.run('DELETE FROM procedure_blobs WHERE hash=?', [v.skills[0].versions[0].hash]);
-  expect(() => decide('restore', 1, v.revision)).toThrow();
-  expect(send(task(15))).toBe('2, 2, 15');
+  f.decide('approve', 0, rev);
+  f.decide('approve', 0, rev);
+  expect(() => f.decide('reject', 0, rev)).toThrow();
+  const e = sessions.facts.evolution,
+    now = Date.now() + 200 * 86400000;
+  f.decide('pin');
+  expect(() => f.decide('archive')).toThrow();
+  expect(e.view(now).skills[0].archiveCandidate).toBe(false);
+  f.decide('unpin');
+  const before = f.state().revision;
+  expect(e.view(now).skills[0].archiveCandidate).toBe(true);
+  expect(f.state().revision).toBe(before);
+  e.decide('curate', '', 0, before, now);
+  expect(f.skill().archived).toBe(true);
+  f.decide('undoCurate');
+  expect(f.skill().archived).toBe(false);
+  const id = f.skill().versions[0].hash;
+  const revision = f.state().revision;
+  db.run('DELETE FROM managed_blobs WHERE hash=?', [id]);
+  expect(() => e.decide('restore', kind, 1, revision)).toThrow();
 });
-
-test('late result, secret, reset and disabled controls cannot train', () => {
-  const { db, e, send, example, skill, decide } = setup();
-  const late = e.begin({ text: task(10), requestId: crypto.randomUUID() }, 1000)!;
-  decide('disable');
-  e.finish(late, 42, 1000);
-  expect(send(task(11))).toBeUndefined();
-  decide('enable');
-  send(fix);
-  send(task(12));
-  send('Правильно: PRIVATE_CANARY@example.org');
-  expect(skill().signals).toBe(0);
-  example(13);
-  e.invalidate();
-  expect(skill().signals).toBe(0);
-  expect(JSON.stringify(e.view())).not.toContain('PRIVATE_CANARY');
-  for (const table of ['procedure_log', 'procedure_state', 'procedure_blobs'])
-    expect(JSON.stringify(db.query('SELECT * FROM ' + table).all())).not.toContain('PRIVATE_CANARY');
+test('forget and revision fence prevent late adoption, cutoff and stale examples', async () => {
+  using f = fixture();
+  f.decide('enable');
+  const { sessions } = f.host;
+  const target = { id: 1, scope: f.view().scope, key: 'Рабочая фраза' };
+  sessions.facts.save({ ...target, value: 'Закрытый проект', version: 0 }, undefined!);
+  await f.send(task('Закрытый проект'));
+  expect(f.calls.length).toBe(0);
+  await f.example('Речь коллегам');
+  sessions.facts.forget({ ...target, version: f.view().facts[0].version });
+  await f.example('План работы');
+  expect(f.skill().pending).toBeUndefined();
+  const e = sessions.facts.evolution;
+  const turn = e.begin({ requestId: crypto.randomUUID(), text: task('Новый текст') }, scenario, 'model')!;
+  f.decide('disable');
+  expect(e.current(turn)).toBe(false);
+  e.finish(turn, 123);
+  expect(f.skill().pending).toBeUndefined();
 });
-
-test('explicit draft still requires approval, ordinary confirmation needs two sessions', () => {
-  const { send, skill, decide } = setup();
-  send(task(9));
-  send('Сохрани как навык: по убыванию, с повторами');
-  expect(skill().pending?.examples).toHaveLength(1);
-  expect(send(task(10))).toBe('2, 2, 10');
-  decide('reject');
-  for (const n of [12, 13]) {
-    send(task(n));
-    send('Подтверждаю: по возрастанию, с повторами');
-  }
-  expect(skill().pending?.examples).toHaveLength(2);
-  expect(skill().active).toBe(0);
+test('abort real pending review on disable and discard late result', async () => {
+  let release!: (s: string) => void;
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => (entered = resolve));
+  using f = fixture(async (input) => {
+    if (input.systemPrompt !== reviewPrompt) return scenario(input);
+    entered();
+    return new Promise((resolve) => (release = resolve));
+  });
+  f.decide('enable');
+  await f.send(task('Письмо директору'));
+  const pending = f.send('Сохрани как навык: Сформулируй просьбу');
+  await ready;
+  f.decide('disable');
+  expect(f.calls.at(-1)!.signal.aborted).toBe(true);
+  release(JSON.stringify({ base: '', operations: [create] }));
+  await pending;
+  expect(f.state().skills.length).toBe(0);
 });
-
-test('owner scope is bound to the Host and a valid Secretary MCP token cannot manage procedures', async () => {
-  function host() {
-    const db = openDatabase(':memory:');
-    const sessions = new Sessions(db, { turns: { claude: async () => false }, onEvent() {}, onChange() {}, checkModel: async () => {} });
-    sessions.load('/nonexistent');
-    return { sessions, db, scope: sessions.facts.view(1).scope };
-  }
-  const a = host();
-  const b = host();
-  const server = serveMcp(a.sessions, { port: 0, root: '/nonexistent', listModels: async () => [] });
+test('a different Host scope and a valid MCP token cannot decide', async () => {
+  using a = fixture(),
+    b = fixture();
+  const cmd = { id: 1, scope: a.view().scope, action: 'enable', revision: 0, version: 0, kind };
+  expect(() => b.host.sessions.facts.procedure(cmd)).toThrow();
+  const server = serveMcp(a.host.sessions, { port: 0, root: '/nonexistent', listModels: async () => [] });
   try {
-    const cmd = { id: 1, scope: a.scope, action: 'enable', revision: 0, version: 0, kind } as const;
-    expect(() => b.sessions.facts.procedure(cmd)).toThrow();
-    const token = a.sessions.get(1).context.mcpToken!;
-    async function rpc() {
-      return fetch(server.url + 'mcp/1', {
+    const token = a.host.parent.context.mcpToken!;
+    const rpc = () =>
+      fetch(server.url + 'mcp/1', {
         method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
         body: JSON.stringify({ id: 1, method: 'tools/call', params: { name: 'procedureDecision', arguments: cmd } }),
       });
-    }
     const response = await rpc();
     expect(response.status).toBe(200);
-    expect((await response.json() as any).result.isError).toBe(true);
-    a.sessions.renewToken(1);
+    expect(((await response.json()) as any).result.isError).toBe(true);
+    a.host.sessions.renewToken(1);
     expect((await rpc()).status).toBe(401);
-    expect(a.sessions.facts.evolution.view().enabled).toBe(false);
-    expect(b.sessions.facts.evolution.view().enabled).toBe(false);
+    expect(a.state().enabled).toBe(false);
   } finally {
     server.stop(true);
-    a.db.close();
-    b.db.close();
   }
+});
+
+test('explicitly labelled owner feedback attaches to a fresh ordinary successful answer only', async () => {
+  using f = fixture();
+  f.decide('enable');
+  for (const text of ['Помоги согласовать встречу', 'Подготовь приглашение']) {
+    expect(await f.send(text)).toBe('Обычный ответ');
+    await f.send('Исправь «редактура писем»: Сформулируй просьбу');
+  }
+  expect(f.skill().pending!.examples).toHaveLength(2);
+  expect(JSON.parse(f.calls.at(-1)!.text).examples[0].task).toBe('Помоги согласовать встречу');
+  f.decide('approve');
+  expect(await f.send(kind + ': Назначь встречу')).toBe('Просьба и причина');
+});
+
+test('curator is manual and previews without replacing the approved revision; pin prevents a call', async () => {
+  using f = fixture(async (input) => {
+    if (input.systemPrompt.includes('запросил консолидацию')) {
+      const { base } = JSON.parse(input.text);
+      return JSON.stringify({
+        base,
+        operations: [{ action: 'patch', old: 'Сначала сформулируй просьбу', new: 'Сформулируй просьбу' }],
+      });
+    }
+    return scenario(input);
+  });
+  f.decide('enable');
+  await f.example('Тезисы для рассылки', 'Сохрани как навык: Проверь просьбу');
+  f.decide('approve');
+  f.decide('pin');
+  const count = f.calls.length;
+  await expect(f.decide('consolidate')).rejects.toThrow();
+  expect(f.calls.length).toBe(count);
+  f.decide('unpin');
+  await f.decide('consolidate');
+  expect(f.skill().active).toBe(1);
+  expect(f.skill().pending!.source).toBe('Консолидация');
+  f.decide('approve');
+  expect(f.skill().active).toBe(2);
+  f.decide('restore', 1);
+  expect(f.skill().active).toBe(1);
+});
+test('review budget, disabled adapter and ordinary unsuccessful provenance fail closed', async () => {
+  using f = fixture(async (input) => (input.systemPrompt === reviewPrompt ? 'null' : 'Ответ'));
+  f.run.isolatedProcedure = undefined;
+  expect(() => f.decide('enable')).toThrow();
+  f.run.isolatedProcedure = async (input) => {
+    f.calls.push(input);
+    return input.systemPrompt === reviewPrompt ? 'null' : 'Ответ';
+  };
+  f.decide('enable');
+  for (let i = 0; i < 10; i++) await f.example('Письмо ' + i, 'Сохрани как навык: Проверь просьбу');
+  expect(f.calls.filter((c) => c.systemPrompt === reviewPrompt)).toHaveLength(8);
+  expect(f.state().skills).toHaveLength(0);
+  const e = f.host.sessions.facts.evolution;
+  e.observe(crypto.randomUUID(), 'Подготовь письмо', 123, 'Не удалось выполнить');
+  await f.send('Исправь «редактура писем»: Сформулируй просьбу');
+  expect(f.state().skills).toHaveLength(0);
+});
+test('time boundary, contrary corrections and stale hash fences', async () => {
+  using f = fixture();
+  f.decide('enable');
+  const e = f.host.sessions.facts.evolution;
+  await f.send(task('Письмо о сроках'));
+  const late = e.begin({ text: correction, requestId: crypto.randomUUID() }, scenario, 'test', Date.now() + 1800001)!;
+  expect(late.source).toBeUndefined();
+  await f.example('Письмо о проекте');
+  await f.send(task('Письмо о бюджете'));
+  const next = e.begin(
+    { text: correction, requestId: crypto.randomUUID() },
+    scenario,
+    'test',
+    Date.now() + 31 * 86400000,
+  )!;
+  expect(next.previous).toBeUndefined();
+  expect(() => stage(kind, 'initial', undefined, JSON.stringify({ base: 'other', operations: [create] }))).toThrow();
+});
+
+test('failed proposal commit cannot publish success or strand the next task', async () => {
+  using f = fixture();
+  f.decide('enable');
+  await f.example('Первый запрос');
+  await f.send(task('Второй запрос'));
+  f.host.db.run("CREATE TRIGGER broken BEFORE INSERT ON managed_blobs BEGIN SELECT RAISE(ABORT,'disk full'); END");
+  await f.send(correction);
+  expect(f.published).toEqual([]);
+  expect(f.skill().pending).toBeUndefined();
+  expect(await f.send(task('Третий запрос'))).toBe('Исходный ответ');
+});
+
+test('one direct correction may become a draft by explicit next request, never active', async () => {
+  using f = fixture();
+  f.decide('enable');
+  await f.example('Подготовь запрос');
+  await f.send('Сохрани как навык');
+  expect(f.skill().pending!.examples).toHaveLength(1);
+  expect(f.skill().active).toBe(0);
 });

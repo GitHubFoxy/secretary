@@ -19,7 +19,7 @@ export class FactAccess {
   readonly skills: AutoSkills;
 
   constructor(private db: Database, private sessions: Sessions) {
-    this.evolution = new Evolution(db);
+    this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
@@ -62,13 +62,16 @@ export class FactAccess {
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
     const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
-    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? this.evolution.view() : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
+    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
   procedure(cmd:Target & {action:string; kind:Kind; version:number; revision:number}) {
     if (this.checked(cmd).id !== SECRETARY_ID) throw Error('Только основной чат');
     const session = this.sessions.get(cmd.id);
-    if (session.busy || session.queue.length) throw Error('Дождитесь завершения работы');
+    if (cmd.action==='enable'&&!session.procedureAvailable) throw Error('Нет изолированного адаптера');
+    if ((session.busy || session.queue.length) && !(session.inProcedure && ['disable','archive','restore','lock'].includes(cmd.action)))
+      throw Error('Дождитесь завершения работы');
+    if(cmd.action==='consolidate')return session.consolidate(cmd.kind,cmd.revision);
     this.evolution.decide(cmd.action,cmd.kind,cmd.version,cmd.revision);
   }
 
