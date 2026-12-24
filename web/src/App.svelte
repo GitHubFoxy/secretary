@@ -258,7 +258,12 @@
   }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
-  function setQueue(items) { queue = Array.isArray(items) ? items : []; }
+  let queueErrors = new Map();
+  function setQueue(items) {
+    queue = Array.isArray(items) ? items : [];
+    if (queueErrors.size) queueErrors = new Map([...queueErrors].filter(([id, failure]) =>
+      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && !item.retrying)));
+  }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
@@ -404,12 +409,26 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
+  async function queueCommand(type, messageId) {
+    const id = selected, host = historyHost;
+    try {
+      await connection.request({type, id, messageId});
+      if (host !== historyHost) return;
+      if (queueErrors.delete(messageId)) queueErrors = new Map(queueErrors);
+    } catch (err) {
+      if (host !== historyHost) return;
+      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && !item.retrying)) {
+        queueErrors = new Map(queueErrors).set(messageId, {sessionId:id, message:deliveryError(err)});
+      } else error = err.message;
+    }
+  }
   function sendQueued(id) {
     // Статус мог измениться до перерисовки кнопки.
     const item = queue.find(item => item.id === id);
     const sessionStatus = sessions.find(session => session.id === selected)?.status;
     if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
-    return command({type:'sendQueued', id:selected, messageId:id});
+    if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
+    return queueCommand('sendQueued', id);
   }
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   // Между страницами звонок может завершиться или получить первую реплику.
@@ -479,7 +498,7 @@
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
-      history = []; setQueue([]); agentPreview = ''; scrollRequest = null; message = '';
+      history = []; queue = []; agentPreview = ''; scrollRequest = null; message = '';
       machineOpen = false;
       selected = id;
       drafts.select(id);
@@ -598,6 +617,7 @@
         history = [];
         historyLoaded = historyHasMore = false;
         historyVersion++;
+        queueErrors = new Map();
         setQueue([]);
         try { localStorage.removeItem('last-chat'); } catch {}
       }
@@ -1237,10 +1257,10 @@
           {:else}
           {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>
