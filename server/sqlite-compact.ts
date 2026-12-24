@@ -10,55 +10,54 @@ function fingerprint(path: string) {
   const db = new Database(path, { readonly: true });
   try {
     const digest = createHash('sha256');
-    const update = (...values: unknown[]) => {
+    const row = (...values: unknown[]) => {
+      let line = '';
       for (const value of values) {
-        if (value === null || value === undefined) digest.update('\0');
-        else if (value instanceof Uint8Array) {
-          digest.update(String(value.byteLength));
-          digest.update(':');
-          digest.update(value);
-          digest.update(';');
-        } else {
+        if (value === null || value === undefined) line += '-1:;';
+        else {
           const text = String(value);
-          digest.update(String(Buffer.byteLength(text)));
-          digest.update(':');
-          digest.update(text);
-          digest.update(';');
+          line += text.length + ':' + text + ';';
         }
       }
+      digest.update(line);
       digest.update('\n');
     };
-    const tables = new Set((db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(row => row.name));
+    const blobRow = (prefix: string, body: Uint8Array) => {
+      digest.update(prefix + body.byteLength + ':');
+      digest.update(body);
+      digest.update('\n');
+    };
+    const tables = new Set((db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(item => item.name));
     let events = 0;
     for (const row of db.query('SELECT rowid, session_id, time, CAST(json AS BLOB) AS body FROM events ORDER BY rowid').iterate() as IterableIterator<any>) {
-      update(row.rowid, row.session_id, row.time, row.body);
+      blobRow(String(row.rowid) + ';' + String(row.session_id) + ';' + String(row.time) + ';', Buffer.from(row.body));
       events++;
     }
     let archiveRows = 0;
     let archiveBlocks = 0;
     if (tables.has('event_archive_index')) {
-      for (const row of db.query('SELECT event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id FROM event_archive_index ORDER BY event_rowid').iterate() as IterableIterator<any>) {
-        update(row.event_rowid, row.session_id, row.time, row.block_id, row.offset, row.length, row.summary_pilot, row.has_call_id);
+      for (const item of db.query('SELECT event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id FROM event_archive_index ORDER BY event_rowid').iterate() as IterableIterator<any>) {
+        row(item.event_rowid, item.session_id, item.time, item.block_id, item.offset, item.length, item.summary_pilot, item.has_call_id);
         archiveRows++;
       }
     }
     if (tables.has('event_archive_blocks')) {
-      for (const row of db.query('SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, data FROM event_archive_blocks ORDER BY id').iterate() as IterableIterator<any>) {
-        update(row.id, row.session_id, row.first_rowid, row.last_rowid, row.event_count, row.raw_size, row.sha256, row.data);
+      for (const item of db.query('SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, data FROM event_archive_blocks ORDER BY id').iterate() as IterableIterator<any>) {
+        blobRow(String(item.id) + ';' + String(item.session_id) + ';' + String(item.first_rowid) + ';' + String(item.last_rowid) + ';' + String(item.event_count) + ';' + String(item.raw_size) + ';' + String(item.sha256) + ';', Buffer.from(item.data));
         archiveBlocks++;
       }
     }
     let search = 0;
     if (tables.has('message_search')) {
-      for (const row of db.query('SELECT rowid, text, session_id, time, event_id FROM message_search ORDER BY rowid').iterate() as IterableIterator<any>) {
-        update(row.rowid, row.text, row.session_id, row.time, row.event_id);
+      for (const item of db.query('SELECT rowid, text, session_id, time, event_id FROM message_search ORDER BY rowid').iterate() as IterableIterator<any>) {
+        row(item.rowid, item.text, item.session_id, item.time, item.event_id);
         search++;
       }
     }
     let replies = 0;
     if (tables.has('secretary_replies')) {
-      for (const row of db.query('SELECT cursor, session_id, seen FROM secretary_replies ORDER BY cursor').iterate() as IterableIterator<any>) {
-        update(row.cursor, row.session_id, row.seen);
+      for (const item of db.query('SELECT cursor, session_id, seen FROM secretary_replies ORDER BY cursor').iterate() as IterableIterator<any>) {
+        row(item.cursor, item.session_id, item.seen);
         replies++;
       }
     }
