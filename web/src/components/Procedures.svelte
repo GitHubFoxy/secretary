@@ -16,9 +16,9 @@
   }
 </script>
 
-<details open={expanded} class="break-words [overflow-wrap:anywhere] rounded-xl border border-neutral-800 p-3">
+<details open={expanded} class="[overflow-wrap:anywhere] rounded-xl border border-neutral-800 p-3">
   <summary>Процедурные навыки · {data.enabled ? 'включены' : 'выключены'}</summary>
-  <fieldset disabled={busy}>
+  <fieldset class="min-w-0" disabled={busy}>
     {#if data.ownerOnly}
       <p class="my-2 text-neutral-400">Только основной чат Codex. Host готовит черновик из вашей поправки без вызова модели. В подходящем ходе Codex увидит правило в описании инструмента проверки статуса. В текст сообщения оно не добавляется. Модель может отразить его в ответе.</p>
     {:else}
