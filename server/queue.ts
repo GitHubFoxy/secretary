@@ -192,11 +192,8 @@ export class MessageQueue {
     item.isolated = true;
   }
 
-  peek(forTurn: 'next' | 'steer' = 'next') {
-    // A manually started turn can leave paused urgent messages ahead of its clarifications.
-    const available = forTurn === 'steer'
-      ? this.available.filter(item => !item.urgent || canLaunch(item, this.launchState(item).failures, 'next'))
-      : this.available;
+  peek() {
+    const available = this.available;
     const first = available[0];
     if (!first?.urgent || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
@@ -210,6 +207,20 @@ export class MessageQueue {
     const boundary = available.findIndex(item =>
       item.route !== first.route || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
     return available.slice(0, boundary < 0 ? available.length : boundary);
+  }
+
+  // Only candidates already offered to the live turn may use its steering channel.
+  // A ready urgent message blocks clarifications, while a paused one does not. An older
+  // non-urgent report left from another turn is skipped, but an earlier ordinary, urgent
+  // or delegated steer message still keeps clarifications behind it.
+  peekWaiting(waiting: ReadonlySet<Message>) {
+    let blocked = false;
+    for (const item of this.available) {
+      if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
+      if (waiting.has(item)) return blocked || item.urgent ? undefined : item;
+      const oldReport = !item.urgent && item.mode === 'steer' && !item.ownerInput && !item.plainMessage;
+      if (!oldReport) blocked = true;
+    }
   }
 
   notSent(item: Message) {

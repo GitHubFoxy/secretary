@@ -11,8 +11,9 @@ import { Database } from 'bun:sqlite';
 import { openDatabase, recall, writeEvent } from './database';
 import { draftState, getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
-import type { Turn, TurnOptions } from './harness';
+import { harnessTiming, type Turn, type TurnOptions } from './harness';
 import type { Session } from './session';
+import { ReportRoute } from './queue';
 import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
@@ -3842,4 +3843,184 @@ test('две копии отменённого фото дают одну зам
   expect(chatPage(db,1).messages.filter(m=>m.kind==='user')).toHaveLength(1);
   calls.at(-1)!.end(true);
   await tick();
+});
+
+
+test('браузер: фото с текстом до ACK не ждут старый отчёт и не прерывают ход', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const users = () => s.events().filter(e => e.type === 'user').map(e => e.message.content);
+  s.send('A');
+  s.enqueueReport('[report #42 codex /tmp] старый отчёт');
+  s.interrupt('stop');
+  s.send('фото', [photo], true);
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  expect(calls[1].text).toBe('фото');
+  expect(s.queue.list().map(m => m.text)).toEqual(['фото', '[report #42 codex /tmp] старый отчёт']);
+  expect(s.queue.list().find(m => m.report)?.report?.id).toBe(42);
+  const key = crypto.randomUUID();
+  const id = s.send('синтетическое уточнение', [], false, false, undefined, [], key, undefined, false, {steer:true});
+  expect(s.deliveryStatus(id)).toBe('queued');
+  expect(users()).toEqual([]);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].start();
+  const received: string[] = [];
+  calls[1].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    received.push(text);
+    return 'accepted';
+  });
+  await tick();
+  expect(received).toEqual(['синтетическое уточнение']);
+  expect(users()).toEqual(['фото', 'синтетическое уточнение']);
+  expect(s.deliveryStatus(id)).toBe('accepted');
+  expect(calls).toHaveLength(2);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  s.send('синтетическое уточнение', [], false, false, undefined, [], key, undefined, false, {steer:true});
+  await tick();
+  expect(users()).toEqual(['фото', 'синтетическое уточнение']);
+  expect(calls).toHaveLength(2);
+  calls[1].answer('готово'); await tick();
+  expect(calls[2].text).toContain('старый отчёт');
+  expect(users()).toEqual(['фото', 'синтетическое уточнение']);
+  calls[2].start(); calls[2].answer('ок'); await tick();
+  expect(users()).toEqual(['фото', 'синтетическое уточнение', '[report #42 codex /tmp] старый отчёт']);
+  expect(s.queue.list()).toEqual([]);
+});
+
+test('браузер: серия быстрых сообщений до и во время ACK идёт по одному без дублей', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  s.send('фото', [photo]);
+  const keys = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const ids = ['раз', 'два', 'три'].map((text, i) => s.send(text, [], false, false, undefined, [], keys[i], undefined, false, {steer:true}));
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(history(s)).toEqual([]);
+  calls[0].start();
+  const received: string[] = [];
+  const gate = Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    received.push(text);
+    return text === 'раз' ? gate.promise : 'accepted';
+  });
+  await tick();
+  expect(received).toEqual(['раз']);
+  expect(s.deliveryStatus(ids[0])).toBe('dispatching');
+  expect(s.deliveryStatus(ids[1])).toBe('queued');
+  expect(history(s)).toEqual(['user фото']);
+  s.send('два', [], false, false, undefined, [], keys[1], undefined, false, {steer:true});
+  gate.resolve('accepted'); await tick();
+  expect(received).toEqual(['раз', 'два', 'три']);
+  expect(history(s)).toEqual(['user фото', 'user раз', 'user два', 'user три']);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('готово'); await tick();
+  expect(history(s)).toEqual(['user фото', 'user раз', 'user два', 'user три']);
+});
+
+test('браузер: отказ steer оставляет уточнение в очереди и не маскирует статус', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  s.send('B'); calls[0].start();
+  calls[0].options.onSteer!(async () => 'rejected');
+  const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+  await tick();
+  expect(s.deliveryStatus(id)).toBe('queued');
+  expect(s.info.status).toBe('running');
+  expect(history(s)).toEqual(['user B']);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('готово'); await tick();
+  expect(statuses(s)).toEqual(['running', 'idle', 'running']);
+  expect(calls[1].text).toBe('C');
+  calls[1].start(); calls[1].answer('готово'); await tick();
+  expect(statuses(s)).toEqual(['running', 'idle', 'running', 'idle']);
+  expect(history(s)).toEqual(['user B', 'user C']);
+});
+
+
+test('браузер: молчащий steer не зависает и возвращает уточнение в очередь', async () => {
+  const saved = harnessTiming.remoteSteerDeadlineMs;
+  harnessTiming.remoteSteerDeadlineMs = 20;
+  try {
+    const {sessions, calls} = setup();
+    const s = sessions.get(1);
+    s.send('B'); calls[0].start();
+    calls[0].options.onSteer!(async () => new Promise(() => {}));
+    const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+    await Bun.sleep(40); await tick();
+    expect(s.deliveryStatus(id)).toBe('queued');
+    expect(history(s)).toEqual(['user B']);
+    calls[0].answer('готово'); await tick();
+    expect(calls[1].text).toBe('C');
+    calls[1].start(); calls[1].answer('готово'); await tick();
+    expect(history(s)).toEqual(['user B', 'user C']);
+  } finally { harnessTiming.remoteSteerDeadlineMs = saved; }
+});
+
+test('браузер: таймаут после отправки steer не повторяет уточнение', async () => {
+  const saved = harnessTiming.remoteSteerDeadlineMs;
+  harnessTiming.remoteSteerDeadlineMs = 20;
+  try {
+    const {sessions, calls} = setup();
+    const s = sessions.get(1);
+    s.send('B'); calls[0].start();
+    calls[0].options.onSteer!(async (_text, dispatch) => { dispatch(); return new Promise(() => {}); });
+    const id = s.send('C', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
+    await Bun.sleep(40); await tick();
+    expect(s.deliveryStatus(id)).toBe('uncertain');
+    calls[0].answer('готово'); await tick();
+    expect(calls).toHaveLength(1);
+    expect(history(s)).toEqual(['user B', 'delivery_uncertain C']);
+  } finally { harnessTiming.remoteSteerDeadlineMs = saved; }
+});
+
+
+test('браузер: готовое срочное сообщение другого маршрута блокирует уточнение в активном ходе', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  const a = s.send('A');
+  const b = s.sendDelegated('B', 'follow_up', crypto.randomUUID(), true);
+  s.interrupt('stop');
+  calls[0].end(false); await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  expect(s.deliveryStatus(b.queueId)).toBe('accepted');
+  const c = s.queue.add('C', [], true, false, undefined, [], { mode: 'steer', plainMessage: true, route: ReportRoute.Parent });
+  const d = s.sendDelegated('D', 'steer', crypto.randomUUID(), true);
+  calls[1].options.onSteer!(async (text, dispatch) => { dispatch(); return 'accepted'; });
+  await tick();
+  expect(s.deliveryStatus(d.queueId)).toBe('queued');
+  expect(s.events().some(e => e.type === 'user' && e.queueId === d.queueId)).toBe(false);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  s.stop(); calls[1].end(false); await tick();
+  expect(a).toBeNumber();
+});
+
+test('браузер: приостановленное срочное сообщение другого маршрута не блокирует уточнение', async () => {
+  const {sessions, calls} = setup();
+  const s = sessions.get(1);
+  s.send('A');
+  const b = s.sendDelegated('B', 'follow_up', crypto.randomUUID(), true);
+  s.interrupt('stop');
+  calls[0].end(false); await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  expect(s.deliveryStatus(b.queueId)).toBe('accepted');
+  const c = s.queue.add('C', [], true, false, undefined, [], { mode: 'steer', plainMessage: true, route: ReportRoute.Parent });
+  s.db.run('UPDATE pending_messages SET launch_failures = -1 WHERE id = ?', [c.id]);
+  const d = s.sendDelegated('D', 'steer', crypto.randomUUID(), true);
+  const received: string[] = [];
+  calls[1].options.onSteer!(async (text, dispatch) => { dispatch(); received.push(text); return 'accepted'; });
+  await tick();
+  expect(received).toEqual(['D']);
+  expect(s.deliveryStatus(d.queueId)).toBe('accepted');
+  expect(s.deliveryStatus(c.id)).toBe('queued');
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].answer('ok'); await tick();
+  s.stop();
 });
