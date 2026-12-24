@@ -140,3 +140,9 @@ test('после реконнекта ранее пустой звонок до 
   expect(result.overlap).toBe(true);
   expect(result.messages).toEqual([{...call,hasTurns:true},...page]);
 });
+
+test('раннее live-сообщение с cursor встаёт между сообщениями', () => {
+  const history = [{cursor:100, kind:'agent', text:'ответ'}, {cursor:110, kind:'agent', progress:true, text:'Применю'}];
+  const live = {cursor:50, kind:'user', clientMessageId:'00000000-0000-4000-8000-000000000001', text:'поручение'};
+  expect(receiveMessage(history, live).map(m => m.cursor)).toEqual([50, 100, 110]);
+});
