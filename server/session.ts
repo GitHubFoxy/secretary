@@ -3,7 +3,8 @@ import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
 import { MemoryEvents } from './memory-events';
 import { confirmReply, flushReplies } from './replies';
-import type { Pilot } from './auto-skills';
+import type { Pilot as SummaryPilot } from './auto-skills';
+import type { LocalTurn } from './evolution';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -25,6 +26,7 @@ export type { DeliveryMode } from './queue';
 import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; group_lead?: number; orphaned_worker?: number };
+type Pilot = SummaryPilot & { local?: LocalTurn };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
@@ -118,6 +120,7 @@ export class Session {
   }
 
   readonly queue: MessageQueue;
+  private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
@@ -462,8 +465,14 @@ export class Session {
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
     });
+    if (this.id === SECRETARY_ID && this.row.node_id === null && message.ownerInput &&
+        !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
+        !voice && !callId && !independentVoice) this.direct.add(message);
     if (cleared) this.publish({type:'draftChanged', ...cleared});
-    if (resetContext) this.clearResume();
+    if (resetContext) {
+      this.clearResume();
+      if (this.id === SECRETARY_ID) this.facts.evolution.invalidate();
+    }
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(urgent);
@@ -689,19 +698,22 @@ export class Session {
     await this.runTurn(items, false);
   }
 
-  private summaryPilot(item: Message | undefined, isolated: boolean, startedAt: number) {
+  private isolatedPilot(item: Message | undefined, isolated: boolean, startedAt: number) {
     // A retry is the same message even after manual promotion. Never reclassify it.
     if (item?.isolated) {
       const pilot = this.pilots.get(item);
-      if (pilot && isolated && this.facts.skills.current(pilot)) return pilot;
+      if (pilot && !pilot.local && isolated && this.facts.skills.current(pilot)) return pilot;
       this.queue.drop([item], 'cancelled');
       throw new Error('Повтор отменён: изолированный контекст недоступен');
     }
     if (this.id !== SECRETARY_ID) return;
-    const pilot = this.facts.skills.begin(
+    let pilot: Pilot | undefined = this.facts.skills.begin(
       isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
       !item.system && !item.callReport && !item.images.length && !item.files.length
         ? {requestId:item.clientMessageId, text:item.text} : undefined, startedAt);
+    const local = this.facts.evolution.begin(!pilot && item && this.direct.delete(item) && item.clientMessageId
+      ? {requestId:item.clientMessageId,text:item.text} : undefined, startedAt);
+    if (local) pilot = {local,requestId:local.requestId,revision:local.revision,text:'',prompt:''};
     if (item && pilot) {
       try {
         this.queue.isolate(item);
@@ -744,7 +756,7 @@ export class Session {
       // Several urgent messages go as one turn but stay separate in history.
       const item = items.length === 1 ? items[0] : undefined;
       const isolated = run.isolatedSummary;
-      const pilot = this.summaryPilot(item, !!isolated, item?.receivedAt ?? turn.startedAt);
+      const pilot = this.isolatedPilot(item, !!isolated, item?.receivedAt ?? turn.startedAt);
       const memory = compact || pilot ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       memoryEvents.input = memory;
       let history = '';
@@ -774,8 +786,11 @@ export class Session {
       }
       if (pilot) {
         turn.pilot = pilot;
-        turn.skillToken = crypto.randomUUID();
-        turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+        if (pilot.local) turn.context = {};
+        else {
+          turn.skillToken = crypto.randomUUID();
+          turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+        }
       } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
       if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
@@ -862,7 +877,12 @@ export class Session {
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
           throw new Error('SESSION_WORKTREE_MISSING');
-        if (pilot) {
+        if (pilot?.local) {
+          options.onDispatching();
+          options.onAccepted();
+          options.onEvent({type:'result',result:pilot.local.answer,summaryPilot:true});
+          completed = true;
+        } else if (pilot) {
           if (!isolated || !options.mcpUrl || !turn.skillToken) throw new Error('Нет изолированного адаптера');
           const answer = await isolated({
             model:options.model, reasoning:options.reasoning, interrupt:turn.interrupt.signal, stop:turn.stop.signal,
@@ -967,7 +987,8 @@ export class Session {
     if (turn.pilot && completed && turn.reply && !turn.limit && !turn.userInterrupt &&
         this.acceptedItem?.clientMessageId === turn.pilot.requestId && (!turn.pilot.task || !this.queue.length)) {
       try {
-        this.facts.skills.finish(turn.pilot, turn.answer, turn.reply.cursor);
+        if (turn.pilot.local) this.facts.evolution.finish(turn.pilot.local,turn.reply.cursor);
+        else this.facts.skills.finish(turn.pilot, turn.answer, turn.reply.cursor);
       } catch {
         // Optional skill learning must never strand an accepted turn or its queue.
         console.error('Не удалось сохранить результат обучения автонавыка');

@@ -1,6 +1,7 @@
 import { writeEvent } from './database';
 import { preferences } from './commitments';
 import type { Database } from 'bun:sqlite';
+import { Evolution, type Kind } from './evolution';
 import { AutoSkills } from './auto-skills';
 import { Facts } from './facts';
 import type { Memory } from './memory';
@@ -14,9 +15,11 @@ type Edit = Target & { key: string; value: string; version: number; file?: strin
 
 export class FactAccess {
   private facts: Facts;
+  readonly evolution: Evolution;
   readonly skills: AutoSkills;
 
   constructor(private db: Database, private sessions: Sessions) {
+    this.evolution = new Evolution(db);
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
@@ -59,7 +62,14 @@ export class FactAccess {
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
     const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
-    return {scope, projects, suggestions, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
+    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? this.evolution.view() : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
+  }
+
+  procedure(cmd:Target & {action:string; kind:Kind; version:number; revision:number}) {
+    if (this.checked(cmd).id !== SECRETARY_ID) throw Error('Только основной чат');
+    const session = this.sessions.get(cmd.id);
+    if (session.busy || session.queue.length) throw Error('Дождитесь завершения работы');
+    this.evolution.decide(cmd.action,cmd.kind,cmd.version,cmd.revision);
   }
 
   decide(cmd: Target & {action:string; version:number; revision:number}) {
@@ -114,6 +124,7 @@ export class FactAccess {
     // earlier events into the model after a correction or deletion.
     const reset = this.db.transaction(() => {
       if (!write()) return false;
+      if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate();
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
         this.db.run('DELETE FROM request_steps WHERE session=?',[id]);

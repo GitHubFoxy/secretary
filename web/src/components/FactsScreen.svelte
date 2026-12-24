@@ -1,4 +1,5 @@
 <script>
+  import Procedures from "./Procedures.svelte";
   import Icon from './Icon.svelte';
   import MemoryEditor from './MemoryEditor.svelte';
 
@@ -119,6 +120,7 @@
             <option value={1}>{destinationGeneral}</option>
             {#each data.projects as p}<option value={p.id}>{label(p)}</option>{/each}
           </select>
+          {#if data.evolution}<Procedures data={data.evolution} {busy} {mutate} />{/if}
           {#if data.auto}
             {@const auto = data.auto}
             {@const pending = auto.versions.some(v => v.state === 'pending')}

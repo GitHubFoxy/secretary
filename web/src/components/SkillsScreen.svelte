@@ -2,7 +2,7 @@
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
-  let { onback } = $props();
+  let { onback, onprocedures } = $props();
   let skills = $state([]), selected = $state(null), error = $state('');
   async function load() {
     try {
@@ -46,6 +46,7 @@
       {:else}<p class="text-sm text-neutral-500">Предыдущих версий нет</p>{/each}
       {#if !selected.builtin}<button class="mt-5 text-sm text-red-400" onclick={() => action('DELETE')}>Удалить skill</button>{/if}
     {:else}
+      <button class="btn-ghost mb-3" onclick={onprocedures}>Процедурные навыки и предложения</button>
       {#each skills as skill}
         <button class="block w-full border-b border-neutral-800 py-3 text-left" onclick={() => selected = skill}>
           <span class="block text-sm">{skill.name}</span><span class="block text-xs text-neutral-400">{description(skill.content)}</span><span class="text-xs text-neutral-500">{new Date(skill.date).toLocaleString('ru-RU')}</span>
