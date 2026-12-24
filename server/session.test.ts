@@ -387,7 +387,7 @@ test('NO_REPLY у Specialist не отправляет отчёт родител
   expect(calls).toHaveLength(1);
 
   child.send('задача');
-  expect(calls[1].options.mcpUrl).toBeUndefined();
+  expect(calls[1].options.mcpUrl).toContain('/mcp/' + child.id);
   expect(calls[1].options.systemPrompt).toBeUndefined();
   calls[1].start();
 
@@ -809,7 +809,8 @@ test('после удаления родителя Worker не получает 
   child.send('работа'); calls[0].start();
   expect(calls[0].options.mcpRole).toBe('worker');
   sessions.delete(parent.id);
-  expect(calls[0].options.mcpToken).toBeUndefined();
+  expect(calls[0].options.mcpToken).toBeTruthy();
+  expect(sessions.authorizeMcp(child.id, 'Bearer ' + calls[0].options.mcpToken)).toBe(false);
   calls[0].answer('готово'); await tick();
   child.send('новая задача');
   expect(calls[1].options.mcpRole).toBe('worker');
