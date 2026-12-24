@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -178,5 +178,32 @@ test('бэкап и восстановление базы в режиме WAL с
     verifyBackupArchive(archive);
     restoreBackupArchive(archive, restored, { verifySqlite: true });
     expect(sha(restored)).toBe(original);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('compressBackup отказывает для симлинка и hardlink источника', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-backup-links-'));
+  try {
+    const source = join(dir, 'source.sqlite');
+    const db = new Database(source, { create: true });
+    db.run('CREATE TABLE t (x TEXT)');
+    db.run("INSERT INTO t VALUES ('one')");
+    db.close();
+    const symlink = join(dir, 'source-link.sqlite');
+    symlinkSync(source, symlink);
+    expect(() => compressBackup(symlink, join(dir, 'symlink.zst'))).toThrow();
+    expect(existsSync(join(dir, 'symlink.zst'))).toBe(false);
+    const aliasDir = join(dir, 'alias-dir');
+    symlinkSync(dir, aliasDir, 'dir');
+    const viaAlias = join(aliasDir, 'source.sqlite');
+    const aliasArchive = join(dir, 'alias.zst');
+    compressBackup(viaAlias, aliasArchive, { blockBytes: 1024 });
+    expect(verifyBackupArchive(aliasArchive).originalSize).toBe(statSync(source).size);
+    const hardlink = join(dir, 'source-hard.sqlite');
+    linkSync(source, hardlink);
+    expect(() => compressBackup(hardlink, join(dir, 'hard.zst'))).toThrow();
+    expect(existsSync(join(dir, 'hard.zst'))).toBe(false);
+    expect(() => compressBackup(source, join(dir, 'hard.zst'))).toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

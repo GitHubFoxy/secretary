@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
@@ -92,8 +92,10 @@ test('compact отказывает при sidecar назначения, алиа
     expect(sha(source)).toBe(sourceHash);
     const linked = join(dir, 'hardlink.sqlite');
     linkSync(source, linked);
-    expect(() => compactDatabase(source, linked, { overwrite: true })).toThrow();
+    expect(() => compactDatabase(source, source, { overwrite: true })).toThrow();
+    expect(() => compactDatabase(linked, join(dir, 'hardlink-copy.sqlite'), { overwrite: true })).toThrow();
     expect(sha(source)).toBe(sourceHash);
+    unlinkSync(linked);
     const symlinkDest = join(dir, 'symlink.sqlite');
     symlinkSync(join(dir, 'nowhere.sqlite'), symlinkDest);
     expect(() => compactDatabase(source, symlinkDest)).toThrow();

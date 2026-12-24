@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { eventById, hasEventArchive } from './event-archive';
+import { archivedEventsInTimeRange } from './event-archive';
 
 const query = `WITH activity AS (
   SELECT e.rowid AS rid, e.session_id, e.time, e.json,
@@ -35,16 +35,8 @@ export function daySummary(db: Database, day: string) {
     for (const row of db.query<{ rowid: number; session_id: number; json: string; time: string }, [string, string]>(
       'SELECT rowid, session_id, json, time FROM main.events WHERE time >= ? AND time < ? ORDER BY rowid'
     ).all(bounds.start, bounds.end)) insert.run(row.rowid, row.session_id, row.json, row.time);
-    if (hasEventArchive(db)) {
-      const archived = db.query<{ event_rowid: number }, [string, string]>(
-        'SELECT event_rowid FROM event_archive_index WHERE time >= ? AND time < ? ORDER BY event_rowid'
-      ).all(bounds.start, bounds.end);
-      for (const item of archived) {
-        const event = eventById(db, item.event_rowid);
-        if (!event) throw new Error('Архив ссылается на отсутствующее событие');
-        insert.run(event.rowid, event.session_id, event.json, event.time);
-      }
-    }
+    for (const event of archivedEventsInTimeRange(db, bounds.start, bounds.end))
+      insert.run(event.rowid, event.session_id, event.json, event.time);
     db.run('CREATE TEMP VIEW events AS SELECT rowid, session_id, json, time FROM temp.day_summary_events');
     return db.query(query).all(bounds.start, bounds.end);
   } finally {

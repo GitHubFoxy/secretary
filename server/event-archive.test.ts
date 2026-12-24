@@ -4,9 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
-import { chatPage, chatHistory } from './chat';
+import { chatPage, chatHistory, chatTranscript } from './chat';
 import { recall, prepareSearch } from './search';
-import { unreadReply } from './replies';
+import { replyHello, unreadReply } from './replies';
 import { Session } from './session';
 import { daySummary } from './day-summary';
 import { createHash } from 'node:crypto';
@@ -253,9 +253,9 @@ test('подмена любых полей индекса отклоняется
     expect(() => verifyEventArchive(db)).toThrow();
     expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
     expect(counts(db)).toEqual(before);
-    if (sql.includes('session_id')) expect(() => eventById(db, ids[0])).toThrow();
-    else expect(() => eventById(db, ids[0])).toThrow();
-    expect(() => [...eventRows(db, 1, { order: 'asc' })]).toThrow();
+    expect(() => eventById(db, ids[0])).toThrow();
+    if (sql.includes('block_id')) expect([...eventRows(db, 1, { order: 'asc' })]).toHaveLength(3);
+    else expect(() => [...eventRows(db, 1, { order: 'asc' })]).toThrow();
     db.close();
   }
 });
@@ -264,7 +264,8 @@ test('подмена rowid индекса, блока и метаданных б
   const { db, ids } = archiveSimple();
   const before = counts(db);
   db.run('UPDATE event_archive_index SET event_rowid = ? WHERE event_rowid = ?', [ids[0] + 100000, ids[0]]);
-  expect(eventById(db, ids[0])).toBeNull();
+  expect(eventById(db, ids[0])?.rowid).toBe(ids[0]);
+  expect(() => eventById(db, ids[0] + 100000)).toThrow();
   expect(() => [...eventRows(db, 1)]).toThrow();
   expect(() => verifyEventArchive(db)).toThrow();
   expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
@@ -404,6 +405,21 @@ test('удаление сессии убирает блоки, FTS и call_turns
   dropped.close();
 });
 
+test('потеря строки индекса архивного ответа не скрывает ответ', () => {
+  const db = openDatabase(':memory:');
+  restoreReplies(db);
+  const reply = writeEvent(db, 1, { type: 'result', result: 'архивный ответ' });
+  archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+  db.run('DELETE FROM event_archive_index WHERE event_rowid = ?', [reply]);
+  db.run('INSERT INTO secretary_replies(cursor, session_id, seen) VALUES (?, ?, 0)', [reply, 1]);
+  const page = replies(db, 0);
+  expect(page.items.map(item => item.cursor)).toEqual([reply]);
+  expect(page.through).toBe(reply);
+  expect(page.hasMore).toBe(false);
+  expect(unreadReply(db, reply)?.cursor).toBe(reply);
+  db.close();
+});
+
 test('replies проверяет сессию, конфликт rowid и не двигает курсор при отсутствии события', () => {
   const db = openDatabase(':memory:');
   restoreReplies(db);
@@ -412,14 +428,9 @@ test('replies проверяет сессию, конфликт rowid и не д
   const third = writeEvent(db, 1, { type: 'result', result: 'третий ответ' });
   db.run('DELETE FROM events WHERE rowid = ?', [gap]);
   for (const cursor of [first, gap, third]) db.run('INSERT INTO secretary_replies(cursor, session_id, seen) VALUES (?, ?, 0)', [cursor, 1]);
-  const page = replies(db, 0);
-  expect(page.items.map(item => item.cursor)).toEqual([first]);
-  expect(page.through).toBe(first);
-  expect(page.hasMore).toBe(true);
-  const empty = replies(db, first);
-  expect(empty.items).toEqual([]);
-  expect(empty.through).toBe(first);
-  expect(empty.hasMore).toBe(true);
+  expect(() => replies(db, 0)).toThrow();
+  expect(() => replies(db, first)).toThrow();
+  expect(replyHello(db).replyCursor).toBe(third);
   db.close();
 
   const conflict = openDatabase(':memory:');
@@ -521,5 +532,62 @@ test('CLI verify/status работают readonly и не создают схе�
     const verify = Bun.spawnSync([process.execPath, script, 'events-verify', path], { env });
     expect(verify.exitCode).toBe(0);
     expect(JSON.parse(verify.stdout.toString()).events).toBe(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('потеря строки индекса context_reset не возвращает старый контекст', () => {
+  const db = openDatabase(':memory:');
+  writeEvent(db, 1, { type: 'result', result: 'СТАРЫЙ КОНТЕКСТ' });
+  const reset = writeEvent(db, 1, { type: 'context_reset' });
+  writeEvent(db, 1, { type: 'result', result: 'НОВЫЙ КОНТЕКСТ' });
+  archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+  db.run('DELETE FROM event_archive_index WHERE event_rowid = ?', [reset]);
+  expect(hasSessionEvents(db, 1)).toBe(true);
+  expect(eventById(db, reset)?.rowid).toBe(reset);
+  const allRows = [...eventRows(db, 1, { order: 'asc' })];
+  expect(allRows.map(row => row.rowid)).toContain(reset);
+  expect(allRows.some(row => JSON.parse(row.json).type === 'context_reset')).toBe(true);
+  const transcript = chatTranscript(db, 1);
+  expect(transcript).toContain('НОВЫЙ КОНТЕКСТ');
+  expect(transcript).not.toContain('СТАРЫЙ КОНТЕКСТ');
+  expect(() => verifyEventArchive(db)).toThrow();
+  expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+  db.run('DELETE FROM event_archive_index WHERE session_id = 1');
+  expect(hasSessionEvents(db, 1)).toBe(true);
+  expect(chatTranscript(db, 1)).not.toContain('СТАРЫЙ КОНТЕКСТ');
+  db.close();
+});
+
+test('удаление блока второй сессии не даёт ложного успеха общего restore', () => {
+  const db = openDatabase(':memory:');
+  writeEvent(db, 1, { type: 'result', result: 'первая сессия' });
+  writeEvent(db, 2, { type: 'result', result: 'вторая сессия' });
+  archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+  const second = db.query('SELECT id FROM event_archive_blocks WHERE session_id = 2 LIMIT 1').get() as { id: number };
+  const before = counts(db);
+  db.run('DELETE FROM event_archive_blocks WHERE id = ?', [second.id]);
+  expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+  expect(counts(db).live).toBe(0);
+  expect(counts(db).blocks).toBe(before.blocks - 1);
+  expect(counts(db).index).toBe(before.index);
+  db.close();
+});
+
+test('day-summary не зависит от подмены времени в индексе архива', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-day-index-time-'));
+  const path = join(dir, 'db.sqlite');
+  try {
+    const db = openDatabase(path);
+    db.run("INSERT INTO sessions(id, parent_id, harness, model, folder, status) VALUES (1, NULL, 'claude', 'opus', '/tmp', 'idle')");
+    const eventId = writeEvent(db, 1, { type: 'result', result: 'НОВЫЙ ИТОГ ДНЯ' }, '2026-12-24T10:00:00.000Z');
+    archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+    db.run("UPDATE event_archive_index SET time = '1999-01-01T00:00:00.000Z' WHERE event_rowid = ?", [eventId]);
+    db.close();
+    const ro = new Database(path, { readonly: true });
+    try {
+      const rows = daySummary(ro, '2026-12-24') as any[];
+      expect(rows.map(row => row.text)).toContain('НОВЫЙ ИТОГ ДНЯ');
+    } finally { ro.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

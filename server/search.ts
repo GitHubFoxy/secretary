@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { chatMessage } from './chat';
-import { eventById, eventRows, eventSessionIds, hasEventArchive } from './event-archive';
+import { eventById, eventRows, eventSessionIds, hasEventArchive, parseEventRow } from './event-archive';
 
 const projectionVersion = 3;
 
@@ -38,7 +38,7 @@ export function prepareSearch(db: Database) {
       db.run('DELETE FROM search_projection');
       db.query('INSERT INTO search_projection(version, scanned_through) VALUES (?, ?)').run(projectionVersion, maxLive);
       for (const sessionId of eventSessionIds(db)) for (const event of eventRows(db, sessionId))
-        indexEvent(db, event.rowid, event.session_id, JSON.parse(event.json), event.time);
+        indexEvent(db, event.rowid, event.session_id, parseEventRow(event), event.time);
       if (archived)
         db.run("INSERT INTO event_archive_meta(name, value) VALUES ('search_projection', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [String(projectionVersion)]);
     } else {

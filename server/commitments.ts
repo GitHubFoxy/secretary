@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
-import { eventById, eventsByRowids } from './event-archive';
+import { eventById, eventsByRowids, parseEventRow } from './event-archive';
 
 // Only references. Text stays in events, under its original visibility and forgetting boundary.
 export function prepareCommitments(db: Database) {
@@ -62,7 +62,7 @@ export function preferences(db: Database) {
     for (const step of steps) {
       const row = rows.get(step.input);
       if (!row || row.session_id !== step.session) continue;
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event?.queueId !== step.id) continue;
       if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
       const text = event?.message?.content;

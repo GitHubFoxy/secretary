@@ -6,7 +6,7 @@ import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { eventRows, eventSessionIds, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
+import { eventRows, eventSessionIds, parseEventRow, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
 
 export function migrateDatabase(source: string, destination: string) {
   if (!existsSync(source) || existsSync(destination)) return;
@@ -77,7 +77,7 @@ export function openDatabase(path: string) {
       PRIMARY KEY (session_id, call_id, event_id)
     ) WITHOUT ROWID`);
     for (const sessionId of eventSessionIds(db)) for (const row of eventRows(db, sessionId)) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event && typeof event === 'object' && 'callId' in event) saveCallTurn(db, row.session_id, row.rowid, event);
     }
     db.run('DROP INDEX IF EXISTS events_call');

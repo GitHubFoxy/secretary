@@ -6,7 +6,7 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
-import { eventRows } from './event-archive';
+import { eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
@@ -298,46 +298,70 @@ function callState(db: Database, sessionId: number, callId: string) {
   return {callId, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, callId), ...(call.interrupted ? {interrupted:true} : {})};
 }
 
+function readSignature(db: Database, sessionId: number) {
+  const live = (db.query<{ id: number }, [number]>('SELECT coalesce(max(rowid), 0) AS id FROM events WHERE session_id = ?').get(sessionId))!.id;
+  if (!hasEventArchive(db)) return String(live);
+  const archive = db.query<{ n: number; m: number; r: number }, [number]>(
+    'SELECT count(*) AS n, coalesce(max(id), 0) AS m, coalesce(sum(raw_size), 0) AS r FROM event_archive_blocks WHERE session_id = ?'
+  ).get(sessionId)!;
+  return live + ':' + archive.n + ':' + archive.m + ':' + archive.r;
+}
+
 // Some errors (notably usage_limit) are published after runningSince is cleared.
 export function journalStart(db: Database, sessionId: number, cursor: number, runningSince?: number) {
   if (runningSince !== undefined && cursor > runningSince) return runningSince;
-  for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
-    const event = JSON.parse(row.json);
-    if (event.type === 'status' && event.status === 'running') return row.rowid;
+  const caches = eventReadCache(db).journal;
+  const signature = readSignature(db, sessionId);
+  let cached = caches.get(sessionId);
+  if (!cached || cached.signature !== signature) {
+    cached = { signature, intervals: [] as { low: number; high: number; start: number | undefined }[] };
+    caches.set(sessionId, cached);
   }
-  return undefined;
+  for (const interval of cached.intervals) {
+    if (cursor > interval.low && cursor <= interval.high) return interval.start;
+  }
+  let start: number | undefined;
+  if (hasEventArchive(db)) {
+    for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc', types: ['status'] })) {
+      const event = parseEventRow(row);
+      if (event.type === 'status' && event.status === 'running') { start = row.rowid; break; }
+    }
+  } else {
+    const row = db.query(
+      "SELECT rowid FROM events WHERE session_id = ? AND rowid < ? AND json_valid(json) AND json_extract(json, '$.type') = 'status' AND json_extract(json, '$.status') = 'running' ORDER BY rowid DESC LIMIT 1"
+    ).get(sessionId, cursor) as { rowid: number } | null;
+    start = row?.rowid;
+  }
+  const low = start ?? 0;
+  if (cursor > low) cached.intervals.push({ low, high: cursor, start });
+  return start;
 }
 
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
   let cursor = before;
   let journalSince: number | undefined;
-  while (true) {
-    let count = 0;
-    for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc', limit: 200 })) {
-      count++;
-      cursor = row.rowid;
-      const event = JSON.parse(row.json);
-      if (view === 'context' && event.type === 'context_reset') return;
-      if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
-      if (view === 'chat' && event.type === 'call_start') {
-        const call = callState(db, sessionId, event.callId);
-        if (call) yield {kind:'call' as const, ...call, cursor};
-        continue;
-      }
-      const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
-      if (!message) continue;
-      if (view === 'chat' && isCallTurn(event, message)) continue;
-      if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
-        // Pages run backwards. Reuse the start cursor until we cross it, even
-        // when a restored turn has no visible user message.
-        if (journalSince === undefined || cursor < journalSince) {
-          journalSince = journalStart(db, sessionId, cursor) ?? 0;
-        }
-        if (journalSince) message.journalSince = journalSince;
-      }
-      yield {...message, cursor};
+  for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
+    cursor = row.rowid;
+    const event = parseEventRow(row);
+    if (view === 'context' && event.type === 'context_reset') return;
+    if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
+    if (view === 'chat' && event.type === 'call_start') {
+      const call = callState(db, sessionId, event.callId);
+      if (call) yield {kind:'call' as const, ...call, cursor};
+      continue;
     }
-    if (count < 200) return;
+    const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
+    if (!message) continue;
+    if (view === 'chat' && isCallTurn(event, message)) continue;
+    if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
+      // Pages run backwards. Reuse the start cursor until we cross it, even
+      // when a restored turn has no visible user message.
+      if (journalSince === undefined || cursor < journalSince) {
+        journalSince = journalStart(db, sessionId, cursor) ?? 0;
+      }
+      if (journalSince) message.journalSince = journalSince;
+    }
+    yield {...message, cursor};
   }
 }
 

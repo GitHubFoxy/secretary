@@ -13,7 +13,7 @@ import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { messageDigest } from './message-receipt';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
-import { deleteArchivedEvents, eventRows } from './event-archive';
+import { deleteArchivedEvents, eventRows, parseEventRow } from './event-archive';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
@@ -214,7 +214,7 @@ export class Session {
   private interruptedReplies() {
     const sent = new Set<string>();
     for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event.type === 'user' || (event.type === 'status' && event.status !== 'running')) break;
       if (event.type === 'owner_reply' && !event.delegationIntro) sent.add(event.text);
     }
@@ -318,7 +318,7 @@ export class Session {
   groupRequirements(after: number) {
     const result: { queueId: number; text: unknown }[] = [];
     for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'asc', excludeSummaryPilot: true })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event.type !== 'user' || !(event.plainMessage === 1 || event.plainMessage === true)) continue;
       if (event.queueId === null || event.queueId === undefined) continue;
       result.push({ queueId: event.queueId, text: event.message?.content ?? null });
@@ -329,18 +329,18 @@ export class Session {
   eventsForMcp(limit: number, after: number) {
     const result: unknown[] = [];
     for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit, excludeSummaryPilot: true }))
-      result.push(JSON.parse(row.json));
+      result.push(parseEventRow(row));
     return result.reverse();
   }
 
   events(limit?: number, after = 0) {
     if (limit === undefined) {
       const result: unknown[] = [];
-      for (const row of eventRows(this.db, this.id, { order: 'asc' })) result.push(JSON.parse(row.json));
+      for (const row of eventRows(this.db, this.id, { order: 'asc' })) result.push(parseEventRow(row));
       return result;
     }
     const result: unknown[] = [];
-    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit })) result.push(JSON.parse(row.json));
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit })) result.push(parseEventRow(row));
     return result.reverse();
   }
   onEvent(callback: (event: any, cursor?: number) => void) { this.listeners.push(callback); }
@@ -598,7 +598,7 @@ export class Session {
     let interrupted = false;
     let error = false;
     for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event.type === 'status') {
         if (!interrupted) {
           if (event.status !== 'interrupted') return fallback;

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { specialistModel } from './persona';
 import { SECRETARY_ID, type Session } from './session';
 import { SessionCreationRejected, type Sessions } from './sessions';
-import { eventRows } from './event-archive';
+import { eventRows, parseEventRow } from './event-archive';
 
 export class LiveStartRejected extends Error {
   readonly name = 'LiveStartRejected';
@@ -99,7 +99,7 @@ export class LiveTasks {
     if (queueId === null) return;
     let last;
     for (const row of eventRows(this.db, task, { order: 'desc' })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event.type === 'user') return event.queueId === queueId ? last : undefined;
       if (event.type === 'cancelled' || event.type === 'delivery_uncertain') {
         if (event.queueId === queueId) return chatMessage(event);

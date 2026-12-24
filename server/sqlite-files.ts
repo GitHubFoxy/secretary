@@ -25,13 +25,24 @@ export function assertNoPendingSqliteSidecars(path: string, phase: string) {
 export function snapshotFile(path: string) {
   const stat = statSync(path, { bigint: true });
   return {
-    dev: stat.dev, ino: stat.ino, size: stat.size,
+    dev: stat.dev, ino: stat.ino, size: stat.size, nlink: stat.nlink,
     mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs,
   };
 }
 
 export function sameSnapshot(a: ReturnType<typeof snapshotFile>, b: ReturnType<typeof snapshotFile>) {
-  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+export function canonicalRegularSource(path: string) {
+  if (!existsSync(path)) throw new Error('Исходный файл не найден');
+  const target = lstatSync(path);
+  if (target.isSymbolicLink()) throw new Error('Исходный файл не должен быть символической ссылкой');
+  if (!target.isFile()) throw new Error('Исходный путь должен быть обычным файлом');
+  const real = realpathSync(path);
+  const stat = statSync(real);
+  if (stat.nlink !== 1) throw new Error('Исходный файл не должен иметь жёстких ссылок');
+  return real;
 }
 
 export function canonicalDestination(source: string, destination: string) {

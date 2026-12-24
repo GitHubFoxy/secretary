@@ -3,7 +3,7 @@ import { type Child, chatMessage, visibleAnswer } from './chat';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Message } from './queue';
 import { SECRETARY_ID } from './session';
-import { eventRows } from './event-archive';
+import { eventRows, parseEventRow } from './event-archive';
 
 type Pending = (Pick<Message,'plainMessage'|'text'|'clientMessageId'|'callId'|'id'> & { report?: Child; reportText?: string })[];
 const budget = 6000;
@@ -42,7 +42,7 @@ export class VoiceContext {
       yield {event, message};
     }
     for (const row of eventRows(this.db, SECRETARY_ID, { order: 'desc' })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event.liveTranscript === true || event.summaryPilot) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;

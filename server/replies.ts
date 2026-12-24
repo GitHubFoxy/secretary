@@ -40,11 +40,7 @@ export function replies(db: Database, after: number) {
     for (const item of batch) {
       cursor = item.cursor;
       const event = events.get(item.cursor);
-      if (!event) {
-        hasMore = true;
-        finished = true;
-        break;
-      }
+      if (!event) throw new Error('Ответ для курсора не найден');
       if (event.session_id !== SECRETARY_ID) throw new Error('Ответ принадлежит другой сессии');
       if (items.length >= limit) {
         hasMore = true;
@@ -113,7 +109,7 @@ export function unreadReply(db: Database, cursor: number) {
     WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number} | null;
   if (!row) return null;
   const event = eventById(db, row.cursor);
-  if (!event) return null;
+  if (!event) throw new Error('Ответ для курсора не найден');
   if (event.session_id !== SECRETARY_ID) throw new Error('Ответ принадлежит другой сессии');
   return replyItem({cursor: row.cursor, json: event.json});
 }

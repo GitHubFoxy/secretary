@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, renameSync, linkSync, statSync, unlin
 import { join } from 'node:path';
 import { verifySqliteFile } from './backup-archive';
 import {
-  assertNoDestinationSidecars, canonicalDestination, createPrivateTempDir, fsyncDirectory, fsyncFile,
+  assertNoDestinationSidecars, canonicalDestination, canonicalRegularSource, createPrivateTempDir, fsyncDirectory, fsyncFile,
   removeEmptyOwnSidecars, removeOwnTempDir,
 } from './sqlite-files';
 
@@ -77,9 +77,8 @@ function fingerprint(path: string) {
 
 export function compactDatabase(source: string, destination: string, options: CompactOptions = {}) {
   if (!existsSync(source)) throw new Error('База данных не найдена');
-  const sourceStat = statSync(source);
-  if (!sourceStat.isFile()) throw new Error('Источник должен быть обычным файлом');
-  const { parentReal, destPath } = canonicalDestination(source, destination);
+  const canonicalSource = canonicalRegularSource(source);
+  const { parentReal, destPath } = canonicalDestination(canonicalSource, destination);
   assertNoDestinationSidecars(destPath);
   if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
   const tempDir = createPrivateTempDir(parentReal, '.sqlite-compact-');
@@ -88,7 +87,7 @@ export function compactDatabase(source: string, destination: string, options: Co
   try {
     const oldUmask = process.umask(0o077);
     try {
-      const db = new Database(source, { readonly: true });
+      const db = new Database(canonicalSource, { readonly: true });
       try {
         db.run('PRAGMA busy_timeout = 5000');
         db.query('VACUUM INTO ?').run(tempPath);
@@ -111,7 +110,7 @@ export function compactDatabase(source: string, destination: string, options: Co
         removeEmptyOwnSidecars(tempPath);
         chmodSync(tempPath, 0o600);
       }
-      const before = fingerprint(source);
+      const before = fingerprint(canonicalSource);
       const after = fingerprint(tempPath);
       removeEmptyOwnSidecars(tempPath);
       if (JSON.stringify(before) !== JSON.stringify(after))
@@ -122,7 +121,7 @@ export function compactDatabase(source: string, destination: string, options: Co
       if (existsSync(destPath)) {
         const target = lstatSync(destPath);
         if (target.isSymbolicLink() || !target.isFile()) throw new Error('Назначение должно быть обычным файлом');
-        const src = statSync(source);
+        const src = statSync(canonicalSource);
         if (target.dev === src.dev && target.ino === src.ino) throw new Error('Назначение совпадает с источником (алиас)');
       }
       if (options.overwrite) renameSync(tempPath, destPath);
@@ -130,7 +129,7 @@ export function compactDatabase(source: string, destination: string, options: Co
       removeOwnTempDir(tempDir);
       cleanup = false;
       fsyncDirectory(parentReal);
-      return { sourceSize: statSync(source).size, destinationSize: statSync(destPath).size, ...before };
+      return { sourceSize: statSync(canonicalSource).size, destinationSize: statSync(destPath).size, ...before };
     } finally {
       process.umask(oldUmask);
     }

@@ -3,7 +3,7 @@ import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { chatReport } from './chat';
 import { writeEvent } from './database';
-import { eventRows } from './event-archive';
+import { eventRows, parseEventRow } from './event-archive';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
@@ -223,7 +223,7 @@ export class MessageQueue {
     if (item?.uncertain) return 'uncertain';
     if (item) return item.delivering ? 'dispatching' : 'queued';
     for (const row of eventRows(this.db, this.sessionId, { order: 'desc' })) {
-      const event = JSON.parse(row.json);
+      const event = parseEventRow(row);
       if (event?.queueId !== id) continue;
       if (event?.type === 'user') return 'accepted';
       if (event?.type === 'delivery_uncertain') return 'uncertain';

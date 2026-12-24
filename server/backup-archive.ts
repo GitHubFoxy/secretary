@@ -6,7 +6,7 @@ import {
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import {
-  assertNoDestinationSidecars, assertNoPendingSqliteSidecars, canonicalDestination,
+  assertNoDestinationSidecars, assertNoPendingSqliteSidecars, canonicalDestination, canonicalRegularSource,
   createPrivateTempDir, fsyncDirectory, removeEmptyOwnSidecars, removeOwnTempDir, sameSnapshot, snapshotFile,
 } from './sqlite-files';
 
@@ -208,13 +208,14 @@ export function compressBackup(source: string, destination: string, options: Com
   if (!Number.isSafeInteger(blockBytes) || blockBytes < 1024 || blockBytes > 16 * 1024 * 1024) throw new Error('Некорректный размер блока');
   if (!Number.isInteger(zstdLevel) || zstdLevel < 1 || zstdLevel > 22) throw new Error('Некорректный уровень zstd');
   if (!existsSync(source)) throw new Error('Исходная резервная копия не найдена');
-  assertNoPendingSqliteSidecars(source, 'до проверки');
-  const before = snapshotFile(source);
-  const { parentReal, destPath } = canonicalDestination(source, destination);
+  const canonicalSource = canonicalRegularSource(source);
+  assertNoPendingSqliteSidecars(canonicalSource, 'до проверки');
+  const before = snapshotFile(canonicalSource);
+  const { parentReal, destPath } = canonicalDestination(canonicalSource, destination);
   if (existsSync(destPath)) throw new Error('Архив уже существует');
-  if (options.verifySqlite !== false) verifySqliteFile(source);
-  assertNoPendingSqliteSidecars(source, 'после проверки');
-  if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время проверки');
+  if (options.verifySqlite !== false) verifySqliteFile(canonicalSource);
+  assertNoPendingSqliteSidecars(canonicalSource, 'после проверки');
+  if (!sameSnapshot(before, snapshotFile(canonicalSource))) throw new Error('Исходная резервная копия изменилась во время проверки');
   const originalSize = Number(before.size);
   const blockCount = Math.ceil(originalSize / blockBytes);
   if (blockCount > 0xffffffff) throw new Error('Слишком большой файл');
@@ -224,7 +225,7 @@ export function compressBackup(source: string, destination: string, options: Com
   let output: number | undefined;
   let digestHex = '';
   try {
-    const inputFd = openSync(source, 'r');
+    const inputFd = openSync(canonicalSource, 'r');
     input = inputFd;
     const outputFd = openSync(tempPath, 'wx', 0o600);
     output = outputFd;
@@ -243,8 +244,8 @@ export function compressBackup(source: string, destination: string, options: Com
       offset += compressed.length;
     }
     digestHex = digest.digest('hex');
-    assertNoPendingSqliteSidecars(source, 'во время чтения');
-    if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время чтения');
+    assertNoPendingSqliteSidecars(canonicalSource, 'во время чтения');
+    if (!sameSnapshot(before, snapshotFile(canonicalSource))) throw new Error('Исходная резервная копия изменилась во время чтения');
     const indexOffset = offset;
     const index = Buffer.allocUnsafe(entries.length * INDEX_ENTRY_BYTES);
     entries.forEach((entry, i) => {
@@ -278,8 +279,8 @@ export function compressBackup(source: string, destination: string, options: Com
     output = undefined;
     closeSync(inputFd);
     input = undefined;
-    assertNoPendingSqliteSidecars(source, 'после чтения');
-    if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время сжатия');
+    assertNoPendingSqliteSidecars(canonicalSource, 'после чтения');
+    if (!sameSnapshot(before, snapshotFile(canonicalSource))) throw new Error('Исходная резервная копия изменилась во время сжатия');
     if (options.verifyArchive !== false) verifyBackupArchive(tempPath);
     if (existsSync(destPath)) throw new Error('Архив уже существует');
     linkSync(tempPath, destPath);
