@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
 
-  let { items, connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
+  let { items, queueErrors = new Map(), connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
   let open = $state(true);
   const individualCaptions = $derived(items.some(item => item.mode));
   let expanded = $state(null);
@@ -29,6 +29,9 @@
                 {/if}
               </button>
               {#if individualCaptions || item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
+              {#if queueErrors.get(item.id)}
+                <p role="alert" class="text-xs text-red-400 [overflow-wrap:anywhere]">{queueErrors.get(item.id).message}</p>
+              {/if}
             </div>
             {#if canCancel && !item.delivering}
               <button type="button" class="min-h-11 shrink-0 rounded-xl px-2 text-sm text-amber-200 disabled:opacity-40" disabled={!connected} onclick={() => oncancelQueued(item.id)}>Отменить</button>

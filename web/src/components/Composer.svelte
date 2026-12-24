@@ -14,7 +14,7 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
-  let { oneditor, recordingActive = $bindable(false), remote = false, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
@@ -439,7 +439,7 @@
       onkeydown={keydown}
       onpaste={paste}
       onfocus={() => imeFocus('focus')}
-      onblur={() => imeFocus('blur')}
+      onblur={() => { imeFocus('blur'); onblur?.(); }}
       placeholder="Напишите сообщение"
       class="max-h-40 min-h-10 min-w-0 flex-1 resize-none bg-transparent [scrollbar-width:none] [&::-webkit-scrollbar]:hidden px-2 py-2 text-base text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
     ></textarea>
@@ -459,6 +459,7 @@
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
         disabled={!canSubmit}
         aria-label="Прервать и отправить"
+        onmousedown={event => { if (document.activeElement?.id === "message") event.preventDefault(); }}
         title="Прервать текущий ход и отправить сразу"
         onclick={() => { if (confirm('Прервать текущий ход и отправить сообщение сразу?')) track(onsubmit(true)); }}
       >
