@@ -1,10 +1,14 @@
 import { Database } from 'bun:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   closeSync, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readSync, renameSync,
   statSync, unlinkSync, writeSync,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import {
+  assertNoDestinationSidecars, assertNoPendingSqliteSidecars, canonicalDestination,
+  createPrivateTempDir, fsyncDirectory, removeEmptyOwnSidecars, removeOwnTempDir, sameSnapshot, snapshotFile,
+} from './sqlite-files';
 
 export const BACKUP_BLOCK_BYTES = 128 * 1024;
 export const BACKUP_ZSTD_LEVEL = 3;
@@ -204,35 +208,43 @@ export function compressBackup(source: string, destination: string, options: Com
   if (!Number.isSafeInteger(blockBytes) || blockBytes < 1024 || blockBytes > 16 * 1024 * 1024) throw new Error('Некорректный размер блока');
   if (!Number.isInteger(zstdLevel) || zstdLevel < 1 || zstdLevel > 22) throw new Error('Некорректный уровень zstd');
   if (!existsSync(source)) throw new Error('Исходная резервная копия не найдена');
-  if (existsSync(destination)) throw new Error('Архив уже существует');
-  if (resolve(source) === resolve(destination)) throw new Error('Пути источника и архива совпадают');
+  assertNoPendingSqliteSidecars(source, 'до проверки');
+  const before = snapshotFile(source);
+  const { parentReal, destPath } = canonicalDestination(source, destination);
+  if (existsSync(destPath)) throw new Error('Архив уже существует');
   if (options.verifySqlite !== false) verifySqliteFile(source);
-  const sourceStat = statSync(source);
-  if (!sourceStat.isFile()) throw new Error('Источник не является файлом');
-  const originalSize = sourceStat.size;
+  assertNoPendingSqliteSidecars(source, 'после проверки');
+  if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время проверки');
+  const originalSize = Number(before.size);
   const blockCount = Math.ceil(originalSize / blockBytes);
   if (blockCount > 0xffffffff) throw new Error('Слишком большой файл');
-  mkdirSync(dirname(resolve(destination)), { recursive: true, mode: 0o700 });
-  const temp = `${destination}.tmp-${randomUUID()}`;
-  const input = openSync(source, 'r');
-  const output = openSync(temp, 'wx', 0o600);
+  let tempDir: string | null = createPrivateTempDir(parentReal, '.backup-compress-');
+  const tempPath = tempDir + '/backup.zst';
+  let input: number | undefined;
+  let output: number | undefined;
   let digestHex = '';
   try {
-    writeAll(output, Buffer.alloc(HEADER_BYTES), 0);
+    const inputFd = openSync(source, 'r');
+    input = inputFd;
+    const outputFd = openSync(tempPath, 'wx', 0o600);
+    output = outputFd;
+    writeAll(outputFd, Buffer.alloc(HEADER_BYTES), 0);
     const digest = createHash('sha256');
     const entries: IndexEntry[] = [];
     let offset = HEADER_BYTES;
     for (let i = 0; i < blockCount; i++) {
-      const block = readBlock(input, Math.min(blockBytes, originalSize - i * blockBytes), i * blockBytes);
+      const block = readBlock(inputFd, Math.min(blockBytes, originalSize - i * blockBytes), i * blockBytes);
       if (!block.length) throw new Error('Исходный файл изменился во время сжатия');
       digest.update(block);
       const compressed = Buffer.from(Bun.zstdCompressSync(block, { level: zstdLevel }));
       if (!compressed.length) throw new Error('Не удалось сжать блок резервной копии');
-      writeAll(output, compressed, offset);
+      writeAll(outputFd, compressed, offset);
       entries.push({ offset, compressedLength: compressed.length, rawLength: block.length, crc32: crc32(block), compressedCrc32: crc32(compressed) });
       offset += compressed.length;
     }
     digestHex = digest.digest('hex');
+    assertNoPendingSqliteSidecars(source, 'во время чтения');
+    if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время чтения');
     const indexOffset = offset;
     const index = Buffer.allocUnsafe(entries.length * INDEX_ENTRY_BYTES);
     entries.forEach((entry, i) => {
@@ -243,13 +255,13 @@ export function compressBackup(source: string, destination: string, options: Com
       index.writeUInt32LE(entry.crc32, base + 16);
       index.writeUInt32LE(entry.compressedCrc32, base + 20);
     });
-    writeAll(output, index, indexOffset);
+    writeAll(outputFd, index, indexOffset);
     const footer = Buffer.alloc(FOOTER_BYTES);
     FOOTER_MAGIC.copy(footer, 0);
     footer.writeBigUInt64LE(BigInt(indexOffset), 8);
     footer.writeBigUInt64LE(BigInt(entries.length), 16);
     footer.writeBigUInt64LE(BigInt(originalSize), 24);
-    writeAll(output, footer, indexOffset + index.length);
+    writeAll(outputFd, footer, indexOffset + index.length);
     const header = Buffer.alloc(HEADER_BYTES);
     HEADER_MAGIC.copy(header, 0);
     header.writeUInt32LE(VERSION, 8);
@@ -260,77 +272,73 @@ export function compressBackup(source: string, destination: string, options: Com
     Buffer.from(digestHex, 'hex').copy(header, 40);
     header.writeUInt32LE(zstdLevel, 72);
     header.writeUInt32LE(0, 76);
-    writeAll(output, header, 0);
-    fsyncSync(output);
-  } catch (error) {
-    try { closeSync(output); } catch {}
-    try { closeSync(input); } catch {}
-    try { unlinkSync(temp); } catch {}
-    throw error;
+    writeAll(outputFd, header, 0);
+    fsyncSync(outputFd);
+    closeSync(outputFd);
+    output = undefined;
+    closeSync(inputFd);
+    input = undefined;
+    assertNoPendingSqliteSidecars(source, 'после чтения');
+    if (!sameSnapshot(before, snapshotFile(source))) throw new Error('Исходная резервная копия изменилась во время сжатия');
+    if (options.verifyArchive !== false) verifyBackupArchive(tempPath);
+    if (existsSync(destPath)) throw new Error('Архив уже существует');
+    linkSync(tempPath, destPath);
+    removeOwnTempDir(tempDir);
+    tempDir = null;
+    fsyncDirectory(parentReal);
+    const compressedSize = statSync(destPath).size;
+    return {
+      originalSize,
+      compressedSize,
+      blocks: blockCount,
+      sha256: digestHex,
+      ratio: originalSize ? 1 - compressedSize / originalSize : 0,
+    };
+  } finally {
+    if (input !== undefined) try { closeSync(input); } catch {}
+    if (output !== undefined) try { closeSync(output); } catch {}
+    if (tempDir) removeOwnTempDir(tempDir);
   }
-  closeSync(output);
-  closeSync(input);
-  try {
-    if (options.verifyArchive !== false) verifyBackupArchive(temp);
-    linkSync(temp, destination);
-    unlinkSync(temp);
-  } catch (error) {
-    try { unlinkSync(temp); } catch {}
-    throw error;
-  }
-  const compressedSize = statSync(destination).size;
-  return {
-    originalSize,
-    compressedSize,
-    blocks: blockCount,
-    sha256: digestHex,
-    ratio: originalSize ? 1 - compressedSize / originalSize : 0,
-  };
 }
 
 export function restoreBackupArchive(archive: string, destination: string, options: RestoreBackupOptions = {}): BackupArchiveStats {
   if (!existsSync(archive)) throw new Error('Архив резервной копии не найден');
-  if (!options.overwrite && existsSync(destination)) throw new Error('Файл назначения уже существует');
-  if (resolve(archive) === resolve(destination)) throw new Error('Пути архива и назначения совпадают');
-  mkdirSync(dirname(resolve(destination)), { recursive: true, mode: 0o700 });
-  const temp = `${destination}.tmp-${randomUUID()}`;
+  const { parentReal, destPath } = canonicalDestination(archive, destination);
+  if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
+  assertNoDestinationSidecars(destPath);
+  let tempDir: string | null = createPrivateTempDir(parentReal, '.backup-restore-');
+  const tempPath = tempDir + '/restore.sqlite';
   const input = openSync(archive, 'r');
-  let output: number | undefined;
-  let result: BackupArchiveStats;
   try {
     const layout = layoutFromFd(input);
-    output = openSync(temp, 'wx', 0o600);
-    const digest = createHash('sha256');
-    let position = 0;
-    for (const entry of layout.entries) {
-      const raw = decodeEntry(input, entry);
-      writeAll(output, raw, position);
-      position += raw.length;
-      digest.update(raw);
-    }
-    if (position !== layout.originalSize || digest.digest('hex') !== layout.sha256)
-      throw new Error('Контрольная сумма архива резервной копии не совпала');
-    fsyncSync(output);
-    closeSync(output);
-    output = undefined;
-    if (options.verifySqlite !== false) verifySqliteFile(temp);
-    if (!options.overwrite && existsSync(destination)) throw new Error('Файл назначения уже существует');
-    if (options.overwrite) renameSync(temp, destination);
-    else {
-      linkSync(temp, destination);
-      unlinkSync(temp);
-    }
-    result = statsFor(layout, fstatSync(input).size);
-  } catch (error) {
-    if (output !== undefined) {
-      try { closeSync(output); } catch {}
-    }
-    try { unlinkSync(temp); } catch {}
+    const output = openSync(tempPath, 'wx', 0o600);
+    try {
+      const digest = createHash('sha256');
+      let position = 0;
+      for (const entry of layout.entries) {
+        const raw = decodeEntry(input, entry);
+        writeAll(output, raw, position);
+        position += raw.length;
+        digest.update(raw);
+      }
+      if (position !== layout.originalSize || digest.digest('hex') !== layout.sha256)
+        throw new Error('Контрольная сумма архива резервной копии не совпала');
+      fsyncSync(output);
+    } finally { closeSync(output); }
+    if (options.verifySqlite !== false) verifySqliteFile(tempPath);
+    removeEmptyOwnSidecars(tempPath);
+    assertNoDestinationSidecars(destPath);
+    if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
+    if (options.overwrite) renameSync(tempPath, destPath);
+    else linkSync(tempPath, destPath);
+    removeOwnTempDir(tempDir);
+    tempDir = null;
+    fsyncDirectory(parentReal);
+    return statsFor(layout, statSync(archive).size);
+  } finally {
     closeSync(input);
-    throw error;
+    if (tempDir) removeOwnTempDir(tempDir);
   }
-  closeSync(input);
-  return result;
 }
 
 export function backupArchiveStats(archive: string): BackupArchiveStats {

@@ -6,7 +6,7 @@ import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { eventRows, eventSessionIds, hasEventArchive, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
+import { eventRows, eventSessionIds, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
 
 export function migrateDatabase(source: string, destination: string) {
   if (!existsSync(source) || existsSync(destination)) return;
@@ -91,7 +91,7 @@ export function openDatabase(path: string) {
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   // Legacy call replies still advance Android's cursor, but have no message to read in chat.
   db.run('CREATE INDEX IF NOT EXISTS call_turns_by_event ON call_turns(session_id, event_id)');
-  if (hasEventArchive(db)) upgradeEventArchiveSchema(db);
+  upgradeEventArchiveSchema(db);
   refreshChatRepliesView(db);
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;

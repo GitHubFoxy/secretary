@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
@@ -54,5 +54,55 @@ test('compact сохраняет rowid, байты событий, архив и
     const secondHash = sha(second);
     compactDatabase(source, second, { overwrite: true });
     expect(sha(second)).toBe(secondHash);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('compact отказывает при sidecar назначения, алиасах и не чистит чужие файлы', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-compact-safety-'));
+  try {
+    const source = join(dir, 'source.sqlite');
+    let db = openDatabase(source);
+    writeEvent(db, 1, { type: 'result', result: 'данные' });
+    db.close();
+    const sourceHash = sha(source);
+    const destination = join(dir, 'compact.sqlite');
+    const unrelated = join(dir, '.tmp-unrelated');
+    writeFileSync(unrelated, 'keep');
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = destination + suffix;
+      writeFileSync(sidecar, 'stale');
+      expect(() => compactDatabase(source, destination)).toThrow();
+      expect(existsSync(destination)).toBe(false);
+      expect(readFileSync(sidecar, 'utf8')).toBe('stale');
+      rmSync(sidecar);
+    }
+    writeFileSync(destination, 'old');
+    writeFileSync(destination + '-wal', 'stale-wal');
+    expect(() => compactDatabase(source, destination, { overwrite: true })).toThrow();
+    expect(readFileSync(destination, 'utf8')).toBe('old');
+    expect(readFileSync(destination + '-wal', 'utf8')).toBe('stale-wal');
+    rmSync(destination); rmSync(destination + '-wal');
+
+    const aliasDir = join(dir, 'alias');
+    symlinkSync(dir, aliasDir);
+    expect(() => compactDatabase(source, join(aliasDir, 'source.sqlite'), { overwrite: true })).toThrow();
+    expect(() => compactDatabase(source, join(aliasDir, 'other.sqlite'))).toThrow();
+    expect(existsSync(join(dir, 'other.sqlite'))).toBe(false);
+    expect(sha(source)).toBe(sourceHash);
+    const linked = join(dir, 'hardlink.sqlite');
+    linkSync(source, linked);
+    expect(() => compactDatabase(source, linked, { overwrite: true })).toThrow();
+    expect(sha(source)).toBe(sourceHash);
+    const symlinkDest = join(dir, 'symlink.sqlite');
+    symlinkSync(join(dir, 'nowhere.sqlite'), symlinkDest);
+    expect(() => compactDatabase(source, symlinkDest)).toThrow();
+    const tempDirs = readdirSync(dir).filter(name => name.startsWith('.sqlite-compact-'));
+    expect(tempDirs).toEqual([]);
+    expect(readFileSync(unrelated, 'utf8')).toBe('keep');
+    compactDatabase(source, join(dir, 'ok.sqlite'));
+    expect(readdirSync(dir).filter(name => name.startsWith('.sqlite-compact-'))).toEqual([]);
+    expect(readFileSync(unrelated, 'utf8')).toBe('keep');
+    expect(statSync(join(dir, 'ok.sqlite')).mode & 0o777).toBe(0o600);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

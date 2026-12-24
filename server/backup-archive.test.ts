@@ -108,3 +108,75 @@ test('неповреждённый не-SQLite файл не проходит п
     expect(readFileSync(restored, 'utf8')).toBe('это не база данных');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('бэкап отказывается при непустом WAL или журнале исходника', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-backup-wal-'));
+  try {
+    const source = join(dir, 'source.sqlite');
+    const archive = join(dir, 'source.zst');
+    const db = new Database(source, { create: true });
+    db.run('PRAGMA journal_mode = WAL');
+    db.run('CREATE TABLE t (x TEXT)');
+    db.run("INSERT INTO t VALUES ('pending')");
+    const wal = source + '-wal';
+    expect(existsSync(wal)).toBe(true);
+    expect(statSync(wal).size).toBeGreaterThan(0);
+    expect(() => compressBackup(source, archive)).toThrow();
+    expect(existsSync(archive)).toBe(false);
+    db.close();
+
+    const journalSource = join(dir, 'journal.sqlite');
+    copyFileSync(join(dir, 'source.sqlite'), journalSource);
+    rmSync(join(dir, 'source.sqlite-wal'), { force: true });
+    rmSync(join(dir, 'source.sqlite-shm'), { force: true });
+    writeFileSync(journalSource + '-journal', 'hot-journal');
+    expect(() => compressBackup(journalSource, join(dir, 'journal.zst'))).toThrow();
+    expect(existsSync(join(dir, 'journal.zst'))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('восстановление бэкапа отказывает при старых sidecar назначения и не удаляет их', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-backup-sidecars-'));
+  try {
+    const source = makeBackup(dir);
+    const archive = join(dir, 'source.zst');
+    compressBackup(source, archive, { blockBytes: 4096 });
+    const destination = join(dir, 'restored.sqlite');
+    for (const suffix of ['-wal', '-shm', '-journal']) {
+      const sidecar = destination + suffix;
+      writeFileSync(sidecar, 'stale');
+      expect(() => restoreBackupArchive(archive, destination)).toThrow();
+      expect(existsSync(destination)).toBe(false);
+      expect(existsSync(sidecar)).toBe(true);
+      expect(readFileSync(sidecar, 'utf8')).toBe('stale');
+      rmSync(sidecar);
+    }
+    writeFileSync(destination, 'old-database');
+    writeFileSync(destination + '-wal', 'stale-wal');
+    expect(() => restoreBackupArchive(archive, destination, { overwrite: true })).toThrow();
+    expect(readFileSync(destination, 'utf8')).toBe('old-database');
+    expect(readFileSync(destination + '-wal', 'utf8')).toBe('stale-wal');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('бэкап и восстановление базы в режиме WAL с пустым WAL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-backup-walmode-'));
+  try {
+    const source = join(dir, 'source.sqlite');
+    const archive = join(dir, 'source.zst');
+    const restored = join(dir, 'restored.sqlite');
+    const db = new Database(source, { create: true });
+    db.run('PRAGMA journal_mode = WAL');
+    db.run('CREATE TABLE t (x TEXT)');
+    db.run("INSERT INTO t VALUES ('wal-mode')");
+    db.run('PRAGMA wal_checkpoint(TRUNCATE)');
+    db.close();
+    for (const suffix of ['-wal', '-shm']) rmSync(source + suffix, { force: true });
+    const original = sha(source);
+    compressBackup(source, archive, { blockBytes: 1024 });
+    verifyBackupArchive(archive);
+    restoreBackupArchive(archive, restored, { verifySqlite: true });
+    expect(sha(restored)).toBe(original);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

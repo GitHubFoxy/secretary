@@ -1,8 +1,12 @@
 import { Database } from 'bun:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, renameSync, unlinkSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, renameSync, linkSync, statSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
 import { verifySqliteFile } from './backup-archive';
+import {
+  assertNoDestinationSidecars, canonicalDestination, createPrivateTempDir, fsyncDirectory, fsyncFile,
+  removeEmptyOwnSidecars, removeOwnTempDir,
+} from './sqlite-files';
 
 export type CompactOptions = { overwrite?: boolean; verifySqlite?: boolean };
 
@@ -29,21 +33,25 @@ function fingerprint(path: string) {
     };
     const tables = new Set((db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(item => item.name));
     let events = 0;
-    for (const row of db.query('SELECT rowid, session_id, time, CAST(json AS BLOB) AS body FROM events ORDER BY rowid').iterate() as IterableIterator<any>) {
-      blobRow(String(row.rowid) + ';' + String(row.session_id) + ';' + String(row.time) + ';', Buffer.from(row.body));
+    for (const item of db.query('SELECT rowid, session_id, time, CAST(json AS BLOB) AS body FROM events ORDER BY rowid').iterate() as IterableIterator<any>) {
+      blobRow(String(item.rowid) + ';' + String(item.session_id) + ';' + String(item.time) + ';', Buffer.from(item.body));
       events++;
     }
     let archiveRows = 0;
     let archiveBlocks = 0;
+    if (tables.has('event_archive_meta')) {
+      for (const item of db.query('SELECT name, value FROM event_archive_meta ORDER BY name').iterate() as IterableIterator<any>)
+        row(item.name, item.value);
+    }
     if (tables.has('event_archive_index')) {
-      for (const item of db.query('SELECT event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id FROM event_archive_index ORDER BY event_rowid').iterate() as IterableIterator<any>) {
-        row(item.event_rowid, item.session_id, item.time, item.block_id, item.offset, item.length, item.summary_pilot, item.has_call_id);
+      for (const item of db.query('SELECT event_rowid, session_id, time, block_id, offset, length, summary_pilot, has_call_id, event_type FROM event_archive_index ORDER BY event_rowid').iterate() as IterableIterator<any>) {
+        row(item.event_rowid, item.session_id, item.time, item.block_id, item.offset, item.length, item.summary_pilot, item.has_call_id, item.event_type);
         archiveRows++;
       }
     }
     if (tables.has('event_archive_blocks')) {
-      for (const item of db.query('SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, data FROM event_archive_blocks ORDER BY id').iterate() as IterableIterator<any>) {
-        blobRow(String(item.id) + ';' + String(item.session_id) + ';' + String(item.first_rowid) + ';' + String(item.last_rowid) + ';' + String(item.event_count) + ';' + String(item.raw_size) + ';' + String(item.sha256) + ';', Buffer.from(item.data));
+      for (const item of db.query('SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256, data FROM event_archive_blocks ORDER BY id').iterate() as IterableIterator<any>) {
+        blobRow(String(item.id) + ';' + String(item.session_id) + ';' + String(item.first_rowid) + ';' + String(item.last_rowid) + ';' + String(item.event_count) + ';' + String(item.raw_size) + ';' + String(item.sha256) + ';' + String(item.compressed_sha256) + ';', Buffer.from(item.data));
         archiveBlocks++;
       }
     }
@@ -69,37 +77,64 @@ function fingerprint(path: string) {
 
 export function compactDatabase(source: string, destination: string, options: CompactOptions = {}) {
   if (!existsSync(source)) throw new Error('База данных не найдена');
-  if (resolve(source) === resolve(destination)) throw new Error('Пути источника и назначения совпадают');
-  if (!options.overwrite && existsSync(destination)) throw new Error('Файл назначения уже существует');
-  mkdirSync(dirname(resolve(destination)), { recursive: true, mode: 0o700 });
-  const temp = `${destination}.tmp-${randomUUID()}`;
-  const db = new Database(source, { readonly: true });
+  const sourceStat = statSync(source);
+  if (!sourceStat.isFile()) throw new Error('Источник должен быть обычным файлом');
+  const { parentReal, destPath } = canonicalDestination(source, destination);
+  assertNoDestinationSidecars(destPath);
+  if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
+  const tempDir = createPrivateTempDir(parentReal, '.sqlite-compact-');
+  const tempPath = join(tempDir, 'database.sqlite');
+  let cleanup = true;
   try {
-    db.run('PRAGMA busy_timeout = 5000');
-    db.query('VACUUM INTO ?').run(temp);
-  } catch (error) {
-    db.close();
-    try { unlinkSync(temp); } catch {}
-    throw error;
-  }
-  db.close();
-  try {
-    if (options.verifySqlite !== false) verifySqliteFile(temp);
-    const before = fingerprint(source);
-    const after = fingerprint(temp);
-    if (JSON.stringify(before) !== JSON.stringify(after))
-      throw new Error('Компактная копия не совпала с исходной базой по идентификаторам и данным');
-    chmodSync(temp, 0o600);
-    const fd = openSync(temp, 'r+');
-    try { fsyncSync(fd); } finally { closeSync(fd); }
-    if (options.overwrite) renameSync(temp, destination);
-    else {
-      linkSync(temp, destination);
-      unlinkSync(temp);
+    const oldUmask = process.umask(0o077);
+    try {
+      const db = new Database(source, { readonly: true });
+      try {
+        db.run('PRAGMA busy_timeout = 5000');
+        db.query('VACUUM INTO ?').run(tempPath);
+      } finally {
+        db.close();
+      }
+      if (!existsSync(tempPath)) throw new Error('VACUUM INTO не создал файл');
+      chmodSync(tempPath, 0o600);
+      const normalize = new Database(tempPath);
+      try {
+        const mode = normalize.query('PRAGMA journal_mode = DELETE').get() as { journal_mode?: string } | null;
+        if (mode?.journal_mode && mode.journal_mode.toLowerCase() === 'wal') normalize.run('PRAGMA wal_checkpoint(TRUNCATE)');
+      } finally {
+        normalize.close();
+      }
+      removeEmptyOwnSidecars(tempPath);
+      chmodSync(tempPath, 0o600);
+      if (options.verifySqlite !== false) {
+        verifySqliteFile(tempPath);
+        removeEmptyOwnSidecars(tempPath);
+        chmodSync(tempPath, 0o600);
+      }
+      const before = fingerprint(source);
+      const after = fingerprint(tempPath);
+      removeEmptyOwnSidecars(tempPath);
+      if (JSON.stringify(before) !== JSON.stringify(after))
+        throw new Error('Компактная копия не совпала с исходной базой по идентификаторам и данным');
+      fsyncFile(tempPath);
+      assertNoDestinationSidecars(destPath);
+      if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
+      if (existsSync(destPath)) {
+        const target = lstatSync(destPath);
+        if (target.isSymbolicLink() || !target.isFile()) throw new Error('Назначение должно быть обычным файлом');
+        const src = statSync(source);
+        if (target.dev === src.dev && target.ino === src.ino) throw new Error('Назначение совпадает с источником (алиас)');
+      }
+      if (options.overwrite) renameSync(tempPath, destPath);
+      else linkSync(tempPath, destPath);
+      removeOwnTempDir(tempDir);
+      cleanup = false;
+      fsyncDirectory(parentReal);
+      return { sourceSize: statSync(source).size, destinationSize: statSync(destPath).size, ...before };
+    } finally {
+      process.umask(oldUmask);
     }
-    return { sourceSize: Bun.file(source).size, destinationSize: Bun.file(destination).size, ...before };
-  } catch (error) {
-    try { unlinkSync(temp); } catch {}
-    throw error;
+  } finally {
+    if (cleanup) removeOwnTempDir(tempDir);
   }
 }

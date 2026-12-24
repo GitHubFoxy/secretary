@@ -6,6 +6,10 @@ import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
 import { chatPage, chatHistory } from './chat';
 import { recall, prepareSearch } from './search';
+import { unreadReply } from './replies';
+import { Session } from './session';
+import { daySummary } from './day-summary';
+import { createHash } from 'node:crypto';
 import { replies, restoreReplies } from './replies';
 import {
   archiveEvents, deleteArchivedEvents, eventArchiveStatus, eventById, eventRows, eventTime,
@@ -210,3 +214,312 @@ test('повреждённый блок архива даёт явный отк�
 function summaryBlocks(db: Database, sessionId: number) {
   return (db.query('SELECT count(*) AS n FROM event_archive_blocks WHERE session_id = ?').get(sessionId) as { n: number }).n;
 }
+
+
+function archiveSimple(keepRecent = 0) {
+  const db = openDatabase(':memory:');
+  restoreReplies(db);
+  const visible = writeEvent(db, 1, { type: 'result', result: 'видимый ответ' });
+  const hidden = writeEvent(db, 1, { type: 'result', result: 'скрытая сводка', summaryPilot: 1 });
+  const call = writeEvent(db, 1, { type: 'user', callId: 'call-1', message: { role: 'user', content: 'звонок' } });
+  const ids = [visible, hidden, call];
+  archiveEvents(db, { keepRecent, blockBytes: 1024 });
+  return { db, ids, visible, hidden, call };
+}
+
+function counts(db: Database) {
+  return {
+    live: (db.query('SELECT count(*) AS n FROM events').get() as { n: number }).n,
+    blocks: (db.query('SELECT count(*) AS n FROM event_archive_blocks').get() as { n: number }).n,
+    index: (db.query('SELECT count(*) AS n FROM event_archive_index').get() as { n: number }).n,
+  };
+}
+
+test('подмена любых полей индекса отклоняется при чтении, verify и restore без удаления', () => {
+  const mutations = [
+    'UPDATE event_archive_index SET offset = offset + 1 WHERE event_rowid = ?',
+    'UPDATE event_archive_index SET length = length - 1 WHERE event_rowid = ?',
+    "UPDATE event_archive_index SET time = 'tampered' WHERE event_rowid = ?",
+    'UPDATE event_archive_index SET summary_pilot = 1 - summary_pilot WHERE event_rowid = ?',
+    'UPDATE event_archive_index SET has_call_id = 1 - has_call_id WHERE event_rowid = ?',
+    "UPDATE event_archive_index SET event_type = 'tampered' WHERE event_rowid = ?",
+    'UPDATE event_archive_index SET block_id = block_id + 100 WHERE event_rowid = ?',
+    'UPDATE event_archive_index SET session_id = session_id + 1 WHERE session_id = 1',
+  ];
+  for (const sql of mutations) {
+    const { db, ids } = archiveSimple();
+    const before = counts(db);
+    if (sql.includes('?')) db.run(sql, [ids[0]]); else db.run(sql);
+    expect(() => verifyEventArchive(db)).toThrow();
+    expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+    expect(counts(db)).toEqual(before);
+    if (sql.includes('session_id')) expect(() => eventById(db, ids[0])).toThrow();
+    else expect(() => eventById(db, ids[0])).toThrow();
+    expect(() => [...eventRows(db, 1, { order: 'asc' })]).toThrow();
+    db.close();
+  }
+});
+
+test('подмена rowid индекса, блока и метаданных блока отклоняется из-за независимых метаданных и JSON', () => {
+  const { db, ids } = archiveSimple();
+  const before = counts(db);
+  db.run('UPDATE event_archive_index SET event_rowid = ? WHERE event_rowid = ?', [ids[0] + 100000, ids[0]]);
+  expect(eventById(db, ids[0])).toBeNull();
+  expect(() => [...eventRows(db, 1)]).toThrow();
+  expect(() => verifyEventArchive(db)).toThrow();
+  expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+  expect(counts(db).blocks).toBe(before.blocks);
+  db.close();
+
+  for (const mutation of [
+    'session_id = session_id + 1', 'first_rowid = first_rowid + 1', 'last_rowid = last_rowid + 1',
+    'event_count = event_count + 1', 'raw_size = raw_size + 1', "sha256 = 'bad'", "compressed_sha256 = 'bad'",
+  ]) {
+    const archive = archiveSimple();
+    archive.db.run(`UPDATE event_archive_blocks SET ${mutation}`);
+    expect(() => eventById(archive.db, archive.ids[0])).toThrow();
+    expect(() => verifyEventArchive(archive.db)).toThrow();
+    expect(() => restoreArchivedEvents(archive.db, { verify: false })).toThrow();
+    archive.db.close();
+  }
+
+  const dataArchive = archiveSimple();
+  const block = dataArchive.db.query('SELECT id, data FROM event_archive_blocks LIMIT 1').get() as { id: number; data: Uint8Array };
+  const corrupted = Buffer.from(block.data); corrupted[corrupted.length - 1] ^= 0xff;
+  dataArchive.db.run('UPDATE event_archive_blocks SET data = ? WHERE id = ?', [corrupted, block.id]);
+  expect(() => eventById(dataArchive.db, dataArchive.ids[0])).toThrow();
+  expect(() => verifyEventArchive(dataArchive.db)).toThrow();
+  dataArchive.db.close();
+
+  const inner = archiveSimple();
+  const innerBlock = inner.db.query('SELECT id, data FROM event_archive_blocks LIMIT 1').get() as { id: number; data: Uint8Array };
+  const raw = Buffer.from(Bun.zstdDecompressSync(innerBlock.data));
+  const metaLength = raw.readUInt32LE(12);
+  const meta = JSON.parse(raw.subarray(16, 16 + metaLength).toString('utf8'));
+  meta.entries[0][5] = 1 - meta.entries[0][5];
+  meta.entries[0][6] = 1 - meta.entries[0][6];
+  const metaBuf = Buffer.from(JSON.stringify(meta), 'utf8');
+  const header = Buffer.from(raw.subarray(0, 16));
+  header.writeUInt32LE(metaBuf.length, 12);
+  const tamperedRaw = Buffer.concat([header, metaBuf, raw.subarray(16 + metaLength)]);
+  const compressed = Buffer.from(Bun.zstdCompressSync(tamperedRaw));
+  const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex');
+  inner.db.run('UPDATE event_archive_blocks SET raw_size = ?, sha256 = ?, compressed_sha256 = ?, data = ? WHERE id = ?',
+    [tamperedRaw.length, hash(tamperedRaw), hash(compressed), compressed, innerBlock.id]);
+  inner.db.run('UPDATE event_archive_index SET summary_pilot = ?, has_call_id = ? WHERE event_rowid = ?',
+    [meta.entries[0][5], meta.entries[0][6], meta.entries[0][0]]);
+  expect(() => eventById(inner.db, meta.entries[0][0])).toThrow();
+  expect(() => verifyEventArchive(inner.db)).toThrow();
+  inflateAndExpectThrow(inner.db);
+  inner.db.close();
+});
+
+function inflateAndExpectThrow(db: Database) {
+  expect(() => [...eventRows(db, 1)]).toThrow();
+}
+
+test('MCP raw не раскрывает скрытую сводку при подмене флага или ID', () => {
+  const { db, hidden, visible } = archiveSimple();
+  const callMcp = (after = 0) => Session.prototype.eventsForMcp.call({ db, id: 1 }, 10, after);
+  const normal = callMcp();
+  expect(normal.some((event: any) => event.type === 'result' && event.result === 'скрытая сводка')).toBe(false);
+  expect(normal.some((event: any) => event.type === 'result' && event.result === 'видимый ответ')).toBe(true);
+  db.run('UPDATE event_archive_index SET summary_pilot = 0 WHERE event_rowid = ?', [hidden]);
+  expect(() => callMcp()).toThrow();
+  expect(() => verifyEventArchive(db)).toThrow();
+  expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+  db.close();
+
+  const second = archiveSimple();
+  const call2 = (after = 0) => Session.prototype.eventsForMcp.call({ db: second.db, id: 1 }, 10, after);
+  second.db.run('UPDATE event_archive_index SET event_rowid = ? WHERE event_rowid = ?', [second.visible + 100000, second.visible]);
+  expect(() => call2(0)).toThrow();
+  second.db.close();
+});
+
+test('смена session_id индекса не уничтожает архив при restore', () => {
+  const { db, ids } = archiveSimple();
+  const before = counts(db);
+  db.run('UPDATE event_archive_index SET session_id = 2 WHERE session_id = 1');
+  expect(() => restoreArchivedEvents(db, { sessions: [1], verify: false })).toThrow();
+  expect(counts(db)).toEqual(before);
+  expect(() => verifyEventArchive(db)).toThrow();
+  expect(counts(db)).toEqual(before);
+  db.close();
+});
+
+test('неполная схема и удалённая meta не дают ложного успеха verify/status, restore не удаляет данные', () => {
+  for (const action of [
+    'DROP TABLE event_archive_meta',
+    'DELETE FROM event_archive_meta',
+    'DROP TABLE event_archive_index',
+    'DELETE FROM event_archive_index',
+    "UPDATE event_archive_meta SET value = '999' WHERE name = 'version'",
+  ]) {
+    const { db } = archiveSimple();
+    const before = counts(db);
+    db.run(action);
+    expect(() => verifyEventArchive(db)).toThrow();
+    expect(() => eventArchiveStatus(db)).toThrow();
+    if (!action.includes('event_archive_meta')) expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
+    expect((db.query('SELECT count(*) AS n FROM events').get() as { n: number }).n).toBe(before.live);
+    if (action.includes('DELETE FROM event_archive_index')) expect(counts(db).blocks).toBe(before.blocks);
+    db.close();
+  }
+});
+
+test('удаление сессии убирает блоки, FTS и call_turns даже при утере индекса', () => {
+  const db = openDatabase(':memory:');
+  restoreReplies(db);
+  const callEvent = writeEvent(db, 1, { type: 'user', callId: 'call-del', message: { role: 'user', content: 'звонок для удаления' } });
+  writeEvent(db, 1, { type: 'result', result: 'ответ для удаления' });
+  const other = writeEvent(db, 2, { type: 'result', result: 'чужой ответ' });
+  archiveEvents(db, { sessions: [1, 2], keepRecent: 0, blockBytes: 1024 });
+  expect((db.query('SELECT count(*) AS n FROM message_search WHERE session_id = 1').get() as { n: number }).n).toBeGreaterThan(0);
+  expect((db.query('SELECT count(*) AS n FROM call_turns WHERE session_id = 1').get() as { n: number }).n).toBeGreaterThan(0);
+  db.run('DELETE FROM event_archive_index WHERE session_id = 1');
+  const removed = deleteArchivedEvents(db, 1);
+  expect(removed.blocks).toBeGreaterThan(0);
+  expect((db.query('SELECT count(*) AS n FROM event_archive_blocks WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((db.query('SELECT count(*) AS n FROM message_search WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((db.query('SELECT count(*) AS n FROM call_turns WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((db.query('SELECT count(*) AS n FROM event_archive_blocks WHERE session_id = 2').get() as { n: number }).n).toBeGreaterThan(0);
+  expect((db.query('SELECT count(*) AS n FROM message_search WHERE session_id = 2').get() as { n: number }).n).toBeGreaterThan(0);
+  expect(eventById(db, other)?.session_id).toBe(2);
+  expect(() => verifyEventArchive(db)).not.toThrow();
+  db.close();
+
+  const dropped = openDatabase(':memory:');
+  restoreReplies(dropped);
+  writeEvent(dropped, 1, { type: 'user', callId: 'call-drop', message: { role: 'user', content: 'звонок при удалённой таблице' } });
+  writeEvent(dropped, 2, { type: 'result', result: 'чужая сессия' });
+  archiveEvents(dropped, { sessions: [1, 2], keepRecent: 0, blockBytes: 1024 });
+  dropped.run('DROP TABLE event_archive_index');
+  const cleaned = deleteArchivedEvents(dropped, 1);
+  expect(cleaned.blocks).toBeGreaterThan(0);
+  expect((dropped.query('SELECT count(*) AS n FROM event_archive_blocks WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((dropped.query('SELECT count(*) AS n FROM message_search WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((dropped.query('SELECT count(*) AS n FROM call_turns WHERE session_id = 1').get() as { n: number }).n).toBe(0);
+  expect((dropped.query('SELECT count(*) AS n FROM event_archive_blocks WHERE session_id = 2').get() as { n: number }).n).toBeGreaterThan(0);
+  dropped.close();
+});
+
+test('replies проверяет сессию, конфликт rowid и не двигает курсор при отсутствии события', () => {
+  const db = openDatabase(':memory:');
+  restoreReplies(db);
+  const first = writeEvent(db, 1, { type: 'result', result: 'первый ответ' });
+  const gap = writeEvent(db, 1, { type: 'result', result: 'удалённый ответ' });
+  const third = writeEvent(db, 1, { type: 'result', result: 'третий ответ' });
+  db.run('DELETE FROM events WHERE rowid = ?', [gap]);
+  for (const cursor of [first, gap, third]) db.run('INSERT INTO secretary_replies(cursor, session_id, seen) VALUES (?, ?, 0)', [cursor, 1]);
+  const page = replies(db, 0);
+  expect(page.items.map(item => item.cursor)).toEqual([first]);
+  expect(page.through).toBe(first);
+  expect(page.hasMore).toBe(true);
+  const empty = replies(db, first);
+  expect(empty.items).toEqual([]);
+  expect(empty.through).toBe(first);
+  expect(empty.hasMore).toBe(true);
+  db.close();
+
+  const conflict = openDatabase(':memory:');
+  restoreReplies(conflict);
+  const archived = writeEvent(conflict, 1, { type: 'result', result: 'архивный ответ' });
+  archiveEvents(conflict, { keepRecent: 0, blockBytes: 1024 });
+  conflict.run('INSERT INTO secretary_replies(cursor, session_id, seen) VALUES (?, ?, 0)', [archived, 1]);
+  conflict.run('INSERT INTO events(rowid, session_id, json, time) VALUES (?, ?, ?, ?)',
+    [archived, 2, JSON.stringify({ type: 'result', result: 'чужой live' }), new Date().toISOString()]);
+  expect(() => replies(conflict, 0)).toThrow();
+  expect(() => unreadReply(conflict, archived)).toThrow();
+  conflict.close();
+
+  const foreign = openDatabase(':memory:');
+  restoreReplies(foreign);
+  const foreignId = writeEvent(foreign, 2, { type: 'result', result: 'чужая сессия' });
+  foreign.run('INSERT INTO secretary_replies(cursor, session_id, seen) VALUES (?, ?, 0)', [foreignId, 1]);
+  expect(() => replies(foreign, 0)).toThrow();
+  expect(() => unreadReply(foreign, foreignId)).toThrow();
+  foreign.close();
+});
+
+test('FTS видит прямую вставку result после архивирования и prepareSearch', () => {
+  const db = openDatabase(':memory:');
+  writeEvent(db, 1, { type: 'result', result: 'обычный ответ' });
+  db.run('INSERT INTO events(session_id, json, time) VALUES (?, ?, ?)',
+    [1, JSON.stringify({ type: 'result', result: 'прямая редкая вставка' }), '2026-12-24T10:00:00.000Z']);
+  archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+  prepareSearch(db);
+  expect(recall(db, 1, 'редкая')).toHaveLength(1);
+  expect(recall(db, 1, 'обычный')).toHaveLength(1);
+  db.close();
+});
+
+test('verify обходит кеш и работает на readonly Database без изменения схемы', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-archive-readonly-'));
+  const path = join(dir, 'db.sqlite');
+  try {
+    let db = openDatabase(path);
+    writeEvent(db, 1, { type: 'result', result: 'событие' });
+    archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+    expect(eventById(db, 1)?.session_id).toBe(1);
+    expect(verifyEventArchive(db).blocks).toBe(1);
+    const block = db.query('SELECT id, data FROM event_archive_blocks LIMIT 1').get() as { id: number; data: Uint8Array };
+    const corrupted = Buffer.from(block.data); corrupted[1] ^= 0xff;
+    db.run('UPDATE event_archive_blocks SET data = ? WHERE id = ?', [corrupted, block.id]);
+    expect(() => verifyEventArchive(db)).toThrow();
+    db.close();
+    const ro = new Database(path, { readonly: true });
+    try {
+      const before = ro.query("SELECT group_concat(name || ':' || sql, '|') AS schema FROM sqlite_master").get();
+      expect(() => verifyEventArchive(ro)).toThrow();
+      expect(() => eventArchiveStatus(ro)).not.toThrow();
+      const after = ro.query("SELECT group_concat(name || ':' || sql, '|') AS schema FROM sqlite_master").get();
+      expect(after).toEqual(before);
+    } finally { ro.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('day-summary читает архив без restore и работает на readonly базе', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-day-summary-'));
+  const path = join(dir, 'db.sqlite');
+  try {
+    const db = openDatabase(path);
+    db.run("INSERT INTO sessions(id, parent_id, harness, model, folder, status) VALUES (1, NULL, 'claude', 'opus', '/tmp', 'idle')");
+    writeEvent(db, 1, { type: 'result', result: 'Архивный итог дня' }, '2026-12-24T10:00:00.000Z');
+    writeEvent(db, 1, { type: 'result', result: 'Живой итог дня' }, '2026-12-24T11:00:00.000Z');
+    archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+    db.close();
+    const ro = new Database(path, { readonly: true });
+    try {
+      const rows = daySummary(ro, '2026-12-24') as any[];
+      expect(rows.map(row => row.text)).toEqual(['Живой итог дня']);
+    } finally { ro.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+
+test('CLI verify/status работают readonly и не создают схему архива', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-cli-readonly-'));
+  const path = join(dir, 'db.sqlite');
+  try {
+    let db = openDatabase(path);
+    writeEvent(db, 1, { type: 'result', result: 'обычное событие' });
+    db.close();
+    const schemaBefore = new Database(path, { readonly: true }).query("SELECT group_concat(name || ':' || sql, '|') AS s FROM sqlite_master").get();
+    const script = join(import.meta.dir, '..', 'scripts', 'sqlite-maintenance.ts');
+    const env = { ...process.env, HOME: dir };
+    for (const command of ['events-status', 'events-verify']) {
+      const result = Bun.spawnSync([process.execPath, script, command, path], { env });
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout.toString()).archive).toBe(false);
+    }
+    const schemaAfter = new Database(path, { readonly: true }).query("SELECT group_concat(name || ':' || sql, '|') AS s FROM sqlite_master").get();
+    expect(schemaAfter).toEqual(schemaBefore);
+    db = openDatabase(path);
+    archiveEvents(db, { keepRecent: 0, blockBytes: 1024 });
+    db.close();
+    const verify = Bun.spawnSync([process.execPath, script, 'events-verify', path], { env });
+    expect(verify.exitCode).toBe(0);
+    expect(JSON.parse(verify.stdout.toString()).events).toBe(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
-import { eventById } from './event-archive';
+import { eventById, eventsByRowids } from './event-archive';
 
 // Only references. Text stays in events, under its original visibility and forgetting boundary.
 export function prepareCommitments(db: Database) {
@@ -49,24 +49,31 @@ export function attest(db:Database, text:string, event:number, id:number) {
 
 export function preferences(db: Database) {
   const counts = new Map<string,number>();
-  const rows = db.query<{ id: number; session: number; input: number }, []>(`
-    SELECT id, session, input FROM request_steps
-    WHERE kind='request' AND turn_id IS NOT NULL AND input IS NOT NULL
-    ORDER BY id DESC`).all();
   let matched = 0;
-  for (const step of rows) {
-    const row = eventById(db, step.input);
-    if (!row || row.session_id !== step.session) continue;
-    const event = JSON.parse(row.json);
-    if (event?.queueId !== step.id) continue;
-    if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
-    const text = event?.message?.content;
-    matched++;
-    if (typeof text === 'string' && /^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) {
-      const value = text.trim();
-      counts.set(value,(counts.get(value) ?? 0)+1);
+  let cursor = Number.MAX_SAFE_INTEGER;
+  while (matched < 100) {
+    const steps = db.query<{ id: number; session: number; input: number }, [number]>(`
+      SELECT id, session, input FROM request_steps
+      WHERE kind='request' AND turn_id IS NOT NULL AND input IS NOT NULL AND id < ?
+      ORDER BY id DESC LIMIT 64`).all(cursor);
+    if (!steps.length) break;
+    cursor = steps[steps.length - 1].id;
+    const rows = eventsByRowids(db, steps.map(step => step.input));
+    for (const step of steps) {
+      const row = rows.get(step.input);
+      if (!row || row.session_id !== step.session) continue;
+      const event = JSON.parse(row.json);
+      if (event?.queueId !== step.id) continue;
+      if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
+      const text = event?.message?.content;
+      matched++;
+      if (typeof text === 'string' && /^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) {
+        const value = text.trim();
+        counts.set(value,(counts.get(value) ?? 0)+1);
+      }
+      if (matched >= 100) break;
     }
-    if (matched >= 100) break;
+    if (steps.length < 64) break;
   }
   return [...counts].filter(([,n])=>n>=2).map(([value])=>({value})).slice(0,5);
 }
@@ -91,9 +98,10 @@ export function weekly(db: Database, after:number, before = Number.MAX_SAFE_INTE
   WHERE a.hidden=0 AND (s.input IS NULL OR s.input>coalesce(
     (SELECT after_event FROM fact_bindings WHERE session_id=s.session),0))
   ORDER BY s.id`).all(now-7*86400000,before,after);
-  for (const row of rows) {
-    if (row.kind !== 'request' || row.turn_id === null || row.input === null) continue;
-    const eventRow = eventById(db, row.input);
+  const needed = rows.filter(row => row.kind === 'request' && row.turn_id !== null && row.input !== null);
+  const events = eventsByRowids(db, needed.map(row => row.input!));
+  for (const row of needed) {
+    const eventRow = events.get(row.input!);
     if (!eventRow || eventRow.session_id !== row.session) continue;
     const event = JSON.parse(eventRow.json);
     if (event?.queueId !== row.id) continue;
