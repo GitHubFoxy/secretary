@@ -4,7 +4,7 @@ import { chatMessage } from './chat';
 import { Database } from 'bun:sqlite';
 import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
-import { existsSync, linkSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 
 export function migrateDatabase(source: string, destination: string) {
@@ -22,6 +22,18 @@ export function migrateDatabase(source: string, destination: string) {
 }
 
 export function openDatabase(path: string) {
+  // SQLite inherits the database mode for newly created WAL and shared memory.
+  if (path !== ':memory:' && process.platform !== 'win32') {
+    for (const file of [path, path + '-wal', path + '-shm']) {
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (!info) {
+        if (file === path) closeSync(openSync(path, 'wx', 0o600));
+        continue;
+      }
+      if (!info.isFile() || info.nlink !== 1) throw Error('Ожидался отдельный файл базы Host');
+      if ((info.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
+    }
+  }
   const db = new Database(path, { create: true });
   db.run('PRAGMA busy_timeout = 5000');
   db.run('PRAGMA journal_mode = WAL');
