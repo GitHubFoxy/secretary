@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -148,7 +148,7 @@ test('MCP: agy входит в выбор send/list, Specialist и Worker нас
   expect(env.sessions.get(worker.data.id).info).toMatchObject({ parent_id: created.data.id, harness: 'agy', model: 'opus' });
 });
 
-test('Specialist изолирован на своих детях, наследует folder, а Worker не имеет доступа к внутреннему MCP', async () => {
+test('Specialist изолирован на своих детях, наследует folder, а Worker получает только свой recall', async () => {
   const env = setup();
   servers.push(env.server);
 
@@ -166,7 +166,8 @@ test('Specialist изолирован на своих детях, наследу
   expect((await env.callTool(s1, 'stop', { id: s2 })).isError).toBe(true);
 
   const denied = await env.rpc(childId, 'tools/list');
-  expect(denied.status).toBe(401);
+  expect(denied.body.result.tools.map((t:any)=>t.name)).toEqual(['recall']);
+  expect((await env.callTool(childId, 'list')).isError).toBe(true);
 
   await env.callTool(1, 'stop', { id: s1 });
   expect(env.calls[0].options.stop.aborted).toBe(true);
@@ -351,7 +352,7 @@ test('расписания доступны Specialist только для се�
   expect((await env.callTool(first, 'schedule_add', { message: 'чужой', session_id: second, cron: '* * * * *' })).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_add', { message: 'worker', session_id: worker, cron: '* * * * *' })).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_list')).data).toHaveLength(2);
-  expect((await env.rpc(worker, 'tools/list')).status).toBe(401);
+  expect((await env.callTool(worker, 'schedule_list')).isError).toBe(true);
 });
 
  test('hide управляет только непосредственными детьми', async () => {
@@ -1098,13 +1099,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1273,7 +1274,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);
@@ -2225,14 +2226,14 @@ test('Worker Groups: две фичи, уточнение, независимое
   expect((await send(specialist, request)).id).toBe(a);
   expect(calls).toHaveLength(2);
   expect(calls[0].options.mcpRole).toBe('worker');
-  expect((await rpc(a,'tools/list')).body.result.tools.map((t:any)=>t.name).sort()).toEqual(['list','read','send','stop']);
+  expect((await rpc(a,'tools/list')).body.result.tools.map((t:any)=>t.name).sort()).toEqual(['change_model','list','read','recall','send','stop']);
   expect((await callTool(a,'send',{...task('Ещё','Нет'),group:true})).isError).toBe(true);
   expect((await callTool(a,'send',{name:'Без UUID',message:'Нет'})).isError).toBe(true);
   const review = task('Ревью','Проверь шапку');
   const child = (await send(a,review)).id;
   calls[2].start();
   expect((await send(a,review)).id).toBe(child);
-  expect(calls[2].options.mcpToken).toBeUndefined();
+  expect((await rpc(child,'tools/list')).body.result.tools.map((t:any)=>t.name)).toEqual(['recall']);
   expect((await callTool(a,'read',{id:child,raw:true})).isError).toBe(true);
   expect((await callTool(a,'note_list')).isError).toBe(true);
   const other = (await send(b,task('Тесты','Проверь очередь'))).id;

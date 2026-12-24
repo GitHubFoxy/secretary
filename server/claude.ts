@@ -33,6 +33,7 @@ export const claudeTurn: Turn = async (options, text, images) => {
     harness.write({ type: 'user', message: { role: 'user', content } });
     onAbort(options.interrupt, () => harness.write({ type: 'control_request', request_id: crypto.randomUUID(), request: { subtype: 'interrupt' } }));
     await readJsonLines(harness.child.stdout, event => {
+      if (event.type === 'system' && event.subtype === 'init' && typeof event.model === 'string') options.onModel?.(event.model);
       if (event.session_id) options.onSessionId(event.session_id);
       // Claude Code sends no receipt: its first event after the message means it has read it.
       if (!accepted) { accepted = true; options.onAccepted(); }

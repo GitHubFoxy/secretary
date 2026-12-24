@@ -130,11 +130,22 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       ? await request('session/resume', { sessionId: options.resumeId, cwd: options.folder, mcpServers: servers, ...meta })
       : await request('session/new', { cwd: options.folder, mcpServers: servers, ...meta });
     sessionId = options.resumeId ?? session.sessionId;
+    let observed: string | undefined, effort: string | undefined;
+    async function configure(configId:string, value:string) {
+      const result = await request('session/set_config_option', {sessionId,configId,value});
+      for (const option of result?.configOptions ?? []) {
+        if (option.id === 'model') observed = option.currentValue;
+        if (option.id === spec.reasoningConfigId) effort = option.currentValue;
+      }
+    }
+    if (aborted()) return false;
+    if (options.model && options.model !== 'default') await configure('model',options.model);
+    if (aborted()) return false;
+    if (options.reasoning !== null) await configure(spec.reasoningConfigId,options.reasoning);
+    if (observed && options.model && options.model !== 'default' && observed !== options.model) throw Error('ACP подтвердил другую модель');
+    if (effort && options.reasoning !== null && effort !== options.reasoning) throw Error('ACP подтвердил другой reasoning');
+    if (observed) options.onModel?.(observed,effort);
     options.onSessionId(sessionId);
-    if (aborted()) return false;
-    if (options.model && options.model !== 'default') await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
-    if (aborted()) return false;
-    if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: spec.reasoningConfigId, value: options.reasoning });
     if (aborted()) return false;
     if (spec.name === 'OpenCode' && initialized?._meta?.steering?.supported === true && !options.compact) {
       steer = async (text, onDispatching) => {
