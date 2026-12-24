@@ -20,7 +20,7 @@
   <summary>Процедурные навыки · {data.enabled ? 'включены' : 'выключены'}</summary>
   <fieldset disabled={busy}>
     {#if data.ownerOnly}
-      <p class="my-2 text-neutral-400">Только основной чат Codex. Host готовит черновик из вашей поправки без вызова модели. После одобрения правило добавляется к обычному запросу с прежними инструментами и историей. Оно может сохраниться в истории Codex.</p>
+      <p class="my-2 text-neutral-400">Только основной чат Codex. Host готовит черновик из вашей поправки без вызова модели. В подходящем ходе Codex увидит правило в описании инструмента проверки статуса. В текст сообщения оно не добавляется. Модель может отразить его в ответе.</p>
     {:else}
     <p class="my-2 text-neutral-400">Только основной чат. Модель получает задачу без истории и инструментов. Для разбора передаются проверенные примеры и ваша поправка.</p>
     {/if}
@@ -61,13 +61,14 @@
         {@const current = s.versions.find(v=>v.id===s.active)}
         <section class="mt-3 space-y-2 border-t border-neutral-800 pt-3">
           <h3 class="font-medium">{s.kind} · {s.archived?'архив':current?'версия '+s.active:'обучение'} {s.stale?'· давно не использовался':''}</h3>
-          {#if current?.automatic && !s.archived}<p>Автоматически по первым двум словам «{s.kind}».</p>{/if}
+          {#if current?.otherSettings}<p>Правило не применяется с текущими настройками модели.</p>{/if}
+          {#if current?.automatic && !s.archived && !current.otherSettings}<p>Автоматически по первым двум словам «{s.kind}».</p>{/if}
           <p class="text-neutral-400">Применений {s.uses} · Примеров {s.pending?s.pending.examples.length:s.signals} из 2</p>
           {#if s.pending}
             <div class="space-y-2 rounded-lg bg-neutral-900 p-3">
               <strong>{current?'Изменить процедуру':'Создать процедуру'}</strong>
               {#if s.pending.ownerOnly}
-                <p>В обычный ввод Codex попадёт только ваше правило. Задача сохранит доступ к обычным инструментам. Проверьте текст и область применения.</p>
+                <p>Codex получит название класса и одобренное правило в описании procedure_status. Задача сохранит доступ к обычным инструментам. Проверьте текст и область применения.</p>
                 {#if !s.pending.automatic}<p>Вызов по началу «{s.kind}: ».</p>{/if}
               {/if}
               {#if s.pending.automatic}<p>Применять автоматически к задачам, начинающимся со слов «{s.kind}».</p>{/if}
@@ -78,7 +79,7 @@
               {#each diff(current?.files??{},s.pending.files) as line}
                 <p class:text-emerald-300={line.startsWith('+')} class:text-red-300={line.startsWith('−')}>{line}</p>
               {/each}
-              <button class="btn-ghost" disabled={s.locked||s.pinned} onclick={()=>decide('approve',s.kind)}>Одобрить</button>
+              <button class="btn-ghost" disabled={s.locked||s.pinned||s.pending.otherSettings} onclick={()=>decide('approve',s.kind)}>Одобрить</button>
               <button class="btn-ghost" disabled={s.locked} onclick={()=>decide('reject',s.kind)}>Отклонить</button>
             </div>
           {/if}
@@ -90,7 +91,9 @@
                 <p class="whitespace-pre-line">{body}</p>
               {/each}
               <p class="my-2 text-xs text-neutral-400">{v.hash}</p>
-              {#if s.archived || s.active!==v.id}
+              {#if v.withdrawn}<p>Версия отозвана при изменении памяти.</p>
+              {:else if v.otherSettings}<p>Другие настройки модели.</p>
+              {:else if s.archived || s.active!==v.id}
                 <button class="btn-ghost" disabled={s.locked||s.pinned} onclick={()=>decide('restore',s.kind,v.id)}>Восстановить версию {v.id}</button>
               {/if}
             </details>

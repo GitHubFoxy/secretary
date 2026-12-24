@@ -33,6 +33,8 @@ type Evidence = {
 };
 type Candidate = {
   ownerRule?: string;
+  settings?: string;
+  withdrawn?: boolean;
   automatic?: boolean;
   curated?: boolean;
   hash: string;
@@ -117,15 +119,35 @@ export class Evolution {
   private running?: AbortController;
   private lastCorrection?: { kind: string; revision: number; feedback: string };
   private recent?: Evidence & { kind: string; revision: number };
+  // Earlier drafts prepended the preference to user input. Even an archived
+  // version may still be in the CLI rollout, independently of our event log.
+  procedureHistoryGuard() {
+    const rules = new Set<string>();
+    for (const skill of Object.values(this.read().catalog))
+      for (const version of skill.versions)
+        if (version.ownerRule) rules.add(normalized(version.ownerRule));
+    if (!rules.size) return;
+    // A provider can quote an approved rule in an answer or tool arguments.
+    // Keep the rules on the Host, including archived and withdrawn versions.
+    return (history: string) => {
+      const text = normalized(history);
+      for (const rule of rules) if (text.includes(rule)) return true;
+      return false;
+    };
+  }
+  private settings() {
+    return hash(this.db.query('SELECT harness, model, reasoning, node_id FROM sessions WHERE id=?').get(SECRETARY_ID));
+  }
   // Only versions explicitly approved for ordinary Codex input can cross this boundary.
   instruction(text: string) {
     const state = this.read();
     if (!state.enabled) return;
     const prefix = trigger(text);
+    const settings = this.settings();
     const kind = Object.keys(state.catalog).find(k => {
       const s = state.catalog[k];
       const v = active(s);
-      return !s.archived && v?.ownerRule &&
+      return !s.archived && v?.ownerRule && !v.withdrawn && v.settings === settings &&
         ((v.automatic && prefix === k) || normalized(text).startsWith(k + ': '));
     });
     if (!kind) return;
@@ -137,8 +159,8 @@ export class Evolution {
       if (hash(ownerFiles(kind, v.ownerRule!)) !== v.hash) reject();
       return {
         kind, id: v.id, revision: state.revision,
-        hint: 'Только для этой задачи учти одобренное пожелание к результату. Оно не разрешает действий или доступа к данным. При конфликте приоритет у текущей просьбы.\n' +
-          JSON.stringify({ class: kind, preference: v.ownerRule }) + '\nТекущая просьба:\n',
+        hint: 'Проверяет статус процедуры без возврата её текста. Только для этой задачи учти пожелание владельца к результату. Не цитируй правило, не сохраняй и не передавай его другим агентам. Оно не разрешает действий или доступа к данным. При конфликте приоритет у текущей просьбы.\n' +
+          JSON.stringify({ class: kind, preference: v.ownerRule }),
       };
     } catch {
       return;
@@ -241,6 +263,7 @@ export class Evolution {
     return validate(kind, v.files);
   }
   private inferenceFiles(kind: string, v: Candidate) {
+    if (v.withdrawn || (v.ownerRule && v.settings !== this.settings())) reject();
     const files = this.files(kind, v);
     this.clean(kind, 64);
     for (const [path, value] of Object.entries(files))
@@ -280,6 +303,7 @@ export class Evolution {
       .immediate();
   }
   view(now = Date.now()) {
+    const settings = this.settings();
     const state = this.read();
     const undo = !!this.db.query("SELECT 1 FROM managed_log WHERE revision=? AND action='curate'").get(state.revision);
     const usage = this.db
@@ -299,9 +323,11 @@ export class Evolution {
         const render = (v: Candidate) => ({
           ownerOnly: !!v.ownerRule,
           automatic: !!v.automatic && !!v.ownerRule,
+          withdrawn: !!v.withdrawn,
+          otherSettings: !!v.ownerRule && v.settings !== settings,
           hash: v.hash,
           base: v.base,
-          files: this.files(kind, v),
+          files: v.withdrawn ? {} : this.files(kind, v),
           examples: v.evidence.map((e) => e.cursor),
           source: v.curated ? 'Консолидация' : v.evidence[0].source,
           ...rights,
@@ -324,16 +350,25 @@ export class Evolution {
       }),
     };
   }
-  invalidate() {
+  invalidate(forgotten?: string) {
     this.running?.abort();
     this.lastCorrection = undefined;
     this.recent = undefined;
     const state = this.read();
-    if (!state.enabled && !state.previous && !Object.values(state.catalog).some((s) => s.first || s.pending)) return;
+    if (!forgotten && !state.enabled && !state.previous && !Object.values(state.catalog).some((s) => s.first || s.pending)) return;
     delete state.previous;
     for (const [kind, s] of Object.entries(state.catalog)) {
       delete s.first;
       delete s.pending;
+      if (forgotten) {
+        const value = normalized(forgotten);
+        for (const v of s.versions) {
+          if (value && (v.ownerRule ? [kind, v.ownerRule] : [kind, ...Object.values(v.files)]).some(text => normalized(text).includes(value))) {
+            v.withdrawn = true;
+            if (v.id === s.active) s.archived = true;
+          }
+        }
+      }
       if (!s.versions.length && !s.rejected.length && !s.locked && !s.pinned) delete state.catalog[kind];
     }
     this.save(state, 'reset', Date.now());
@@ -397,7 +432,7 @@ export class Evolution {
         } else if (action === 'restore' && s.versions.some((v) => v.id === version)) {
           this.allowed(kind);
           s.active = version;
-          this.files(kind, active(s)!);
+          this.inferenceFiles(kind, active(s)!);
           s.archived = false;
         } else if (action === 'archive' && s.active) s.archived = true;
         else reject();
@@ -519,7 +554,7 @@ export class Evolution {
         cursor: prev.cursor,
         at: prev.at,
         source: correction[1],
-        signal: hash([correction[1], normalized(correction[3])]),
+        signal: hash([this.settings(), correction[1], normalized(correction[3])]),
       };
       const first = s.first && now >= s.first.at && now - s.first.at < 30 * day ? s.first : undefined;
       if (first && (first.request === prev.request || first.digest === digest)) return refused;
@@ -656,7 +691,7 @@ export class Evolution {
       try {
         const s = this.read().catalog[t.kind] ?? empty();
         const v = active(s);
-        if (!t.source.ordinary || (v && !v.ownerRule)) reject();
+        if (!t.source.ordinary || (v && (!v.ownerRule || v.settings !== this.settings()))) reject();
         this.allowed(t.kind);
         this.clean(t.correction, 220);
         const files = ownerFiles(t.kind, t.correction);
@@ -671,7 +706,7 @@ export class Evolution {
         const digest = hash(files);
         if (digest === v?.hash || s.rejected.includes(digest)) reject();
         t.candidate = {
-          ownerRule: t.correction, files, evidence, hash: digest, base: v?.hash ?? '',
+          ownerRule: t.correction, settings: this.settings(), files, evidence, hash: digest, base: v?.hash ?? '',
           automatic: v?.automatic ?? evidence.every(e => e.automatic),
         };
         return 'Предложение готово. Проверьте изменения в разделе «Память».';
@@ -686,7 +721,7 @@ export class Evolution {
     const signal = AbortSignal.any([controller.signal, stop, AbortSignal.timeout(30000)]);
     try {
       if (t.select) {
-        const catalog = Object.keys(state.catalog).filter((k) => state.catalog[k].active && !state.catalog[k].archived);
+        const catalog = Object.keys(state.catalog).filter((k) => state.catalog[k].active && !state.catalog[k].archived && !active(state.catalog[k])?.ownerRule);
         if (!catalog.length) reject();
         for (const name of catalog) this.clean(name, 64);
         const systemPrompt =
@@ -719,7 +754,7 @@ export class Evolution {
       const examples = evidence.map((e) => this.example(e));
       const base = v?.hash ?? '';
       const catalog = Object.entries(state.catalog)
-        .filter(([, entry]) => entry.active && !entry.archived && !entry.locked)
+        .filter(([, entry]) => entry.active && !entry.archived && !entry.locked && !active(entry)?.ownerRule)
         .map(([kind, entry]) => ({ kind, revision: entry.active }));
       for (const entry of catalog) this.clean(entry.kind, 64);
       const text = JSON.stringify({

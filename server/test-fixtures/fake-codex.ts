@@ -26,6 +26,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ id, result: { outcome: 'reset' } });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
+    if (method === 'thread/resume' && !params.excludeTurns && process.cwd().includes('legacy-procedure')) {
+      const turns = [{ items: [{ text: 'Только для этой задачи учти одобренное пожелание к результату.' }] }];
+      return send({ id, result: { thread: { id: params.threadId, turns } } });
+    }
     prompt = params.developerInstructions;
     model = params.model;
     return setTimeout(() => send({ id, result: { thread } }), process.cwd().includes('slow-thread') ? 300 : 0);

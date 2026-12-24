@@ -56,7 +56,7 @@
   }
 
   function forget({ key, version }) {
-    if (confirm(`Забыть «${key}»? Чат и файлы Markdown сохранятся.`))
+    if (confirm(`Забыть «${key}»? Чат и файлы Markdown сохранятся. Следующий ход начнётся без прежнего контекста модели. Версии процедур с этим значением будут отозваны.`))
       mutate({ type: 'factForget', key, version });
   }
 

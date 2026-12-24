@@ -108,7 +108,7 @@ export class FactAccess {
     this.change(cmd.scope, () => {
       const saved = this.facts.save(cmd.scope, {key:cmd.key, value:cmd.value, version:cmd.version, source});
       return cmd.version !== 0 && saved.version !== cmd.version;
-    });
+    }, cmd.version);
   }
 
   forget(cmd: Target & {key:string; version:number}) {
@@ -116,18 +116,20 @@ export class FactAccess {
     this.change(cmd.scope, () => {
       this.facts.forget(cmd.scope, cmd.key, cmd.version);
       return true;
-    });
+    }, cmd.version);
   }
 
-  private change(scope: string, write: () => boolean) {
+  private change(scope: string, write: () => boolean, version?: number) {
     const members = this.members(scope);
     if (members.some(s => s.busy || s.info.status === 'running' || s.queue.length))
       throw new Error('Дождитесь завершения работы и очереди связанных тредов');
     // Old answers may paraphrase the value. Keep them in the Owner UI, but never replay
     // earlier events into the model after a correction or deletion.
     const reset = this.db.transaction(() => {
+      const previous = version ? this.db.query<{value:string}, [string,number]>(
+        'SELECT value FROM facts WHERE scope=? AND version=?').get(scope,version) : null;
       if (!write()) return false;
-      if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate();
+      if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate(previous?.value);
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
         this.db.run('DELETE FROM request_steps WHERE session=?',[id]);

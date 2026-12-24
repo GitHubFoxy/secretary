@@ -113,9 +113,18 @@ export const codexTurn: Turn = async (options, text, images) => {
     const start = await codexThreadStart(options);
     const { developerInstructions } = start;
     const thread = options.resumeId
-      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: true, developerInstructions })
+      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.procedureHistoryGuard, developerInstructions })
       : await request('thread/start', start);
     threadId = thread.thread.id;
+    if (options.procedureHistoryGuard) {
+      const turns = thread.thread.turns;
+      if (threadId !== options.resumeId || !Array.isArray(turns))
+        throw Error('Не удалось проверить прежний контекст Codex. Запрос не отправлен.');
+      const history = JSON.stringify(turns);
+      if (history.includes('Только для этой задачи учти одобренное пожелание к результату.') ||
+          options.procedureHistoryGuard(history))
+        throw Error('В истории Codex обнаружено правило прежней версии или его цитата. Запрос не отправлен. Для продолжения явно начните новый контекст.');
+    }
     options.onSessionId(threadId);
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.compact) {

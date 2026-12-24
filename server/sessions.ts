@@ -104,7 +104,7 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
-    const token = session?.inPilot ? session.skillToken : session?.replyToken ?? this.tokens.get(id);
+    const token = session?.inPilot ? session.skillToken : session?.procedureToken ?? session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && this.isGroupLead(row));
