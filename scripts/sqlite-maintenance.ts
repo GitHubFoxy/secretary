@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync } from 'node:fs';
+import { canonicalRegularSource } from '../server/sqlite-files';
 import { Database } from 'bun:sqlite';
 import { openDatabase } from '../server/database';
 import {
@@ -60,7 +60,7 @@ function sessionIds(values: Map<string, string[]>) {
 }
 
 function openReadonly(path: string) {
-  const db = new Database(path, { readonly: true });
+  const db = new Database(canonicalRegularSource(path), { readonly: true });
   db.run('PRAGMA busy_timeout = 5000');
   return db;
 }
@@ -89,7 +89,6 @@ try {
   } else if (command === 'events-compress') {
     const { positional, values } = parse(rest, ['--session', '--keep-recent', '--before-rowid', '--before-time', '--block-bytes', '--zstd-level', '--max-event-bytes']);
     if (positional.length !== 1) throw new Error('Нужен путь базы данных');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     const sessions = sessionIds(values);
     const keepLatest = values.get('--keep-recent')?.at(-1);
     const beforeRowid = values.get('--before-rowid')?.at(-1);
@@ -97,7 +96,7 @@ try {
     const blockBytes = values.get('--block-bytes')?.at(-1);
     const zstdLevel = values.get('--zstd-level')?.at(-1);
     const maxEventBytes = values.get('--max-event-bytes')?.at(-1);
-    const db = openDatabase(positional[0]);
+    const db = openDatabase(canonicalRegularSource(positional[0]));
     try {
       print(archiveEvents(db, {
         sessions,
@@ -112,16 +111,14 @@ try {
   } else if (command === 'events-restore') {
     const { positional, values, booleans } = parse(rest, ['--session'], ['--no-verify']);
     if (positional.length !== 1) throw new Error('Нужен путь базы данных');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     const sessions = sessionIds(values);
-    const db = openDatabase(positional[0]);
+    const db = openDatabase(canonicalRegularSource(positional[0]));
     try {
       print(restoreArchivedEvents(db, { sessions, verify: !booleans.has('--no-verify') }));
     } finally { db.close(); }
   } else if (command === 'events-verify') {
     const { positional } = parse(rest, []);
     if (positional.length !== 1) throw new Error('Нужен путь базы данных');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     const db = openReadonly(positional[0]);
     try {
       if (!hasEventArchive(db)) print({ blocks: 0, events: 0, bytes: 0, compressedBytes: 0, archive: false });
@@ -130,21 +127,18 @@ try {
   } else if (command === 'events-status') {
     const { positional } = parse(rest, []);
     if (positional.length !== 1) throw new Error('Нужен путь базы данных');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     const db = openReadonly(positional[0]);
     try { print({ ...eventArchiveStatus(db), archive: hasEventArchive(db) }); }
     finally { db.close(); }
   } else if (command === 'day-summary') {
     const { positional } = parse(rest, []);
     if (positional.length !== 2) throw new Error('Нужны путь базы данных и дата YYYY-MM-DD');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     const db = openReadonly(positional[0]);
     try { console.log(JSON.stringify(daySummary(db, positional[1]))); }
     finally { db.close(); }
   } else if (command === 'compact') {
     const { positional, booleans } = parse(rest, [], ['--overwrite', '--skip-sqlite-check']);
     if (positional.length !== 2) throw new Error('Нужны исходная и компактная базы данных');
-    if (!existsSync(positional[0])) throw new Error('База данных не найдена');
     print(compactDatabase(positional[0], positional[1], {
       overwrite: booleans.has('--overwrite'),
       verifySqlite: !booleans.has('--skip-sqlite-check'),

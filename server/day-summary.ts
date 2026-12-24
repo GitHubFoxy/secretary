@@ -12,7 +12,7 @@ const query = `WITH activity AS (
   FROM events e
   WHERE e.time >= ? AND e.time < ? AND json_valid(e.json)
 ), selected AS (
-  SELECT *, row_number() OVER (PARTITION BY session_id ORDER BY CASE WHEN answer IS NOT NULL THEN 0 ELSE 1 END, rid DESC) AS rank
+  SELECT *
   FROM activity WHERE (type = 'user' AND typeof(message) = 'text' AND message != '') OR (answer IS NOT NULL AND answer != '' AND answer NOT LIKE 'NO_REPLY%')
 )
 SELECT s.id, s.name, s.folder, s.parent_id,
@@ -34,7 +34,7 @@ export function daySummary(db: Database, day: string) {
     const insert = db.prepare('INSERT INTO temp.day_summary_events(rowid, session_id, json, time) VALUES (?, ?, ?, ?)');
     for (const row of db.query<{ rowid: number; session_id: number; json: string; time: string }, [string, string]>(
       'SELECT rowid, session_id, json, time FROM main.events WHERE time >= ? AND time < ? ORDER BY rowid'
-    ).all(bounds.start, bounds.end)) insert.run(row.rowid, row.session_id, row.json, row.time);
+    ).iterate(bounds.start, bounds.end)) insert.run(row.rowid, row.session_id, row.json, row.time);
     for (const event of archivedEventsInTimeRange(db, bounds.start, bounds.end))
       insert.run(event.rowid, event.session_id, event.json, event.time);
     db.run('CREATE TEMP VIEW events AS SELECT rowid, session_id, json, time FROM temp.day_summary_events');

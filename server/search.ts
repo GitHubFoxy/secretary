@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { chatMessage } from './chat';
-import { eventById, eventRows, eventSessionIds, hasEventArchive, parseEventRow } from './event-archive';
+import { eventById, eventRows, eventSessionIds, hasEventArchive, parseEventRow, verifyEventArchive } from './event-archive';
 
 const projectionVersion = 3;
 
@@ -27,12 +27,12 @@ export function prepareSearch(db: Database) {
     const hadProgress = columns.some(column => column.name === 'scanned_through');
     if (!hadProgress) db.run('ALTER TABLE search_projection ADD COLUMN scanned_through INTEGER NOT NULL DEFAULT 0');
     const row = db.query('SELECT version, scanned_through FROM search_projection LIMIT 1').get() as { version: number; scanned_through: number | null } | null;
-    let archived = false;
-    try { archived = hasEventArchive(db); } catch { archived = false; }
+    const archived = hasEventArchive(db);
     const archivedVersion = archived ? archiveSearchVersion(db) : null;
     const rebuild = !row || row.version !== projectionVersion || (archived && archivedVersion !== projectionVersion);
     const maxLive = (db.query('SELECT coalesce(max(rowid), 0) AS id FROM events').get() as { id: number }).id;
     if (rebuild) {
+      if (archived) verifyEventArchive(db);
       db.run('DROP TRIGGER IF EXISTS events_search_delete');
       db.run('DELETE FROM message_search');
       db.run('DELETE FROM search_projection');

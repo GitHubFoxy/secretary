@@ -139,7 +139,7 @@ function layoutFromFd(fd: number): Layout {
 }
 
 export function verifySqliteFile(path: string) {
-  const db = new Database(path, { readonly: true });
+  const db = new Database(canonicalRegularSource(path), { readonly: true });
   try {
     const rows = db.query('PRAGMA integrity_check').all() as { integrity_check: string }[];
     if (rows.length !== 1 || rows[0].integrity_check !== 'ok') throw new Error('Резервная копия повреждена');
@@ -173,7 +173,7 @@ function decodeEntry(fd: number, entry: IndexEntry) {
 }
 
 export function verifyBackupArchive(archive: string): BackupArchiveStats {
-  const fd = openSync(archive, 'r');
+  const fd = openSync(canonicalRegularSource(archive), 'r');
   try {
     const layout = layoutFromFd(fd);
     const digest = createHash('sha256');
@@ -303,7 +303,7 @@ export function compressBackup(source: string, destination: string, options: Com
 }
 
 export function restoreBackupArchive(archive: string, destination: string, options: RestoreBackupOptions = {}): BackupArchiveStats {
-  if (!existsSync(archive)) throw new Error('Архив резервной копии не найден');
+  archive = canonicalRegularSource(archive);
   const { parentReal, destPath } = canonicalDestination(archive, destination);
   if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
   assertNoDestinationSidecars(destPath);

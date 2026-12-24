@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { linkSync, existsSync, symlinkSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, writeEvent } from './database';
@@ -254,8 +254,7 @@ test('подмена любых полей индекса отклоняется
     expect(() => restoreArchivedEvents(db, { verify: false })).toThrow();
     expect(counts(db)).toEqual(before);
     expect(() => eventById(db, ids[0])).toThrow();
-    if (sql.includes('block_id')) expect([...eventRows(db, 1, { order: 'asc' })]).toHaveLength(3);
-    else expect(() => [...eventRows(db, 1, { order: 'asc' })]).toThrow();
+    expect(() => [...eventRows(db, 1, { order: 'asc' })]).toThrow();
     db.close();
   }
 });
@@ -590,4 +589,79 @@ test('day-summary не зависит от подмены времени в ин
       expect(rows.map(row => row.text)).toContain('НОВЫЙ ИТОГ ДНЯ');
     } finally { ro.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('обслуживание отклоняет ссылки до открытия WAL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sqlite-links-'));
+  const path = join(dir, 'source');
+  const db = openDatabase(path);
+  try {
+    writeEvent(db, 1, { type: 'result', result: 'test' });
+    linkSync(path, join(dir, 'hard'));
+    symlinkSync(path, join(dir, 'sym'));
+    const script = join(import.meta.dir, '..', 'scripts', 'sqlite-maintenance.ts');
+    for (const command of ['events-status', 'events-verify', 'events-compress', 'events-restore', 'day-summary', 'compact', 'backup-compress', 'backup-verify', 'backup-restore']) {
+      for (const name of ['hard', 'sym']) {
+        const alias = join(dir, name);
+        const args = command === 'day-summary' ? ['2026-12-24'] : (command.startsWith('events-') || command === 'backup-verify') ? [] : [join(dir, 'out')];
+        const result = Bun.spawnSync([process.execPath, script, command, alias, ...args]);
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain('ссыл');
+        for (const suffix of ['-wal', '-shm', '-journal']) expect(existsSync(alias + suffix)).toBe(false);
+      }
+    }
+    expect(db.query('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+}, 60000);
+
+test('повторное сжатие заполняет пропуски между событиями блока в порядке rowid', () => {
+  const db = openDatabase(':memory:');
+  const values = ['A', 'B'.repeat(1500), 'C'];
+  for (const result of values) writeEvent(db, 1, { type: 'result', result });
+  const before = snapshot(db);
+  for (const maxEventBytes of [1024, 2048]) {
+    archiveEvents(db, { blockBytes: 1024, maxEventBytes });
+    expect(() => verifyEventArchive(db)).not.toThrow();
+    expect([...eventRows(db, 1)].map(row => row.rowid)).toEqual([1, 2, 3]);
+    expect([...eventRows(db, 1, { order: 'desc', limit: 2 })].map(row => row.rowid)).toEqual([3, 2]);
+    expect(Session.prototype.eventsForMcp.call({ db, id: 1 }, 2, 0).map((e: any) => e.result)).toEqual(values.slice(1));
+  }
+  restoreArchivedEvents(db);
+  expect(snapshot(db)).toEqual(before);
+  db.close();
+});
+
+test('пропавший блок не позволяет выдать часть контекста или заменить FTS', () => {
+  const db = openDatabase(':memory:');
+  writeEvent(db, 1, { type: 'result', result: 'OLD'.repeat(500) });
+  const reset = writeEvent(db, 1, { type: 'context_reset' });
+  writeEvent(db, 1, { type: 'result', result: 'NEW'.repeat(500) });
+  archiveEvents(db, { blockBytes: 1024 });
+  expect(chatTranscript(db, 1)).not.toContain('OLD');
+  db.run('DELETE FROM event_archive_blocks WHERE id = (SELECT block_id FROM event_archive_index WHERE event_rowid = ?)', [reset]);
+  expect(() => eventRows(db, 1, { limit: 1 }).next()).toThrow();
+  expect(() => chatTranscript(db, 1)).toThrow();
+  expect(() => daySummary(db, '2026-12-24')).toThrow();
+  expect(() => deleteArchivedEvents(db, 1)).toThrow();
+  writeEvent(db, 2, { type: 'result', result: 'live' });
+  expect(() => archiveEvents(db)).toThrow();
+  expect(counts(db).live).toBe(1);
+  db.run('UPDATE search_projection SET version = 0');
+  const fts = () => db.query('SELECT rowid, * FROM message_search ORDER BY rowid').all();
+  const before = fts();
+  expect(() => prepareSearch(db)).toThrow();
+  expect(fts()).toEqual(before);
+  expect(db.query('SELECT version FROM search_projection').get()).toEqual({ version: 0 });
+  db.close();
+});
+
+test('потеря блока с ответом не удаляет его из поиска при перестроении', () => {
+  const db = openDatabase(':memory:');
+  const id = writeEvent(db, 1, { type: 'result', result: 'искомый ответ' });
+  archiveEvents(db);
+  db.run('DELETE FROM event_archive_blocks');
+  db.run('UPDATE search_projection SET version = 0');
+  expect(() => prepareSearch(db)).toThrow();
+  expect(db.query('SELECT text FROM message_search WHERE rowid = ?').get(id)).toEqual({ text: 'искомый ответ' });
+  db.close();
 });

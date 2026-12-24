@@ -96,7 +96,7 @@ export type IndexMeta = {
 
 const BATCH = 64;
 const archiveTables = ['event_archive_blocks', 'event_archive_index', 'event_archive_meta'] as const;
-type ArchiveCache = { entries: Map<number, ParsedBlock>; bytes: number; token: string; validated: Set<number> };
+type ArchiveCache = { entries: Map<number, ParsedBlock>; bytes: number; token: string; validated: Set<number>; checkedSessions: Set<number> };
 type ReadCache = { journal: Map<number, any>; origin: Map<number, any>; token: string };
 const cache = new WeakMap<Database, ArchiveCache>();
 const readCaches = new WeakMap<Database, ReadCache>();
@@ -172,6 +172,8 @@ function ensureArchiveSchema(db: Database, blockBytes = EVENT_BLOCK_BYTES, level
     event_type TEXT
   )`);
   upgradeEventArchiveSchema(db);
+  db.run('CREATE INDEX IF NOT EXISTS event_archive_first ON event_archive_blocks(session_id, first_rowid)');
+  db.run('CREATE INDEX IF NOT EXISTS event_archive_last ON event_archive_blocks(session_id, last_rowid)');
   db.run('CREATE INDEX IF NOT EXISTS event_archive_blocks_session ON event_archive_blocks(session_id, id)');
   db.run('CREATE INDEX IF NOT EXISTS event_archive_session_rowid ON event_archive_index(session_id, event_rowid)');
   db.run('CREATE INDEX IF NOT EXISTS event_archive_block_offset ON event_archive_index(block_id, offset)');
@@ -209,7 +211,7 @@ function cacheFor(db: Database) {
   const token = mutationToken(db);
   let entry = cache.get(db);
   if (!entry || entry.token !== token) {
-    entry = { entries: new Map(), bytes: 0, token, validated: new Set() };
+    entry = { entries: new Map(), bytes: 0, token, validated: new Set(), checkedSessions: new Set() };
     cache.set(db, entry);
   }
   return entry;
@@ -477,45 +479,62 @@ function validatePresentBlockIndex(db: Database, blockId: number, block: ParsedB
   state.validated.add(blockId);
 }
 
+function assertBlockReferences(db: Database, sessionId?: number) {
+  const filter = sessionId === undefined ? '' : 'a.session_id = ? AND ';
+  const sql = `SELECT 1 FROM event_archive_index a
+    LEFT JOIN event_archive_blocks b ON b.id = a.block_id
+    WHERE ${filter}(b.id IS NULL OR a.session_id <> b.session_id) LIMIT 1`;
+  if (db.query(sql).get(...(sessionId === undefined ? [] : [sessionId])))
+    throw new Error('В индексе архива есть записи без блока своей сессии');
+}
+
 function* archiveBlockRows(db: Database, sessionId: number, options: EventRowOptions): Generator<EventRow> {
-  const order = options.order ?? 'asc';
-  let sql = 'SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256 FROM event_archive_blocks WHERE session_id = ?';
-  const params: (number | string)[] = [sessionId];
-  if (options.afterRowid !== undefined) { sql += ' AND last_rowid > ?'; params.push(options.afterRowid); }
-  if (options.beforeRowid !== undefined) { sql += ' AND first_rowid < ?'; params.push(options.beforeRowid); }
-  sql += order === 'asc' ? ' ORDER BY first_rowid ASC, id ASC' : ' ORDER BY last_rowid DESC, id DESC';
-  const blocks = db.query(sql).all(...params) as BlockRow[];
-  let previousBoundary: number | undefined;
-  for (const row of blocks) {
-    const block = loadBlock(db, row.id, false);
-    if (block.sessionId !== sessionId) throw new Error('Архив событий смешивает сессии');
-    if (previousBoundary !== undefined) {
-      if (order === 'asc' ? block.firstRowid <= previousBoundary : block.lastRowid >= previousBoundary)
-        throw new Error('Повреждён порядок блоков архива событий');
-    }
-    previousBoundary = order === 'asc' ? block.lastRowid : block.firstRowid;
-    validatePresentBlockIndex(db, row.id, block);
-    if (order === 'asc') {
-      for (const entry of block.entries) {
-        if (options.afterRowid !== undefined && entry.rowid <= options.afterRowid) continue;
-        if (options.beforeRowid !== undefined && entry.rowid >= options.beforeRowid) continue;
-        if (!eventMatches({ summary: entry.summary_pilot, type: entry.event_type }, options)) continue;
-        yield archivedRow(block, entry);
+  const state = cacheFor(db);
+  if (!state.checkedSessions.has(sessionId)) {
+    assertBlockReferences(db, sessionId);
+    state.checkedSessions.add(sessionId);
+  }
+  const desc = options.order === 'desc';
+  const step = desc ? -1 : 1;
+  const boundary = desc ? 'last_rowid' : 'first_rowid';
+  const order = desc ? 'DESC' : 'ASC';
+  using statement = db.prepare<{ id: number; edge: number }, [number, number, number]>(
+    `SELECT id, ${boundary} AS edge FROM event_archive_blocks
+      WHERE session_id = ? AND last_rowid > ? AND first_rowid < ? ORDER BY ${boundary} ${order}`
+  );
+  // Повторное сжатие может заполнить пропуски внутри диапазона старого блока.
+  const active: { block: ParsedBlock; pos: number }[] = [];
+  function* drain(edge: number) {
+    while (active.length) {
+      let next = 0;
+      for (let i = 1; i < active.length; i++) {
+        const a = active[i], b = active[next];
+        if ((a.block.entries[a.pos].rowid - b.block.entries[b.pos].rowid) * step < 0) next = i;
       }
-    } else {
-      for (let i = block.entries.length - 1; i >= 0; i--) {
-        const entry = block.entries[i];
-        if (options.afterRowid !== undefined && entry.rowid <= options.afterRowid) continue;
-        if (options.beforeRowid !== undefined && entry.rowid >= options.beforeRowid) continue;
-        if (!eventMatches({ summary: entry.summary_pilot, type: entry.event_type }, options)) continue;
-        yield archivedRow(block, entry);
-      }
+      const cursor = active[next];
+      const entry = cursor.block.entries[cursor.pos];
+      if ((entry.rowid - edge) * step >= 0) break;
+      cursor.pos += step;
+      if (!cursor.block.entries[cursor.pos]) active.splice(next, 1);
+      if (options.afterRowid !== undefined && entry.rowid <= options.afterRowid) continue;
+      if (options.beforeRowid !== undefined && entry.rowid >= options.beforeRowid) continue;
+      if (eventMatches({ summary: entry.summary_pilot, type: entry.event_type }, options))
+        yield archivedRow(cursor.block, entry);
     }
   }
+  for (const row of statement.iterate(sessionId, options.afterRowid ?? 0, options.beforeRowid ?? 2 ** 53)) {
+    yield* drain(row.edge);
+    const block = loadBlock(db, row.id, false);
+    if (block.sessionId !== sessionId) throw new Error('Архив событий смешивает сессии');
+    validatePresentBlockIndex(db, row.id, block);
+    active.push({ block, pos: desc ? block.count - 1 : 0 });
+  }
+  yield* drain(step * Infinity);
 }
 
 export function* archivedEventsInTimeRange(db: Database, fromTime: string, toTime: string) {
   if (!hasEventArchive(db)) return;
+  assertBlockReferences(db);
   let cursor = 0;
   while (true) {
     const rows = db.query<BlockRow, [number]>(
@@ -558,25 +577,30 @@ export function* eventRows(db: Database, sessionId: number, options: EventRowOpt
   }
   const live = makeLiveStream(order, options.afterRowid, options.beforeRowid);
   const archive = archiveBlockRows(db, sessionId, options);
-  let archiveHead = archive.next();
-  let count = 0;
-  while (options.limit === undefined || count < options.limit) {
-    const liveRow = peekLive(db, live, sessionId, options);
-    const archiveRow = archiveHead.done ? undefined : archiveHead.value;
-    if (!liveRow && !archiveRow) return;
-    if (liveRow && archiveRow && liveRow.rowid === archiveRow.rowid)
-      throw new Error('Событие ' + liveRow.rowid + ' одновременно находится в events и архиве');
-    const takeLive = liveRow && (!archiveRow || (order === 'asc' ? liveRow.rowid < archiveRow.rowid : liveRow.rowid > archiveRow.rowid));
-    if (takeLive) {
-      live.pos++;
-      count++;
-      yield { rowid: liveRow!.rowid, session_id: liveRow!.session_id, time: liveRow!.time, json: liveRow!.json };
-    } else {
-      const value = archiveRow!;
-      archiveHead = archive.next();
-      count++;
-      yield value;
+  try {
+    let archiveHead = archive.next();
+    let count = 0;
+    while (options.limit === undefined || count < options.limit) {
+      const liveRow = peekLive(db, live, sessionId, options);
+      const archiveRow = archiveHead.done ? undefined : archiveHead.value;
+      if (!liveRow && !archiveRow) return;
+      if (liveRow && archiveRow && liveRow.rowid === archiveRow.rowid)
+        throw new Error('Событие ' + liveRow.rowid + ' одновременно находится в events и архиве');
+      const takeLive = liveRow && (!archiveRow || (order === 'asc' ? liveRow.rowid < archiveRow.rowid : liveRow.rowid > archiveRow.rowid));
+      if (takeLive) {
+        live.pos++;
+        count++;
+        yield { rowid: liveRow!.rowid, session_id: liveRow!.session_id, time: liveRow!.time, json: liveRow!.json };
+      } else {
+        const value = archiveRow!;
+        count++;
+        yield value;
+        if (options.limit !== undefined && count >= options.limit) return;
+        archiveHead = archive.next();
+      }
     }
+  } finally {
+    archive.return();
   }
 }
 
@@ -740,38 +764,25 @@ function deleteInChunks(db: Database, table: string, column: string, ids: readon
 }
 
 export function deleteArchivedEvents(db: Database, sessionId: number) {
-  const hasBlocks = tableExists(db, 'event_archive_blocks');
+  const archived = tableExists(db, 'event_archive_blocks');
   const hasIndex = tableExists(db, 'event_archive_index');
-  const blockIds = new Set<number>();
-  if (hasBlocks)
-    for (const row of db.query<{ id: number }, [number]>('SELECT id FROM event_archive_blocks WHERE session_id = ?').all(sessionId))
-      blockIds.add(row.id);
-  if (hasIndex)
-    for (const row of db.query<{ block_id: number }, [number]>('SELECT DISTINCT block_id FROM event_archive_index WHERE session_id = ?').all(sessionId))
-      blockIds.add(row.block_id);
+  if (hasIndex && !archived) throw new Error('В архиве отсутствует таблица блоков');
   const innerRowids: number[] = [];
   let maxRowid = 0;
-  if (hasBlocks) {
-    for (const id of blockIds) {
+  if (archived) {
+    if (hasIndex) assertBlockReferences(db, sessionId);
+    for (const { id } of db.query<{ id: number }, [number]>(
+      'SELECT id FROM event_archive_blocks WHERE session_id = ?'
+    ).iterate(sessionId)) {
       const block = loadBlock(db, id, true);
       if (block.sessionId !== sessionId) throw new Error('Архив событий смешивает сессии');
+      if (hasIndex) validatePresentBlockIndex(db, id, block);
       for (const entry of block.entries) {
         innerRowids.push(entry.rowid);
         if (entry.rowid > maxRowid) maxRowid = entry.rowid;
       }
     }
-  } else if (hasIndex) {
-    for (const row of db.query<{ event_rowid: number }, [number]>('SELECT event_rowid FROM event_archive_index WHERE session_id = ?').all(sessionId)) {
-      innerRowids.push(row.event_rowid);
-      if (row.event_rowid > maxRowid) maxRowid = row.event_rowid;
-    }
-  }
-  if (hasIndex) {
-    for (const row of db.query<{ id: number }, [number]>('SELECT DISTINCT block_id AS id FROM event_archive_index WHERE session_id = ?').all(sessionId))
-      blockIds.add(row.id);
-    db.run('DELETE FROM event_archive_index WHERE session_id = ?', [sessionId]);
-    deleteInChunks(db, 'event_archive_index', 'block_id', [...blockIds]);
-    deleteInChunks(db, 'event_archive_index', 'event_rowid', innerRowids);
+    if (hasIndex) db.run('DELETE FROM event_archive_index WHERE session_id = ?', [sessionId]);
   }
   if (tableExists(db, 'message_search')) {
     db.run('DELETE FROM message_search WHERE session_id = ?', [sessionId]);
@@ -790,13 +801,9 @@ export function deleteArchivedEvents(db: Database, sessionId: number) {
     deleteInChunks(db, 'call_turns', 'event_id', innerRowids);
   }
   bumpDeletedMax(db, maxRowid);
-  let blocksDeleted = 0;
-  if (hasBlocks) {
-    if (blockIds.size) {
-      const ids = [...blockIds];
-      for (const part of chunks(ids)) blocksDeleted += db.run(`DELETE FROM event_archive_blocks WHERE id IN (${part.map(() => '?').join(',')})`, part).changes;
-    } else blocksDeleted += db.run('DELETE FROM event_archive_blocks WHERE session_id = ?', [sessionId]).changes;
-  }
+  const blocksDeleted = archived
+    ? db.run('DELETE FROM event_archive_blocks WHERE session_id = ?', [sessionId]).changes
+    : 0;
   invalidateEventCache(db);
   return { events: innerRowids.length, blocks: blocksDeleted };
 }
@@ -818,6 +825,7 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
   const sessionIds = requested
     ? [...new Set(requested)]
     : (db.query('SELECT DISTINCT session_id AS id FROM events ORDER BY session_id').all() as { id: number }[]).map(row => row.id);
+  verifyEventArchive(db);
   ensureArchiveSchema(db, blockBytes, zstdLevel);
   const summary: ArchiveEventsSummary = { sessions: 0, events: 0, bytes: 0, blocks: 0, compressedBytes: 0 };
   const searchReady = tableExists(db, 'message_search') && tableExists(db, 'search_projection');
@@ -950,41 +958,16 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
   return summary;
 }
 
-function blockRowsById(db: Database, afterId: number, sessionId?: number) {
-  if (sessionId === undefined) {
-    return db.query<BlockRow, [number]>(`SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256
-      FROM event_archive_blocks WHERE id > ? ORDER BY id LIMIT 64`).all(afterId);
-  }
+function blockRowsById(db: Database, afterId: number, sessionId: number) {
   return db.query<BlockRow, [number, number]>(`SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256
     FROM event_archive_blocks WHERE session_id = ? AND id > ? ORDER BY id LIMIT 64`).all(sessionId, afterId);
-}
-
-function preflightRestore(db: Database) {
-  if (db.query('SELECT 1 FROM event_archive_index a LEFT JOIN event_archive_blocks b ON b.id = a.block_id WHERE b.id IS NULL LIMIT 1').get())
-    throw new Error('В индексе архива есть записи без блоков');
-  if (db.query('SELECT 1 FROM event_archive_index a JOIN events e ON e.rowid = a.event_rowid LIMIT 1').get())
-    throw new Error('Событие одновременно находится в events и архиве');
-  let cursor = 0;
-  let totalEntries = 0;
-  while (true) {
-    const batch = blockRowsById(db, cursor);
-    if (!batch.length) break;
-    for (const row of batch) {
-      cursor = row.id;
-      const { block } = validateBlockIndex(db, row, true);
-      totalEntries += block.entries.length;
-    }
-    if (batch.length < 64) break;
-  }
-  const indexCount = (db.query('SELECT count(*) AS n FROM event_archive_index').get() as { n: number }).n;
-  if (indexCount !== totalEntries) throw new Error('Повреждён индекс архива событий');
 }
 
 export function restoreArchivedEvents(db: Database, options: RestoreEventsOptions = {}): RestoreEventsSummary {
   if (!hasEventArchive(db)) return { sessions: 0, events: 0, bytes: 0 };
   const requested = options.sessions ?? (options.sessionId !== undefined ? [options.sessionId] : undefined);
   if (requested && requested.some(id => !Number.isSafeInteger(id))) throw new Error('Некорректная сессия');
-  preflightRestore(db);
+  verifyEventArchive(db);
   const allSessions = (db.query('SELECT DISTINCT session_id AS id FROM event_archive_blocks ORDER BY session_id').all() as { id: number }[]).map(row => row.id);
   if (!allSessions.length) return { sessions: 0, events: 0, bytes: 0 };
   const sessionIds = requested ? [...new Set(requested)].filter(id => allSessions.includes(id)) : allSessions;
@@ -1064,20 +1047,19 @@ export function restoreArchivedEvents(db: Database, options: RestoreEventsOption
 
 export function verifyEventArchive(db: Database) {
   if (!hasEventArchive(db)) return { blocks: 0, events: 0, bytes: 0, compressedBytes: 0 };
-  if (db.query('SELECT 1 FROM event_archive_index a LEFT JOIN event_archive_blocks b ON b.id = a.block_id WHERE b.id IS NULL LIMIT 1').get())
-    throw new Error('В индексе архива есть записи без блоков');
-  if (db.query('SELECT 1 FROM event_archive_index a JOIN event_archive_blocks b ON b.id = a.block_id WHERE a.session_id <> b.session_id LIMIT 1').get())
-    throw new Error('Архив событий смешивает сессии');
+  assertBlockReferences(db);
   if (db.query('SELECT 1 FROM event_archive_index a JOIN events e ON e.rowid = a.event_rowid LIMIT 1').get())
     throw new Error('Событие одновременно находится в events и архиве');
   const blocks = db.query<BlockRow & { compressed_size: number }, []>(
     'SELECT id, session_id, first_rowid, last_rowid, event_count, raw_size, sha256, compressed_sha256, length(data) AS compressed_size FROM event_archive_blocks ORDER BY id'
-  ).all();
+  ).iterate();
+  let blockCount = 0;
   let events = 0;
   let bytes = 0;
   let compressedBytes = 0;
   for (const row of blocks) {
     const { block, indexRows } = validateBlockIndex(db, row, true);
+    blockCount++;
     events += block.entries.length;
     bytes += block.payload.length;
     compressedBytes += row.compressed_size;
@@ -1085,7 +1067,7 @@ export function verifyEventArchive(db: Database) {
   }
   const totalIndex = (db.query('SELECT count(*) AS n FROM event_archive_index').get() as { n: number }).n;
   if (totalIndex !== events) throw new Error('Повреждён индекс архива событий');
-  return { blocks: blocks.length, events, bytes, compressedBytes };
+  return { blocks: blockCount, events, bytes, compressedBytes };
 }
 
 export function eventArchiveStatus(db: Database): ArchiveStatus {
@@ -1096,8 +1078,7 @@ export function eventArchiveStatus(db: Database): ArchiveStatus {
     'SELECT count(*) AS blocks, coalesce(sum(event_count), 0) AS events FROM event_archive_blocks'
   ).get()!;
   if (indexCount !== blockSummary.events) throw new Error('Повреждён индекс архива событий');
-  if (db.query('SELECT 1 FROM event_archive_index a LEFT JOIN event_archive_blocks b ON b.id = a.block_id WHERE b.id IS NULL LIMIT 1').get())
-    throw new Error('В индексе архива есть записи без блоков');
+  assertBlockReferences(db);
   const archive = db.query<{ blocks: number; events: number; jsonBytes: number; compressedBytes: number; sessions: number }, []>(`
     SELECT (SELECT count(*) FROM event_archive_blocks) AS blocks,
       (SELECT count(*) FROM event_archive_index) AS events,

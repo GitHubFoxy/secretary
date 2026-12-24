@@ -11,7 +11,7 @@ import {
 export type CompactOptions = { overwrite?: boolean; verifySqlite?: boolean };
 
 function fingerprint(path: string) {
-  const db = new Database(path, { readonly: true });
+  const db = new Database(canonicalRegularSource(path), { readonly: true });
   try {
     const digest = createHash('sha256');
     const row = (...values: unknown[]) => {
@@ -96,7 +96,7 @@ export function compactDatabase(source: string, destination: string, options: Co
       }
       if (!existsSync(tempPath)) throw new Error('VACUUM INTO не создал файл');
       chmodSync(tempPath, 0o600);
-      const normalize = new Database(tempPath);
+      const normalize = new Database(canonicalRegularSource(tempPath));
       try {
         const mode = normalize.query('PRAGMA journal_mode = DELETE').get() as { journal_mode?: string } | null;
         if (mode?.journal_mode && mode.journal_mode.toLowerCase() === 'wal') normalize.run('PRAGMA wal_checkpoint(TRUNCATE)');
