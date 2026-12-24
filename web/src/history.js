@@ -48,7 +48,14 @@ export function isNewLiveMessage(history, message) {
 export function receiveMessage(history, message) {
   // Host e809d54 проецирует временный текст как пустую карточку приложения.
   if (message.kind === 'agent' && message.cursor === undefined && message.preview && !message.preview.url && !message.preview.id && !message.text) return history;
-  if (isNewLiveMessage(history, message)) return [...history, message];
+  if (isNewLiveMessage(history, message)) {
+    if (!Number.isSafeInteger(message.cursor)) return [...history, message];
+    const index = history.findIndex(item => Number.isSafeInteger(item.cursor) && item.cursor > message.cursor);
+    if (index < 0) return [...history, message];
+    const next = history.slice();
+    next.splice(index, 0, message);
+    return next;
+  }
   if (message.kind !== 'agent' && message.kind !== 'call') return history;
   return history.map(item => item.cursor === message.cursor && item.kind === message.kind ? message : item);
 }
