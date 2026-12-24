@@ -1,5 +1,6 @@
 export function createConnection({url, canRequest = () => true, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
   let socket, timer, stopped = false, attempts = 0;
+  let fastRetryAt = 0;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map();
   function failWaiting() {
@@ -11,8 +12,9 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
     if (socket) disconnect();
     clearTimer();
     const current = socket = new WebSocketImpl(url);
+    let opened = false;
     onAttempt?.();
-    current.onopen = () => { if (socket !== current || stopped) return; attempts = 0; onOpen?.(); };
+    current.onopen = () => { if (socket !== current || stopped) return; opened = true; attempts = 0; onOpen?.(); };
     current.onmessage = event => {
       if (socket !== current || stopped) return;
       const message = JSON.parse(event.data);
@@ -28,7 +30,11 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       socket = null;
       failWaiting();
       onClose();
-      const delay = Math.min(2000, 1000 * 2 ** attempts++);
+      // Allow one immediate recovery, even if a flapping server accepts every handshake.
+      const now = performance.now();
+      const fast = opened && now >= fastRetryAt;
+      if (fast) fastRetryAt = now + 10_000;
+      const delay = fast ? 0 : Math.min(2000, 1000 * 2 ** attempts++);
       timer = schedule(connect, delay);
     };
     current.onerror = () => current.close();

@@ -6,6 +6,7 @@ flock 9
 stage=$(mktemp -d "$PWD/.build-stage.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 ./node_modules/.bin/vite build --outDir "$stage" --emptyOutDir
+bun gzip.mjs "$stage"
 mkdir -p dist/assets
 # Old hashed assets remain available to clients loading the previous index.
 cp -a "$stage/assets/." dist/assets/
