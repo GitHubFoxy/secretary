@@ -58,6 +58,21 @@ function topic(path: unknown): path is string {
 function header(kind: string) {
   return '---\nname: managed-' + hash(kind).slice(0, 16) + '\ndescription: ' + label(kind) + '\n---\n';
 }
+// Only the owner-authored step varies. Never interpolate an example or a model response.
+export function ownerFiles(kind: string, rule: string) {
+  if (rule.includes('\n')) reject();
+  return stage(kind, '', undefined, JSON.stringify({
+    base: '',
+    operations: [{
+      action: 'create', ...rights,
+      why: 'Уточнён порядок работы',
+      steps: ['Сверь задачу с областью применения', rule],
+      pitfall: 'Не расширяй разрешения задачи',
+      check: 'Сверь результат с поправкой',
+      counterexample: 'Пропусти при конфликте с текущей просьбой',
+    }],
+  }));
+}
 export function validate(kind: string, files: Files) {
   const md = files['SKILL.md'];
   if (!md?.startsWith(header(kind)) || Object.keys(files).length > 5 || JSON.stringify(files).length > 5000) reject();

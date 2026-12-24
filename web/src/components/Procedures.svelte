@@ -1,5 +1,5 @@
 <script>
-  let { data, busy, mutate } = $props();
+  let { data, busy, mutate, expanded = false } = $props();
   function decide(action, kind, version = 0) {
     mutate({ type:'procedureDecision', action, kind, version, revision:data.revision });
   }
@@ -16,25 +16,36 @@
   }
 </script>
 
-<details class="break-words [overflow-wrap:anywhere] rounded-xl border border-neutral-800 p-3">
+<details open={expanded} class="break-words [overflow-wrap:anywhere] rounded-xl border border-neutral-800 p-3">
   <summary>Процедурные навыки · {data.enabled ? 'включены' : 'выключены'}</summary>
   <fieldset disabled={busy}>
+    {#if data.ownerOnly}
+      <p class="my-2 text-neutral-400">Только основной чат Codex. Host готовит черновик из вашей поправки без вызова модели. После одобрения правило добавляется к обычному запросу с прежними инструментами и историей. Оно может сохраниться в истории Codex.</p>
+    {:else}
     <p class="my-2 text-neutral-400">Только основной чат. Модель получает задачу без истории и инструментов. Для разбора передаются проверенные примеры и ваша поправка.</p>
+    {/if}
     {#if !data.available}<p class="text-amber-300">Нет проверенного изолированного адаптера для этой модели.</p>{/if}
     <button class="btn-ghost" disabled={!data.enabled&&!data.available} onclick={()=>decide(data.enabled?'disable':'enable')}>{data.enabled?'Выключить':'Включить'}</button>
     {#if data.enabled}
       {@const candidates = data.skills.filter(s=>s.archiveCandidate)}
+      {#if !data.ownerOnly}
       <p class="my-2 text-neutral-400">Разборов за сутки {data.reviews} из 8 · до 30 секунд и 2048 выходных токенов на запрос</p>
       {#each data.usage as row}
         <p class="text-neutral-400">{row.purpose==='review'?'Разбор':row.purpose==='task'?'Задачи':row.purpose==='select'?'Выбор':'Консолидация'} · {row.calls} выз. · {row.input??'—'} вх. / {row.output??'—'} исх. токенов · до {row.ms} мс</p>
       {/each}
+      {/if}
       <details class="my-3">
         <summary>Как обучить</summary>
-        <p>После обычного ответа отправьте «Исправь: правило». Повторите на другой задаче с теми же первыми двумя словами, например «Подготовь письмо о встрече» и «Подготовь письмо о сроках». Оба слова должны содержать хотя бы три буквы. Поправка разрешает разбор задачи и ответа. После одобрения этот навык будет автоматически применяться к сообщениям с таким началом без истории и инструментов.</p>
+        {#if data.ownerOnly}
+          <p>Напишите «Подготовь письмо о встрече». После успешного ответа в течение 30 минут отправьте «Исправь: Начни с просьбы и объясни причину». Повторите на другом примере с тем же началом и той же поправкой. Для одного примера используйте «Сохрани как навык: правило».</p>
+          <p>Подходят прямые текстовые задачи без вложений и приватной памяти. Первые два слова длиной от трёх букв задают класс. Для точного вызова назовите класс в поправке, например «Исправь «письма»: Начни с просьбы», затем пишите «Письма: задача».</p>
+          <p>Укажите полное новое правило до 220 знаков, без личных данных и команд. Оно заменит прежнее только после проверки и одобрения. Откат меняет будущие запросы.</p>
+        {:else}
         <p>Для другой формулировки напишите «По навыку: попроси проверить макет». Модель получит задачу и названия одобренных навыков, затем выполнит задачу с выбранной инструкцией.</p>
         <p>Напишите «Процедура: название класса», затем с новой строки опишите задачу. Следующим сообщением в течение 30 минут отправьте «Исправь: правило» или «Подтверждаю: что сработало». Повторите на другом примере с тем же правилом.</p>
         <p>После обычного ответа без приватной памяти укажите класс прямо в поправке, например «Исправь «редактура писем»: начни с просьбы». Так вы разрешаете передать задачу и ответ изолированной модели.</p>
         <p>«Сохрани как навык: правило» запрашивает черновик по одному примеру. Для применения нужно одобрение. После этого достаточно написать название класса, двоеточие и задачу.</p>
+        {/if}
       </details>
       <details class="my-3">
         <summary>Проверить редко используемые навыки</summary>
@@ -55,6 +66,10 @@
           {#if s.pending}
             <div class="space-y-2 rounded-lg bg-neutral-900 p-3">
               <strong>{current?'Изменить процедуру':'Создать процедуру'}</strong>
+              {#if s.pending.ownerOnly}
+                <p>В обычный ввод Codex попадёт только ваше правило. Задача сохранит доступ к обычным инструментам. Проверьте текст и область применения.</p>
+                {#if !s.pending.automatic}<p>Вызов по началу «{s.kind}: ».</p>{/if}
+              {/if}
               {#if s.pending.automatic}<p>Применять автоматически к задачам, начинающимся со слов «{s.kind}».</p>{/if}
               <p>Ответы № {s.pending.examples.join(', ')}</p>
               <p>Основание — «{s.pending.source}»</p>
@@ -86,7 +101,7 @@
             <button class="btn-ghost" disabled={s.locked} onclick={()=>decide('unblock',s.kind)}>Разрешить отклонённые предложения ({s.blocked})</button>
           {/if}
           {#if current && !s.archived}
-            <button class="btn-ghost" disabled={!data.available||s.locked||s.pinned||s.pending||s.signals} onclick={()=>decide('consolidate',s.kind)}>Предложить сокращение через модель</button>
+            {#if !data.ownerOnly && !current.ownerOnly}<button class="btn-ghost" disabled={!data.available||s.locked||s.pinned||s.pending||s.signals} onclick={()=>decide('consolidate',s.kind)}>Предложить сокращение через модель</button>{/if}
             <button class="btn-ghost" disabled={s.locked||s.pinned} onclick={()=>decide('archive',s.kind)}>В архив</button>
           {/if}
         </section>

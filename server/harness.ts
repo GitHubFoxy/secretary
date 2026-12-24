@@ -36,6 +36,7 @@ export type IsolatedProcedure = (input: {
 }) => Promise<string | {text:string; input:number; output:number}>;
 export type Turn = ((options: TurnOptions, text: string, images: Image[]) => Promise<boolean>) & {
   isolatedSummary?: SummaryTurn;
+  ownerProcedures?: boolean;
   isolatedProcedure?: IsolatedProcedure;
 };
 

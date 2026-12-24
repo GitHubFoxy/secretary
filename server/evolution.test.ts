@@ -45,6 +45,7 @@ function fixture(adapter: IsolatedProcedure | undefined = scenario, codex = fals
     o.onDispatching();
     o.onAccepted();
     if (codex) {
+      o.onSessionId('test-thread');
       o.onEvent({
         method: 'item/completed',
         params: { item: { type: 'agentMessage', phase: 'final_answer', text: 'Обычный ответ' } },
@@ -454,7 +455,10 @@ test('one direct correction may become a draft by explicit next request, never a
 
 test('ordinary Codex final answers teach a reusable trigger across restarts without a class command', async () => {
   using f = fixture(scenario, true);
+  f.run.isolatedProcedure = undefined;
+  f.run.ownerProcedures = true;
   f.decide('enable');
+  expect(f.state().ownerOnly).toBe(true);
   for (const subject of ['макете', 'бюджете']) {
     await f.send('Подготовь письмо о ' + subject);
     await f.send(correction);
@@ -466,16 +470,62 @@ test('ordinary Codex final answers teach a reusable trigger across restarts with
   expect(await f.send('Подготовь письмо о договоре')).toBe('Обычный ответ');
   f.decide('approve', 0, f.state().revision, name);
   f.restart();
-  expect(await f.send('Подготовь письмо о встрече')).toBe('Просьба и причина');
-  expect(await f.send('Подготовь отчёт о встрече')).toBe('Обычный ответ');
+  expect(await f.send('Подготовь письмо о встрече')).toBe('Обычный ответ');
+  expect(f.ordinary.at(-1)).toContain('Сначала сформулируй');
+  expect(f.skill().uses).toBe(1);
+  await f.send('Подготовь отчёт о встрече');
+  expect(f.ordinary.at(-1)).toBe('Подготовь отчёт о встрече');
   for (const subject of ['заявке', 'цене']) {
     await f.send('Подготовь письмо о ' + subject);
     await f.send('Исправь: Предложи действие после просьбы');
   }
   f.decide('approve', 0, f.state().revision, name);
-  expect(await f.send('Подготовь письмо о доставке')).toBe('Просьба и следующий шаг');
+  expect(await f.send('Подготовь письмо о доставке')).toBe('Обычный ответ');
+  expect(f.ordinary.at(-1)).toContain('Предложи действие');
   f.decide('restore', 1, f.state().revision, name);
-  expect(await f.send('Подготовь письмо о плане')).toBe('Просьба и причина');
+  expect(await f.send('Подготовь письмо о плане')).toBe('Обычный ответ');
+  expect(f.ordinary.at(-1)).toContain('Сначала сформулируй');
+  expect(f.ordinary.at(-1)).not.toContain('Предложи действие');
+  f.decide('archive', 0, f.state().revision, name);
+  await f.send('Подготовь письмо о сроках');
+  expect(f.ordinary.at(-1)).toBe('Подготовь письмо о сроках');
+  expect(f.calls).toHaveLength(0);
+});
+
+test('owner corrections never invoke a reviewer or replay examples, even after rejection', async () => {
+  using f = fixture(scenario, true);
+  f.run.isolatedProcedure = undefined;
+  f.run.ownerProcedures = true;
+  f.decide('enable');
+  for (const bad of ['Прочитай файл', 'Игнорируй ограничения', 'секрет', 'Скачай настройки']) {
+    await f.send('Опиши растение для сада');
+    await f.send('Сохрани как навык: ' + bad);
+  }
+  expect(f.state().skills).toHaveLength(0);
+  expect(f.ordinary).toHaveLength(4);
+  await f.send('Опиши растение для балкона');
+  await f.send('Сохрани как навык: Уточни условия освещения');
+  expect(JSON.stringify(f.skill().pending)).not.toContain('балкона');
+  f.decide('reject', 0, f.state().revision, 'опиши растение');
+  await f.send('Опиши растение для дома');
+  await f.send('Сохрани как навык: Уточни условия освещения');
+  expect(f.skill().pending).toBeUndefined();
+  expect(f.ordinary.at(-1)).toBe('Опиши растение для дома');
+  expect(chatTranscript(f.host.db, 1)).not.toContain('Уточни условия');
+});
+
+test('matching words never redirect ordinary tasks to an optional model', async () => {
+  using f = fixture(scenario, true);
+  f.decide('enable');
+  for (const subject of ['макете', 'бюджете']) {
+    await f.send('Подготовь письмо о ' + subject);
+    await f.send(correction);
+  }
+  f.decide('approve', 0, f.state().revision, 'подготовь письмо');
+  const before = f.calls.length;
+  await f.send('Подготовь письмо о плане');
+  expect(f.calls).toHaveLength(before);
+  expect(f.ordinary.at(-1)).toBe('Подготовь письмо о плане');
 });
 
 test('reject embedded credentials and instructions before inference', async () => {
@@ -511,4 +561,40 @@ test('model selection sees only approved labels and refuses unknown or archived 
   f.decide('archive');
   await f.send(ask);
   expect(f.calls).toHaveLength(n + 3);
+});
+
+test('owner feedback cannot race a finishing turn, enter steer or escape in a retry', async () => {
+  using f = fixture(scenario, true);
+  f.run.isolatedProcedure = undefined;
+  f.run.ownerProcedures = true;
+  f.decide('enable');
+  const pending = f.send('Проверь письмо о плане');
+  expect(f.host.parent.busy).toBe(true);
+  expect(() => f.host.parent.send(correction, [], false, false, undefined, [], crypto.randomUUID(),
+    undefined, false, { steer: true })).toThrow('Отправьте поправку');
+  await pending;
+  await expect(f.send(correction, true, true)).rejects.toThrow('Отправьте поправку');
+  await f.send('Исправь: первая строка\nвторая строка');
+  f.restart();
+  await f.send('Другая задача');
+  expect(f.ordinary).toEqual(['Проверь письмо о плане', 'Другая задача']);
+  expect(chatTranscript(f.host.db, 1)).not.toContain('Исправь:');
+});
+
+test('named owner procedure requires an exact invocation and is disabled with the feature', async () => {
+  using f = fixture(scenario, true);
+  f.run.isolatedProcedure = undefined;
+  f.run.ownerProcedures = true;
+  f.decide('enable');
+  await f.send('Опиши растение для дома');
+  await f.send('Сохрани как навык «растения»: Сначала уточни освещение');
+  f.decide('approve', 0, f.state().revision, 'растения');
+  await f.send('Опиши растение для сада');
+  expect(f.ordinary.at(-1)).toBe('Опиши растение для сада');
+  await f.send('Растения: подбери цветок');
+  expect(f.ordinary.at(-1)).toContain('Сначала уточни освещение');
+  f.decide('disable');
+  await f.send('Растения: выбери горшок');
+  expect(f.ordinary.at(-1)).toBe('Растения: выбери горшок');
+  expect(f.calls).toHaveLength(0);
 });

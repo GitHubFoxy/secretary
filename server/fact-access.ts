@@ -62,7 +62,7 @@ export class FactAccess {
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
     const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
-    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
+    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),ownerOnly:this.sessions.get(id).ownerProcedures,available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
   procedure(cmd:Target & {action:string; kind:Kind; version:number; revision:number}) {

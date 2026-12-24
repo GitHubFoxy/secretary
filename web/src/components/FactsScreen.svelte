@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import MemoryEditor from './MemoryEditor.svelte';
 
-  let { request, onback, dirty = $bindable(false) } = $props();
+  let { request, onback, procedures = false, dirty = $bindable(false) } = $props();
   let id = $state(1), data = $state(null), busy = $state(false), error = $state('');
   let markdown = $state(false), fileDirty = $state(false), draft = $state(null);
   let project = $derived(data?.projects.find(p => p.id === id));
@@ -120,7 +120,7 @@
             <option value={1}>{destinationGeneral}</option>
             {#each data.projects as p}<option value={p.id}>{label(p)}</option>{/each}
           </select>
-          {#if data.evolution}<Procedures data={data.evolution} {busy} {mutate} />{/if}
+          {#if data.evolution}<Procedures expanded={procedures} data={data.evolution} {busy} {mutate} />{/if}
           {#if data.auto}
             {@const auto = data.auto}
             {@const pending = auto.versions.some(v => v.state === 'pending')}

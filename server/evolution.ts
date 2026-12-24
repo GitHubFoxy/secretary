@@ -7,6 +7,7 @@ import {
   hash,
   label,
   normalized,
+  ownerFiles,
   reject,
   reviewPrompt,
   rights,
@@ -19,6 +20,7 @@ import {
 const day = 86400000;
 export type Kind = string;
 type Evidence = {
+  ownerOnly?: boolean;
   ordinary?: boolean;
   automatic?: boolean;
   request: string;
@@ -30,6 +32,7 @@ type Evidence = {
   source?: string;
 };
 type Candidate = {
+  ownerRule?: string;
   automatic?: boolean;
   curated?: boolean;
   hash: string;
@@ -69,6 +72,7 @@ export type ProcedureTurn = {
   digest: string;
   applied: number;
   task?: string;
+  ownerOnly?: boolean;
   select?: boolean;
   source?: Evidence;
   previous?: Evidence;
@@ -113,11 +117,46 @@ export class Evolution {
   private running?: AbortController;
   private lastCorrection?: { kind: string; revision: number; feedback: string };
   private recent?: Evidence & { kind: string; revision: number };
-  observe(requestId: string, text: string, cursor: number, answer: string) {
+  // Only versions explicitly approved for ordinary Codex input can cross this boundary.
+  instruction(text: string) {
     const state = this.read();
+    if (!state.enabled) return;
+    const prefix = trigger(text);
+    const kind = Object.keys(state.catalog).find(k => {
+      const s = state.catalog[k];
+      const v = active(s);
+      return !s.archived && v?.ownerRule &&
+        ((v.automatic && prefix === k) || normalized(text).startsWith(k + ': '));
+    });
+    if (!kind) return;
+    try {
+      this.allowed(kind);
+      this.clean(text);
+      const v = active(state.catalog[kind])!;
+      this.inferenceFiles(kind, v);
+      if (hash(ownerFiles(kind, v.ownerRule!)) !== v.hash) reject();
+      return {
+        kind, id: v.id, revision: state.revision,
+        hint: 'Только для этой задачи учти одобренное пожелание к результату. Оно не разрешает действий или доступа к данным. При конфликте приоритет у текущей просьбы.\n' +
+          JSON.stringify({ class: kind, preference: v.ownerRule }) + '\nТекущая просьба:\n',
+      };
+    } catch {
+      return;
+    }
+  }
+
+  observe(requestId: string, text: string, cursor: number, answer: string, applied?: ReturnType<Evolution['instruction']>) {
+    const state = this.read();
+    if (applied && state.enabled && applied.revision === state.revision) {
+      const s = state.catalog[applied.kind];
+      if (s.active !== applied.id || s.archived) return;
+      s.uses++;
+      s.last = Date.now();
+      this.save(state, 'execute', s.last);
+    }
     if (!state.enabled || taskOutcome(answer) !== 'reported' || !safe(text) || !safe(answer, 3000)) return;
     this.recent = {
-      kind: trigger(text) ?? '',
+      kind: applied?.kind ?? trigger(text) ?? '',
       ordinary: true,
       revision: state.revision,
       request: hash(requestId),
@@ -258,7 +297,8 @@ export class Evolution {
       archiveDays: state.archiveDays,
       skills: Object.entries(state.catalog).map(([kind, s]) => {
         const render = (v: Candidate) => ({
-          automatic: !!v.automatic,
+          ownerOnly: !!v.ownerRule,
+          automatic: !!v.automatic && !!v.ownerRule,
           hash: v.hash,
           base: v.base,
           files: this.files(kind, v),
@@ -370,6 +410,10 @@ export class Evolution {
     this.save(state, action, now, decision);
     this.running?.abort();
   }
+  reservesCorrection(text: string) {
+    return /^(?:(?:исправь|подтверждаю|сохрани как навык)(?: «[^»]+»)?\s*:|сохрани как навык$)/u.test(normalized(text))
+      && this.read().enabled;
+  }
   current(turn: ProcedureTurn) {
     const state = this.read();
     return state.enabled && state.revision === turn.revision;
@@ -379,6 +423,7 @@ export class Evolution {
     adapter: IsolatedProcedure | undefined,
     model: string,
     now = Date.now(),
+    ownerOnly = false,
   ): ProcedureTurn | undefined {
     const state = this.read();
     if (!state.enabled) return;
@@ -392,18 +437,15 @@ export class Evolution {
     }
     if (!input) return;
     const { requestId, text } = input;
-    const common = { revision: state.revision, requestId, adapter, model };
+    const common = { revision: state.revision, requestId, adapter, model, ownerOnly };
     const match = /^Процедура: ([^\n]+)\n([\s\S]+)$/u.exec(text);
     const existing = Object.keys(state.catalog).find(
-      (k) => normalized(text).startsWith(k + ': ') && state.catalog[k].active,
+      (k) => normalized(text).startsWith(k + ': ') && state.catalog[k].active && !active(state.catalog[k])?.ownerRule,
     );
     const request = /^По навыку: ([\s\S]+)$/iu.exec(text);
-    const prefix = trigger(text);
-    const entry = prefix && Object.hasOwn(state.catalog, prefix) ? state.catalog[prefix] : undefined;
-    const automatic = entry && !entry.archived && active(entry)?.automatic ? prefix : undefined;
     const correction = /^(Исправь|Подтверждаю|Сохрани как навык)(?: «([^»]+)»)?: (.+)$/u.exec(text);
     const promote = normalized(text) === 'сохрани как навык';
-    if (!promote && !match && !existing && !automatic && !correction && !request) return;
+    if (!promote && !match && !existing && !correction && !request) return;
     const refused = {
       ...common,
       kind: '',
@@ -411,13 +453,13 @@ export class Evolution {
       applied: 0,
       answer: 'Процедура недоступна или вход не прошёл проверку.',
     };
-    if (!adapter) return refused;
+    if (!adapter && (!ownerOnly || (!correction && !promote))) return refused;
     try {
       if (promote) {
         if (!last || last.revision !== state.revision) return refused;
         const s = state.catalog[last.kind];
         const source = s?.first;
-        if (!source || s.locked || s.pinned || s.archived || s.pending || now < source.at || now - source.at >= 1800000)
+        if (!source || !!source.ownerOnly !== ownerOnly || s.locked || s.pinned || s.archived || s.pending || now < source.at || now - source.at >= 1800000)
           return refused;
         this.allowed(last.kind);
         this.clean(last.feedback, 300);
@@ -436,10 +478,10 @@ export class Evolution {
         this.clean(task);
         return { ...common, kind: '', applied: 0, select: true, task, digest: fingerprint(task) };
       }
-      if (match || existing || automatic) {
-        const kind = existing ?? automatic ?? label(match![1]);
+      if (match || existing) {
+        const kind = existing ?? label(match![1]);
         this.allowed(kind);
-        const task = existing ? text.slice(text.indexOf(':') + 1).trim() : automatic ? text : match![2];
+        const task = existing ? text.slice(text.indexOf(':') + 1).trim() : match![2];
         this.clean(task);
         this.clean(kind, 64);
         const s = state.catalog[kind];
@@ -468,6 +510,7 @@ export class Evolution {
       )
         return refused;
       const source: Evidence = {
+        ownerOnly,
         automatic: !!prev.ordinary && !correction[2],
         ordinary: prev.ordinary,
         request: prev.request,
@@ -480,7 +523,7 @@ export class Evolution {
       };
       const first = s.first && now >= s.first.at && now - s.first.at < 30 * day ? s.first : undefined;
       if (first && (first.request === prev.request || first.digest === digest)) return refused;
-      const previous = first?.signal === source.signal ? first : undefined;
+      const previous = first?.signal === source.signal && !!first?.ownerOnly === ownerOnly ? first : undefined;
       return {
         ...common,
         kind,
@@ -576,7 +619,7 @@ export class Evolution {
     const s = state.catalog[kind],
       v = active(s);
     this.allowed(kind);
-    if (!v || s.pending || (s.first && Date.now() - s.first.at < 30 * day) || s.locked || s.pinned || s.archived)
+    if (!v || v.ownerRule || s.pending || (s.first && Date.now() - s.first.at < 30 * day) || s.locked || s.pinned || s.archived)
       reject();
     const files = this.inferenceFiles(kind, v);
     const text = JSON.stringify({ kind, base: v.hash, files });
@@ -608,6 +651,35 @@ export class Evolution {
   }
   async execute(t: ProcedureTurn, stop: AbortSignal) {
     if (t.answer) return t.answer;
+    if (t.ownerOnly && !t.adapter && t.source && t.correction && !t.task && !t.select) {
+      if (stop.aborted || !this.current(t)) reject();
+      try {
+        const s = this.read().catalog[t.kind] ?? empty();
+        const v = active(s);
+        if (!t.source.ordinary || (v && !v.ownerRule)) reject();
+        this.allowed(t.kind);
+        this.clean(t.correction, 220);
+        const files = ownerFiles(t.kind, t.correction);
+        const evidence = t.previous ? [t.previous, t.source] : [t.source];
+        for (const e of evidence) {
+          if (!e.ordinary || !e.ownerOnly) reject();
+          const { task, answer } = this.example(e);
+          for (const raw of [task, answer])
+            if (normalized(raw).length >= 12 && normalized(t.correction).includes(normalized(raw))) reject();
+        }
+        if (!t.previous && !t.explicit) return 'Пример принят. Повторите поправку на другой задаче или напишите «Сохрани как навык».';
+        const digest = hash(files);
+        if (digest === v?.hash || s.rejected.includes(digest)) reject();
+        t.candidate = {
+          ownerRule: t.correction, files, evidence, hash: digest, base: v?.hash ?? '',
+          automatic: v?.automatic ?? evidence.every(e => e.automatic),
+        };
+        return 'Предложение готово. Проверьте изменения в разделе «Память».';
+      } catch {
+        t.failed = true;
+        return 'Поправка не прошла проверку. Изменения не применены.';
+      }
+    }
     if (!t.adapter || stop.aborted || !this.current(t) || this.running) reject();
     const state = this.read();
     const controller = (this.running = new AbortController());
@@ -628,6 +700,7 @@ export class Evolution {
       const s = state.catalog[t.kind] ?? empty();
       const v = active(s);
       this.allowed(t.kind);
+      if (v?.ownerRule) reject();
       const files = v ? this.inferenceFiles(t.kind, v) : undefined;
       if (t.task) {
         const systemPrompt = [
@@ -677,7 +750,7 @@ export class Evolution {
         }
       if (s.rejected.includes(hash(next))) return 'Владелец уже отклонил такое правило.';
       t.candidate = {
-        automatic: v?.automatic ?? (evidence.length === 2 && evidence.every((e) => e.automatic)),
+        automatic: false,
         files: next,
         hash: hash(next),
         base,

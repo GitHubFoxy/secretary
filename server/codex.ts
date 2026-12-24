@@ -226,3 +226,6 @@ export async function consumeCodexReset(idempotencyKey: string) {
     throw new Error('Codex вернул неизвестный результат сброса');
   return { outcome };
 }
+
+// Host derives proposals only from explicit owner corrections. No review thread.
+codexTurn.ownerProcedures = true;
