@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
 import { agentAnswer } from './chat';
 import { markdownText } from './speech-text';
+import { eventById, eventsByRowids } from './event-archive';
 
 export function unreadCounts(db: Database) {
   const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen = 0 GROUP BY session_id').values();
@@ -23,11 +24,43 @@ export function replies(db: Database, after: number) {
   const { replyCursor } = replyHello(db);
   if (after > replyCursor) throw new Error('after превышает последний курсор ответа');
   const limit = 10;
-  const rows = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`).all(SECRETARY_ID, after, replyCursor, limit + 1) as {cursor: number; json: string}[];
-  const items = rows.slice(0, limit).map(replyItem);
-  const hasMore = rows.length > limit;
-  return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
+  const items: { cursor: number; text: string }[] = [];
+  let through = after;
+  let hasMore = false;
+  let finished = false;
+  let cursor = after;
+  while (!finished && items.length < limit) {
+    const batchSize = Math.max(1, Math.min(64, limit - items.length + 1));
+    const batch = db.query<{ cursor: number }, [number, number, number]>(
+      `SELECT cursor FROM chat_replies
+       WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`
+    ).all(SECRETARY_ID, cursor, replyCursor, batchSize);
+    if (!batch.length) { finished = true; break; }
+    const events = eventsByRowids(db, batch.map(item => item.cursor));
+    for (const item of batch) {
+      cursor = item.cursor;
+      const event = events.get(item.cursor);
+      if (!event) throw new Error('Ответ для курсора не найден');
+      if (event.session_id !== SECRETARY_ID) throw new Error('Ответ принадлежит другой сессии');
+      if (items.length >= limit) {
+        hasMore = true;
+        finished = true;
+        break;
+      }
+      items.push(replyItem({ cursor: item.cursor, json: event.json }));
+      through = item.cursor;
+    }
+    if (finished) break;
+    if (batch.length < batchSize) finished = true;
+  }
+  if (!hasMore && items.length === limit) {
+    const next = db.query<{ cursor: number }, [number, number, number]>(
+      `SELECT cursor FROM chat_replies
+       WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT 1`
+    ).get(SECRETARY_ID, through, replyCursor);
+    if (next) hasMore = true;
+  }
+  return { items, through: hasMore ? through : replyCursor, hasMore };
 }
 
 // A visible chat can acknowledge the message while another device is waiting for its notification.
@@ -72,9 +105,13 @@ export function flushReplies(db: Database, direct?: Reply) {
 }
 
 export function unreadReply(db: Database, cursor: number) {
-  const row = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number; json:string} | null;
-  return row && replyItem(row);
+  const row = db.query(`SELECT cursor FROM chat_replies
+    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number} | null;
+  if (!row) return null;
+  const event = eventById(db, row.cursor);
+  if (!event) throw new Error('Ответ для курсора не найден');
+  if (event.session_id !== SECRETARY_ID) throw new Error('Ответ принадлежит другой сессии');
+  return replyItem({cursor: row.cursor, json: event.json});
 }
 
 export function confirmReply(db: Database, reply: Reply) {

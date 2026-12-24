@@ -3,6 +3,7 @@ import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { chatReport } from './chat';
 import { writeEvent } from './database';
+import { eventRows, parseEventRow } from './event-archive';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
@@ -232,12 +233,14 @@ export class MessageQueue {
     const item = this.items.find(m => m.id === id);
     if (item?.uncertain) return 'uncertain';
     if (item) return item.delivering ? 'dispatching' : 'queued';
-    const row = this.db.query<{type:string}, [number,number]>(
-      "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
-    ).get(this.sessionId, id);
-    if (row?.type === 'user') return 'accepted';
-    if (row?.type === 'delivery_uncertain') return 'uncertain';
-    if (row?.type === 'cancelled') return 'cancelled';
+    for (const row of eventRows(this.db, this.sessionId, { order: 'desc' })) {
+      const event = parseEventRow(row);
+      if (event?.queueId !== id) continue;
+      if (event?.type === 'user') return 'accepted';
+      if (event?.type === 'delivery_uncertain') return 'uncertain';
+      if (event?.type === 'cancelled') return 'cancelled';
+      return;
+    }
   }
 
   inFlight(batch: Message[]) {

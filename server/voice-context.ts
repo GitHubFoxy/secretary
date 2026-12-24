@@ -3,6 +3,7 @@ import { type Child, chatMessage, visibleAnswer } from './chat';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Message } from './queue';
 import { SECRETARY_ID } from './session';
+import { eventRows, parseEventRow } from './event-archive';
 
 type Pending = (Pick<Message,'plainMessage'|'text'|'clientMessageId'|'callId'|'id'> & { report?: Child; reportText?: string })[];
 const budget = 6000;
@@ -40,11 +41,8 @@ export class VoiceContext {
       const message = item.report ? {kind:'report' as const, report:item.report, text:item.reportText ?? item.text} : chatMessage(event);
       yield {event, message};
     }
-    using rows = this.db.prepare<{json:string}, [number]>(
-      'SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC'
-    );
-    for (const row of rows.iterate(SECRETARY_ID)) {
-      const event = JSON.parse(row.json);
+    for (const row of eventRows(this.db, SECRETARY_ID, { order: 'desc' })) {
+      const event = parseEventRow(row);
       if (event.liveTranscript === true || event.summaryPilot) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;
