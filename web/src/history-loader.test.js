@@ -111,3 +111,57 @@ test('ранний live не сдвигает before для older и не тер
   await older;
   expect(view.messages).toEqual(rows(40, 50, 70, 90, 100, 110));
 });
+
+test('sync без пересечения переносит границу на новое окно', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(100, 110), hasMore:true});
+  await requests[0].promise;
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:100});
+  requests[1].resolve({messages:rows(90), hasMore:false});
+  await open;
+  expect(view.messages).toEqual(rows(90, 100, 110));
+  const sync = loader.sync();
+  requests[2].resolve({messages:rows(140, 150), hasMore:true});
+  await sync;
+  expect(view.messages).toEqual(rows(140, 150));
+  const older = loader.older();
+  expect(requests[3].query).toEqual({type:'read', id:'a', before:140});
+  requests[3].resolve({messages:rows(120, 130), hasMore:true});
+  await older;
+  expect(view.messages).toEqual(rows(120, 130, 140, 150));
+});
+
+test('sync с пересечением сохраняет непрерывную границу после reset', async () => {
+  const {loader, view, requests} = setup(rows(90, 100, 110));
+  loader.reset({top:0});
+  const sync = loader.sync();
+  requests[0].resolve({messages:rows(100, 110), hasMore:true});
+  await sync;
+  expect(view.messages).toEqual(rows(90, 100, 110));
+  const older = loader.older();
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:90});
+});
+
+test('reset той же Session не сдвигает границу из-за раннего live', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(100, 110), hasMore:false});
+  await open;
+  view.messages = rows(50, 100, 110);
+  loader.reset({top:0});
+  const older = loader.older();
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:100});
+});
+
+test('reset другой Session не переносит старую границу', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(100, 110), hasMore:false});
+  await open;
+  view.id = 'b';
+  view.messages = rows(200, 210);
+  loader.reset({top:0});
+  const older = loader.older();
+  expect(requests[1].query).toEqual({type:'read', id:'b', before:200});
+});
