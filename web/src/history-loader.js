@@ -4,16 +4,26 @@ import { mergeOlder, needsInitialTopup, retryDelay } from './history-prefetch.js
 export function createHistoryLoader({selected, history, target, request, setQueue, loading, commit, position}) {
   let resumeCursor = position ? history().at(-1)?.cursor : undefined;
   let oldest = history()[0]?.cursor;
+  let confirmed = false;
   let session = selected();
+  const boundaries = new Map();
   let generation = 0, timer;
 
   function reset(position) {
     generation++;
     clearTimeout(timer);
     resumeCursor = position ? history().at(-1)?.cursor : undefined;
-    if (selected() !== session) {
-      session = selected();
-      oldest = history()[0]?.cursor;
+    const id = selected();
+    if (id !== session) {
+      session = id;
+      const saved = boundaries.get(id);
+      if (Number.isSafeInteger(saved)) {
+        oldest = saved;
+        confirmed = true;
+      } else {
+        oldest = history()[0]?.cursor;
+        confirmed = false;
+      }
     }
     loading(null);
   }
@@ -25,6 +35,8 @@ export function createHistoryLoader({selected, history, target, request, setQueu
     }
     if (earliest === undefined) return;
     oldest = (replace || oldest === undefined) ? earliest : Math.min(oldest, earliest);
+    confirmed = true;
+    boundaries.set(session, oldest);
   }
 
   async function load(mode, attempt = 0) {
@@ -59,7 +71,7 @@ export function createHistoryLoader({selected, history, target, request, setQueu
         }
         const serverMessages = pages.reverse().flat();
         const merged = mergeHistory(history(), serverMessages, lastCursor, first.refreshedCalls);
-        remember(serverMessages, !merged.overlap);
+        remember(serverMessages, !merged.overlap || !confirmed);
         resumeCursor = undefined;
         setQueue(batch.queue);
         commit({messages:merged.messages, replace:!merged.overlap, hasMore:merged.overlap ? undefined : batch.hasMore});

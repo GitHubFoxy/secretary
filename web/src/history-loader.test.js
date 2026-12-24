@@ -133,14 +133,67 @@ test('sync без пересечения переносит границу на 
 });
 
 test('sync с пересечением сохраняет непрерывную границу после reset', async () => {
-  const {loader, view, requests} = setup(rows(90, 100, 110));
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(90, 100, 110), hasMore:false});
+  await open;
   loader.reset({top:0});
   const sync = loader.sync();
-  requests[0].resolve({messages:rows(100, 110), hasMore:true});
+  requests[1].resolve({messages:rows(100, 110), hasMore:true});
   await sync;
   expect(view.messages).toEqual(rows(90, 100, 110));
   const older = loader.older();
-  expect(requests[1].query).toEqual({type:'read', id:'a', before:90});
+  expect(requests[2].query).toEqual({type:'read', id:'a', before:90});
+});
+
+test('возврат из Specialist через сохранённую историю и sync сохраняет границу страницы', async () => {
+  const page = rows(...Array.from({length:30}, (_, i) => 100 + i));
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:page, hasMore:false});
+  await open;
+  view.messages = rows(50, ...Array.from({length:30}, (_, i) => 100 + i));
+  const saved = {history:view.messages, position:{top:0}};
+  view.id = 'b';
+  view.messages = rows(300);
+  loader.reset();
+  const specialist = loader.open();
+  requests[1].resolve({messages:rows(300), hasMore:false});
+  await specialist;
+  view.id = 'a';
+  view.messages = saved.history;
+  loader.reset(saved.position);
+  const sync = loader.sync();
+  requests[2].resolve({messages:page, hasMore:false});
+  await sync;
+  const older = loader.older();
+  expect(requests[3].query).toEqual({type:'read', id:'a', before:100});
+});
+
+test('новый загрузчик с сохранённой историей и позицией восстанавливает границу по sync', async () => {
+  const page = rows(...Array.from({length:30}, (_, i) => 100 + i));
+  const {loader, view, requests} = setup(rows(50, ...Array.from({length:30}, (_, i) => 100 + i)));
+  const sync = loader.sync();
+  requests[0].resolve({messages:page, hasMore:false});
+  await sync;
+  expect(view.messages).toEqual(rows(50, ...Array.from({length:30}, (_, i) => 100 + i)));
+  const older = loader.older();
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:100});
+});
+
+test('восстановление границы не теряет ранее загруженную старую историю', async () => {
+  const page = rows(...Array.from({length:30}, (_, i) => 100 + i));
+  const saved = rows(40, 70, 90, ...Array.from({length:30}, (_, i) => 100 + i));
+  const {loader, view, requests} = setup(saved);
+  const sync = loader.sync();
+  requests[0].resolve({messages:page, hasMore:true});
+  await sync;
+  expect(view.messages).toEqual(saved);
+  const older = loader.older();
+  expect(requests[1].query).toEqual({type:'read', id:'a', before:100});
+  requests[1].resolve({messages:rows(40, 70, 90), hasMore:false});
+  await older;
+  expect(view.messages).toEqual(saved);
 });
 
 test('reset той же Session не сдвигает границу из-за раннего live', async () => {
