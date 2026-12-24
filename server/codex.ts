@@ -112,10 +112,26 @@ export const codexTurn: Turn = async (options, text, images) => {
     if (account.requiresOpenaiAuth && !account.account) throw new Error('Codex не вошёл в подписку. На Host выполните: codex login --device-auth');
     const start = await codexThreadStart(options);
     const { developerInstructions } = start;
+    const blocked = 'В истории Codex обнаружено служебное правило прежней версии. Запрос не отправлен. Для продолжения явно начните новый контекст.';
+    if (options.legacyProcedureCheck === 'blocked') throw Error(blocked);
     const thread = options.resumeId
-      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: true, developerInstructions })
+      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
     threadId = thread.thread.id;
+    if (options.legacyProcedureCheck) {
+      const turns = thread.thread.turns;
+      if (threadId !== options.resumeId || !Array.isArray(turns))
+        throw Error('Не удалось проверить прежний контекст Codex. Запрос не отправлен.');
+      const messages: string[] = [];
+      for (const turn of turns) {
+        if (!Array.isArray(turn.items)) throw Error('Не удалось проверить прежний контекст Codex. Запрос не отправлен.');
+        for (const item of turn.items) {
+          if (item.type !== 'userMessage') continue;
+          for (const part of item.content) if (part.type === 'text') messages.push(part.text);
+        }
+      }
+      if (options.legacyProcedureCheck(messages)) throw Error(blocked);
+    }
     options.onSessionId(threadId);
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.compact) {
@@ -226,3 +242,6 @@ export async function consumeCodexReset(idempotencyKey: string) {
     throw new Error('Codex вернул неизвестный результат сброса');
   return { outcome };
 }
+
+// Host derives proposals only from explicit owner corrections. No review thread.
+codexTurn.ownerProcedures = true;

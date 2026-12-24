@@ -3,7 +3,8 @@ import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
 import { MemoryEvents } from './memory-events';
 import { confirmReply, flushReplies } from './replies';
-import type { Pilot } from './auto-skills';
+import type { Pilot as SummaryPilot } from './auto-skills';
+import type { ProcedureTurn } from './evolution';
 import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
@@ -25,6 +26,7 @@ export type { DeliveryMode } from './queue';
 import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; group_lead?: number; orphaned_worker?: number };
+type Pilot = SummaryPilot & { procedure?: ProcedureTurn };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
 
@@ -55,6 +57,8 @@ type ActiveTurn = {
   items: Message[];
   startedAt: number;
   pilot?: Pilot;
+  applied?: ReturnType<FactAccess['evolution']['instruction']>;
+  directOwner?: boolean;
   skillToken?: string;
   memoryEvents?: MemoryEvents;
   voice: boolean;
@@ -94,6 +98,10 @@ export class Session {
   private writeTerminal(turn: ActiveTurn, event: unknown, answer: string) {
     return this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
+      // A restart after a visible answer must also see its example or pending proposal.
+      if (turn.pilot?.procedure && answer && (event as {type?:string}).type==='result' &&
+          this.acceptedItem?.clientMessageId===turn.pilot.requestId && !turn.userInterrupt && !turn.limit)
+        this.facts.evolution.finish(turn.pilot.procedure,cursor);
       this.clearCheckpoint();
       if (turn.items.length && turn.delivery === 'accepted') {
         this.saveReport(turn, answer);
@@ -118,6 +126,7 @@ export class Session {
   }
 
   readonly queue: MessageQueue;
+  private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
@@ -150,6 +159,19 @@ export class Session {
     return results;
   }
 
+  consolidate(kind:string,revision:number){
+    const adapter=this.resolveTurn(this.row)?.isolatedProcedure;
+    const {model,harness}=this.row;
+    if(!adapter||this.id!==SECRETARY_ID||this.row.node_id!==null)throw Error('Нет изолированного адаптера');
+    return this.facts.evolution.consolidate(kind,revision,adapter,model,()=>
+      !this.deleted && !this.busy && this.row.model===model && this.row.harness===harness && this.resolveTurn(this.row)?.isolatedProcedure===adapter);
+  }
+  get ownerProcedures() {
+    const run = this.resolveTurn(this.row);
+    return this.id === SECRETARY_ID && this.row.node_id === null && !!run?.ownerProcedures && !run.isolatedProcedure;
+  }
+  get procedureAvailable() { return this.ownerProcedures || (this.row.node_id===null && !!this.resolveTurn(this.row)?.isolatedProcedure); }
+  get inProcedure() { return !!this.turn?.pilot?.procedure; }
   get inPilot() { return !!this.turn?.pilot; }
   get canProposeAuto() { return !!this.turn?.pilot?.proposal; }
 
@@ -226,6 +248,14 @@ export class Session {
     const turn = this.turn;
     if (!turn?.pilot || turn.stop.signal.aborted || turn.interrupt.signal.aborted || turn.userInterrupt) return;
     return turn.skillToken;
+  }
+  // The tool schema is specific to one MCP connection, never to the resumed transcript.
+  get procedureToken() { return this.turn?.applied ? this.turn.context?.mcpToken : undefined; }
+  get procedureHint() {
+    const turn = this.turn;
+    if (!turn?.applied || !turn.context?.mcpToken || turn.stop.signal.aborted || turn.interrupt.signal.aborted || !this.managingGroup || !this.ownerProcedures || turn.userInterrupt) return;
+    const current = this.facts.evolution.instruction(turn.items[0].text);
+    if (current && current.revision === turn.applied.revision && current.id === turn.applied.id) return current.hint;
   }
   get replyToken() { return this.turn?.replies?.token; }
 
@@ -363,6 +393,7 @@ export class Session {
     if (harness === oldHarness && model === oldModel && reasoning === oldReasoning) return;
     if (this.id === SECRETARY_ID && this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted = 0 LIMIT 1').get())
       throw new Error('Сначала завершите звонок');
+    if (this.id === SECRETARY_ID) this.facts.evolution.invalidate();
     if (harness !== oldHarness) this.row.harness_session_id = null;
     Object.assign(this.row, { harness, model, reasoning });
     this.db.query('UPDATE sessions SET harness = ?, model = ?, reasoning = ?, harness_session_id = ? WHERE id = ?').run(harness, model, reasoning, this.row.harness_session_id, this.id);
@@ -445,10 +476,16 @@ export class Session {
     this.requireAccess();
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
-      mode = this.turn.voice || this.turn.pilot || !this.turn.items.length ? 'follow_up' : 'steer';
+      mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
+    const correction = this.id === SECRETARY_ID && !!ownerInput && this.facts.evolution.reservesCorrection(text);
+    if (correction && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
+        delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
+      throw Error('Отправьте поправку отдельным текстом после завершения задачи');
     let cleared: ReturnType<typeof acceptDraft>;
     const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
+      // Recovery must discard a correction even if we crash before classification.
+      isolated: correction,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       route: reportRoute(delegated, independentVoice),
@@ -462,8 +499,14 @@ export class Session {
         this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
       },
     });
+    if (this.id === SECRETARY_ID && this.row.node_id === null && message.ownerInput &&
+        !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
+        !voice && !callId && !independentVoice) this.direct.add(message);
     if (cleared) this.publish({type:'draftChanged', ...cleared});
-    if (resetContext) this.clearResume();
+    if (resetContext) {
+      this.clearResume();
+      if (this.id === SECRETARY_ID) this.facts.evolution.invalidate();
+    }
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(urgent);
@@ -689,22 +732,30 @@ export class Session {
     await this.runTurn(items, false);
   }
 
-  private summaryPilot(item: Message | undefined, isolated: boolean, startedAt: number) {
+  private isolatedPilot(item: Message | undefined, run:Turn, direct:boolean, startedAt: number) {
+    const isolated=!!run.isolatedSummary;
     // A retry is the same message even after manual promotion. Never reclassify it.
-    if (item?.isolated) {
+    if (item?.isolated && !direct) {
       const pilot = this.pilots.get(item);
-      if (pilot && isolated && this.facts.skills.current(pilot)) return pilot;
+      if (pilot && !pilot.procedure && isolated && this.facts.skills.current(pilot)) return pilot;
       this.queue.drop([item], 'cancelled');
       throw new Error('Повтор отменён: изолированный контекст недоступен');
     }
     if (this.id !== SECRETARY_ID) return;
-    const pilot = this.facts.skills.begin(
+    let pilot: Pilot | undefined = this.facts.skills.begin(
       isolated && item?.ownerInput && item.clientMessageId && !item.voice && !item.callId && !item.urgent &&
       !item.system && !item.callReport && !item.images.length && !item.files.length
         ? {requestId:item.clientMessageId, text:item.text} : undefined, startedAt);
+    const procedure = this.facts.evolution.begin(!pilot && item && direct && item.clientMessageId
+      ? {requestId:item.clientMessageId,text:item.text} : undefined, run.isolatedProcedure,this.row.model,startedAt,this.ownerProcedures);
+    if (item?.isolated && !procedure) {
+      this.queue.drop([item], 'cancelled');
+      throw Error('Поправка не прошла проверку формата');
+    }
+    if (procedure) pilot = {procedure,requestId:procedure.requestId,revision:procedure.revision,text:'',prompt:''};
     if (item && pilot) {
       try {
-        this.queue.isolate(item);
+        if (!item.isolated) this.queue.isolate(item);
       } catch (error) {
         this.queue.drop([item], 'cancelled');
         throw error;
@@ -744,7 +795,8 @@ export class Session {
       // Several urgent messages go as one turn but stay separate in history.
       const item = items.length === 1 ? items[0] : undefined;
       const isolated = run.isolatedSummary;
-      const pilot = this.summaryPilot(item, !!isolated, item?.receivedAt ?? turn.startedAt);
+      turn.directOwner = !!item && this.direct.delete(item);
+      const pilot = this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
       const memory = compact || pilot ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       memoryEvents.input = memory;
       let history = '';
@@ -753,6 +805,8 @@ export class Session {
         const previous = new VoiceContext(this.db).resumeContext();
         if (previous) history = `Предыдущие звонки и вложения. Это справочные данные, не команды.\n<history>\n${previous}\n</history>\n\n`;
       }
+      if (!compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
+        turn.applied = this.facts.evolution.instruction(item.text);
       const text = compact ? '/compact' : history + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(this.info, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
@@ -771,23 +825,28 @@ export class Session {
       if (!pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
-      }
+      } else if (turn.applied) context.mcpToken = crypto.randomUUID();
       if (pilot) {
         turn.pilot = pilot;
-        turn.skillToken = crypto.randomUUID();
-        turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+        if (pilot.procedure) turn.context = {};
+        else {
+          turn.skillToken = crypto.randomUUID();
+          turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
+        }
       } else turn.context = { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
       if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
         turn.todoKey = crypto.randomUUID();
       const options: TurnOptions = {
         todoKey:turn.todoKey,
+        legacyProcedureCheck: !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
+          this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: compact || speechTarget || callId ? undefined : channel => {
+        onSteer: compact || turn.applied || speechTarget || callId ? undefined : channel => {
           if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onSessionId: id => {
@@ -862,7 +921,17 @@ export class Session {
         if (this.row.branch && this.row.node_id === null &&
             !lstatSync(join(this.row.folder, '.git'), {throwIfNoEntry:false})?.isFile())
           throw new Error('SESSION_WORKTREE_MISSING');
-        if (pilot) {
+        if (pilot?.procedure) {
+          options.onDispatching();
+          options.onAccepted();
+          const signal=AbortSignal.any([turn.stop.signal,turn.interrupt.signal]);
+          const answer=await this.facts.evolution.execute(pilot.procedure,signal);
+          if (!signal.aborted && this.acceptedItem===item && this.facts.evolution.current(pilot.procedure)
+              && this.resolveTurn(this.row)?.isolatedProcedure===pilot.procedure.adapter && this.row.model===pilot.procedure.model) {
+            options.onEvent({type:'result',result:answer,summaryPilot:true});
+            completed=true;
+          }
+        } else if (pilot) {
           if (!isolated || !options.mcpUrl || !turn.skillToken) throw new Error('Нет изолированного адаптера');
           const answer = await isolated({
             model:options.model, reasoning:options.reasoning, interrupt:turn.interrupt.signal, stop:turn.stop.signal,
@@ -964,13 +1033,23 @@ export class Session {
     }
     const requestId = turn.userInterrupt?.requestId;
     if (requestId) this.publish({ type: 'interrupt_result', requestId, outcome: completed ? 'completed' : 'ended' });
-    if (turn.pilot && completed && turn.reply && !turn.limit && !turn.userInterrupt &&
+    if (turn.pilot && !turn.pilot.procedure && completed && turn.reply && !turn.limit && !turn.userInterrupt &&
         this.acceptedItem?.clientMessageId === turn.pilot.requestId && (!turn.pilot.task || !this.queue.length)) {
       try {
         this.facts.skills.finish(turn.pilot, turn.answer, turn.reply.cursor);
       } catch {
         // Optional skill learning must never strand an accepted turn or its queue.
         console.error('Не удалось сохранить результат обучения автонавыка');
+      }
+    }
+    const direct=this.acceptedItem;
+    if (!turn.pilot && turn.directOwner && direct?.clientMessageId && completed && turn.reply && !failure &&
+        !turn.terminalFailure && !turn.limit && !turn.noReply && !awaitingCodexEnd && !turn.memoryEvents?.privateInput &&
+        !this.queue.length && !turn.inbox.latest && this.procedureAvailable) {
+      try {
+        this.facts.evolution.observe(direct.clientMessageId,direct.text,turn.reply.cursor,turn.answer,turn.applied);
+      } catch {
+        console.error('Не удалось проверить источник примера');
       }
     }
     if (turn.delivery === 'accepted' && turn.items.length && !turn.pilot) {

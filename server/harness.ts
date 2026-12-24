@@ -13,6 +13,7 @@ export type Steer = (text: string, onDispatching: () => void) => Promise<'accept
 export type TurnOptions = {
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
   todoKey?: string;
+  legacyProcedureCheck?: 'blocked' | ((userMessages: string[]) => boolean);
   secretary?: boolean; experimentalMode?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
   // Aborted when the owner wants the turn to end. Before dispatch the adapter returns without sending;
   // after it, the adapter asks the harness to stop and kills it if it doesn't within the deadline.
@@ -31,8 +32,13 @@ export type SummaryTurn = (options: Pick<TurnOptions,
   'model' | 'reasoning' | 'interrupt' | 'stop' | 'onDispatching' | 'onAccepted'> & {
   mcpUrl:string; mcpToken:string; systemPrompt:string;
 }, text:string) => Promise<string>;
+export type IsolatedProcedure = (input: {
+  model:string; systemPrompt:string; text:string; signal:AbortSignal;
+}) => Promise<string | {text:string; input:number; output:number}>;
 export type Turn = ((options: TurnOptions, text: string, images: Image[]) => Promise<boolean>) & {
   isolatedSummary?: SummaryTurn;
+  ownerProcedures?: boolean;
+  isolatedProcedure?: IsolatedProcedure;
 };
 
 export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000, remoteSteerDeadlineMs: 15_000 };

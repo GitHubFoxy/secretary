@@ -133,6 +133,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!committed) throw new Error('Ответ не сохранён');
   },
   facts: cmd => sessions.facts.view(cmd.id),
+  procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
   factSave: cmd => sessions.facts.save(cmd, memory),

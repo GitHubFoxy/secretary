@@ -543,6 +543,13 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead);
+    const hint = transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.procedureHint;
+    if (hint) tools.push({
+      name: 'procedure_status',
+      description: hint,
+      inputSchema: { type: 'object', properties: {}, required: [] },
+      call: async () => ({ active: true }),
+    });
     if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)));
 
     // A restricted harness token can outlive the accepted utterance.

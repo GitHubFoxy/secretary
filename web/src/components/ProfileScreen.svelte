@@ -117,7 +117,9 @@
 {:else if screen === 'secretary' || screen === 'specialist'}
   <InstructionsEditor role={screen} {...editors[screen]} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'skills'}
-  <SkillsScreen onback={() => (screen = 'main')} />
+  <SkillsScreen onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
+{:else if screen === 'procedures'}
+  <FactsScreen procedures {request} bind:dirty onback={() => (screen = 'skills')} />
 {:else if screen === 'memory'}
   <FactsScreen {request} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'model' && secretary}
