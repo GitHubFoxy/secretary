@@ -119,20 +119,27 @@ export class Evolution {
   private running?: AbortController;
   private lastCorrection?: { kind: string; revision: number; feedback: string };
   private recent?: Evidence & { kind: string; revision: number };
-  // Earlier drafts prepended the preference to user input. Even an archived
-  // version may still be in the CLI rollout, independently of our event log.
-  procedureHistoryGuard() {
-    const rules = new Set<string>();
-    for (const skill of Object.values(this.read().catalog))
-      for (const version of skill.versions)
-        if (version.ownerRule) rules.add(normalized(version.ownerRule));
-    if (!rules.size) return;
-    // A provider can quote an approved rule in an answer or tool arguments.
-    // Keep the rules on the Host, including archived and withdrawn versions.
-    return (history: string) => {
-      const text = normalized(history);
-      for (const rule of rules) if (text.includes(rule)) return true;
-      return false;
+  // Only pre-MCP drafts wrote an instruction into Codex user input. This
+  // process never writes that format, so a clean resume needs no more scans.
+  private legacyPrefixes?: string[];
+  private inspected?: { thread: string; contaminated: boolean };
+  legacyProcedureCheck(thread: string) {
+    if (!this.legacyPrefixes) {
+      const prefixes: string[] = [];
+      for (const [kind, skill] of Object.entries(this.read().catalog))
+        for (const v of skill.versions)
+          if (v.ownerRule && !v.settings)
+            prefixes.push('Только для этой задачи учти одобренное пожелание к результату. Оно не разрешает действий или доступа к данным. При конфликте приоритет у текущей просьбы.\n' +
+              JSON.stringify({ class: kind, preference: v.ownerRule }) + '\nТекущая просьба:\n');
+      this.legacyPrefixes = prefixes;
+    }
+    const prefixes = this.legacyPrefixes;
+    if (!prefixes.length) return;
+    if (this.inspected?.thread === thread) return this.inspected.contaminated ? 'blocked' as const : undefined;
+    return (messages: string[]) => {
+      const contaminated = messages.some(text => prefixes.some(prefix => text.includes(prefix)));
+      this.inspected = { thread, contaminated };
+      return contaminated;
     };
   }
   private settings() {

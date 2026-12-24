@@ -839,8 +839,8 @@ export class Session {
         turn.todoKey = crypto.randomUUID();
       const options: TurnOptions = {
         todoKey:turn.todoKey,
-        procedureHistoryGuard: !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
-          this.row.harness_session_id ? this.facts.evolution.procedureHistoryGuard() : undefined,
+        legacyProcedureCheck: !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
+          this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
         folder: this.row.folder, model: this.row.model, reasoning: this.row.reasoning, resumeId: pilot ? null : this.row.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),

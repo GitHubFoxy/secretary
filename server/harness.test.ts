@@ -21,7 +21,7 @@ harnessTiming.interruptDeadlineMs = 300;
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 let folders = 0;
-function run(turn: Turn, text: string, { resumeId = null as string | null, folder = 'f', persona = false, compact = false, procedureHistoryGuard = undefined as Parameters<Turn>[0]['procedureHistoryGuard'] } = {}) {
+function run(turn: Turn, text: string, { resumeId = null as string | null, folder = 'f', persona = false, compact = false, legacyProcedureCheck = undefined as Parameters<Turn>[0]['legacyProcedureCheck'] } = {}) {
   const dir = join(root, `${folder}-${++folders}`);
   mkdirSync(dir);
   if (persona) {
@@ -33,7 +33,7 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
   const previews: (string | null)[] = [];
   const result = turn({
     onPreview: text => previews.push(text),
-    folder: dir, model: 'm', reasoning: null, resumeId, compact, procedureHistoryGuard, secretary: persona, systemPrompt: persona ? SECRETARY_PROMPT : undefined, interrupt: interrupt.signal, stop: stop.signal,
+    folder: dir, model: 'm', reasoning: null, resumeId, compact, legacyProcedureCheck, secretary: persona, systemPrompt: persona ? SECRETARY_PROMPT : undefined, interrupt: interrupt.signal, stop: stop.signal,
     onSessionId: id => log.push(`session ${id}`),
     onEvent: event => { const answer = event.result || event.params?.item?.text || event.text; if (answer) log.push(answer); },
     onDispatching: () => log.push('dispatching'),
@@ -44,10 +44,23 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
 }
 const until = async (check: () => boolean) => { for (let i = 0; !check(); i++) { if (i > 400) throw new Error('timeout'); await Bun.sleep(10); } };
 
+test('Codex resumes ordinary chat and compaction without fetching turns', async () => {
+  for (const compact of [false, true]) {
+    const t = run(codexTurn, 'новая задача', { resumeId: 'codex-thread', compact });
+    await t.result;
+    expect(JSON.parse(readFileSync(join(t.dir, 'resume.json'), 'utf8'))).toMatchObject({
+      threadId: 'codex-thread', excludeTurns: true,
+    });
+  }
+});
+
 test('Codex blocks legacy procedure input before both dispatch and compaction', async () => {
   for (const compact of [false, true]) {
     const t = run(codexTurn, 'новая задача', {
-      folder: 'legacy-procedure', resumeId: 'codex-thread', compact, procedureHistoryGuard: () => false,
+      folder: 'legacy-procedure', resumeId: 'codex-thread', compact, legacyProcedureCheck: messages => {
+        expect(messages).toEqual(['Служебное сообщение']);
+        return true;
+      },
     });
     await expect(t.result).rejects.toThrow('правило прежней версии');
     expect(t.calls()).toEqual([]);

@@ -26,13 +26,21 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ id, result: { outcome: 'reset' } });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
+    if (method === 'thread/resume') writeFileSync('resume.json', JSON.stringify(params));
     if (method === 'thread/resume' && !params.excludeTurns && process.cwd().includes('legacy-procedure')) {
-      const turns = [{ items: [{ text: 'Только для этой задачи учти одобренное пожелание к результату.' }] }];
+      const turns = [{ items: [
+        { type: 'agentMessage', text: 'Цитата ответа' },
+        { type: 'userMessage', content: [{ type: 'text', text: 'Служебное сообщение' }] },
+      ] }];
       return send({ id, result: { thread: { id: params.threadId, turns } } });
     }
     prompt = params.developerInstructions;
     model = params.model;
     return setTimeout(() => send({ id, result: { thread } }), process.cwd().includes('slow-thread') ? 300 : 0);
+  }
+  if (method === 'thread/compact/start') {
+    send({ id, result: {} });
+    return send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: 'compact', status: 'completed' } } });
   }
   if (method === 'turn/interrupt') {
     send({ id, result: {} });
