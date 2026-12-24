@@ -353,20 +353,32 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number) {
+export function chatTranscript(db: Database, sessionId: number, after = 0) {
+  const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
+  const footer = '</history>\n\n';
   const lines: string[] = [];
-  let size = 0;
+  let left = transcriptBudget - header.length - footer.length;
   for (const message of messagesBefore(db, sessionId)) {
+    if (message.cursor <= after) break;
     const line = message.kind === 'user' ? `Пользователь: ${message.text}`
       : message.kind === 'agent' ? `Агент: ${message.text}`
       : message.kind === 'report' ? `Отчёт #${message.report.id}: ${message.text}` : null;
     if (!line) continue;
-    if (size + line.length > transcriptBudget) break;
+    if (line.length + 2 > left) {
+      // Only a truncated handoff needs a separate lookup of the original assignment.
+      const first = db.query(`SELECT rowid, json FROM events WHERE session_id=? AND rowid>max(?,coalesce(
+        (SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1),0))
+        AND json_extract(json,'$.type')='user' AND json_extract(json,'$.summaryPilot') IS NOT 1
+        AND json_extract(json,'$.liveTranscript') IS NOT 1 ORDER BY rowid LIMIT 1`).get(sessionId,after,sessionId) as {rowid:number;json:string}|null;
+      const task = first && chatMessage(JSON.parse(first.json));
+      const origin = task?.kind === 'user' ? 'Пользователь: ' + task.text.slice(0,20000) : '';
+      const latest = [line,...lines.reverse()].join('\n\n');
+      return header + origin + '\n…\n' + latest.slice(-(transcriptBudget-header.length-footer.length-origin.length-3)) + footer;
+    }
     lines.push(line);
-    size += line.length;
+    left -= line.length + 2;
   }
-  if (!lines.length) return '';
-  return `Это продолжение чата, который до тебя вёл другой агент. Его последние сообщения:\n<history>\n${lines.reverse().join('\n\n')}\n</history>\n\n`;
+  return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
 export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {

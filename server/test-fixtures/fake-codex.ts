@@ -37,7 +37,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     prompt = params.developerInstructions;
     model = params.model;
     appendFileSync('rpc.log', JSON.stringify({ method, threadId: params.threadId ?? null }) + '\n');
-    return setTimeout(() => send({ id, result: { thread } }), process.cwd().includes('slow-thread') ? 300 : 0);
+    return setTimeout(() => send({ id, result: { thread, model: process.cwd().includes('refuse-model') ? 'wrong' : model } }), process.cwd().includes('slow-thread') ? 300 : 0);
   }
   if (method === 'thread/compact/start') {
     send({ id, result: {} });

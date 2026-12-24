@@ -8,7 +8,7 @@ import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, upda
 import { storeFile } from './files';
 import { modelDetails } from './models';
 import { deliveryGuide, specialistModel } from './persona';
-import { type DeliveryMode, isSpecialist, SECRETARY_ID } from './session';
+import { type DeliveryMode, isInternal, isSpecialist, SECRETARY_ID } from './session';
 import { SessionCreationRejected, type Sessions } from './sessions';
 import { checkChild, checkCreator } from './mcp-creation';
 import { createWorktree } from './worktree';
@@ -48,6 +48,7 @@ type ToolContext = {
   cameraFrame?: () => Promise<string>;
   recheckSend: () => void;
   resolveTarget: (id: unknown, allowSelf?: boolean) => ReturnType<Sessions['get']>;
+  catalog: ModelList;
   availableModels: () => Promise<Record<string, { id: string; reasoning: string[] }[]>>;
 };
 
@@ -153,6 +154,11 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       [],
       async ({ sessions, callerId, allowed, availableModels }: ToolContext, args: any) => {
         const all = sessions.list().filter(s => (isSecretary ? s.id !== callerId && allowed.includes(s.id) : s.parent_id === callerId) && !!s.hidden === (args.hidden === true));
+        for (const row of all) {
+          const session = sessions.get(row.id);
+          if (session.nextModel) Object.assign(row,{nextModel:session.nextModel});
+          if (session.observedModel) Object.assign(row,{observedModel:session.observedModel});
+        }
         if (lead) {
           const requirements = sessions.get(callerId).groupRequirements(sessions.facts.afterEvent(callerId));
           return { sessions: all, requirements };
@@ -166,6 +172,23 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         return { sessions: all, nodes, models: await availableModels() };
       },
     ],
+    ['change_model', 'Сменить настройки своего исполнителя на Host без отправки сообщения. Занятому — после хода. Для повтора используйте тот же UUID. current и next — настройки, observed — последнее подтверждение адаптера или null.',
+      {id:{type:'integer'},clientMessageId:{type:'string'},harness:{type:'string',enum:harnesses},model:{type:'string'},reasoning:{type:'string'}},
+      ['id','clientMessageId'], async ({sessions,callerId,resolveTarget,recheckSend,catalog}:ToolContext,args:any) => {
+        const fields = ['harness','model','reasoning'].filter(k => k in args);
+        if (!Number.isSafeInteger(args.id) || typeof args.clientMessageId !== 'string' || !clientUuid.test(args.clientMessageId) ||
+            !fields.length || fields.some(k => typeof args[k] !== 'string' || !args[k].trim()))
+          throw Error('Укажите id, UUID и настройки');
+        return sessions.changeModel(callerId, args, () => {
+          recheckSend();
+          const target = resolveTarget(args.id);
+          target.requireAccess();
+          const row = target.info;
+          if (row.node_id !== null || row.hidden || row.orphaned_worker || isInternal(row))
+            throw Error('Недоступная цель смены модели');
+          return target;
+        }, catalog);
+      }],
     [
       'send',
       isSecretary
@@ -221,10 +244,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
             const result = sessions.sendToSpecialist(args.id, args.message, { parent, delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
             if (mode !== undefined || clientMessageId === undefined) return result;
-            const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
-              'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
-            ).get(clientMessageId, result.id);
-            return { ...result, queueId: receipt?.pending_id ?? null };
+            return { ...result, queueId: sessions.get(result.id).clientReceipt(clientMessageId).queueId };
           }
           const target = resolveTarget(args.id);
           if (mode !== undefined) {
@@ -290,13 +310,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           if (creation) {
             checkCreator(sessions, callerId, nodeId);
             checkChild(sessions, callerId, child.id, destination);
-            creation.bind(child.id);
           }
           phase = 'send';
           let receipt;
-          if (independentVoice) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
+          if (independentVoice && mode === undefined) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
           else if (mode === undefined) child.sendLegacy(args.message, false, parent);
-          else receipt = child.sendDelegated(args.message, mode, clientMessageId, false, false, parent);
+          else receipt = child.sendDelegated(args.message, mode, creation ?? clientMessageId, false, independentVoice, parent);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
           // A lost response from create or send does not prove that the operation failed.
@@ -537,7 +556,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     if (pilot()) return [];
     const caller = sessions.get(callerId).info;
     const lead = sessions.isGroupLead(caller);
-    if (!isSecretary && !isSpecialist(caller) && !lead) throw new Error('Нет доступа к MCP');
+    if (!isSecretary && !isSpecialist(caller) && !lead && !sessions.recallWorker(caller)) throw new Error('Нет доступа к MCP');
     const nodeId = caller.node_id;
     const nodes = sessions.nodes;
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
@@ -550,13 +569,14 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       inputSchema: { type: 'object', properties: {}, required: [] },
       call: async () => ({ active: true }),
     });
-    if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)));
+    if (sessions.recallWorker(caller)) return tools.filter(tool => tool.name === 'recall');
+    if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)) || tool.name === 'recall' || tool.name === 'change_model');
 
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task')
       : transport === 'internal' || (isSecretary && sessions.voiceMcp)
-        ? tools.filter(tool => tool.name !== 'skill_propose' && tool.name !== 'begin_delegation' && tool.name !== 'commitments') : tools;
+        ? tools.filter(tool => tool.name !== 'change_model' && tool.name !== 'skill_propose' && tool.name !== 'begin_delegation' && tool.name !== 'commitments') : tools;
   }
 
   async function execute(name: string, args: Record<string, unknown>): Promise<any> {
@@ -600,7 +620,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const tool = definitions().find(tool => tool.name === name);
     if (!tool) throw new Error('Неизвестный инструмент');
     const source = name === 'send' && transport !== 'internal' ? sessions.get(callerId).requestSource : undefined;
-    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels }, args).catch(error => {
+    const result = await (tool.call as (context: ToolContext, args: any) => Promise<unknown>)({ sessions, callerId, allowed, sudo, secrets, skills, root, previewBase, android, device, cameraFrame, resolveTarget, recheckSend, availableModels, catalog:listModels }, args).catch(error => {
       if (source) sessions.db.run('UPDATE request_steps SET rejected=? WHERE id=?',[Date.now(),source]);
       throw error;
     });

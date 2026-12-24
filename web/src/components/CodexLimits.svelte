@@ -1,4 +1,5 @@
 <script>
+  import { barClass, countdown, resetText, watchLimits } from '../limit-clock.js';
   import { blockedBySpentWeek } from '../codex-limits.js';
   import LimitsNotice from './LimitsNotice.svelte';
   import LimitsSkeleton from './LimitsSkeleton.svelte';
@@ -13,22 +14,9 @@
     if (minutes % 60 === 0) return `${minutes / 60} ч`;
     return `${minutes} мин`;
   };
-  const resetText = seconds => new Date(seconds * 1000).toLocaleString('ru-RU', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   const left = window => Math.max(0, 100 - window.usedPercent);
-  const barClass = percent => percent >= 100 ? 'bg-red-500' : percent >= 80 ? 'bg-amber-500' : 'bg-emerald-500';
 
-  const minute = 60_000;
   let now = $state(Date.now());
-  let lastRefresh = 0;
-
-  const countdown = seconds => {
-    const remaining = Math.max(0, seconds * 1000 - now);
-    const parts = [[Math.floor(remaining / (24 * 60 * minute)), 'д'], [Math.floor(remaining / (60 * minute)) % 24, 'ч'], [Math.floor(remaining / minute) % 60, 'м']];
-    // Как в T3 Code: начинаем с крупнейшей ненулевой единицы. Берём две, чтобы отсчёт был виден поминутно.
-    const first = parts.findIndex(([n]) => n > 0);
-    if (first < 0) return remaining > 0 ? '<1м' : 'сейчас';
-    return parts.slice(first, first + 2).filter(([n]) => n > 0).map(([n, u]) => `${n}${u}`).join(' ');
-  };
 
   const snapshots = $derived.by(() => {
     if (!limits) return [];
@@ -36,17 +24,10 @@
     return byId.length ? byId : [limits.rateLimits].filter(Boolean);
   });
 
-  $effect(() => {
-    const timer = setInterval(() => {
-      now = Date.now();
-      const passed = snapshots.some(s => [s.primary, s.secondary].some(w => w?.resetsAt && w.resetsAt * 1000 <= now));
-      if (passed && now - lastRefresh >= minute) {
-        lastRefresh = now;
-        onrefresh?.();
-      }
-    }, minute);
-    return () => clearInterval(timer);
-  });
+  $effect(() => watchLimits(timestamp => {
+    now = timestamp;
+    return snapshots.some(s => [s.primary, s.secondary].some(w => w?.resetsAt && w.resetsAt * 1000 <= now));
+  }, () => onrefresh?.()));
 </script>
 
 {#if !limits && !status}
@@ -78,7 +59,7 @@
               <div class="h-full rounded-full {barClass(window.usedPercent)}" style:width="{left(window)}%"></div>
             </div>
             {#if window.resetsAt}
-              <p class="text-xs text-neutral-500">До автоматического обновления: <span class="font-mono tabular-nums text-neutral-300">{countdown(window.resetsAt)}</span> · {resetText(window.resetsAt)}</p>
+              <p class="text-xs text-neutral-500">До автоматического обновления: <span class="font-mono tabular-nums text-neutral-300">{countdown(window.resetsAt * 1000, now)}</span> · {resetText(window.resetsAt * 1000)}</p>
             {/if}
           </div>
         {/each}

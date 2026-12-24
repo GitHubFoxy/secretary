@@ -35,7 +35,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       let caller;
       try { caller = sessions.get(callerId).info; } catch { return new Response('Session not found', { status: 404 }); }
       const isSecretary = caller.id === SECRETARY_ID;
-      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller)) return new Response('Forbidden', { status: 403 });
+      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller) && !sessions.recallWorker(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
       const record = isSecretary && !secretary.inPilot ? secretary.delegationRecorder() : undefined;

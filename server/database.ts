@@ -66,6 +66,11 @@ export function openDatabase(path: string) {
   })();
   addColumn('sessions', 'node_id TEXT');
   addColumn('sessions', 'group_lead INTEGER NOT NULL DEFAULT 0');
+  db.run(`CREATE TABLE IF NOT EXISTS model_changes (
+    request_id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, caller INTEGER NOT NULL,
+    intent TEXT NOT NULL, settings TEXT NOT NULL, pending INTEGER NOT NULL
+  )`);
+  db.run('CREATE UNIQUE INDEX IF NOT EXISTS next_model ON model_changes(session_id) WHERE pending=1');
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');

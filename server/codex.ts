@@ -117,6 +117,8 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
+    if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
+    if (thread.model) options.onModel?.(thread.model);
     threadId = thread.thread.id;
     if (options.legacyProcedureCheck) {
       const turns = thread.thread.turns;

@@ -1,3 +1,4 @@
+import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
@@ -17,7 +18,7 @@ import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
-import { allowedModel, allowedModels } from './model-policy';
+import { hostDenial, allowedModels } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
@@ -102,12 +103,17 @@ export class Sessions {
     return !!parent && isSpecialist(parent) && parent.node_id === null;
   }
 
+  recallWorker(row: SessionRow) {
+    return row.node_id === null && !!row.parent_id && !isSpecialist(row) && !row.orphaned_worker &&
+      !row.group_lead && !isInternal(row) && this.all.has(row.parent_id);
+  }
+
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
     const token = session?.inPilot ? session.skillToken : session?.procedureToken ?? session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
-    return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && this.isGroupLead(row));
+    return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && (this.isGroupLead(row) || this.recallWorker(row)));
   }
 
   constructor(readonly db: Database, private options: Options) {
@@ -149,13 +155,7 @@ export class Sessions {
     this.db.transaction(() => {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
-      // The adapter cannot confirm its final outcome across a process restart.
-      this.db.run("UPDATE voice_operations SET status='outcome_unknown' WHERE status='accepted'");
-      // A crash between reserving the voice decision and dispatch must never trigger a replay.
-      this.db.run(`UPDATE voice_operations SET status = CASE WHEN EXISTS (
-        SELECT 1 FROM message_receipts r JOIN pending_messages p ON p.id = r.pending_id
-        WHERE r.id = voice_operations.client_id AND p.session_id = voice_operations.target
-      ) THEN 'queued' ELSE 'uncertain' END WHERE status = 'pending'`);
+      recoverVoice(this.db);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {
@@ -181,6 +181,7 @@ export class Sessions {
         }
         const session = this.attach(row);
         if (row.status === 'running') session.recoverInterrupted(!!hadHarnessSession);
+        session.applyNextModel();
         return session;
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
@@ -212,7 +213,7 @@ export class Sessions {
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
-    if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
+    if (hostDenial(this.harnesses, row)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
     delegated = delegated && row.parent_id === null;
     let receipt;
@@ -232,7 +233,16 @@ export class Sessions {
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
-  recall(id: number, query: string) { return recall(this.db, id, query, this.facts.afterEvent(id)); }
+  recall(id: number, query: string) {
+    const row = this.get(id).info;
+    let after = this.facts.afterEvent(id);
+    if (this.recallWorker(row) || this.isGroupLead(row)) {
+      const reset = this.db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid>?
+        AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
+      if (reset) after = reset.rowid;
+    }
+    return recall(this.db, id, query, after);
+  }
   chatHistory(id: unknown, limit: number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id)); }
 
   stop(id: unknown) {
@@ -296,12 +306,61 @@ export class Sessions {
     return session;
   }
 
+  private changing = new Set<number>();
+
+  async changeModel(caller: number, args: Record<string, unknown>, target: () => Session,
+    catalog: (harness:string) => Promise<{id:string; supportedReasoningEfforts:{reasoningEffort:string}[]}[]>) {
+    const session = target();
+    const id = session.id;
+    if (this.changing.has(id)) throw Error('Смена модели ещё проверяется');
+    const before = session.info;
+    const key = args.clientMessageId as string;
+    const intent = JSON.stringify([args.harness, args.model, args.reasoning]);
+    const saved = this.db.query('SELECT * FROM model_changes WHERE request_id=?').get(key) as
+      {session_id:number;caller:number;intent:string;pending:number} | null;
+    const result = () => {
+      const {harness,model,reasoning} = session.info;
+      return {id, current:{harness,model,reasoning}, next:session.nextModel, observed:session.observedModel ?? null};
+    };
+    if (saved) {
+      if (saved.session_id !== id || saved.caller !== caller || saved.intent !== intent) throw Error('UUID уже использован для другой смены');
+      if (saved.pending) session.applyNextModel();
+      return result();
+    }
+    if (session.nextModel) throw Error('Уже назначена смена со следующего хода');
+    const harness = (args.harness ?? before.harness) as string;
+    if (harness !== before.harness && !args.model) throw Error('При смене harness укажите модель');
+    const model = (args.model ?? before.model) as string;
+    const reasoning = (args.reasoning ?? (model === before.model && harness === before.harness ? before.reasoning : null)) as string | null;
+    const settings = {harness,model,reasoning};
+    this.changing.add(id);
+    try {
+      if (hostDenial(this.harnesses, settings)) throw Error('Модель недоступна на Host');
+      const entry = (await catalog(harness)).find(m => m.id === model);
+      if (!entry || (reasoning !== null && !entry.supportedReasoningEfforts.some(e => e.reasoningEffort === reasoning)))
+        throw Error('Модель или reasoning отсутствуют в каталоге');
+      const current = target().info;
+      if (current.harness !== before.harness || current.model !== before.model || current.reasoning !== before.reasoning ||
+          hostDenial(this.harnesses, settings)) throw Error('Настройки изменились во время проверки');
+      this.db.run('INSERT INTO model_changes(request_id,session_id,caller,intent,settings,pending) VALUES(?,?,?,?,?,1)',
+        [key,id,caller,intent,JSON.stringify(settings)]);
+      session.applyNextModel();
+      this.options.onChange();
+      return result();
+    } finally { this.changing.delete(id); }
+  }
+
   async configure(id: unknown, settings: SessionSettings) {
     const session = this.get(id);
-    await this.check(settings, session.info.node_id);
+    if (this.changing.has(session.id) || session.nextModel) throw Error('Уже назначена смена модели');
+    this.changing.add(session.id);
+    try { await this.check(settings, session.info.node_id); }
+    finally { this.changing.delete(session.id); }
     session.requireAccess();
+    const wasRestricted = hostDenial(this.harnesses, session.info) === 'model';
     session.configure(settings.harness, settings.model, settings.reasoning);
     if (session.info.node_id !== null) session.resumePending();
+    else if (wasRestricted) session.resumePending(true);
     this.options.onChange();
   }
 
@@ -328,8 +387,9 @@ export class Sessions {
   }
 
   async check({ harness, model, reasoning }: SessionSettings, nodeId: string | null = null) {
-    if (!this.harnesses.includes(harness) || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
-    if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
+    const denial = hostDenial(this.harnesses, {harness, model});
+    if (denial === 'harness' || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
+    if (denial === 'model') throw new Error('Модель недоступна на этом Host');
     if (nodeId !== null) {
       if (reasoning !== null && typeof reasoning !== 'string') throw new Error('Некорректный уровень reasoning');
       const node = this.requireNode(nodeId);
@@ -346,10 +406,11 @@ export class Sessions {
 
   private resolveTurn(row: SessionRow): Turn | undefined {
     const { node_id, harness, model } = row;
+    if (hostDenial(this.harnesses, row)) return;
     if (node_id === null) return this.options.turns[harness];
     const nodes = this.options.nodes;
     const node = nodes?.list().find(n => n.id === node_id);
-    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
+    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness)) return;
     return (options, text, images) => {
       const run = nodes.turn(node_id, row.id, harness);
       // The remote process may start even if the first acknowledgement never arrives.
@@ -411,6 +472,10 @@ export class Sessions {
       if (this.isGroupLead(r)) {
         if (restrictTools !== undefined) this.renewToken(r.id);
         return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id), systemPrompt: GROUP_PROMPT };
+      }
+      if (this.recallWorker(r) && restrictTools !== undefined) {
+        this.renewToken(r.id);
+        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id) };
       }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));

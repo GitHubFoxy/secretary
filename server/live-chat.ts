@@ -40,13 +40,16 @@ export class LiveChat {
     bytes[8] = (bytes[8] & 63) | 128;
     const clientId = bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
     if (thread !== SECRETARY_ID && 'sendToSpecialist' in this.sessions && typeof this.sessions.sendToSpecialist === 'function') {
-      const receipt = this.sessions.sendToSpecialist(thread, text, {clientMessageId:clientId});
-      if (receipt.status === 'queued') return 'Запрос в очереди чата №'+thread+'. Выполнение пока не подтверждено.';
+      this.sessions.sendToSpecialist(thread, text, {clientMessageId:clientId});
     } else {
       const target = this.sessions.get(thread);
       if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
       target.send(text, [], false, false, undefined, [], clientId);
     }
+    const { delivery } = this.sessions.get(thread).clientReceipt(clientId);
+    if (delivery === 'queued') return 'Запрос в очереди чата №'+thread+'. Выполнение пока не подтверждено.';
+    if (delivery === 'cancelled') return 'Отправка в чат №'+thread+' отменена.';
+    if (delivery === 'uncertain') return 'Доставка в чат №'+thread+' не подтверждена. Проверьте историю перед повтором.';
     return 'Запрос принят в чат №'+thread+'. О выполнении пока данных нет.';
   }
 

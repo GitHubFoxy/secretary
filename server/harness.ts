@@ -20,6 +20,7 @@ export type TurnOptions = {
   interrupt: AbortSignal;
   // Aborted to kill the harness at once.
   stop: AbortSignal;
+  onModel?: (model: string, reasoning?: string) => void;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
   onSteer?: (send: Steer | null) => void;

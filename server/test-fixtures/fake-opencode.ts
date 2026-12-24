@@ -8,10 +8,10 @@ const send = (message: object) => process.stdout.write(JSON.stringify(message) +
 
 const modelOptions = ['pag/beam-free', 'pag/hungerg-free', 'pag/deepseek-v4-pro'].map(value => ({ value, name: value }));
 const effortFor = (model: string) => model === 'pag/deepseek-v4-pro' ? ['high', 'max'] : ['low', 'medium', 'high', 'xhigh', 'max'];
-let model = 'pag/beam-free';
+let model = 'pag/beam-free', effort = 'default';
 const configOptions = () => [
   { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model, options: modelOptions },
-  { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'default', options: [...effortFor(model).map(value => ({ value, name: value })), { value: 'default', name: 'Default' }] },
+  { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: effort, options: [...effortFor(model).map(value => ({ value, name: value })), { value: 'default', name: 'Default' }] },
   { id: 'mode', name: 'Session Mode', category: 'mode', type: 'select', currentValue: 'build', options: [{ value: 'build', name: 'Build' }] },
 ];
 
@@ -47,6 +47,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'session/set_config_option') {
     if (params.configId === 'model') model = params.value;
+    if (params.configId === 'effort') effort = params.value;
     return send({ id, result: { configOptions: configOptions() } });
   }
   if (method === 'session/delete') {
