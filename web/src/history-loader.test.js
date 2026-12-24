@@ -101,3 +101,13 @@ test('после ошибки повторяет запрос, при разры
   await requests[1].promise.catch(() => {});
   expect(view.loading).toBeNull();
 });
+
+test('ранний live не сдвигает before для older и не теряет сообщения', async () => {
+  const {loader, view, requests} = setup(rows(100, 110));
+  view.messages = rows(50, 100, 110);
+  const older = loader.older();
+  expect(requests[0].query).toEqual({type:'read', id:'a', before:100});
+  requests[0].resolve({messages:rows(40, 50, 70, 90), hasMore:false});
+  await older;
+  expect(view.messages).toEqual(rows(40, 50, 70, 90, 100, 110));
+});
