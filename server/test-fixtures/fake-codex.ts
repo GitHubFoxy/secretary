@@ -36,6 +36,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     }
     prompt = params.developerInstructions;
     model = params.model;
+    appendFileSync('rpc.log', JSON.stringify({ method, threadId: params.threadId ?? null }) + '\n');
     return setTimeout(() => send({ id, result: { thread } }), process.cwd().includes('slow-thread') ? 300 : 0);
   }
   if (method === 'thread/compact/start') {
@@ -53,6 +54,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     const text = params.input[0].text;
     const complete = () => send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: busy, status: 'completed' } } });
     const ack = () => send({ id, result: { turnId: busy } });
+    const steerDelay = Number(process.env.FAKE_CODEX_STEER_DELAY_MS ?? 0);
+    if (steerDelay > 0) return setTimeout(() => { ack(); complete(); }, steerDelay);
     if (text === 'STUCK') return setTimeout(complete, 800);
     if (text === 'FOREIGN') {
       send({ method: 'turn/completed', params: { threadId: 'other', turn: { id: busy, status: 'failed' } } });
