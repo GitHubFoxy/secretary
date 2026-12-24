@@ -4024,3 +4024,228 @@ test('браузер: приостановленное срочное сообщ
   calls[1].answer('ok'); await tick();
   s.stop();
 });
+
+
+test.each([true,false])('восстановление голосовой отправки сверяет Session квитанции, совпадение=%s', async same => {
+  const {db, create} = setup();
+  const target = await create({parentId:1});
+  const uuid = crypto.randomUUID();
+  target.send('задача', [], false, false, undefined, [], uuid);
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('op','intent',?,?,'pending')", [uuid,target.id]);
+  // Повреждённая привязка не должна подтверждать чужую отправку.
+  if (!same) db.run('UPDATE message_receipts SET session_id=1 WHERE id=?', [uuid]);
+  const restored = setup(db);
+  expect(db.query("SELECT status FROM voice_operations WHERE key='op'").get())
+    .toEqual({status:same ? 'queued' : 'uncertain'});
+  expect(restored.calls).toHaveLength(0);
+  expect(restored.sessions.get(target.id).queue.list()[0].clientMessageId).toBe(same ? uuid : undefined);
+});
+
+for (const state of ['accepted','cancelled','uncertain','legacy','queued']) {
+  test('квитанция в LiveChat относится к своему UUID при наличии соседа: ' + state, async () => {
+    const { LiveChat } = await import('./live-chat');
+    const {db,sessions,calls,create} = setup();
+    const target = await create({parentId:1});
+    const chat = new LiveChat(sessions, db);
+    const send = () => chat.send('моя задача','same',target.id);
+    if (state === 'queued') target.send('сосед');
+    send();
+    if (state === 'accepted') calls[0].start();
+    if (state === 'uncertain') calls[0].options.onDispatching();
+    if (state === 'cancelled' || state === 'uncertain') {
+      sessions.stop(target.id);
+      await tick();
+    }
+    if (state === 'legacy') db.run('UPDATE message_receipts SET pending_id=NULL');
+    if (state !== 'queued') target.send('сосед');
+    const count = calls.length;
+    const result = send();
+    expect(calls).toHaveLength(count);
+    if (state === 'accepted') expect(result).not.toContain('в очереди');
+    if (state === 'queued') expect(result).toContain('в очереди');
+    if (state === 'cancelled') expect(result).toContain('отмен');
+    if (state === 'legacy' || state === 'uncertain') expect(result).toContain('не подтверждена');
+  });
+}
+
+test('квитанция в LiveChat при первой отправке занятому Secretary Agent', async () => {
+  const { LiveChat } = await import('./live-chat');
+  const {db,sessions,calls} = setup();
+  sessions.get(1).send('предыдущая задача');
+  calls[0].start();
+  const result = new LiveChat(sessions, db).send('следующая задача','new',1);
+  expect(result).toContain('в очереди');
+  expect(calls).toHaveLength(1);
+  expect(sessions.get(1).queue.list().map(item => item.text)).toEqual(['следующая задача']);
+});
+
+test('R2 UUID: одинаковое намерение повторяется, другой текст или адресат отклоняются', async () => {
+  const {create,calls,db} = setup();
+  const a = await create({parentId:1});
+  const b = await create({parentId:1});
+  const id = crypto.randomUUID();
+  const sends = [[a,'A'], [a,'A'], [a,'B'], [b,'A']] as const;
+  const results = await Promise.allSettled(sends.map(async ([target,text]) => {
+    await Promise.resolve();
+    return target.sendDelegated(text,'follow_up',id).queueId;
+  }));
+  expect(results.map(r=>r.status)).toEqual(['fulfilled','fulfilled','rejected','rejected']);
+  expect(results[0]).toEqual(results[1]);
+  expect(calls).toHaveLength(1);
+  expect(pending(db)).toBe(1);
+  expect(b.queue.length).toBe(0);
+});
+
+test('R2 UUID: при публикации нового Specialist его UUID уже принадлежит созданию', async () => {
+  const { createDispatcher } = await import('./mcp-dispatcher');
+  const db = openDatabase(':memory:');
+  const clientMessageId = crypto.randomUUID();
+  const args = {name:'Тест',folder:'/tmp',mode:'follow_up',message:'поручение',clientMessageId};
+  let collision = false;
+  let veto = false;
+  const sessions:Sessions = new Sessions(db, {
+    turns:{claude:()=>new Promise(()=>{})},checkModel:async()=>{},onEvent(){},
+    onChange() {
+      const row = sessions.list().find(s=>s.name===args.name);
+      if (!row || collision) return;
+      collision=true;
+      try { sessions.get(row.id).send('чужой текст',[],false,false,undefined,[],clientMessageId); }
+      catch (e) { if (!String(e).includes('использован')) throw e; veto=true; }
+    },
+  });
+  sessions.load('/tmp');
+  const dispatcher = createDispatcher(sessions, {listModels:async()=>[]});
+  const send = () => dispatcher.execute('send',args);
+  const first = await send().then(()=>true,()=>false);
+  const replay = await send() as {id:number; queueId:number};
+  const item = sessions.get(replay.id).queue.list().find(m=>m.id===replay.queueId);
+  expect({collision,veto,first,text:item?.text}).toEqual({collision:true,veto:true,first:true,text:'поручение'});
+  expect(pending(db)).toBe(1);
+});
+
+test('R2 ACK: две независимые отправки переживают обратный порядок подтверждений', async () => {
+  const {create,calls,db} = setup();
+  const targets = [await create({parentId:1}),await create({parentId:1})];
+  const ids = targets.map(()=>crypto.randomUUID());
+  const send = (i:number) => targets[i].sendDelegated('текст','follow_up',ids[i]);
+  const first = [send(0),send(1)];
+  calls[1].start();
+  calls[0].options.onDispatching();
+  const restored = setup(db);
+  const retry = targets.map((t,i)=>restored.sessions.get(t.id).sendDelegated('текст','follow_up',ids[i]));
+  expect(retry.map(r=>r.queueId)).toEqual(first.map(r=>r.queueId));
+  expect(retry.map(r=>r.delivery)).toEqual(['uncertain','accepted']);
+  restored.sessions.resumePending();
+  expect(restored.calls.map(c=>c.text)).toEqual([expect.stringContaining('Secretary перезапустился')]);
+});
+
+test('R2 legacy: настоящая миграция без pending_id и call_id не выдумывает связь', async () => {
+  const path = '/tmp/legacy-'+crypto.randomUUID();
+  const {create,db} = setup(openDatabase(path));
+  const target = await create({parentId:1});
+  const id = crypto.randomUUID();
+  target.sendDelegated('старое','follow_up',id);
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('old','test',?,?,'queued')",[id,target.id]);
+  db.exec('DROP INDEX operations_by_call; ALTER TABLE voice_operations DROP COLUMN call_id; ALTER TABLE message_receipts DROP COLUMN pending_id');
+  db.close();
+  const restored = setup(openDatabase(path));
+  const t = restored.sessions.get(target.id);
+  expect(()=>t.sendDelegated('старое','follow_up',id)).toThrow('Старая квитанция');
+  expect(()=>t.sendDelegated('подмена','follow_up',id)).toThrow('уже использован');
+  expect(t.queue.list()).toHaveLength(1);
+  expect(restored.calls).toHaveLength(0);
+  expect(restored.db.query('SELECT pending_id FROM message_receipts').get()).toEqual({pending_id:null});
+  expect(restored.db.query('SELECT call_id,status FROM voice_operations').get()).toEqual({call_id:null,status:'uncertain'});
+  restored.db.close();
+});
+
+test('R2 delete: удаление прерванного Specialist снимает обещание очереди', async () => {
+  const {create,db} = setup();
+  const target = await create({parentId:1});
+  const id = crypto.randomUUID();
+  target.sendDelegated('удалить','follow_up',id);
+  db.run("INSERT INTO voice_operations(key,intent,client_id,target,status) VALUES ('del','test',?,?,'queued')",[id,target.id]);
+  const restored = setup(db);
+  restored.sessions.delete(target.id);
+  expect(pending(db)).toBe(0);
+  expect(db.query('SELECT status FROM voice_operations').get()).toEqual({status:'uncertain'});
+});
+
+test('R2 rollback: отказ INSERT не оставляет ложную связь с ребёнком и не отдаёт резерв', async () => {
+  const {createDispatcher} = await import('./mcp-dispatcher');
+  const {db,sessions,calls} = setup();
+  const dispatcher = createDispatcher(sessions, {listModels:async()=>[]});
+  const id = crypto.randomUUID();
+  const args = {name:'Тест',folder:'/tmp',mode:'follow_up',message:'поручение',clientMessageId:id};
+  const send = () => dispatcher.execute('send',args);
+  db.exec("CREATE TRIGGER refused BEFORE INSERT ON message_receipts BEGIN SELECT RAISE(ABORT,'cut'); END");
+  await expect(send()).rejects.toThrow('неизвестен');
+  db.exec('DROP TRIGGER refused');
+  expect(pending(db)).toBe(0);
+  expect(calls).toHaveLength(0);
+  const target = sessions.list().find(s=>s.name==='Тест')!;
+  const reservation = db.query('SELECT child_id FROM mcp_creations WHERE id=?').get(id);
+  const foreign = () => sessions.get(target.id).send('чужой текст',[],false,false,undefined,[],id);
+  let rejected=false;
+  try { foreign(); } catch (e) { rejected=String(e).includes('использован'); }
+  const replay = await send().then(()=>true,()=>false);
+  expect({reservation,rejected,replay,turns:calls.length}).toEqual({
+    reservation:{child_id:null},rejected:true,replay:false,turns:0
+  });
+  expect(sessions.list()).toHaveLength(2);
+});
+
+async function restrictedModels(check: () => Promise<void>) {
+  const old = process.env.SECRETARY_OPENCODE_MODELS;
+  try {
+    process.env.SECRETARY_OPENCODE_MODELS = 'retired,allowed';
+    await check();
+  } finally {
+    if (old===undefined) delete process.env.SECRETARY_OPENCODE_MODELS;
+    else process.env.SECRETARY_OPENCODE_MODELS = old;
+  }
+}
+
+test('Policy R2: изменение allowlist сдерживает локальный запуск и сохраняет очередь', () =>
+  restrictedModels(async () => {
+    const {create,calls,sessions} = setup();
+    const target = await create({harness:'opencode',model:'retired'});
+    process.env.SECRETARY_OPENCODE_MODELS = 'allowed';
+    expect(()=>sessions.sendToSpecialist(target.id,'запрет')).toThrow('недоступны');
+    target.send('отложить');
+    expect(calls).toHaveLength(0);
+    expect(target.queue.list().map(m=>m.text)).toEqual(['отложить']);
+  }));
+
+test('Policy R2: смена модели возобновляет отложенное локальное сообщение ровно один раз', () =>
+  restrictedModels(async () => {
+    const {create,calls,sessions} = setup();
+    const target = await create({harness:'opencode',model:'retired'});
+    process.env.SECRETARY_OPENCODE_MODELS = 'allowed';
+    target.send('задача');
+    await sessions.configure(target.id,{harness:'opencode',model:'allowed',reasoning:null});
+    expect(calls.map(c=>[c.options.model,c.text])).toEqual([['allowed','задача']]);
+    sessions.resumePending();
+    expect(calls).toHaveLength(1);
+  }));
+
+test('Policy R2: перезапуск с суженным списком не запускает старую модель', () =>
+  restrictedModels(async () => {
+    const {create,db} = setup();
+    const target = await create({harness:'opencode',model:'retired'});
+    target.send('ожидает');
+    process.env.SECRETARY_OPENCODE_MODELS = 'allowed';
+    const restored = setup(db);
+    restored.sessions.resumePending();
+    expect(restored.calls).toHaveLength(0);
+    expect(restored.sessions.get(target.id).queue.list().map(m=>m.text)).toEqual(['ожидает']);
+  }));
+
+test('Policy R2: режим без списка и другая платформа сохраняют доступ', () =>
+  restrictedModels(async () => {
+    const {create,calls} = setup();
+    (await create({harness:'codex',model:'any'})).send('другая');
+    process.env.SECRETARY_OPENCODE_MODELS=' , ';
+    (await create({harness:'opencode',model:'any'})).send('без ограничений');
+    expect(calls.map(c=>c.text)).toEqual(['другая','без ограничений']);
+  }));

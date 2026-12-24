@@ -1,3 +1,4 @@
+import { reserveVoice, voiceDelivery, labels } from './voice-operations';
 import { parseAndroid } from './android-command.js';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
@@ -12,20 +13,6 @@ type Dispatcher = {
 
 const allowed = new Set(['list','send','read','stop','memory_search','auto_skill','recall','schedule_list','schedule_add','schedule_remove',
   'note_list','note_get','note_save','send_file','camera_frame','android_action']);
-const labels = {
-  pending:'Подтверждения отправки пока нет. Не повторяйте запрос автоматически.',
-  queued:'Сообщение в очереди. Исполнитель ещё не подтвердил приём.',
-  accepted:'Исполнитель принял сообщение. Выполнение пока не подтверждено.',
-  outcome_unknown:'Исполнитель принял сообщение. Итог неизвестен. Повторно не отправляю.',
-  blocked:'Исполнитель сообщил о препятствии. Поручение не выполнено.',
-  failed:'При выполнении произошла ошибка.',
-  cancelled:'Поручение отменено. Ранее совершённые действия могли сохраниться.',
-  reported:'Получен ответ специалиста. Успех самого действия не подтверждён.',
-  succeeded:'Действие подтверждено.',
-  uncertain:'Нет подтверждения доставки. Повторно не отправляю.',
-  denied:'Сообщение не отправлено. Адресат недоступен.',
-};
-type Receipt = {key:string; target:number; status:keyof typeof labels};
 const hash = (text:string)=>createHash('sha256').update(text).digest('hex');
 
 export function asksDelivery(text:string) {
@@ -91,14 +78,6 @@ export class VoiceTools {
     if (addressed && /прочитай|покажи переписку/iu.test(text)) return {name:'read',args};
   }
 
-  private delivery(target?:number,key?:string) {
-    const row = this.db.query<Receipt,[string,number|null,number|null,string|null,string|null]>(
-      'SELECT key,target,status FROM voice_operations WHERE call_id=? AND target IS NOT NULL AND (? IS NULL OR target=?) AND (? IS NULL OR key=?) ORDER BY rowid DESC LIMIT 1'
-    ).get(this.callId,target??null,target??null,key??null,key??null);
-    if (!row) return 'Нет квитанции об отправке.';
-    return (key ? 'Адресат №' : 'Последняя отправка в этом звонке, адресат №')+row.target+'. '+labels[row.status];
-  }
-
   async execute(id:string,name:string,args:Args,valid:()=>boolean = ()=>true,registration?:string) {
     if (!id || !args || typeof args!=='object' || Array.isArray(args)) throw new Error('Проверьте параметры');
     const schema = this.schemas().find(t=>t.name===name)?.inputSchema;
@@ -113,25 +92,15 @@ export class VoiceTools {
     if (name==='schedule_add' && args.session_id !== undefined &&
         !this.chat.threads().some(t=>t.id===args.session_id && !t.live))
       throw new Error('Тред для расписания недоступен');
-    if (name==='delivery') return this.delivery(args.id as number|undefined);
+    if (name==='delivery') return voiceDelivery(this.db, this.callId, args.id as number|undefined);
     if (args.raw || args.immediate || args.clientMessageId) throw new Error('Недоступный параметр');
     const target = name==='send' ? args.id as number : null;
     if (name==='send' && !target) throw new Error('Выберите существующего специалиста');
     const key = hash(id);
     const intent = hash(JSON.stringify([name,Object.entries(args).sort(([a],[b])=>a.localeCompare(b))]));
-    const uuid = crypto.randomUUID();
-    const previous = this.db.query<{intent:string;status:string},[string]>(
-      'SELECT intent,status FROM voice_operations WHERE key=?').get(key);
-    if (previous) {
-      if (previous.intent!==intent) throw new Error('Запрос уже использован для другого действия');
-      return target ? this.delivery(target,key) : 'Запрос уже зарегистрирован. Повтор исключён.';
-    }
-    this.db.transaction(()=>{
-      if (!this.chat.claim(id)) throw new Error('Запрос уже зарегистрирован');
-      this.db.query("INSERT INTO voice_operations(key,intent,client_id,target,call_id,status) VALUES(?,?,?,?,?,'pending')")
-        .run(key,intent,uuid,target,this.callId);
-    })();
-    const mark = (status:string)=>this.db.query("UPDATE voice_operations SET status=? WHERE key=? AND status='pending'").run(status,key);
+    const operation = reserveVoice(this.db, this.chat, this.callId, target, key, intent, id);
+    if (!operation) return target ? voiceDelivery(this.db, this.callId, target,key) : 'Запрос уже зарегистрирован. Повтор исключён.';
+    const {uuid, mark} = operation;
     if (['send','stop','read'].includes(name) && !this.chat.threads().some(t=>t.id===args.id && t.id!==1)) {
       mark('denied');
       return labels.denied;
@@ -147,9 +116,9 @@ export class VoiceTools {
       }
       const result = await this.dispatcher.execute(name,target ? {...args,clientMessageId:uuid} : args);
       if (target) {
-        const receipt = this.db.query('SELECT 1 FROM message_receipts WHERE id=? AND session_id=?').get(uuid,target);
-        mark(receipt?'queued':'uncertain');
-        return this.delivery(target,key);
+        // Only enqueue can prove delivery. Close an unresolved reservation even on a nominal success.
+        mark('uncertain');
+        return voiceDelivery(this.db, this.callId, target,key);
       }
       if (name==='android_action') {
         const status = (result as {status?:string})?.status;
@@ -168,7 +137,7 @@ export class VoiceTools {
       return 'Получен ответ инструмента. Подробности на экране.';
     } catch {
       mark('uncertain');
-      return target ? this.delivery(target,key) : 'Нет подтверждения действия. Проверьте в чате.';
+      return target ? voiceDelivery(this.db, this.callId, target,key) : 'Нет подтверждения действия. Проверьте в чате.';
     }
   }
 }

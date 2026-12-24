@@ -1,3 +1,4 @@
+import { discardVoice, finishVoice } from './voice-operations';
 import { acceptDraft } from './drafts';
 import { weekly, finishStep, type Origin } from './commitments';
 import { taskOutcome } from './task-outcome';
@@ -12,6 +13,7 @@ import { join } from 'node:path';
 import { SECRETARY_ID } from './session-id';
 import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
+import { type Creation, prepareReceipt, forgetReceipts, receivedQueueId } from './message-receipts';
 import { messageDigest } from './message-receipt';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
@@ -408,8 +410,9 @@ export class Session {
       this.cancelRetry();
       this.clearCheckpoint();
       this.reports.cancelSession(this.id);
+      discardVoice(this.db, this.id);
       this.queue.discard();
-      this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
+      forgetReceipts(this.db, this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM html_versions WHERE session_id = ?').run(this.id);
@@ -436,14 +439,22 @@ export class Session {
     return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
   }
 
-  sendDelegated(text: string, mode: DeliveryMode, clientMessageId?: string, delegated = false, independentVoice = false, parent?:number) {
+  clientReceipt(clientMessageId: string) {
+    const queueId = receivedQueueId(this.db, this.id, clientMessageId) ?? null;
+    const delivery = queueId === null ? 'uncertain' : this.queue.status(queueId) ?? 'uncertain';
+    return { queueId, delivery } as const;
+  }
+
+  sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:number) {
     this.requireAccess();
-    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent);
+    const creation = typeof identity === 'object' ? identity : undefined;
+    const clientMessageId = typeof identity === 'string' ? identity : creation?.key;
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent, creation);
     if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -464,13 +475,12 @@ export class Session {
       ...(independentVoice ? ['independentVoice'] : []),
       ...(chatSteer ? ['chat-steer'] : mode === 'steer' ? [mode] : []),
     );
-    const receipt = digest === undefined ? null : this.db.query('SELECT session_id, digest, pending_id FROM message_receipts WHERE id = ?').get(clientMessageId as string) as {session_id: number; digest: string; pending_id: number | null} | null;
-    if (receipt) {
-      if (receipt.session_id !== this.id || receipt.digest !== digest) throw new Error('id сообщения уже использован для другой отправки');
+    const receipt = digest === undefined ? undefined : prepareReceipt(this.db, this.id, clientMessageId as string, digest, creation);
+    if (receipt?.replay) {
       // Legacy receipts prove duplication, but cannot identify a waiting message.
-      if (receipt.pending_id === null) return;
-      if (mode) return receipt.pending_id;
-      if (this.queue.peek().some(item => item.id === receipt.pending_id)) this.resumePending();
+      if (receipt.queueId === null) return;
+      if (mode) return receipt.queueId;
+      if (this.queue.peek().some(item => item.id === receipt.queueId)) this.resumePending();
       return;
     }
     this.requireAccess();
@@ -490,13 +500,13 @@ export class Session {
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       route: reportRoute(delegated, independentVoice),
       plainMessage:true, clientMessageId, callId, mode,
-      commit: digest === undefined ? undefined : pendingId => {
+      commit: receipt === undefined ? undefined : pendingId => {
         if (resetContext) {
           this.db.query('UPDATE sessions SET harness_session_id = NULL WHERE id = ?').run(this.id);
           writeEvent(this.db, this.id, { type: 'context_reset' });
         }
         if (typeof ownerInput === 'object' && typeof ownerInput.draftId === 'string') cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
-        this.db.query('INSERT INTO message_receipts (id, session_id, digest, pending_id) VALUES (?, ?, ?, ?)').run(clientMessageId as string, this.id, digest, pendingId);
+        receipt.commit(pendingId);
       },
     });
     if (this.id === SECRETARY_ID && this.row.node_id === null && message.ownerInput &&
@@ -994,16 +1004,10 @@ export class Session {
     if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
     // A final answer can precede a failed turn/completed or a transport error.
     if (turn.delivery === 'accepted') {
-      for (const item of turn.items) {
-        if (!item.clientMessageId || !this.db.query("SELECT 1 FROM voice_operations WHERE client_id=? AND target=? AND status='accepted'")
-          .get(item.clientMessageId,this.id)) continue;
-        const status = !completed && (turn.userInterrupt || turn.stop.signal.aborted) ? 'cancelled'
-          : terminalFailure || !completed ? 'failed'
-          : awaitingCodexEnd || turn.items.length !== 1 || !turn.answer ? 'outcome_unknown'
-          : taskOutcome(turn.answer);
-        this.db.query("UPDATE voice_operations SET status=? WHERE client_id=? AND target=? AND status='accepted'")
-          .run(status,item.clientMessageId,this.id);
-      }
+      finishVoice(this.db, this.id, turn.items, {
+        completed, terminalFailure, awaitingCodexEnd, answer: turn.answer,
+        interrupted: !!turn.userInterrupt || turn.stop.signal.aborted,
+      });
     }
     if (completed && turn.noReply && !turn.terminalFailure && turn.delegationErrors?.size && !turn.answered && !turn.replies?.sent.size &&
         !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {

@@ -1,3 +1,5 @@
+import { enqueueVoice, resolveVoice } from './voice-operations';
+import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
@@ -54,8 +56,7 @@ export class MessageQueue {
       db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
     }
     const rows = db.query(`
-      SELECT p.id, p.urgent, p.text, p.images, p.in_flight, p.voice, p.launch_failures, r.id AS clientMessageId
-      FROM pending_messages p LEFT JOIN message_receipts r ON r.session_id = p.session_id AND r.pending_id = p.id
+      SELECT * FROM ${pendingWithReceipts} p
       WHERE p.session_id = ? ORDER BY p.urgent DESC, p.id
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
     this.items = rows.map(row => {
@@ -159,6 +160,7 @@ export class MessageQueue {
       }), voice ? 1 : 0);
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
+      if (clientMessageId) enqueueVoice(this.db, this.sessionId, clientMessageId);
       return row;
     })();
     const item: Message = { isolated, ownerInput, route, plainMessage, mode, receivedAt, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
@@ -284,8 +286,7 @@ export class MessageQueue {
       live.forEach((item, i) => {
         if (item.clientMessageId) {
           const {type} = events[i] as {type:string};
-          const status = type === 'user' ? 'accepted' : type === 'cancelled' ? 'cancelled' : 'uncertain';
-          this.db.query('UPDATE voice_operations SET status=? WHERE client_id=? AND target=?').run(status,item.clientMessageId,this.sessionId);
+          resolveVoice(this.db, this.sessionId, item.clientMessageId, type);
         }
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         if (item.isolated) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);

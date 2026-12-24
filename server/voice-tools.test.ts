@@ -270,3 +270,75 @@ test('голосовой диспетчер перепроверяет види�
     expect(await ids()).toEqual([own.id]);
   } finally {await f.close();}
 });
+
+for (const stage of ['before','queued','accepted','cancelled']) {
+  test('потерянный ответ диспетчера после send, этап ' + stage, async () => {
+    const f = fixture();
+    try {
+      const target = await f.sessions.create({harness:'claude',folder:'/tmp',name:'Тест',model:'opus',reasoning:null,parentId:1});
+      const local = createDispatcher(f.sessions, {port:0,listModels:async()=>[]});
+      let attempts = 0;
+      const tools = new VoiceTools(f.db, new LiveChat(f.sessions,f.db), {
+        schemas: () => local.schemas(),
+        async execute(name,args) {
+          attempts++;
+          if (stage !== 'before') {
+            await local.execute(name,args);
+            if (stage === 'accepted') {
+              f.turns[0].options.onDispatching();
+              f.turns[0].options.onAccepted();
+            }
+            if (stage === 'cancelled') {
+              f.sessions.stop(target.id);
+              await Bun.sleep(0);
+            }
+          }
+          throw new Error('утерян ответ');
+        },
+      }, () => {});
+      const key = crypto.randomUUID();
+      const send = () => tools.execute(key,'send',{id:target.id,message:'проверка'});
+      const expected = stage === 'before' ? 'Нет подтверждения' : stage === 'accepted' ? 'принял сообщение'
+        : stage === 'cancelled' ? 'отменено' : 'в очереди';
+      expect(await send()).toContain(expected);
+      expect(await send()).toContain(expected);
+      expect(await tools.execute(crypto.randomUUID(),'delivery',{})).toContain(expected);
+      expect(attempts).toBe(1);
+      expect(f.turns).toHaveLength(stage === 'before' ? 0 : 1);
+    } finally { await f.close(); }
+  });
+}
+
+test('видимость голосовой квитанции до возврата диспетчера', async () => {
+  const f = fixture();
+  try {
+    const target = await f.sessions.create({harness:'claude',folder:'/tmp',name:'Тест',model:'opus',reasoning:null,parentId:1});
+    const local = createDispatcher(f.sessions, {port:0,listModels:async()=>[]});
+    let observed = '';
+    const tools: VoiceTools = new VoiceTools(f.db, new LiveChat(f.sessions,f.db), {
+      schemas: () => local.schemas(),
+      async execute(name,args) {
+        await local.execute(name,args);
+        observed = await tools.execute('check','delivery',{});
+        throw new Error('утерян ответ');
+      },
+    }, () => {});
+    const response = await tools.execute('send','send',{id:target.id,message:'проверка'});
+    expect(response).toContain('в очереди');
+    expect(observed).toContain('в очереди');
+    expect(f.turns).toHaveLength(1);
+  } finally { await f.close(); }
+});
+
+test('отказ записи голосовой квитанции откатывает постановку в очередь', async () => {
+  const f = fixture();
+  try {
+    const target = await f.sessions.create({harness:'claude',folder:'/tmp',name:'Тест',model:'opus',reasoning:null,parentId:1});
+    f.db.exec("CREATE TRIGGER broken BEFORE UPDATE OF status ON voice_operations WHEN NEW.status='queued' BEGIN SELECT RAISE(ABORT,'broken'); END");
+    const result = await f.tools.execute('send','send',{id:target.id,message:'проверка'});
+    expect(result).toContain('Нет подтверждения');
+    expect(f.turns).toHaveLength(0);
+    expect(target.queue.list()).toHaveLength(0);
+    expect(f.db.query('SELECT count(*) AS n FROM message_receipts').get()).toEqual({n:0});
+  } finally { await f.close(); }
+});

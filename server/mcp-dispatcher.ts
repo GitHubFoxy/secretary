@@ -221,10 +221,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
             const result = sessions.sendToSpecialist(args.id, args.message, { parent, delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
             if (mode !== undefined || clientMessageId === undefined) return result;
-            const receipt = sessions.db.query<{ pending_id: number | null }, [string, number]>(
-              'SELECT pending_id FROM message_receipts WHERE id = ? AND session_id = ?'
-            ).get(clientMessageId, result.id);
-            return { ...result, queueId: receipt?.pending_id ?? null };
+            return { ...result, queueId: sessions.get(result.id).clientReceipt(clientMessageId).queueId };
           }
           const target = resolveTarget(args.id);
           if (mode !== undefined) {
@@ -290,13 +287,12 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           if (creation) {
             checkCreator(sessions, callerId, nodeId);
             checkChild(sessions, callerId, child.id, destination);
-            creation.bind(child.id);
           }
           phase = 'send';
           let receipt;
-          if (independentVoice) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
+          if (independentVoice && mode === undefined) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
           else if (mode === undefined) child.sendLegacy(args.message, false, parent);
-          else receipt = child.sendDelegated(args.message, mode, clientMessageId, false, false, parent);
+          else receipt = child.sendDelegated(args.message, mode, creation ?? clientMessageId, false, independentVoice, parent);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
           // A lost response from create or send does not prove that the operation failed.

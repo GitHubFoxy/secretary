@@ -1,3 +1,4 @@
+import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
@@ -17,7 +18,7 @@ import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
 import { GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
-import { allowedModel, allowedModels } from './model-policy';
+import { hostDenial, allowedModels } from './model-policy';
 
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
@@ -149,13 +150,7 @@ export class Sessions {
     this.db.transaction(() => {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
-      // The adapter cannot confirm its final outcome across a process restart.
-      this.db.run("UPDATE voice_operations SET status='outcome_unknown' WHERE status='accepted'");
-      // A crash between reserving the voice decision and dispatch must never trigger a replay.
-      this.db.run(`UPDATE voice_operations SET status = CASE WHEN EXISTS (
-        SELECT 1 FROM message_receipts r JOIN pending_messages p ON p.id = r.pending_id
-        WHERE r.id = voice_operations.client_id AND p.session_id = voice_operations.target
-      ) THEN 'queued' ELSE 'uncertain' END WHERE status = 'pending'`);
+      recoverVoice(this.db);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {
@@ -212,7 +207,7 @@ export class Sessions {
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
-    if (!this.harnesses.includes(row.harness) || !allowedModel(row.harness, row.model)) throw new Error('Агент или модель недоступны на Host');
+    if (hostDenial(this.harnesses, row)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
     delegated = delegated && row.parent_id === null;
     let receipt;
@@ -300,8 +295,10 @@ export class Sessions {
     const session = this.get(id);
     await this.check(settings, session.info.node_id);
     session.requireAccess();
+    const wasRestricted = hostDenial(this.harnesses, session.info) === 'model';
     session.configure(settings.harness, settings.model, settings.reasoning);
     if (session.info.node_id !== null) session.resumePending();
+    else if (wasRestricted) session.resumePending(true);
     this.options.onChange();
   }
 
@@ -328,8 +325,9 @@ export class Sessions {
   }
 
   async check({ harness, model, reasoning }: SessionSettings, nodeId: string | null = null) {
-    if (!this.harnesses.includes(harness) || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
-    if (!allowedModel(harness, model)) throw new Error('Модель недоступна на этом Host');
+    const denial = hostDenial(this.harnesses, {harness, model});
+    if (denial === 'harness' || typeof model !== 'string' || !model) throw new Error('Некорректные настройки сессии');
+    if (denial === 'model') throw new Error('Модель недоступна на этом Host');
     if (nodeId !== null) {
       if (reasoning !== null && typeof reasoning !== 'string') throw new Error('Некорректный уровень reasoning');
       const node = this.requireNode(nodeId);
@@ -346,10 +344,11 @@ export class Sessions {
 
   private resolveTurn(row: SessionRow): Turn | undefined {
     const { node_id, harness, model } = row;
+    if (hostDenial(this.harnesses, row)) return;
     if (node_id === null) return this.options.turns[harness];
     const nodes = this.options.nodes;
     const node = nodes?.list().find(n => n.id === node_id);
-    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness) || !this.harnesses.includes(harness) || !allowedModel(harness, model)) return;
+    if (!nodes || !node?.online || !validNodeFolder(row.folder, node.platform) || !node.harnesses.includes(harness)) return;
     return (options, text, images) => {
       const run = nodes.turn(node_id, row.id, harness);
       // The remote process may start even if the first acknowledgement never arrives.
