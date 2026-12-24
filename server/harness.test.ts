@@ -324,3 +324,12 @@ test('Codex показывает только части своего final_answ
   expect(await turn.result).toBe(true);
   expect(turn.previews).toEqual(['Первая','Первая часть',null]);
 });
+
+test('Claude останавливает ход при подмене модели до подтверждения и в ответе', async () => {
+  for (const text of ['WRONG_MODEL', 'MODEL_CHANGED']) {
+    const t = run(claudeTurn, text);
+    await expect(t.result).rejects.toThrow('Claude Code подтвердил другую модель');
+    expect(t.log).toEqual(text === 'WRONG_MODEL' ? ['dispatching'] : ['dispatching', 'session claude-session', 'accepted']);
+    expect(t.calls()).toHaveLength(1);
+  }
+});

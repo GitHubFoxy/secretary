@@ -18,7 +18,7 @@ async function run(name: string, turn: Turn, check: (send?: Steer) => Promise<st
   if (legacy) writeFileSync(file('legacy'), '');
   process.env.PATH = `${folder}:${path}`;
   const result = turn({
-    folder, model: 'default', reasoning: null, resumeId: null,
+    folder, model: name === 'claude' ? 'claude-test' : 'default', reasoning: null, resumeId: null,
     interrupt: new AbortController().signal, stop: stop.signal,
     onSessionId() {}, onDispatching() {}, onAccepted() {},
     onSteer: send => handles.push(send),
