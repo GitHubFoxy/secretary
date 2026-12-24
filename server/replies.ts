@@ -2,6 +2,7 @@ import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
 import { agentAnswer } from './chat';
 import { markdownText } from './speech-text';
+import { eventById } from './event-archive';
 
 export function unreadCounts(db: Database) {
   const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen = 0 GROUP BY session_id').values();
@@ -23,8 +24,15 @@ export function replies(db: Database, after: number) {
   const { replyCursor } = replyHello(db);
   if (after > replyCursor) throw new Error('after превышает последний курсор ответа');
   const limit = 10;
-  const rows = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`).all(SECRETARY_ID, after, replyCursor, limit + 1) as {cursor: number; json: string}[];
+  const cursors = db.query(`SELECT cursor FROM chat_replies
+    WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor`).all(SECRETARY_ID, after, replyCursor) as {cursor: number}[];
+  const rows: {cursor: number; json: string}[] = [];
+  for (const {cursor} of cursors) {
+    const event = eventById(db, cursor);
+    if (!event) continue;
+    rows.push({cursor, json: event.json});
+    if (rows.length > limit) break;
+  }
   const items = rows.slice(0, limit).map(replyItem);
   const hasMore = rows.length > limit;
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
@@ -72,9 +80,10 @@ export function flushReplies(db: Database, direct?: Reply) {
 }
 
 export function unreadReply(db: Database, cursor: number) {
-  const row = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number; json:string} | null;
-  return row && replyItem(row);
+  const row = db.query(`SELECT cursor FROM chat_replies
+    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number} | null;
+  const event = row && eventById(db, row.cursor);
+  return event ? replyItem({cursor: row!.cursor, json: event.json}) : null;
 }
 
 export function confirmReply(db: Database, reply: Reply) {

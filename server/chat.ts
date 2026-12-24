@@ -6,6 +6,7 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
+import { eventRows } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
@@ -300,19 +301,20 @@ function callState(db: Database, sessionId: number, callId: string) {
 // Some errors (notably usage_limit) are published after runningSince is cleared.
 export function journalStart(db: Database, sessionId: number, cursor: number, runningSince?: number) {
   if (runningSince !== undefined && cursor > runningSince) return runningSince;
-  const start = db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid<?
-    AND json_extract(json,'$.type')='status' AND json_extract(json,'$.status')='running'
-    ORDER BY rowid DESC LIMIT 1`).get(sessionId,cursor) as {rowid:number} | null;
-  return start?.rowid;
+  for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
+    const event = JSON.parse(row.json);
+    if (event.type === 'status' && event.status === 'running') return row.rowid;
+  }
+  return undefined;
 }
 
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
-  const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
   while (true) {
-    const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
-    for (const row of rows) {
+    let count = 0;
+    for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc', limit: 200 })) {
+      count++;
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
@@ -335,7 +337,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       }
       yield {...message, cursor};
     }
-    if (rows.length < 200) return;
+    if (count < 200) return;
   }
 }
 

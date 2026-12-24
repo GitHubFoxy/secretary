@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
+import { eventById } from './event-archive';
 
 // Only references. Text stays in events, under its original visibility and forgetting boundary.
 export function prepareCommitments(db: Database) {
@@ -48,12 +49,24 @@ export function attest(db:Database, text:string, event:number, id:number) {
 
 export function preferences(db: Database) {
   const counts = new Map<string,number>();
-  for (const {text} of db.query<{text:string},[]>(`SELECT json_extract(e.json,'$.message.content') text
-    FROM request_steps s JOIN events e ON e.rowid=s.input AND e.session_id=s.session
-    WHERE kind='request' AND turn_id IS NOT NULL AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1 ORDER BY s.id DESC LIMIT 100`).all()) {
-    if (typeof text !== 'string' || !/^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) continue;
-    const value = text.trim();
-    counts.set(value,(counts.get(value) ?? 0)+1);
+  const rows = db.query<{ id: number; session: number; input: number }, []>(`
+    SELECT id, session, input FROM request_steps
+    WHERE kind='request' AND turn_id IS NOT NULL AND input IS NOT NULL
+    ORDER BY id DESC`).all();
+  let matched = 0;
+  for (const step of rows) {
+    const row = eventById(db, step.input);
+    if (!row || row.session_id !== step.session) continue;
+    const event = JSON.parse(row.json);
+    if (event?.queueId !== step.id) continue;
+    if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
+    const text = event?.message?.content;
+    matched++;
+    if (typeof text === 'string' && /^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) {
+      const value = text.trim();
+      counts.set(value,(counts.get(value) ?? 0)+1);
+    }
+    if (matched >= 100) break;
   }
   return [...counts].filter(([,n])=>n>=2).map(([value])=>({value})).slice(0,5);
 }
@@ -71,15 +84,22 @@ export function weekly(db: Database, after:number, before = Number.MAX_SAFE_INTE
     UNION ALL SELECT s.id FROM request_steps s JOIN tree t ON s.parent=t.id
   )
   SELECT s.id,s.session,s.parent,s.kind,s.created,s.state,s.input,s.result,s.turn_id,s.schedule,s.promise,s.rejected,s.verified,s.deployed,s.replaced,
-    CASE WHEN s.kind='request' AND s.turn_id IS NOT NULL THEN json_extract(e.json,'$.message.content') END AS text,
+    NULL AS text,
     p.in_flight AS pending
   FROM tree JOIN request_steps s ON tree.id=s.id JOIN sessions a ON a.id=s.session
-  LEFT JOIN events e ON e.rowid=s.input AND e.session_id=s.session AND json_extract(e.json,'$.queueId')=s.id
-    AND json_extract(e.json,'$.summaryPilot') IS NOT 1
   LEFT JOIN pending_messages p ON p.id=s.id
   WHERE a.hidden=0 AND (s.input IS NULL OR s.input>coalesce(
     (SELECT after_event FROM fact_bindings WHERE session_id=s.session),0))
   ORDER BY s.id`).all(now-7*86400000,before,after);
+  for (const row of rows) {
+    if (row.kind !== 'request' || row.turn_id === null || row.input === null) continue;
+    const eventRow = eventById(db, row.input);
+    if (!eventRow || eventRow.session_id !== row.session) continue;
+    const event = JSON.parse(eventRow.json);
+    if (event?.queueId !== row.id) continue;
+    if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
+    row.text = (event?.message?.content ?? null) as string | null;
+  }
   const visible = new Set<number>();
   const steps = rows.filter(row => {
     if (row.parent && !visible.has(row.parent)) return false;

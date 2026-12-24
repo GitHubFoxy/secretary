@@ -13,7 +13,7 @@ import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { messageDigest } from './message-receipt';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
-import { outsideSummaryPilot } from './search';
+import { deleteArchivedEvents, eventRows } from './event-archive';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
@@ -213,8 +213,7 @@ export class Session {
   // A system-only turn resumes the interrupted work, including any replies already committed.
   private interruptedReplies() {
     const sent = new Set<string>();
-    using rows = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
-    for (const row of rows.iterate(this.id)) {
+    for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
       const event = JSON.parse(row.json);
       if (event.type === 'user' || (event.type === 'status' && event.status !== 'running')) break;
       if (event.type === 'owner_reply' && !event.delegationIntro) sent.add(event.text);
@@ -317,29 +316,32 @@ export class Session {
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   // Reuse accepted inputs and the same memory boundary as read. No private copy of the chat.
   groupRequirements(after: number) {
-    return this.db.query(`
-      SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot}
-        AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
-        AND json_extract(json,'$.queueId') IS NOT NULL
-      ORDER BY rowid
-    `).all(this.id, after);
+    const result: { queueId: number; text: unknown }[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'asc', excludeSummaryPilot: true })) {
+      const event = JSON.parse(row.json);
+      if (event.type !== 'user' || !(event.plainMessage === 1 || event.plainMessage === true)) continue;
+      if (event.queueId === null || event.queueId === undefined) continue;
+      result.push({ queueId: event.queueId, text: event.message?.content ?? null });
+    }
+    return result;
   }
 
   eventsForMcp(limit: number, after: number) {
-    const rows = this.db.query<{json:string}, [number, number, number]>(`
-      SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot}
-      ORDER BY rowid DESC LIMIT ?
-    `).all(this.id, after, limit);
-    return rows.reverse().map(row => JSON.parse(row.json));
+    const result: unknown[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit, excludeSummaryPilot: true }))
+      result.push(JSON.parse(row.json));
+    return result.reverse();
   }
 
   events(limit?: number, after = 0) {
-    const rows = limit === undefined
-      ? this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id)
-      : this.db.query('SELECT json FROM events WHERE session_id = ? AND rowid > ? ORDER BY rowid DESC LIMIT ?').all(this.id, after, limit).reverse();
-    return (rows as { json: string }[]).map(row => JSON.parse(row.json));
+    if (limit === undefined) {
+      const result: unknown[] = [];
+      for (const row of eventRows(this.db, this.id, { order: 'asc' })) result.push(JSON.parse(row.json));
+      return result;
+    }
+    const result: unknown[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit })) result.push(JSON.parse(row.json));
+    return result.reverse();
   }
   onEvent(callback: (event: any, cursor?: number) => void) { this.listeners.push(callback); }
 
@@ -381,6 +383,7 @@ export class Session {
       this.db.query('DELETE FROM message_receipts WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
+      deleteArchivedEvents(this.db, this.id);
       this.db.query('DELETE FROM html_versions WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM draft_versions WHERE session_id = ?').run(this.id);
@@ -589,13 +592,12 @@ export class Session {
 
   private recoveryMode(): Selection {
     if (this.info.status !== 'interrupted') return 'next';
-    using events = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
     // A single legacy failure can be /compact with unrelated work queued.
     let fallback: Selection = 'next';
     let failures = 0;
     let interrupted = false;
     let error = false;
-    for (const row of events.iterate(this.id)) {
+    for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
       const event = JSON.parse(row.json);
       if (event.type === 'status') {
         if (!interrupted) {

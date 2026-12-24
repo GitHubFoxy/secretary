@@ -6,6 +6,7 @@ import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
 import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { eventRows, eventSessionIds, hasEventArchive, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
 
 export function migrateDatabase(source: string, destination: string) {
   if (!existsSync(source) || existsSync(destination)) return;
@@ -75,9 +76,10 @@ export function openDatabase(path: string) {
       role TEXT NOT NULL, text TEXT NOT NULL,
       PRIMARY KEY (session_id, call_id, event_id)
     ) WITHOUT ROWID`);
-    const rows = db.query<{rowid:number; session_id:number; json:string}, []>(
-      "SELECT rowid, session_id, json FROM events WHERE json_extract(json, '$.callId') IS NOT NULL");
-    for (const row of rows.iterate()) saveCallTurn(db, row.session_id, row.rowid, JSON.parse(row.json));
+    for (const sessionId of eventSessionIds(db)) for (const row of eventRows(db, sessionId)) {
+      const event = JSON.parse(row.json);
+      if (event && typeof event === 'object' && 'callId' in event) saveCallTurn(db, row.session_id, row.rowid, event);
+    }
     db.run('DROP INDEX IF EXISTS events_call');
   })();
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
@@ -89,13 +91,8 @@ export function openDatabase(path: string) {
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   // Legacy call replies still advance Android's cursor, but have no message to read in chat.
   db.run('CREATE INDEX IF NOT EXISTS call_turns_by_event ON call_turns(session_id, event_id)');
-  db.run(`CREATE TEMP VIEW chat_replies AS
-    SELECT r.* FROM secretary_replies r WHERE NOT EXISTS (
-      SELECT 1 FROM call_turns c WHERE c.session_id = r.session_id AND c.event_id = r.cursor
-    ) AND NOT EXISTS (
-      SELECT 1 FROM events e WHERE e.rowid = r.cursor AND e.session_id = r.session_id
-        AND json_extract(e.json, '$.callId') IS NOT NULL
-    )`);
+  if (hasEventArchive(db)) upgradeEventArchiveSchema(db);
+  refreshChatRepliesView(db);
   db.run(`CREATE TRIGGER IF NOT EXISTS delete_reply AFTER DELETE ON events BEGIN
     DELETE FROM secretary_replies WHERE cursor = OLD.rowid;
   END`);
