@@ -553,7 +553,7 @@ test('сжатие требует свободную непустую Session и
   expect(history(s)).toEqual(['user привет']);
 });
 
-test('лимит создаёт событие, отчёт родителю и переживающее перезапуск расписание', async () => {
+test('лимит после ACK создаёт событие и отчёт без автоматического продолжения', async () => {
   const { db, calls, sessions, create } = setup();
   const child = await create({parentId: 1, harness: 'codex'});
   const reset = Date.now() + 3600_000;
@@ -571,12 +571,9 @@ test('лимит создаёт событие, отчёт родителю и �
   const restored = new Sessions(db, {turns:{claude: async () => true, codex: async () => true}, checkModel:async () => {}, onEvent() {}, onChange() {}});
   restored.load('/home/u/.secretary');
   const schedules = restored.schedules.list([child.id]);
-  expect(schedules).toHaveLength(1);
-  expect(schedules[0].next_run).toBe(at + 60_000);
-  expect(schedules[0].text).toBe('Лимит подписки сбросился, продолжи работу с того места, где остановился');
+  expect(schedules).toHaveLength(0);
   sessions.schedules.tick(at + 60_000);
-  expect(calls[2].text).toContain('Лимит подписки сбросился, продолжи работу с того места, где остановился');
-  expect(sessions.schedules.list([child.id])).toHaveLength(0);
+  expect(calls).toHaveLength(2);
 });
 
 // Реальная ошибка Worker: OpenCode отклоняет session/prompt JSON-RPC ошибкой provider.quota, адаптер делает её сообщением события error.
@@ -586,7 +583,7 @@ const quotaError = () => new Error(JSON.stringify({
   data: { service: 'session', errorName: 'provider.quota' },
 }));
 
-test('OpenCode quota: ход падает как лимит, задача уходит один раз, продолжение приходит после сброса', async () => {
+test('OpenCode quota: ход падает как лимит, задача уходит один раз, сброс не создаёт новый ход', async () => {
   const { db, calls, sessions, create } = setup();
   const child = await create({ parentId: 1 });
   child.send('задача'); calls[0].start();
@@ -608,29 +605,19 @@ test('OpenCode quota: ход падает как лимит, задача ухо
   expect(calls[1].text).not.toContain('provider.quota');
   expect(calls[1].text).not.toContain('Ход упал');
 
-  // продолжение по существующему расписанию: reset + 60 секунд
-  const schedule = sessions.schedules.list([child.id])[0];
-  expect(schedule.text).toBe('Лимит подписки сбросился, продолжи работу с того места, где остановился');
-  expect(schedule.next_run).toBe(limit.resetsAt + 60_000);
-  sessions.schedules.tick(schedule.next_run);
-  expect(calls).toHaveLength(3);
-  // продолжение — отдельное сообщение, не повтор исходной задачи
-  expect(calls[2].text).toContain('Лимит подписки сбросился, продолжи работу с того места, где остановился');
-  expect(calls[2].text).not.toContain('задача');
-  expect(calls[2].options.resumeId).toBe('thread-1');
-  expect(history(child).filter(t => t === 'user задача')).toHaveLength(1);
-  await tick();
+  expect(sessions.schedules.list([child.id])).toHaveLength(0);
+  sessions.schedules.tick(limit.resetsAt + 60_000);
+  expect(calls).toHaveLength(2);
 });
 
-test('лимит без времени назначает продолжение через 30 минут', async () => {
+test('rate limit без квоты не создаёт продолжения', async () => {
   const { calls, sessions, create } = setup();
   const child = await create();
   child.send('задача'); calls[0].start();
   calls[0].options.onEvent({type:'result', is_error:true, result:'Rate limit reached'});
-  const before = Date.now(); calls[0].end(false); await tick();
-  const schedule = sessions.schedules.list([child.id])[0];
-  expect(schedule.next_run!).toBeGreaterThanOrEqual(before + 30 * 60_000);
-  expect(schedule.next_run!).toBeLessThanOrEqual(Date.now() + 30 * 60_000);
+  calls[0].end(false); await tick();
+  expect(sessions.schedules.list([child.id])).toHaveLength(0);
+  expect(child.events().some(e=>e.type === 'usage_limit')).toBe(false);
 });
 
 test('при ошибке хода родитель получает один понятный отчёт без сырого текста', async () => {
@@ -2171,7 +2158,7 @@ test('temporary launch failure before dispatch retries once and stop cancels the
   const active = await create(), stopped = await create();
   for (const session of [active,stopped]) {
     session.send('review '+session.id);
-    calls.at(-1)!.fail(new Error('CLI_MISSING'));
+    calls.at(-1)!.fail(new Error('EAI_AGAIN'));
     await tick();
   }
   expect(active.queue.list()[0].retrying).toBe(true);
@@ -2200,7 +2187,7 @@ test('exhausted retry budget survives restart, manual delivery still works', asy
   s.send('one'); s.send('two');
   const id = s.queue.list()[0].id;
   first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
-  first.calls[0].fail(new Error('CLI_MISSING')); await tick();
+  first.calls[0].fail(new Error('EAI_AGAIN')); await tick();
   const next = setup(first.db);
   next.sessions.resumePending();
   expect(next.calls).toHaveLength(0);
@@ -2216,7 +2203,7 @@ test('новая работа и расписание не обходят лим
   worker.send('первая');
   const id = worker.queue.list()[0].id;
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[id]);
-  calls[0].fail(new Error('CLI_MISSING')); await tick();
+  calls[0].fail(new Error('EAI_AGAIN')); await tick();
   worker.send('вторая');
   worker.enqueueScheduled('напоминание', () => {});
   expect(calls).toHaveLength(1);
@@ -2275,7 +2262,7 @@ test('после перезапуска ручной повтор соседа �
   first.calls[0].end(false); await tick();
   const [urgent, neighbor] = worker.queue.list();
   first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [urgent.id]);
-  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  first.calls[1].fail(new Error('EAI_AGAIN')); await tick();
 
   const next = setup(first.db);
   next.sessions.resumePending();
@@ -2298,7 +2285,7 @@ test('смешанная срочная группа ждёт 10 секунд, �
   const [long, short] = worker.queue.list();
   first.db.run('UPDATE pending_messages SET launch_failures=1 WHERE id=?', [long.id]);
   const earliest = Date.now() + 10000;
-  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  first.calls[1].fail(new Error('EAI_AGAIN')); await tick();
   const snapshot = first.db.serialize();
 
   function restart(db = Database.deserialize(snapshot)) {
@@ -2324,9 +2311,7 @@ test('смешанная срочная группа ждёт 10 секунд, �
   cancelled.session.queue.cancel(short.id, []);
   const manual = restart();
   manual.session.sendQueued(short.id);
-  expect(manual.calls.map(call => call.text)).toEqual(['короткое']);
-  manual.calls[0].start(); manual.calls[0].answer('готово'); await tick();
-  expect(manual.calls).toHaveLength(1);
+  expect(manual.calls).toHaveLength(0);
   expect(added.calls).toHaveLength(0);
 
   await Bun.sleep(earliest - Date.now() + 400);
@@ -2338,7 +2323,7 @@ test('смешанная срочная группа ждёт 10 секунд, �
     [restored.calls, 'длинное\n\nкороткое'],
     [added.calls, 'длинное\n\nкороткое\n\nновое'],
     [cancelled.calls, 'длинное'],
-    [manual.calls.slice(1), 'длинное'],
+    [manual.calls, 'длинное\n\nкороткое'],
   ] as const) {
     expect(calls.map(call => call.text)).toEqual([text]);
     expect(calls[0].startedAt).toBeGreaterThanOrEqual(earliest);
@@ -2362,7 +2347,7 @@ test.each(['таймер', 'перезапуск'])('автоповтор сро
   first.calls[0].end(false); await tick();
   const [a, b] = worker.queue.list();
   first.db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?', [a.id]);
-  first.calls[1].fail(new Error('CLI_MISSING')); await tick();
+  first.calls[1].fail(new Error('EAI_AGAIN')); await tick();
   expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
 
   const run = source === 'перезапуск' ? setup(Database.deserialize(first.db.serialize())) : first;
@@ -2392,7 +2377,7 @@ test.each(['постоянный отказ', 'старое сообщение �
   calls[0].end(false); await tick();
   calls[1].fail(new Error('SESSION_WORKTREE_MISSING')); await tick();
   worker.send('повтор', undefined, true);
-  calls[2].fail(new Error('CLI_MISSING')); await tick();
+  calls[2].fail(new Error('EAI_AGAIN')); await tick();
   if (reason === 'старое сообщение без счётчика') {
     db.run('UPDATE pending_messages SET launch_failures=NULL WHERE id=?', [worker.queue.list()[0].id]);
   }
@@ -2426,9 +2411,11 @@ test('срочная группа сохраняет отдельный бюдж
   calls[0].end(false); await tick();
   const [a,b] = worker.queue.list();
   db.run('UPDATE pending_messages SET launch_failures=2 WHERE id=?',[a.id]);
-  calls[1].fail(new Error('CLI_MISSING')); await tick();
+  calls[1].fail(new Error('EAI_AGAIN')); await tick();
   expect(worker.queue.list().filter(item => item.retrying).map(item => item.id)).toEqual([b.id]);
   worker.sendQueued(b.id);
+  expect(calls).toHaveLength(2);
+  await Bun.sleep(2200);
   expect(calls[2].text).toBe('второе');
   worker.stop();
 });
@@ -2661,7 +2648,7 @@ test('stop дерева во время повтора продолжения о
   first.calls[0].start();
   const { sessions, calls } = setup(first.db);
   sessions.resumePending();
-  calls[0].fail(new Error('CLI_MISSING'));
+  calls[0].fail(new Error('EAI_AGAIN'));
   await tick();
   expect(sessions.get(paused.id).queue.list()[0].retrying).toBe(true);
   sessions.get(root.id).send('родитель');
@@ -3419,44 +3406,25 @@ for (const delegated of [true, false]) test('событие агента не м
   if (delegated) expect(restored.calls[1].text).toContain('] ответ');
 });
 
-test('после лимита только продолжение поручения на Mac возвращает отчёт, даже с одинаковыми расписаниями', async () => {
+test('после лимита на Mac отчёт уходит один раз, принятого поручения в расписании нет', async () => {
   const {db, sessions, create, calls, node} = machines();
   const mac = await create({nodeId:node.id});
   sessions.sendToSpecialist(mac.id, 'ping', {delegated:true});
   calls[0].start();
-  calls[0].options.onEvent({type:'result', is_error:true, result:'Rate limit reached'});
+  calls[0].options.onEvent({type:'result', is_error:true, result:'Usage limit reached'});
   calls[0].end(false);
   await tick();
   expect(calls[1].text).toContain('Упёрся в лимит');
   calls[1].start();
   calls[1].answer('NO_REPLY');
   await tick();
-  const [resume] = sessions.schedules.list([mac.id]);
-  sessions.schedules.add(mac.id, resume.text, undefined, new Date(resume.next_run!).toISOString());
-  const offline = machines(db);
-  offline.node.online = false;
-  offline.sessions.schedules.tick(resume.next_run!);
-  expect(offline.sessions.get(mac.id).queue.length).toBe(2);
-  const online = machines(db);
-  online.sessions.resumePending();
-  online.calls[0].start();
-  online.calls[0].answer('pong');
-  await tick();
-  expect(online.calls[2]?.text).toContain('] pong');
-  online.calls[2].start();
-  online.calls[2].answer('NO_REPLY');
-  online.calls[1].start();
-  online.calls[1].answer('личное');
-  await tick();
-  expect(online.calls).toHaveLength(3);
-  const last = machines(db);
-  last.sessions.resumePending();
-  expect(last.calls).toHaveLength(0);
-  expect(last.sessions.chatHistory(1, 20).filter(m => m.kind === 'report').map(m => m.text))
-    .toEqual([expect.stringContaining('Упёрся в лимит'), 'pong']);
+  expect(sessions.schedules.list([mac.id])).toEqual([]);
+  const restored = machines(db);
+  restored.sessions.schedules.tick(Date.now()+86400000);
+  expect(restored.calls).toHaveLength(0);
 });
 
-test('independentVoice сохраняет маршрут при рестарте хода и продолжении по расписанию после лимита', async () => {
+test('independentVoice сохраняет маршрут при рестарте хода и не продолжает после лимита', async () => {
   const { db, sessions, create, calls } = setup();
   const { id } = await create({parentId:1});
   await createDispatcher(sessions).execute('send', {id, message:'звонок', clientMessageId:crypto.randomUUID()});
@@ -3464,22 +3432,18 @@ test('independentVoice сохраняет маршрут при рестарте
   const resumed = setup(db);
   resumed.sessions.resumePending();
   resumed.calls[0].start();
-  resumed.calls[0].options.onEvent({type:'result', is_error:true, result:'Rate limit reached'});
+  resumed.calls[0].options.onEvent({type:'result', is_error:true, result:'Usage limit reached'});
   resumed.calls[0].end(false);
   await tick();
   expect(resumed.calls).toHaveLength(1);
-  const [resume] = resumed.sessions.schedules.list([id]);
+  expect(resumed.sessions.schedules.list([id])).toEqual([]);
   const next = setup(db);
-  next.sessions.schedules.tick(resume.next_run!);
-  next.calls[0].start();
-  next.calls[0].answer('ответ только для звонка');
-  await tick();
-  expect(next.calls).toHaveLength(1);
   next.sessions.get(id).send('прямое сообщение');
-  next.calls[1].start();
-  next.calls[1].answer('обычный ответ');
+  next.calls[0].start();
+  next.calls[0].answer('обычный ответ');
   await tick();
-  expect(next.calls[2].text).toContain('] обычный ответ');
+  expect(next.calls[1].text).toContain('] обычный ответ');
+
 });
 
 test('independentVoice и прямое срочное сообщение не объединяются после перезапуска Node', async () => {

@@ -491,7 +491,7 @@ test('commitments: обещание, длинная просьба, провер
   expect(weekly(db,0).steps.find(s=>s.id===old)?.outcome).toBe('superseded');
 });
 
-test('commitments: #485 лимит → рестарт → продолжение, исходная команда не повторяется', async () => {
+test('commitments: #485 лимит после ACK переживает рестарт без продолжения', async () => {
   const dir = mkdtempSync(join(tmpdir(),'commitment-'));
   const file = join(dir,'db');
   const {weekly} = await import('./commitments');
@@ -513,13 +513,9 @@ test('commitments: #485 лимит → рестарт → продолжение
     const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
     servers.push(b.server);
     for(let i=0;i<2;i++) b.sessions.schedules.tick(Date.now()+7200000);
-    expect(b.calls).toHaveLength(1);
-    expect(b.calls[0].text).toContain('Лимит подписки сбросился');
-    b.calls[0].start();
-    b.calls[0].answer('Проверил');
-    await flush();
+    expect(b.calls).toHaveLength(0);
     expect(weekly(b.db,0).steps[1]).toMatchObject({id:correction,turn_id:id,state:'limit'});
-    expect(weekly(b.db,0).steps[2]).toMatchObject({kind:'resume',parent:correction,state:'reported'});
+    expect(weekly(b.db,0).steps).toHaveLength(2);
     b.db.close();
   } finally { await rm(dir,{recursive:true,force:true}); }
 });

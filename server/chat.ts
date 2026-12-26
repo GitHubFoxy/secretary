@@ -93,16 +93,11 @@ export function speechAnswer(event: any) {
 // OpenCode rejects an exhausted quota with a JSON-RPC error (data.errorName 'provider.quota'), which the
 // adapter passes to the turn as its message; "resets in 1h 7m" is the only reset format it reports.
 export function usageLimit(event: any): { resetsAt?: number } | null {
-  const retry = event?.params?.update?._meta?.['opencode/retry'];
-  if (retry && /rate.?limit/i.test(`${retry.error?.type ?? ''} ${retry.error?.message ?? ''}`)) {
-    const reset = Date.parse(retry.nextRetryAt);
-    return Number.isFinite(reset) ? { resetsAt: reset } : {};
-  }
   const error = event?.method === 'turn/completed' ? event.params?.turn?.error
     : event?.method === 'error' && !event.params?.willRetry ? event.params?.error : null;
   const claude = event?.type === 'result' && event.is_error && typeof event.result === 'string' ? event.result : '';
   const quota = opencodeQuota(event);
-  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\b(?:usage|rate)[ _-]limit\b/i.test(claude) && !quota) return null;
+  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\busage[ _-]limit\b/i.test(claude) && !quota) return null;
   const value = error?.resetsAt ?? event?.resetsAt;
   let reset = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value)
     : typeof value === 'string' ? Date.parse(value) : NaN;

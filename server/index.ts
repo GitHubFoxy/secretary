@@ -1,3 +1,4 @@
+import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
 import './voice-env';
@@ -73,6 +74,7 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
+  subscriptions: subscriptions([...enabled]),
   nodes,
   turns,
   checkModel: checkReasoning,
@@ -139,6 +141,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  switchSettings: cmd => sessions.switchSettings(cmd.id),
+  saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.id,cmd.settings),
+  switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),

@@ -82,6 +82,11 @@ export class Schedules {
   tick(now = Date.now()) {
     const due = this.db.query('SELECT * FROM schedules WHERE next_run <= ? ORDER BY next_run, id').all(now) as (Schedule & {delegated: ReportRoute})[];
     for (const row of due) {
+      // Old Host-created resumptions must not replay an accepted prompt after upgrade.
+      if (!row.cron && this.db.query("SELECT 1 FROM request_steps WHERE schedule=? AND session=? AND state='limit'").get(row.id,row.session_id)) {
+        this.db.run('UPDATE schedules SET next_run=NULL WHERE id=?',[row.id]);
+        continue;
+      }
       // Dispatching an earlier row can synchronously cancel another due task.
       if (!this.db.query('SELECT 1 FROM schedules WHERE id = ? AND next_run = ?').get(row.id, row.next_run)) continue;
       if (this.cancelled(row.session_id)) {
@@ -95,9 +100,6 @@ export class Schedules {
       }
       const next = row.cron ? nextCron(row.cron, now) : null;
       session.enqueueScheduled(`[по расписанию] ${row.text}\nЗапланировано: ${new Date(row.next_run!).toISOString()}`, id => {
-        if (!row.cron) this.db.run(`INSERT INTO request_steps(id,session,created,kind,parent)
-          SELECT ?,session,?,'resume',id FROM request_steps WHERE schedule=? AND session=? AND state='limit'`,
-          [id,now,row.id,row.session_id]);
         if (row.cron) this.db.query('UPDATE schedules SET next_run = ?, last_run = ? WHERE id = ?').run(next, row.next_run, row.id);
         else this.db.query('DELETE FROM schedules WHERE id = ?').run(row.id);
       }, row.delegated);

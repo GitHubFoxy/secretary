@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 
 // Лимиты OpenCode Go: провайдер отдаёт их отдельным API (см. https://opencode.ai/docs/console/go#usage),
@@ -19,13 +20,21 @@ export function parseOpencodeLimits(data: any): OpencodeLimits {
   return { windows };
 }
 
-export async function opencodeLimits(): Promise<OpencodeLimits> {
+export async function goKey(expected?: string) {
   const key = await Bun.file(keyFile).text().catch(() => '');
   if (!key.trim()) throw new Error('Нет ключа OpenCode Go на Host');
+  if (expected && createHash('sha256').update(key.trim()).digest('hex') !== expected) throw Error('Изменилась подписка Go');
+  return key.trim();
+}
+
+export async function opencodeLimits(pinned?: string): Promise<OpencodeLimits> {
+  const key = pinned ?? await goKey();
   const response = await fetch('https://opencode.ai/inference/go/v1/usage', {
     headers: { Authorization: `Bearer ${key.trim()}` },
     signal: AbortSignal.timeout(15_000),
   });
-  if (!response.ok) throw new Error(`OpenCode вернул HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`OpenCode вернул HTTP ${response.status}`, {
+    cause: {status:response.status, retryAfter:response.headers.get('retry-after')},
+  });
   return parseOpencodeLimits(await response.json());
 }

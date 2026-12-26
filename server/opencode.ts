@@ -1,3 +1,4 @@
+import { goKey } from './opencode-limits';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -159,6 +160,10 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       };
     }
     const prompt = async (promptText: string, blocks: any[]) => {
+      if (options.verifySubscription) {
+        await options.verifySubscription();
+        if (aborted()) return false;
+      }
       dispatched = true;
       options.onDispatching();
       onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
@@ -195,13 +200,17 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
 // (agents run without confirmations, like Claude with --dangerously-skip-permissions) and passes the
 // Secretary system prompt as an instructions file, because systemPrompt must not touch the project's
 // folder. Owner keys already in the variable survive.
-export async function opencodeLaunch(options: Pick<TurnOptions, 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) {
+export async function opencodeLaunch(options: Pick<TurnOptions, 'subscriptionAccount' | 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) {
   const args = ['opencode', 'acp'];
   const prepared = await prepareMcp(options.mcpRoot, options.mcpRole);
   const env = prepared.env;
   let base: Record<string, unknown> = {};
   try { base = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? 'null') ?? {}; } catch {}
   if (!base || typeof base !== 'object') base = {};
+  if (options.subscriptionAccount) {
+    const apiKey = await goKey(options.subscriptionAccount);
+    base = {enabled_providers:['opencode-go'], provider:{'opencode-go':{ options:{apiKey} }}};
+  }
   let instructions = Array.isArray(base.instructions) ? base.instructions.filter((v: unknown): v is string => typeof v === 'string') : [];
   if (options.systemPrompt) {
     const file = join(tmpdir(), `secretary-opencode-${createHash('sha256').update(options.systemPrompt).digest('hex').slice(0, 16)}.md`);

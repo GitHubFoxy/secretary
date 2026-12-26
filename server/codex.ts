@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { visiblePreview } from './chat';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
@@ -16,6 +17,8 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   const args = ['codex', 'app-server'];
+  if (options.subscriptionAccount) args.push('-c','forced_login_method="chatgpt"', '-c','model_provider="openai"',
+    '-c',`model_reasoning_effort=${JSON.stringify(options.reasoning)}`);
   args.push('-c', 'web_search="disabled"');
   if (options.mcpUrl) args.push('-c', `mcp_servers.secretary.url="${options.mcpUrl}"`, '-c', `mcp_servers.secretary.http_headers.Authorization="Bearer ${options.mcpToken}"`);
   const {env, servers} = await prepareMcp(options.mcpRoot, options.mcpRole);
@@ -109,6 +112,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null });
     harness.write({ jsonrpc: '2.0', method: 'initialized' });
     const account = await request('account/read', { refreshToken: false });
+    if (options.subscriptionAccount) checkSubscription(account.account, options.subscriptionAccount);
     if (account.requiresOpenaiAuth && !account.account) throw new Error('Codex не вошёл в подписку. На Host выполните: codex login --device-auth');
     const start = await codexThreadStart(options);
     const { developerInstructions } = start;
@@ -118,7 +122,9 @@ export const codexTurn: Turn = async (options, text, images) => {
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
     if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
-    if (thread.model) options.onModel?.(thread.model);
+    if (options.subscriptionAccount && thread.modelProvider !== 'openai')
+      throw Error('Провайдер Codex не подтверждён');
+    if (thread.model) options.onModel?.(thread.model,options.subscriptionAccount ? thread.reasoningEffort : undefined);
     threadId = thread.thread.id;
     if (options.legacyProcedureCheck) {
       const turns = thread.thread.turns;
@@ -149,6 +155,10 @@ export const codexTurn: Turn = async (options, text, images) => {
     const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     if (options.interrupt.aborted || options.stop.aborted) return false;
+    if (options.verifySubscription) {
+      await options.verifySubscription();
+      if (options.interrupt.aborted || options.stop.aborted) return false;
+    }
     const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
     dispatched = true;
     options.onDispatching();
@@ -213,7 +223,17 @@ export const codexTurn: Turn = async (options, text, images) => {
 };
 
 // Запросы к лимитам идут через отдельный app-server, чтобы не мешать ходам сессий.
-async function codexLimitRequest(method: string, params: object) {
+function checkSubscription(account: any, digest: string) {
+  if (account?.type !== 'chatgpt' || !account.email || !account.planType ||
+      createHash('sha256').update(JSON.stringify([account.email,account.planType])).digest('hex') !== digest)
+    throw Error('Подписка Codex не подтверждена');
+}
+
+export function codexSubscription(digest: string) {
+  return codexLimitRequest('account/rateLimits/read', { excludeResetCreditDetails:true }, digest);
+}
+
+async function codexLimitRequest(method: string, params: object, digest?: string) {
   const p = Bun.spawn(['codex', 'app-server'], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' });
   const deadline = setTimeout(() => p.kill('SIGKILL'), 15_000);
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
@@ -221,10 +241,15 @@ async function codexLimitRequest(method: string, params: object) {
   try {
     send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null } });
     send({ method: 'initialized' });
-    send({ id: 2, method, params });
+    if (digest) send({id:3,method:'account/read',params:{refreshToken:false}});
+    else send({ id: 2, method, params });
     await readJsonLines(p.stdout, message => {
+      if (digest && message.id === 3) {
+        checkSubscription(message.result?.account, digest);
+        send({id:2, method, params});
+      }
       if (message.id !== 2) return;
-      if (message.error) throw new Error(message.error.message);
+      if (message.error) throw new Error(message.error.message, {cause:message.error});
       result = message.result;
       return false;
     });
