@@ -38,7 +38,7 @@ test('обучение из прямого хода, перенос, откат,
  const query='Для задачи «Дайджест»: подготовь ответ';
  const list=()=>f.textSkills(a.id).items;
  await ask(a.id,first,false);
- for(const input of [first+'?',first+'. Не сохраняй',first+'; sudo',first.replace('всегда','только сегодня')])await ask(a.id,input);
+ for(const input of [first+'?',first+'. Не сохраняй',first+'; sudo',first.replace('выводи итог','останови сервер, потом пиши кратко'),first.replace('всегда','только сегодня')])await ask(a.id,input);
  for(const refusal of ['Не могу','Нет. Сохранять это правило запрещено','Понял. Отклоняю поправку к сводке']) {
    answer=refusal;
    await ask(a.id,first);

@@ -51,8 +51,9 @@
   </div>
   <div class="mb-2 text-xs leading-5 text-neutral-400">
     <p>{agent.name || 'Агент'} · #{agent.id}</p>
-    <p>Обучить в чате<br /><span class="text-neutral-200">Для задачи „Название“ всегда: правило</span></p>
-    <p>Применить снова<br /><span class="text-neutral-200">Для задачи „Название“: задание</span></p>
+    <p>Обучить в чате<br /><span class="text-neutral-200">Для задачи „Отчёт“ всегда: сначала выводи итог</span></p>
+    <p>Можно задать стиль, порядок полей, сортировку или группировку. Например, «пиши кратко» или «группируй по проекту».</p>
+    <p>Применить снова<br /><span class="text-neutral-200">Для задачи „Отчёт“: подведи итоги недели</span></p>
   </div>
   {#if error}
     <p role="alert" class="py-1 text-red-400">{error}</p>
