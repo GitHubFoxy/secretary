@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
+import { switchEditor, decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
 
 test('автоматическая смена и оба разрешения требуют явного выбора', () => {
   expect(switchDraft()).toEqual({mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false});
@@ -81,3 +81,67 @@ for (const failure of [{uncertain:true}, {disconnected:true, dispatched:true}]) 
     expect(sent.at(-1).decision).toBe('continue');
   });
 }
+
+test('после реконнекта нельзя сохранить старый черновик до свежего ответа', async () => {
+  const calls = [];
+  let state;
+  const editor = switchEditor(command => {
+    const reply = Promise.withResolvers();
+    calls.push({command, ...reply});
+    return reply.promise;
+  }, value => state = value, () => { throw new Error('старое сохранение закрыло профиль'); });
+  const old = {id:2, settings:switchDraft({mode:'auto', candidateId:'a', allowContext:true, equivalent:true}), candidates:[{id:'a'}]};
+  const fresh = {id:2, settings:switchDraft(), candidates:[]};
+  const first = editor.connect(2);
+  calls[0].resolve(old);
+  await first;
+  const draft = state.settings;
+  const saving = editor.save(draft);
+  editor.disconnect();
+  expect(state.settings).toBeNull();
+  expect(state.candidates).toEqual([]);
+  const loading = editor.connect(2);
+  await editor.save(draft);
+  expect(calls.map(c => c.command.type)).toEqual(['switchSettings', 'saveSwitchSettings', 'switchSettings']);
+  calls[1].resolve(old);
+  await saving;
+  expect(state.busy).toBe(true);
+  expect(state.settings).toBeNull();
+  calls[2].resolve(fresh);
+  await loading;
+  expect(state.settings).toEqual(fresh.settings);
+  expect(state.busy).toBe(false);
+});
+
+test('устаревшая загрузка не заменяет текущий профиль и его разрешения', async () => {
+  const stale = Promise.withResolvers();
+  let state;
+  const editor = switchEditor(({id}) => id === 2 ? stale.promise : {id, settings:switchDraft(), candidates:[]}, value => state = value);
+  const old = editor.connect(2);
+  editor.disconnect();
+  await editor.connect(3);
+  stale.resolve({id:2, settings:switchDraft({allowContext:true}), candidates:[{id:'old'}]});
+  await old;
+  expect(state.settings.allowContext).toBe(false);
+  expect(state.candidates).toEqual([]);
+});
+
+test('ошибка обновления оставляет сохранение заблокированным до успешной загрузки', async () => {
+  let state;
+  const sent = [];
+  const editor = switchEditor(async command => {
+    sent.push(command);
+    if (sent.length === 2) throw new Error('обрыв связи');
+    return {id:command.id, settings:switchDraft(), candidates:[]};
+  }, value => state = value, () => {});
+  await editor.connect(2);
+  const old = state.settings;
+  editor.disconnect();
+  await editor.connect(2);
+  expect(state.error).toBe('обрыв связи');
+  await editor.save(old);
+  expect(sent).toHaveLength(2);
+  await editor.connect(2);
+  await editor.save(state.settings);
+  expect(sent.at(-1)).toEqual({type:'saveSwitchSettings', id:2, settings:switchDraft()});
+});

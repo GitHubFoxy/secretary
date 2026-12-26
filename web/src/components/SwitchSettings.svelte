@@ -1,8 +1,8 @@
 <script>
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import { harnessInfo, modelLabel } from '../agents.js';
-  import { switchDraft, chooseCandidate } from '../model-switch.js';
+  import { switchEditor, chooseCandidate } from '../model-switch.js';
 
   let { agent, connected, request, onback } = $props();
   const modes = [
@@ -20,24 +20,19 @@
     (settings?.mode === 'auto' && (!candidate || !settings.allowContext || !settings.equivalent))
   ));
 
-  async function submit(save) {
-    if (busy || !connected || (save && incomplete)) return;
-    busy = true;
-    error = '';
-    const id = agent.id;
-    try {
-      const result = await request(save ? {type:'saveSwitchSettings', id, settings} : {type:'switchSettings', id});
-      if (result.id !== id || !result.settings || !Array.isArray(result.candidates)) throw new Error('Не удалось получить настройки агента');
-      settings = switchDraft(result.settings);
-      candidates = result.candidates;
-      if (save) onback();
-    } catch (err) {
-      error = err.message;
-    } finally {
-      busy = false;
-    }
-  }
-  onMount(() => { submit(false); });
+  const editor = switchEditor(command => request(command), state => {
+    settings = state.settings;
+    candidates = state.candidates;
+    busy = state.busy;
+    error = state.error;
+  }, () => onback());
+
+  const agentId = $derived(agent.id);
+  $effect(() => {
+    const id = agentId;
+    if (connected) untrack(() => editor.connect(id));
+    return editor.disconnect;
+  });
 </script>
 
 <main class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
@@ -90,12 +85,12 @@
             <small class="mt-2.5">{candidate ? candidate.label + ' · ' + candidate.subscription + '.' : 'Только выбранная подписка.'} Платный API и покупка кредитов отключены.</small>
           </section>
         {/if}
-        <button class="btn w-full rounded-xl" disabled={!connected || incomplete || busy} onclick={() => submit(true)}>{busy ? 'Сохраняю…' : 'Сохранить'}</button>
+        <button class="btn w-full rounded-xl" disabled={!connected || incomplete || busy} onclick={() => connected && !incomplete && editor.save(settings)}>{busy ? 'Сохраняю…' : 'Сохранить'}</button>
       </fieldset>
     {:else if busy}
       <small role="status">Загружаю…</small>
     {:else}
-      <button class="btn" disabled={!connected} onclick={() => submit(false)}>Загрузить настройки</button>
+      <button class="btn" disabled={!connected} onclick={() => editor.connect(agent.id)}>Загрузить настройки</button>
     {/if}
     {#if error}<p role="alert" class="text-red-400">{error}</p>{/if}
   </article>

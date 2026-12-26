@@ -66,3 +66,44 @@ export function decisionLocks(request, publish) {
     },
   };
 }
+
+export function switchEditor(request, publish, saved) {
+  let generation = 0;
+  let state;
+  function reset() {
+    generation++;
+    state = {settings:null, candidates:[], busy:false, error:''};
+    publish(state);
+  }
+  async function submit(command) {
+    const current = generation;
+    state = {...state, settings:command.settings ?? null, busy:true, error:''};
+    publish(state);
+    try {
+      const result = await request(command);
+      if (current !== generation) return;
+      if (result.id !== command.id || !result.settings || !Array.isArray(result.candidates)) {
+        throw new Error('Не удалось получить настройки агента');
+      }
+      state = {...state, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
+      publish(state);
+      if (command.type === 'saveSwitchSettings') saved();
+    } catch (error) {
+      if (current !== generation) return;
+      state = {...state, busy:false, error:error.message};
+      publish(state);
+    }
+  }
+  return {
+    disconnect:reset,
+    connect(id) {
+      reset();
+      state = {...state, id};
+      return submit({type:'switchSettings', id});
+    },
+    save(settings) {
+      if (!state?.settings || state.busy) return;
+      return submit({type:'saveSwitchSettings', id:state.id, settings});
+    },
+  };
+}
