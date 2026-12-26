@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
@@ -79,7 +80,7 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
-  textRoot: secretaryFolder + "/learned-text",
+  textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
   nodes,
   turns,

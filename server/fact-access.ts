@@ -23,7 +23,10 @@ export class FactAccess {
   private vault?:TextVault;
 
   constructor(private db: Database, private sessions: Sessions, textRoot?:string) {
-    if (textRoot) this.vault = new TextVault(db,textRoot);
+    if (textRoot) {
+      try { this.vault = new TextVault(db,textRoot); }
+      catch { console.error('Хранилище процедур недоступно. Текстовое обучение отключено.'); }
+    }
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
