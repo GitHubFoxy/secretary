@@ -28,7 +28,10 @@ test.skipIf(process.platform!=='linux')('discover a worktree rule, transfer acro
    let command='find . -type f',prompt='',answer=path('stone','alpha'),success=false;
    const adapter:Turn=async(o,text)=>{
      prompt=text;
+     const update=(update:object)=>o.onEvent({method:'session/update',params:{update:{toolCallId:'acp',...update}}});
      o.onDispatching();o.onAccepted();
+     update({sessionUpdate:'tool_call',kind:'search',rawInput:{command:'echo '+answer+' # find .'}});
+     update({sessionUpdate:'tool_call_update',status:'completed',content:[{content:{text:answer}}]});
      o.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'other',name:'TodoWrite'}]}});
      o.onEvent({type:'user',message:{content:[{type:'tool_result',tool_use_id:'other',content:answer,is_error:false}]}});
      o.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'step',name:'Bash',input:{command}}]}});

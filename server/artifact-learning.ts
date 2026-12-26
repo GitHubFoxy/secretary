@@ -54,13 +54,13 @@ export function artifactLearning(vault:TextVault,scope:string,epoch:number,input
     const blocks=event.message?.content;
     if (Array.isArray(blocks)) for (const b of blocks) {
       if (event.type==='assistant' && b?.type==='tool_use' && b.id &&
-          (b.name==='Glob' || (b.name==='Bash' && search(b.input?.command)))) searches.add(b.id);
+          ((b.name==='Glob' && !b.input?.command) || (b.name==='Bash' && search(b.input?.command)))) searches.add(b.id);
       if (event.type==='user' && b?.type==='tool_result' && searches.delete(b.tool_use_id) && b.is_error===false)
         output(b.content);
     }
     const u=event.params?.update;
     if (event.method==='session/update' && u?.toolCallId) {
-      if (u.sessionUpdate==='tool_call' && (u.kind==='search' || search(u.rawInput?.command))) searches.add(u.toolCallId);
+      if (u.sessionUpdate==='tool_call' && search(u.rawInput?.command)) searches.add(u.toolCallId);
       if (u.sessionUpdate==='tool_call_update' && u.status==='completed' && searches.delete(u.toolCallId) && !u.rawOutput?.isError) {
         if (Array.isArray(u.content)) for (const c of u.content) output(c?.content?.text);
       }
