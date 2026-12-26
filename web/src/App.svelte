@@ -263,7 +263,7 @@
   function setQueue(items) {
     queue = Array.isArray(items) ? items : [];
     if (queueErrors.size) queueErrors = new Map([...queueErrors].filter(([id, failure]) =>
-      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && !item.retrying)));
+      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && (!item.retrying || item.retry))));
   }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
@@ -418,7 +418,7 @@
       if (queueErrors.delete(messageId)) queueErrors = new Map(queueErrors);
     } catch (err) {
       if (host !== historyHost) return;
-      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && !item.retrying)) {
+      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && (!item.retrying || item.retry))) {
         queueErrors = new Map(queueErrors).set(messageId, {sessionId:id, message:deliveryError(err)});
       } else error = err.message;
     }
@@ -426,6 +426,7 @@
   function sendQueued(id) {
     // Статус мог измениться до перерисовки кнопки.
     const item = queue.find(item => item.id === id);
+    if (current?.switchOffer || item?.retry?.retryAt > Date.now()) return;
     const sessionStatus = sessions.find(session => session.id === selected)?.status;
     if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
     if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
@@ -911,7 +912,7 @@
   let switchLocks = new Map();
   const decisions = decisionLocks(async command => {
     const reply = await connection.request(command, 15000);
-    sessions = applySwitchReply(sessions, command, reply);
+    if (command.type === 'switchDecision') sessions = applySwitchReply(sessions, command, reply);
   }, locks => switchLocks = locks);
 
   async function decideSwitch(id, offer, decision) {
@@ -1273,7 +1274,7 @@
           {:else}
           {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
           <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

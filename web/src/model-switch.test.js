@@ -13,7 +13,8 @@ const child = {id:2, parent_id:1, switchOffer:offer};
 test('в чате Secretary видны предложения дочерних агентов, в дочернем только своё', () => {
   const root = {id:1, internal:true, switchOffer:offer};
   const sessions = [root, child, {...child, id:5, internal:true}, {id:3, parent_id:1, switchOffer:null}, {id:4, switchOffer:offer}];
-  expect(chatOffers(sessions, 1)).toEqual([root, child]);
+  expect(switchAgents([{id:1}, child])).toEqual([child]);
+  expect(chatOffers(sessions, 1)).toEqual([child]);
   expect(chatOffers(sessions, 2)).toEqual([child]);
   expect(chatOffers(sessions, 3)).toEqual([]);
 });
@@ -94,13 +95,14 @@ test('после реконнекта нельзя сохранить стары
     calls.push({command, ...reply});
     return reply.promise;
   }, value => state = value, () => { throw new Error('старое сохранение закрыло профиль'); });
-  const old = {id:2, settings:switchDraft({mode:'auto', candidateId:'a', allowContext:true, equivalent:true}), candidates:[{id:'a'}]};
-  const fresh = {id:2, settings:switchDraft(), candidates:[]};
+  const old = {id:2, sourceId:"old", settings:switchDraft({mode:'auto', candidateId:'a', allowContext:true, equivalent:true}), candidates:[{id:'a'}]};
+  const fresh = {id:2, sourceId:"new", settings:switchDraft(), candidates:[]};
   const first = editor.connect(2);
   calls[0].resolve(old);
   await first;
   const draft = state.settings;
   const saving = editor.save(draft);
+  expect(calls[1].command.sourceId).toBe("old");
   editor.disconnect();
   expect(state.settings).toBeNull();
   expect(state.candidates).toEqual([]);
@@ -115,16 +117,20 @@ test('после реконнекта нельзя сохранить стары
   await loading;
   expect(state.settings).toEqual(fresh.settings);
   expect(state.busy).toBe(false);
+  const retry = editor.save(state.settings);
+  expect(calls[3].command).toEqual({type:'saveSwitchSettings', id:2, sourceId:'new', settings:fresh.settings});
+  calls[3].reject(new Error('основная модель изменилась'));
+  await retry;
 });
 
 test('устаревшая загрузка не заменяет текущий профиль и его разрешения', async () => {
   const stale = Promise.withResolvers();
   let state;
-  const editor = switchEditor(({id}) => id === 2 ? stale.promise : {id, settings:switchDraft(), candidates:[]}, value => state = value);
+  const editor = switchEditor(({id}) => id === 2 ? stale.promise : {id, sourceId:null, settings:switchDraft(), candidates:[]}, value => state = value);
   const old = editor.connect(2);
   editor.disconnect();
   await editor.connect(3);
-  stale.resolve({id:2, settings:switchDraft({allowContext:true}), candidates:[{id:'old'}]});
+  stale.resolve({id:2, sourceId:null, settings:switchDraft({allowContext:true}), candidates:[{id:'old'}]});
   await old;
   expect(state.settings.allowContext).toBe(false);
   expect(state.candidates).toEqual([]);
@@ -136,7 +142,7 @@ test('ошибка обновления оставляет сохранение 
   const editor = switchEditor(async command => {
     sent.push(command);
     if (sent.length === 2) throw new Error('обрыв связи');
-    return {id:command.id, settings:switchDraft(), candidates:[]};
+    return {id:command.id, sourceId:null, settings:switchDraft(), candidates:[]};
   }, value => state = value, () => {});
   await editor.connect(2);
   const old = state.settings;
@@ -147,5 +153,27 @@ test('ошибка обновления оставляет сохранение 
   expect(sent).toHaveLength(2);
   await editor.connect(2);
   await editor.save(state.settings);
-  expect(sent.at(-1)).toEqual({type:'saveSwitchSettings', id:2, settings:switchDraft()});
+  expect(sent.at(-1)).toEqual({type:'saveSwitchSettings', id:2, sourceId:null, settings:switchDraft()});
+});
+
+test('отмена в родительском чате адресована очереди исполнителя и блокирует выбор', async () => {
+  const request = Promise.withResolvers();
+  const sent = [];
+  const locks = decisionLocks(cmd => { sent.push(cmd); return request.promise; }, () => {});
+  const cancel = locks.send(2, offer, 'cancel');
+  await locks.send(2, offer, 'continue');
+  expect(sent).toEqual([{type:'cancelQueued', id:2, messageId:42}]);
+  request.resolve();
+  await cancel;
+});
+
+test('пропущенный sourceId не равнозначен явному null', async () => {
+  const sent = [];
+  const editor = switchEditor(async cmd => {
+    sent.push(cmd);
+    return {id:2, settings:switchDraft(), candidates:[]};
+  }, () => {});
+  await editor.connect(2);
+  await editor.save(switchDraft());
+  expect(sent).toHaveLength(1);
 });

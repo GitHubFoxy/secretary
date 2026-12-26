@@ -62,7 +62,8 @@
   }
   let screen = $state('main');
   let agentId = $derived(initialAgent);
-  const agent = $derived(sessions.find(s => s.id === agentId));
+  const agents = $derived(switchAgents(sessions));
+  const agent = $derived(agents.find(s => s.id === agentId));
   function leaveAgents() {
     if (initialAgent != null) return onback();
     agentId = null;
@@ -114,7 +115,7 @@
 
 
 {#if agentId != null && agent}
-  {#key agent.id}
+  {#key JSON.stringify([agent.id, agent.harness, agent.model, agent.reasoning])}
     <SwitchSettings {agent} {request} {connected} onback={() => initialAgent != null ? onback() : (agentId = null)} />
   {/key}
 {:else if screen === 'agents' || agentId != null}
@@ -126,8 +127,10 @@
     <div class="mx-auto w-full max-w-[620px] overflow-auto px-3.5 py-[18px]">
       <p class="mb-3.5 text-xs text-neutral-400">Профиль / Агенты</p>
       <div class="divide-y divide-neutral-800 overflow-hidden rounded-[15px] border border-neutral-800 bg-[#111]">
-        {#each switchAgents(sessions) as s (s.id)}
+        {#each agents as s (s.id)}
           {@render row((s.name || 'Сессия') + ' · #' + s.id, harnessInfo(s.harness).title + ' · ' + modelLabel(s.model), () => agentId = s.id)}
+        {:else}
+          <p class="p-3.5 text-sm text-neutral-400">Нет доступных локальных исполнителей.</p>
         {/each}
       </div>
     </div>

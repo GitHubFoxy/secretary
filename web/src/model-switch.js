@@ -7,7 +7,7 @@ export function chooseCandidate(settings, candidateId) {
 }
 
 export function switchAgents(sessions) {
-  return sessions.filter(s => s.id === 1 || (!s.internal && !s.hidden && s.node_id == null && !s.orphaned_worker));
+  return sessions.filter(s => s.id !== 1 && !s.internal && !s.hidden && s.node_id == null && !s.orphaned_worker);
 }
 
 export function chatOffers(sessions, sessionId) {
@@ -54,7 +54,9 @@ export function decisionLocks(request, publish) {
       const key = offerKey(id, offer);
       const previous = locks.get(key);
       if (previous && (previous.pending || previous.decision !== decision)) return;
-      const message = command(id, offer, decision);
+      const message = decision === 'cancel'
+        ? {type:'cancelQueued', id, messageId:offer.queueId}
+        : command(id, offer, decision);
       update(key, {pending:true, decision});
       try {
         await request(message);
@@ -83,10 +85,11 @@ export function switchEditor(request, publish, saved) {
     try {
       const result = await request(command);
       if (current !== generation) return;
-      if (result.id !== command.id || !result.settings || !Array.isArray(result.candidates)) {
+      if (result.id !== command.id || (result.sourceId !== null && typeof result.sourceId !== 'string') ||
+          !result.settings || !Array.isArray(result.candidates)) {
         throw new Error('Не удалось получить настройки агента');
       }
-      state = {...state, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
+      state = {...state, sourceId:result.sourceId, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
       publish(state);
       if (command.type === 'saveSwitchSettings') saved();
     } catch (error) {
@@ -104,7 +107,7 @@ export function switchEditor(request, publish, saved) {
     },
     save(settings) {
       if (!state?.settings || state.busy) return;
-      return submit({type:'saveSwitchSettings', id:state.id, settings});
+      return submit({type:'saveSwitchSettings', id:state.id, sourceId:state.sourceId, settings});
     },
   };
 }
