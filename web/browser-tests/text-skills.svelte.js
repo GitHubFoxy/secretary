@@ -15,7 +15,7 @@ export async function checkTextSkills() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const button = label => document.querySelector(`button[aria-label="${label}"]`);
   const visible = text => document.body.innerText.includes(text);
-  const item = {name:'Отчёт', version:3, versions:[3, 2, 1], text:'<img src=x>\n' + 'x'.repeat(120)};
+  const item = {name:'Синтетический дайджест', version:3, versions:[3, 2, 1], text:'<img src=x>\n' + 'x'.repeat(120)};
   const data = {scope:'fixture', epoch:12, items:[item]};
   const confirm = window.confirm;
   try {
