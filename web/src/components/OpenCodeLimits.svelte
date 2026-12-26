@@ -32,17 +32,6 @@
           <span class="min-w-0 text-sm text-neutral-300 [overflow-wrap:anywhere]">{names[window.id] ?? window.id}</span>
           <span class="shrink-0 inline-flex items-baseline gap-1 text-neutral-400"><span class="font-mono text-lg font-semibold tabular-nums text-neutral-100">{left(window)}%</span> доступно</span>
         </div>
-        {#if window.blockedBy}
-          <p class="text-xs text-red-400">
-            {#if window.blockedBy.length}
-              Блокировка по лимиту «{window.blockedBy.map(id => names[id]).join('» и «')}».
-            {:else}
-              Лимит исчерпан.
-            {/if}
-            Собственный остаток — {Math.max(0, 100 - window.percent)}%.
-            {#if window.waitingForRefresh}Ждём обновления данных.{/if}
-          </p>
-        {/if}
         <div class="h-1.5 overflow-hidden rounded-full bg-neutral-800" role="meter" aria-label="Осталось" aria-valuemin="0" aria-valuemax="100" aria-valuenow={left(window)}>
           <div class="h-full rounded-full {barClass(window.effectivePercent ?? window.percent)}" style:width="{left(window)}%"></div>
         </div>
@@ -50,10 +39,10 @@
           {@const reset = Date.parse(window.resetsAt)}
           <p class="text-xs text-neutral-500">Сброс · {resetText(reset)}{#if reset > now} · {countdown(reset, now)}{/if}</p>
         {/if}
-        {#if window.effectiveResetsAt && window.effectiveResetsAt !== window.resetsAt}
-          <p class="text-xs text-neutral-400">Доступ возможен не раньше {resetText(Date.parse(window.effectiveResetsAt))}</p>
-        {/if}
       </div>
     {/each}
+    {#if windows.some(window => window.waitingForRefresh)}
+      <p class="text-xs text-neutral-400">Ждём обновления данных.</p>
+    {/if}
   </div>
 {/if}
