@@ -117,3 +117,12 @@ test('уточнение остаётся в ленте с исходным UUID
     expect(rows(patch)?.deliveryLabel).toBeUndefined();
   expect(rows({}, 'interrupted')?.deliveryLabel).toBeUndefined();
 });
+
+test('отметка сохранения доступна в очереди только для подтверждённого сообщения владельца', () => {
+  const {waiting} = splitQueue([
+    {id:1,clientMessageId:'a',text:'в очереди',time:100},
+    {id:2,clientMessageId:'b',text:'без подтверждения',uncertain:true},
+  ],'running');
+  expect(waiting[0]).toMatchObject({acknowledged:true,time:100});
+  expect(waiting[1].acknowledged).toBeFalsy();
+});

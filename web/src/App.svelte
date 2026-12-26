@@ -4,6 +4,7 @@
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
+  import { replyReceipts } from './receipts.js';
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
@@ -268,6 +269,7 @@
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
+    receipts.clear();
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
@@ -398,7 +400,13 @@
     connection.request, status => androidStatus = status);
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
+  const receipts = replyReceipts();
   const replies = createReplyNotifications({
+    diagnostic: value => connection.request(value, 15000),
+    onSeen(id, cursor, seenAt) {
+      receipts.record(id, cursor, seenAt);
+      if (id === selected) history = history.map(m => m.cursor === cursor ? receipts.apply(id, m) : m);
+    },
     hosted: !cacheChat,
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
@@ -448,6 +456,7 @@
       historyLoading = mode !== null && !historyLoadingOlder;
     },
     commit({messages, hasMore, replace, missing}) {
+      messages = messages.map(m => receipts.apply(selected, m));
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
         return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
@@ -510,7 +519,7 @@
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
-      history = saved.history;
+      history = saved.history.map(m => receipts.apply(selected, m));
       historyLoader.reset(saved.position);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
@@ -615,6 +624,7 @@
         unread = {};
         ownerName = '';
         videoInterval = '1';
+        receipts.clear();
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -702,7 +712,7 @@
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
       }
-      history = receiveMessage(history, m);
+      history = receiveMessage(history, receipts.apply(selected, m));
       // Отмена приходит раньше обновлённой очереди.
       if (m.report && m.queueId != null) setQueue(queue.filter(item => item.id !== m.queueId));
     }

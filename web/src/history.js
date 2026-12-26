@@ -1,3 +1,9 @@
+function preserveReceipt(previous, message) {
+  if (!previous || previous.kind !== message.kind) return message;
+  const field = message.kind === 'user' ? 'acceptedAt' : 'seenAt';
+  return previous[field] != null && message[field] == null ? {...message, [field]:previous[field]} : message;
+}
+
 export function mergeHistory(current, page, lastCursor, refreshedCalls = []) {
   const overlap = lastCursor !== undefined && page.some(message => message.cursor === lastCursor);
   const retained = overlap ? current : current.filter(message => message.cursor > (page.at(-1)?.cursor ?? 0));
@@ -12,7 +18,7 @@ export function mergeHistory(current, page, lastCursor, refreshedCalls = []) {
     // A reply committed while the page was loading cannot become empty again.
     if (message.kind === 'call' && previous?.hasTurns && !message.hasTurns) {
       byCursor.set(message.cursor, {...message, hasTurns:true, revision:previous.revision});
-    } else byCursor.set(message.cursor ?? message, message);
+    } else byCursor.set(message.cursor ?? message, preserveReceipt(previous, message));
   }
   const messages = [...byCursor.values()];
   messages.sort((a, b) => a.cursor - b.cursor);
@@ -56,8 +62,11 @@ export function receiveMessage(history, message) {
     next.splice(index, 0, message);
     return next;
   }
+  if (message.kind === 'user' && Number.isFinite(message.acceptedAt)) {
+    return history.map(item => item.cursor === message.cursor && item.kind === 'user' ? {...item, acceptedAt:message.acceptedAt} : item);
+  }
   if (message.kind !== 'agent' && message.kind !== 'call') return history;
-  return history.map(item => item.cursor === message.cursor && item.kind === message.kind ? message : item);
+  return history.map(item => item.cursor === message.cursor && item.kind === message.kind ? preserveReceipt(item, message) : item);
 }
 
 export function uniqueMessages(history) {
