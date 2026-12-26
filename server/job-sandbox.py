@@ -90,7 +90,7 @@ with subprocess.Popen(archive, stdout=subprocess.PIPE, pass_fds=fds) as proc:
     with tarfile.open(fileobj=proc.stdout, mode='r|') as tar:
         for entry in tar:
             name = entry.name
-            if not entry.isfile() or not name.endswith(('.ts','.js','.tsx','.jsx','.mjs','.cjs','/package.json')) and name != 'package.json':
+            if not entry.isfile() or not name.endswith(('.ts','.js','.tsx','.jsx','.mjs','.cjs','/package.json')) and name not in ('package.json', 'server/job-sandbox.py'):
                 continue
             if any(not part or part.startswith('.') for part in name.split('/')):
                 continue

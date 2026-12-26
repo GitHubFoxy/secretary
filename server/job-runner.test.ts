@@ -4,7 +4,7 @@ import {openDatabase} from './database';
 import * as runner from './job-runner';
 import type {Turn} from './harness';
 import {test,expect,spyOn} from 'bun:test';
-import {mkdirSync,copyFileSync,existsSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runTest} from './job-runner';
@@ -25,12 +25,15 @@ test.skipIf(process.env.JOB_ISOLATION_TEST!=='1')('реальный transient un
   command('/usr/bin/systemd-run','--user','--collect','--unit='+parent,'/usr/bin/sleep','90');
   try {
     git('init','-q');
+    mkdirSync(join(folder,'server'));
+    writeFileSync(join(folder,'server/job-sandbox.py'),'embedded resource');
     writeFileSync(join(folder,'ok.test.ts'),`
       import {test,expect} from 'bun:test';
       import {existsSync} from 'node:fs';
       test('inside',async()=>{
         for (const path of ['/run','/home','/project/.git','/project/.env','/project/local.ts','/sys','/etc/passwd','/bin/sh'])
           expect(existsSync(path)).toBe(false);
+        expect(await Bun.file('/project/server/job-sandbox.py').text()).toBe('embedded resource');
         expect(process.env.SECRET).toBeUndefined();
         expect(await Bun.file('/proc/net/dev').text()).not.toContain('eth0');
         await expect(Bun.connect({hostname:'192.0.2.1',port:443,socket:{data(){}}})).rejects.toThrow();
