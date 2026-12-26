@@ -4,7 +4,7 @@ import {openDatabase} from './database';
 import * as runner from './job-runner';
 import type {Turn} from './harness';
 import {test,expect,spyOn} from 'bun:test';
-import {mkdirSync,copyFileSync,existsSync,mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runTest} from './job-runner';
