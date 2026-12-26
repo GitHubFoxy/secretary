@@ -25,6 +25,14 @@ test('обучение из прямого хода, перенос, откат,
    sessions.get(id).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
    await Bun.sleep(5);
  }
+ const report='Сводка выполненных за вчера\nAlpha | готово | 2026-05-10T09:00Z | 2026-05-11T09:00Z';
+ answer='Выполнено за вчера: Alpha. Всего одна работа.';
+ await ask(1,report);
+ answer='Принял правило.';
+ await ask(1,'Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество');
+ expect(f.textSkills(1).items[0]?.name).toBe('Сводка работ');
+ await ask(1,report);
+ expect(prompt).toContain('по дате завершения');
  const first='Для задачи «Дайджест» всегда: сначала выводи итог';
  const second='Для задачи «Дайджест» всегда: сначала выводи сроки';
  const query='Для задачи «Дайджест»: подготовь ответ';
