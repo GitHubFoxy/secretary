@@ -17,7 +17,7 @@ import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
-import { slashCommands } from './commands';
+import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
 import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
@@ -176,7 +176,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder} = sessions.getLocal(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
+  agentSkills: cmd => agentSkills(sessions, cmd.id),
+  slashCommands: cmd => agentCommands(sessions, cmd.id),
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),

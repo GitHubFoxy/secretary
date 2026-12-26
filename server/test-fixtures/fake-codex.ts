@@ -13,6 +13,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   if (method === 'initialize') return send({ id, result: {} });
+  if (method === 'skills/list') {
+    const cwd = process.cwd();
+    if (params.cwds[0] !== cwd) throw Error('Wrong skill directory');
+    const skills = existsSync('skills.fixture.json') ? JSON.parse(readFileSync('skills.fixture.json','utf8')) : [];
+    return send({id, result:{data:[{cwd,skills}]}});
+  }
   if (method === 'account/read') return send({ id, result: { account: process.cwd().includes('no-auth') ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true } });
   const reset = `${process.env.CODEX_HOME}/used-reset`;
   if (method === 'account/rateLimits/read' && params?.excludeResetCreditDetails === true) {

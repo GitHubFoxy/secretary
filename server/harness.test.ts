@@ -333,3 +333,18 @@ test('Claude останавливает ход при подмене модел�
     expect(t.calls()).toHaveLength(1);
   }
 });
+
+test('OpenCode не подставляет путь навыка из кеша после отключения Codex', async () => {
+  for (const allowCodexSkills of [false, true]) {
+    const t = run(async (options, text, images) => {
+      const fixture = [{name:'QA', enabled:true, path:'/fixture/QA/SKILL.md', description:'test'}];
+      writeFileSync(join(options.folder,'skills.fixture.json'), JSON.stringify(fixture));
+      await slashCommands('opencode', options.folder, true);
+      return opencodeTurn({...options, allowCodexSkills}, text, images);
+    }, '/QA');
+    await t.result;
+    const sent = t.calls().find(call => call.text)?.text;
+    expect(sent).toContain('/QA');
+    expect(sent.includes('/fixture/QA/SKILL.md')).toBe(allowCodexSkills);
+  }
+});

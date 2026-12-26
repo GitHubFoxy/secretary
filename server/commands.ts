@@ -1,29 +1,42 @@
 import { readJsonLines } from './harness';
-import { isHarness } from './harnesses';
+import { isHarness, type Harness } from './harnesses';
 import { jsonRpc } from './json-rpc';
 
-export type SlashCommand = { name: string; description: string; path?: string };
+export type SlashCommand = { name: string; description: string; path?: string; scope?: string; disabled?: boolean };
+
+function listedCommands(items: any[]): SlashCommand[] {
+  return items.filter(item => typeof item?.name === 'string' && item.name !== 'compact')
+    .map(item => ({name:item.name, description:item.description || '',
+      ...(['repo','user','plugin','admin','system'].includes(item.scope) ? {scope:item.scope} : {}),
+      ...(item.enabled === false || item.disabled ? {disabled:true} : {})}));
+}
 
 export function parseClaudeCommands(message: any): SlashCommand[] {
   if (message.response?.subtype !== 'success' || !Array.isArray(message.response.response?.commands)) throw new Error('Claude Code не вернул список команд');
-  return message.response.response.commands.filter((item: any) => typeof item.name === 'string' && item.name !== 'compact')
-    .map((item: any) => ({name: item.name, description: item.description || ''}));
+  return listedCommands(message.response.response.commands.map((item:any) => ({
+    ...item, scope:item?.source==='project' ? 'repo' : item?.source,
+  })));
 }
 
-export function parseCodexSkills(result: any): SlashCommand[] {
+export function parseCodexSkills(result: any, cwd?: string): SlashCommand[] {
   if (!Array.isArray(result?.data)) throw new Error('Codex не вернул список skills');
   const commands: SlashCommand[] = [];
   for (const group of result.data) {
+    if (cwd && group.cwd !== cwd) continue;
     if (group.errors?.length) throw new Error(group.errors.map((error: any) => error.message).join(', '));
-    for (const skill of group.skills || []) if (skill.enabled && skill.name !== 'compact' && skill.path) commands.push({name: skill.name, description: skill.description || '', path: skill.path});
+    for (const skill of group.skills || []) {
+      if (skill.enabled !== true || skill.disabled || skill.name === 'compact' || typeof skill.name !== 'string' ||
+          typeof skill.path !== 'string' || !skill.path) continue;
+      const scope = skill.pluginId || skill.path.includes('/plugins/cache/') ? 'plugin' : skill.scope;
+      commands.push({name:skill.name, description:skill.description || '', path:skill.path, ...(scope ? {scope} : {})});
+    }
   }
   return commands;
 }
 
 function parseAcpCommands(update: any, harness: string): SlashCommand[] {
   if (!Array.isArray(update?.availableCommands)) throw new Error(`${harness} не вернул список команд`);
-  return update.availableCommands.filter((item: any) => typeof item.name === 'string' && item.name !== 'compact')
-    .map((item: any) => ({ name: item.name, description: item.description || '' }));
+  return listedCommands(update.availableCommands);
 }
 
 export function parseOpencodeCommands(update: any): SlashCommand[] {
@@ -59,21 +72,29 @@ async function loadAcp(harness: 'opencode' | 'agy', cwd: string): Promise<SlashC
   } finally { p.kill(); }
 }
 
-async function load(harness: string, cwd: string): Promise<SlashCommand[]> {
+function combine(native: SlashCommand[], extra: SlashCommand[]) {
+  const names = new Set(native.map(command => command.name));
+  return [...native.filter(command => !command.disabled), ...extra.filter(skill => !names.has(skill.name))];
+}
+
+async function load(harness: string, cwd: string, refresh: boolean, codex: boolean) {
   if (!isHarness(harness)) throw new Error('Неизвестный harness');
-  if (harness === 'opencode') {
-    const [commands, skills] = await Promise.all([loadAcp('opencode', cwd), load('codex', cwd).catch(() => [])]);
-    const names = new Set(commands.map(command => command.name));
-    return [...commands, ...skills.filter(skill => !names.has(skill.name))];
-  }
-  if (harness === 'agy') return loadAcp('agy', cwd);
-  const p = Bun.spawn(harness === 'claude' ? ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['codex', 'app-server'], {cwd, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000)});
+  const [native, extra] = await Promise.all([
+    loadNative(harness, cwd, refresh),
+    harness === 'opencode' && codex ? loadNative('codex', cwd, refresh).catch(() => null) : [],
+  ]);
+  return {commands:combine(native, extra ?? []), incomplete:extra === null};
+}
+
+async function loadNative(harness: Harness, cwd: string, refresh: boolean): Promise<SlashCommand[]> {
+  if (harness === 'agy' || harness === 'opencode') return loadAcp(harness, cwd);
+  const p = Bun.spawn(harness === 'claude' ? ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'] : ['codex', 'app-server'], {cwd, env:{...process.env}, stdin: 'pipe', stdout: 'pipe', stderr: 'ignore', signal: AbortSignal.timeout(15000)});
   const send = (message: object) => { p.stdin.write(JSON.stringify(message) + '\n'); p.stdin.flush(); };
   if (harness === 'claude') send({type:'control_request', request_id:'commands', request:{subtype:'initialize'}});
   else {
     send({id:1, method:'initialize', params:{clientInfo:{name:'secretary', version:'0.1'}, capabilities:null}});
     send({method:'initialized'});
-    send({id:2, method:'skills/list', params:{cwds:[cwd]}});
+    send({id:2, method:'skills/list', params:{cwds:[cwd], forceReload:refresh}});
   }
   let commands: SlashCommand[] | undefined;
   try {
@@ -81,7 +102,7 @@ async function load(harness: string, cwd: string): Promise<SlashCommand[]> {
       if (harness === 'claude' && message.type === 'control_response' && message.response?.request_id === 'commands') commands = parseClaudeCommands(message);
       if (harness === 'codex' && message.id === 2) {
         if (message.error) throw new Error(message.error.message);
-        commands = parseCodexSkills(message.result);
+        commands = parseCodexSkills(message.result, cwd);
       }
       if (commands) return false;
     });
@@ -91,12 +112,18 @@ async function load(harness: string, cwd: string): Promise<SlashCommand[]> {
 }
 
 const cache = new Map<string, {expires: number; value: Promise<SlashCommand[]>}>();
-export function slashCommands(harness: string, cwd: string) {
-  const key = JSON.stringify([harness, cwd]);
+export function slashCommands(harness: string, cwd: string, codex = false) {
+  const key = JSON.stringify([harness, cwd, codex]);
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.value;
-  const value = load(harness, cwd);
+  const value = load(harness, cwd, false, codex).then(({commands}) => commands.map(({scope, ...command}) => command));
   cache.set(key, {expires: Date.now() + 30000, value});
   value.catch(() => { if (cache.get(key)?.value === value) cache.delete(key); });
   return value;
+}
+
+export async function refreshCommands(harness: string, cwd: string, codex: boolean) {
+  const result = await load(harness, cwd, true, codex);
+  for (const allowed of [false, true]) cache.delete(JSON.stringify([harness, cwd, allowed]));
+  return result;
 }

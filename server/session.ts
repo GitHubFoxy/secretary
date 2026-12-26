@@ -155,6 +155,7 @@ export class Session {
     private nodeAvailable: () => boolean = () => true,
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
+    private allowCodexSkills: () => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
       row.node_id === null && row.status === 'interrupted');
@@ -983,6 +984,7 @@ export class Session {
         legacyProcedureCheck: !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
           this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
+        allowCodexSkills: target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
         folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot ? null : target.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,

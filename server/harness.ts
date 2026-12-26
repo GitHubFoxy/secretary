@@ -11,6 +11,7 @@ export type Steer = (text: string, onDispatching: () => void) => Promise<'accept
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
+  allowCodexSkills?: boolean;
   subscriptionAccount?: string;
   verifySubscription?: () => Promise<void>;
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
