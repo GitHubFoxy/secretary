@@ -68,7 +68,7 @@ function updateReplies(name, commit) {
   });
 }
 
-export function createReplyNotifications({request, open, native, hosted = false}) {
+export function createReplyNotifications({request, open, native, hosted = false, diagnostic, onSeen}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
@@ -97,12 +97,23 @@ export function createReplyNotifications({request, open, native, hosted = false}
     cards.clear();
   }
 
+  function report(host, cursor, reason) {
+    if (!host || current?.host !== host || !cursor || !diagnostic) return;
+    diagnostic({type:'notificationDiagnostic', cursor, id:1, device:'browser', reason})?.catch(() => {});
+  }
+
   function show(host, cursor, text) {
     if (!text.trim()) return;
     const tag = cursor ? `secretary-reply:${host}:${cursor}` : 'secretary-reply';
     const card = new Notification('Secretary', {body:text.slice(0,200), tag});
     cards.set(tag, {card, cursor});
+    card.onshow = () => report(host, cursor, 'shown');
+    card.onerror = () => {
+      if (cards.get(tag)?.card === card) cards.delete(tag);
+      report(host, cursor, 'failed');
+    };
     card.onclose = () => {
+      report(host, cursor, 'closed');
       if (cards.get(tag)?.card === card) cards.delete(tag);
     };
     card.onclick = () => {
@@ -203,9 +214,20 @@ export function createReplyNotifications({request, open, native, hosted = false}
     };
 
     function process(state, item) {
-      if (item.cursor <= state.through || state.ids.includes(item.cursor)) return;
-      show(host, item.cursor, item.text);
-      state.ids.push(item.cursor);
+      const cursor = item.cursor;
+      if (Number.isFinite(item.seenAt) || session.confirmed.has(readKey(item)) || unconfirmed.has(readKey(item))) {
+        report(host, cursor, 'suppressed');
+      } else if (cursor <= state.through || state.ids.includes(cursor)) {
+        report(host, cursor, 'duplicate');
+        return;
+      } else {
+        try { show(host, cursor, item.text); }
+        catch (error) {
+          report(host, cursor, 'failed');
+          throw error;
+        }
+      }
+      if (!state.ids.includes(cursor)) state.ids.push(cursor);
     }
 
     async function replay(version) {
@@ -251,7 +273,7 @@ export function createReplyNotifications({request, open, native, hosted = false}
         for (const [tag, entry] of active) {
           if (entry.cursor > through) continue;
           active.delete(tag);
-          if (cards.get(tag) === entry && !items.some(item => item.cursor === entry.cursor)) {
+          if (cards.get(tag) === entry && !items.some(item => item.cursor === entry.cursor && !Number.isFinite(item.seenAt))) {
             cards.delete(tag);
             entry.card.close();
           }
@@ -302,8 +324,11 @@ export function createReplyNotifications({request, open, native, hosted = false}
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
     else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
       if (msg.replyHost && msg.replyHost !== current.host) return;
-      confirm(current, msg);
-      if ((msg.sessionId ?? 1) === 1) current.read?.(msg.cursor);
+      const sessionId = msg.id ?? msg.sessionId ?? 1;
+      if (!valid(sessionId) || !sessionId) return;
+      confirm(current, {sessionId, cursor:msg.cursor});
+      if (sessionId === 1) current.read?.(msg.cursor);
+      if (Number.isFinite(msg.seenAt)) onSeen?.(sessionId, msg.cursor, msg.seenAt);
     }
   }
 
@@ -322,8 +347,10 @@ export function createReplyNotifications({request, open, native, hosted = false}
 
   async function transmit(session, command, delay = 1000) {
     try {
-      await request(command);
-      if (current === session) confirm(session, command);
+      const reply = await request(command);
+      if (current !== session) return;
+      confirm(session, command);
+      if (Number.isFinite(reply?.seenAt)) onSeen?.(command.sessionId ?? 1, command.cursor, reply.seenAt);
     } catch (error) {
       const key = readKey(command);
       if (current !== session || unconfirmed.get(key) !== command || error?.disconnected) return;

@@ -10,6 +10,7 @@
   import ApprovalCard from './ApprovalCard.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
   import Report from './Report.svelte';
+  import Receipt from './Receipt.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
   import ChatImage from './ChatImage.svelte';
@@ -176,6 +177,9 @@
           {/if}
         </div>
       {/if}
+      {#if !m.report && (m.kind === 'user' || m.acknowledged)}
+        <Receipt message={m} />
+      {/if}
       {#if m.deliveryLabel}
         <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
       {/if}
@@ -212,12 +216,13 @@
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
-    <div class="flex justify-start">
-      <p data-reply={m.cursor} class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
+    <div class="flex flex-col items-start">
+      <p data-seen={m.seenAt != null || undefined} data-reply={m.cursor} class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
+      {#if m.cursor}<Receipt message={m} />{/if}
     </div>
   {:else}
     <div class="flex justify-start">
-      <div data-reply={m.kind === 'agent' ? m.cursor : undefined} class="max-w-[85%] min-w-0 px-1">
+      <div data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined} class="max-w-[85%] min-w-0 px-1">
         {#if m.preview?.id}
           <AppCard preview={m.preview} />
         {:else if m.preview}
@@ -255,6 +260,7 @@
           </div>
         {/each}
         {#if m.text}<Markdown text={m.text} />{/if}
+        {#if m.kind === 'agent' && !m.progress && m.cursor}<Receipt message={m} />{/if}
       </div>
     </div>
   {/if}

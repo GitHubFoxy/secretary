@@ -146,3 +146,12 @@ test('раннее live-сообщение с cursor встаёт между с�
   const live = {cursor:50, kind:'user', clientMessageId:'00000000-0000-4000-8000-000000000001', text:'поручение'};
   expect(receiveMessage(history, live).map(m => m.cursor)).toEqual([50, 100, 110]);
 });
+
+test('устаревшая страница и live не снимают подтверждения того же сообщения', () => {
+  const agent = {cursor:2, kind:'agent', text:'Да', seenAt:200};
+  const user = {cursor:1, kind:'user', text:'Вопрос', acceptedAt:100};
+  const page = [{...user, acceptedAt:null}, {...agent, seenAt:null}];
+  expect(mergeHistory([user, agent], page, 2).messages).toEqual([user, agent]);
+  expect(receiveMessage([agent], page[1])).toEqual([agent]);
+  expect(receiveMessage([page[0]], user)).toEqual([user]);
+});

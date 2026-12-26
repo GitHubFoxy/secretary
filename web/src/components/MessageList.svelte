@@ -112,7 +112,7 @@
       const bounds = list.getBoundingClientRect();
       const now = performance.now();
       for (const [row, since] of pending) {
-        if (!list.contains(row)) pending.delete(row);
+        if (!list.contains(row) || row.hasAttribute('data-seen')) pending.delete(row);
         else if (blocked || !readable(row, bounds)) pending.set(row, null);
         else if (since === null) pending.set(row, now);
         else if (now - since >= 400) {
@@ -135,7 +135,7 @@
     }, {root:list, rootMargin:`0px 0px -${bottomInset}px 0px`});
     $effect(() => {
       void messages;
-      for (const row of list.querySelectorAll('[data-reply]')) {
+      for (const row of list.querySelectorAll('[data-reply]:not([data-seen])')) {
         if (!reported.has(row)) observer.observe(row);
       }
     });
