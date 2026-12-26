@@ -3,11 +3,11 @@ export function switchDraft(settings) {
 }
 
 export function chooseCandidate(settings, candidateId) {
-  return { ...settings, candidateId, allowContext:false, equivalent:false };
+  return { ...settings, candidateId, reserve:null, allowContext:false, equivalent:false };
 }
 
 export function switchAgents(sessions) {
-  return sessions.filter(s => s.id === 1 || (!s.internal && !s.hidden));
+  return sessions.filter(s => s.id === 1 || (!s.internal && !s.hidden && s.node_id == null && !s.orphaned_worker));
 }
 
 export function chatOffers(sessions, sessionId) {

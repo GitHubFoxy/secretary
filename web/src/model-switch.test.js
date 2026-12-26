@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { applySwitchReply, chatOffers, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
+import { applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
 
 test('автоматическая смена и оба разрешения требуют явного выбора', () => {
   expect(switchDraft()).toEqual({mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false});
   const settings = {mode:'auto', candidateId:'a', reserve:5, allowContext:true, equivalent:true};
-  expect(chooseCandidate(settings, 'b')).toEqual({mode:'auto', candidateId:'b', reserve:5, allowContext:false, equivalent:false});
+  expect(chooseCandidate(settings, 'b')).toEqual({mode:'auto', candidateId:'b', reserve:null, allowContext:false, equivalent:false});
 });
 
 const offer = {queueId:42, version:3, state:'ask'};
@@ -38,4 +38,8 @@ test('запоздалый ответ не восстанавливает сня
     const sessions = [{...child, switchOffer}];
     expect(applySwitchReply(sessions, command, reply)).toEqual(sessions);
   }
+});
+
+test('удалённые, скрытые и отсоединённые исполнители не участвуют в смене модели', () => {
+  expect(switchAgents([child, {id:3, node_id:42}, {id:4, hidden:true}, {id:5, orphaned_worker:true}])).toEqual([child]);
 });

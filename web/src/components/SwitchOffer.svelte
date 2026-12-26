@@ -44,12 +44,12 @@
       {:else if offer.state === 'switching'}
         <p>Переключаюсь{offer.candidate ? ' на ' + offer.candidate.label : ''}.</p>
       {:else if offer.state === 'waiting'}
-        <p>Продолжу после сброса лимита.</p>
+        <p>Жду подтверждения доступности модели.</p>
         <small class="mt-2">Поручение сохранено. Повторно отправлять его не нужно.</small>
       {:else}
         {#if canContinue}
           <p>Продолжить через {offer.candidate.label}?</p>
-          <small class="mt-2">Разово по подписке {offer.candidate.subscription}. {offer.candidate.label} получит до 100 000 символов истории. Без доплат.{offer.reserve != null ? ' Резерв ' + offer.reserve + '%.' : ''}</small>
+          <small class="mt-2">Разово · {offer.candidate.subscription}. {offer.candidate.label} получит до 100 000 символов истории. Без доплат.{offer.reserve != null ? ' Резерв ' + offer.reserve + '%.' : ''}</small>
         {:else}
           <p>{offer.candidate?.reason || 'Нет доступной замены по подписке.'}</p>
         {/if}

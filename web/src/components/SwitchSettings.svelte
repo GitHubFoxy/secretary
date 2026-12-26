@@ -8,7 +8,7 @@
   const modes = [
     ['ask', 'Спросить', 'Перед сменой модели Secretary спросит в чате.'],
     ['auto', 'Авто', 'Если поручение ещё не принято, агент продолжит с разрешённой моделью. Без обоих разрешений он подождёт.'],
-    ['wait', 'Ждать', 'Агент подождёт до 24 часов. Затем спросит, актуальна ли задача.'],
+    ['wait', 'Ждать', 'Агент подождёт до 24 часов. Затем продолжить можно вручную.'],
   ];
   let settings = $state(null);
   let candidates = $state([]);
@@ -59,7 +59,7 @@
         <small>{modes.find(([mode]) => mode === settings.mode)?.[2]}</small>
         <div class="box">
           <div class="line">Основная модель<span>{harnessInfo(agent.harness).title} · {modelLabel(agent.model)}{agent.reasoning ? ' · ' + agent.reasoning : ''}</span></div>
-          <div class="line">При сбросе лимита<small>Вернуть со следующей задачи</small></div>
+          <div class="line">После замены<small>Основная модель со следующей задачи</small></div>
         </div>
         {#if settings.mode !== 'wait'}
           <section>
@@ -70,7 +70,7 @@
                   <option value="">Не выбрана</option>
                   {#if settings.candidateId && !candidate}<option disabled value={settings.candidateId}>Недоступна</option>{/if}
                   {#each candidates as c (c.id)}
-                    <option value={c.id} disabled={!c.available}>{c.label} · {c.subscription}{c.reason ? ' · ' + c.reason : ''}</option>
+                    <option value={c.id} disabled={!c.available}>{c.label}{c.reason ? ' · ' + c.reason : ''}</option>
                   {/each}
                 </select>
               </label>
@@ -110,7 +110,7 @@
   .line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:13px }
   .line + .line { border-top:1px solid #262626 }
   .line > span:last-child, .line > small { max-width:55%; text-align:right }
-  select { min-width:0; max-width:54%; text-align:right; color:#ddd; cursor:pointer }
+  select { text-overflow:ellipsis; min-width:0; max-width:54%; text-align:right; color:#ddd; cursor:pointer }
   option { background:#171717 }
   input { flex-shrink:0 }
   @media(max-width:380px) {
