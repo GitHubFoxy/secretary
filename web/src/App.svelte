@@ -36,7 +36,7 @@
   import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
-  import { applySwitchReply, switchDecisions } from './model-switch.js';
+  import { applySwitchReply, decisionLocks } from './model-switch.js';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
@@ -686,6 +686,7 @@
     }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
+      decisions.sync();
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
@@ -906,13 +907,18 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  const switchCommand = switchDecisions();
   let profileAgent = null;
-  async function decideSwitch(id, offer, decision) {
-    if (!sessionsReceived) throw new Error('Дождитесь обновления списка агентов');
-    const command = switchCommand(id, offer, decision);
+  let switchLocks = new Map();
+  const decisions = decisionLocks(async command => {
     const reply = await connection.request(command, 15000);
     sessions = applySwitchReply(sessions, command, reply);
+  }, locks => switchLocks = locks);
+
+  async function decideSwitch(id, offer, decision) {
+    if (!sessionsReceived) throw new Error('Дождитесь обновления списка агентов');
+    const currentOffer = sessions.find(s => s.id === id)?.switchOffer;
+    if (currentOffer?.queueId !== offer.queueId || currentOffer.version !== offer.version) return;
+    await decisions.send(id, offer, decision);
   }
 
   function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
@@ -1249,7 +1255,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
+        <MessageList {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 

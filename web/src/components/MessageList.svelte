@@ -1,6 +1,6 @@
 <script>
   import SwitchOffer from './SwitchOffer.svelte';
-  import { chatOffers } from '../model-switch.js';
+  import { chatOffers, offerKey } from '../model-switch.js';
   import CallRecord from './CallRecord.svelte';
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
@@ -9,7 +9,7 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, switchLocks, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   const offers = $derived(chatOffers(sessions, sessionId));
   setContext('reportState', () => reportState);
   let scroller = $state();
@@ -258,8 +258,8 @@
         <MessageItem {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
       {/if}
     {/each}
-    {#each offers as agent (agent.id + ':' + agent.switchOffer.queueId + ':' + agent.switchOffer.version)}
-      <SwitchOffer {agent} {connected} onsettings={onswitchsettings} ondecision={onswitchdecision} />
+    {#each offers as agent (offerKey(agent.id, agent.switchOffer))}
+      <SwitchOffer lock={switchLocks.get(offerKey(agent.id, agent.switchOffer))} {agent} {connected} onsettings={onswitchsettings} ondecision={onswitchdecision} />
     {/each}
   </div>
 </div>

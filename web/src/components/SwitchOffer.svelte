@@ -2,11 +2,13 @@
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
 
-  let { agent, connected, onsettings, ondecision } = $props();
+  let { agent, lock, connected, onsettings, ondecision } = $props();
   const offer = $derived(agent.switchOffer);
   const statuses = {ask:'Ждёт выбора модели', waiting:'В очереди', switching:'Меняет модель', blocked:'Смена модели недоступна'};
   let now = $state(Date.now());
-  let pending = $state(false);
+  function disabled(decision) {
+    return !connected || lock?.pending || (lock && lock.decision !== decision);
+  }
   let error = $state('');
   const expired = $derived(offer.expiresAt <= now);
   const remaining = $derived(offer.retryAt - now);
@@ -18,15 +20,12 @@
   });
 
   async function decide(decision) {
-    if (pending || !connected || Date.now() >= offer.expiresAt) return;
-    pending = true;
+    if (disabled(decision) || Date.now() >= offer.expiresAt) return;
     error = '';
     try {
       await ondecision(agent.id, offer, decision);
     } catch (err) {
       error = err.message;
-    } finally {
-      pending = false;
     }
   }
 </script>
@@ -49,14 +48,17 @@
       {:else}
         {#if canContinue}
           <p>Продолжить через {offer.candidate.label}?</p>
-          <small class="mt-2">Разово · {offer.candidate.subscription}. {offer.candidate.label} получит до 100 000 символов истории. Без доплат.{offer.reserve != null ? ' Резерв ' + offer.reserve + '%.' : ''}</small>
+          <small class="mt-2">Только для этого поручения · {offer.candidate.subscription}. {offer.candidate.label} получит до 100 000 символов истории. Со следующей задачи вернётся основная модель. Без доплат.{offer.reserve != null ? ' Резерв ' + offer.reserve + '%.' : ''}</small>
         {:else}
           <p>{offer.candidate?.reason || 'Нет доступной замены по подписке.'}</p>
         {/if}
         <div class="mt-3.5 flex flex-wrap">
-          {#if canContinue}<button class="btn" disabled={!connected || pending} onclick={() => decide('continue')}>Продолжить</button>{/if}
-          <button class="btn-ghost disabled:opacity-50" disabled={!connected || pending} onclick={() => decide('wait')}>Ждать{remaining > 0 ? ' ' + duration : ''}</button>
+          {#if canContinue}<button class="btn" disabled={disabled('continue')} onclick={() => decide('continue')}>Продолжить</button>{/if}
+          <button class="btn-ghost disabled:opacity-50" disabled={disabled('wait')} onclick={() => decide('wait')}>Ждать{remaining > 0 ? ' ' + duration : ''}</button>
         </div>
+      {/if}
+      {#if lock && !lock.pending}
+        <small role="status">Ответ не получен. До синхронизации можно повторить только свой выбор.</small>
       {/if}
       {#if error}<p role="alert" class="mt-2 text-red-400">{error}</p>{/if}
     </div>

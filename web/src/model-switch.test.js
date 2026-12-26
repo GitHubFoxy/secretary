@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
+import { decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
 
 test('автоматическая смена и оба разрешения требуют явного выбора', () => {
   expect(switchDraft()).toEqual({mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false});
@@ -43,3 +43,41 @@ test('запоздалый ответ не восстанавливает сня
 test('удалённые, скрытые и отсоединённые исполнители не участвуют в смене модели', () => {
   expect(switchAgents([child, {id:3, node_id:42}, {id:4, hidden:true}, {id:5, orphaned_worker:true}])).toEqual([child]);
 });
+
+test('оба чата блокируют конкурирующие решения до ответа, другие версии независимы', async () => {
+  const pending = Promise.withResolvers();
+  const sent = [];
+  let locks;
+  const decisions = decisionLocks(command => {
+    sent.push(command);
+    return pending.promise;
+  }, value => locks = value);
+  const first = decisions.send(2, offer, 'continue');
+  expect(locks.get(offerKey(2, {...offer})).pending).toBe(true);
+  decisions.sync();
+  await decisions.send(2, {...offer}, 'wait');
+  await decisions.send(2, offer, 'continue');
+  const next = decisions.send(2, {...offer, version:4}, 'wait');
+  expect(sent.map(c => c.version)).toEqual([3, 4]);
+  pending.resolve();
+  await Promise.all([first, next]);
+  expect(locks.size).toBe(0);
+});
+
+for (const failure of [{uncertain:true}, {disconnected:true, dispatched:true}]) {
+  test('неподтверждённое решение допускает только повтор с тем же UUID ' + JSON.stringify(failure), async () => {
+    const sent = [];
+    const decisions = decisionLocks(async command => {
+      sent.push(command);
+      throw Object.assign(new Error('нет ответа'), failure);
+    }, () => {});
+    await expect(decisions.send(2, offer, 'wait')).rejects.toThrow();
+    await decisions.send(2, offer, 'continue');
+    await expect(decisions.send(2, offer, 'wait')).rejects.toThrow();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(sent[0]);
+    decisions.sync();
+    await expect(decisions.send(2, offer, 'continue')).rejects.toThrow();
+    expect(sent.at(-1).decision).toBe('continue');
+  });
+}
