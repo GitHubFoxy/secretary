@@ -1,3 +1,6 @@
+import { Jobs } from './jobs';
+import { SwitchPolicy } from './switch';
+import { subscriptions, type Subscriptions } from './subscriptions';
 import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
@@ -24,6 +27,7 @@ export type SessionSettings = { harness: string; model: string; reasoning: strin
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
 type Options = {
+  subscriptions?: Subscriptions;
   nodes?: {
     onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
@@ -116,7 +120,42 @@ export class Sessions {
     return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && (this.isGroupLead(row) || this.recallWorker(row)));
   }
 
+  readonly jobs: Jobs;
+
+  private switches: SwitchPolicy;
+  private switchTarget(id:unknown) {
+    if (!Number.isSafeInteger(id)) throw Error('Неверный номер сессии');
+    const session = this.get(id);
+    session.requireAccess();
+    const row = session.info;
+    if (row.node_id !== null || row.hidden || row.orphaned_worker || isInternal(row) || session.callTask)
+      throw Error('Замещение недоступно для этой сессии');
+    return session;
+  }
+  async switchSettings(id:unknown) {
+    const session = this.switchTarget(id);
+    const before = session.info;
+    const result = await this.switches.view(session.id,before);
+    const after = this.switchTarget(id).info;
+    if (before.model !== after.model || before.harness !== after.harness || before.reasoning !== after.reasoning)
+      throw Error('Настройки сессии изменились');
+    return result;
+  }
+  saveSwitchSettings(id:unknown, settings:Parameters<SwitchPolicy['save']>[2], sourceId:string|null) {
+    const session = this.switchTarget(id);
+    this.switches.save(session.id,session.info,settings,sourceId);
+    session.recheckSwitch();
+    return this.switchSettings(id);
+  }
+  switchDecision(cmd:any) {
+    const session = this.switchTarget(cmd.id);
+    if (this.switches.decide(cmd)) session.recheckSwitch();
+    return {id:session.id,switchOffer:session.switchOffer};
+  }
+
   constructor(readonly db: Database, private options: Options) {
+    this.jobs = new Jobs(db, this.all);
+    this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);
     this.schedules = new Schedules(db, this);
     this.facts = new FactAccess(db, this);
@@ -187,6 +226,7 @@ export class Sessions {
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
     this.reports.restore();
+    this.jobs.restore();
   }
 
   // Messages confirmed before a restart go now. Call once adapters listen.
@@ -229,7 +269,7 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, switchOffer:s.switchOffer, harnessRetry:s.harnessRetry, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
@@ -455,13 +495,14 @@ export class Sessions {
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
-    const session = new Session(this.db, row, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
+    const session = new Session(this.db, row, this.jobs, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
       if (r.id === SECRETARY_ID && restrictTools !== undefined) {
         this.restricted = restrictTools;
         // A delayed MCP request from a previous turn cannot act on a new turn.
         this.renewToken(r.id);
       }
+      if (restrictTools !== undefined && isSpecialist(r) && (r.node_id === null || r.harness === 'codex')) this.renewToken(r.id);
       const token = this.tokens.get(r.id);
       if (r.id === SECRETARY_ID) {
         const experimentalMode = !restrictTools && !voice && this.experimentalMode;
@@ -478,7 +519,7 @@ export class Sessions {
         return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id) };
       }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
-    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id));
+    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches);
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];
@@ -498,12 +539,7 @@ export class Sessions {
     session.onUsageLimit = ({ resetsAt, route, sourceId }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
-      const now = Date.now();
-      const at = resetsAt !== undefined && resetsAt + 60_000 > now ? resetsAt + 60_000 : now + 30 * 60_000;
       const info = session.info;
-      const schedule = this.schedules.add(session.id, 'Лимит подписки сбросился, продолжи работу с того места, где остановился',
-        undefined, new Date(at).toISOString(), now, route);
-      if (sourceId) this.db.run("UPDATE request_steps SET schedule=? WHERE id=? AND state='limit'",[schedule.id,sourceId]);
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
         undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
     };

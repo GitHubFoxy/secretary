@@ -11,6 +11,8 @@ export type Steer = (text: string, onDispatching: () => void) => Promise<'accept
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
+  subscriptionAccount?: string;
+  verifySubscription?: () => Promise<void>;
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
   todoKey?: string;
   legacyProcedureCheck?: 'blocked' | ((userMessages: string[]) => boolean);
@@ -20,6 +22,7 @@ export type TurnOptions = {
   interrupt: AbortSignal;
   // Aborted to kill the harness at once.
   stop: AbortSignal;
+  onUnrestrictedCodex?: () => void;
   onModel?: (model: string, reasoning?: string) => void;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;

@@ -71,6 +71,10 @@ export function openDatabase(path: string) {
     intent TEXT NOT NULL, settings TEXT NOT NULL, pending INTEGER NOT NULL
   )`);
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS next_model ON model_changes(session_id) WHERE pending=1');
+  db.run('CREATE TABLE IF NOT EXISTS switch_settings(session INTEGER PRIMARY KEY, source TEXT NOT NULL, settings TEXT NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS switch_decisions(uuid TEXT PRIMARY KEY COLLATE NOCASE, intent TEXT NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS subscription_wait(scope TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS switch_pending(session INTEGER PRIMARY KEY, queue_id INTEGER UNIQUE NOT NULL, data TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
@@ -118,11 +122,15 @@ export function openDatabase(path: string) {
   END`);
   // Messages confirmed to the client that have not reached a harness yet. They survive a restart.
   db.run(`CREATE TABLE IF NOT EXISTS pending_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, urgent INTEGER NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL)`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS clear_switch AFTER DELETE ON pending_messages BEGIN
+    DELETE FROM switch_pending WHERE queue_id=OLD.id;
+  END`);
   addColumn('pending_messages', 'in_flight INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'voice INTEGER NOT NULL DEFAULT 0');
   // A harness id can outlive many turns. Only acceptance of this turn permits a continuation.
   db.run('CREATE TABLE IF NOT EXISTS pending_reports (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, text TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS active_turns (session_id INTEGER PRIMARY KEY)');
+  addColumn('active_turns', 'substitute_id INTEGER');
   addColumn('active_turns', 'delegated INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'launch_failures INTEGER');
   // Stable client message identities survive queue resolution and process restarts.

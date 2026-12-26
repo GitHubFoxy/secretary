@@ -1,5 +1,7 @@
+import { retryActions } from './retry.js';
+
 function inlineDelivery(item, status, remote) {
-  if (!item.clientMessageId || item.report || item.system || item.uncertain || item.retrying ||
+  if (item.retry || !item.clientMessageId || item.report || item.system || item.uncertain || item.retrying ||
       (status === 'interrupted' && !item.delivering)) return;
   if (item.delivering && (!item.mode || item.ownerInput)) return 'Передаётся…';
   // Remote queues retain their cancellation control.
@@ -19,9 +21,9 @@ export function splitQueue(items, status, failedIds = new Set(), remote = false)
     if (item.report) {
       reports.push({
         key, kind:'report', text:item.reportText ?? item.text, report:item.report,
-        queueId:item.id, sendNow, caption:item.mode ? caption : null,
+        queueId:item.id, sendNow:item.retry ? false : sendNow, caption:item.mode ? caption : null,
       });
-      continue;
+      if (!item.retry) continue;
     }
     const deliveryLabel = inlineDelivery(item, status, remote);
     if (deliveryLabel) {
@@ -30,8 +32,8 @@ export function splitQueue(items, status, failedIds = new Set(), remote = false)
       continue;
     }
     waiting.push({
-      retry, delivering:item.delivering,
-      key, id:item.id, text:item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
+      retry, ...retryActions(item), delivering:item.delivering,
+      key, id:item.id, text:item.report ? "Отчёт #" + item.report.id : item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
       sendNow, caption, mode:item.mode,
     });
   }
@@ -59,8 +61,8 @@ export function queuedCaption(urgent, delivering = false) {
 }
 
 // Срочные и уже отправляемые не дублируем: они и так идут следующими.
-export function shouldShowSendNow({ mode, urgent, delivering, retrying, uncertain, sessionStatus } = {}) {
-  if (delivering || retrying || uncertain) return false;
+export function shouldShowSendNow({ mode, urgent, delivering, retrying, uncertain, retry, jobUntil, sessionStatus } = {}) {
+  if (delivering || retrying || uncertain || jobUntil || retry?.automatic) return false;
   return sessionStatus === 'interrupted' || (!mode && !urgent);
 }
 

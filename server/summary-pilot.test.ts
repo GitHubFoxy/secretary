@@ -377,25 +377,28 @@ test('забывание факта разрывает окно предложе
   }
 });
 
-async function failedCorrection(f: ReturnType<typeof fixture>) {
+async function failedCorrection(f: ReturnType<typeof fixture>, retryable = false) {
   await f.finish(f.begin(task('A')), 'Закрытый ответ');
   f.send(correction);
   const failed = f.calls.at(-1)!;
   expect(failed.text).toBe(correction);
-  failed.reject(new Error('ETIMEDOUT'));
+  failed.reject(new Error(retryable ? 'ETIMEDOUT' : 'SESSION_WORKTREE_MISSING'));
   await Bun.sleep(0);
   const [pending] = f.parent.queue.list();
-  expect(pending.retrying).toBe(true);
+  expect(!!pending.retrying).toBe(retryable);
   expect(JSON.stringify(f.db.query('SELECT * FROM pending_messages').all())).not.toContain('Закрытый ответ');
   return {pending, failed};
 }
 
 for (const mode of ['автоматический', 'ручной']) {
-  test(mode + ' повтор поправки после ETIMEDOUT сохраняет изоляцию и меняет токен', async () => {
+  test(mode + ' повтор поправки после сбоя запуска сохраняет изоляцию и меняет токен', async () => {
     using f = fixture();
-    const {pending, failed} = await failedCorrection(f);
-    if (mode === 'ручной') f.parent.sendQueued(pending.id);
-    else await Bun.sleep(2150);
+    const {pending, failed} = await failedCorrection(f,mode === 'автоматический');
+    f.parent.sendQueued(pending.id);
+    if (mode === 'автоматический') {
+      expect(f.calls).toHaveLength(2);
+      await Bun.sleep(2150);
+    }
     await Bun.sleep(0);
     expect(f.normal).toEqual([]);
     expect(f.calls).toHaveLength(3);
@@ -439,12 +442,13 @@ test('рестарт отменяет недоставленную поправ�
 for (const reset of ['сброс контекста', 'отзыв доступа', 'смена адаптера']) {
   test(reset + ' отменяет повтор без передачи предыдущей задачи', async () => {
     using f = fixture();
-    const {pending} = await failedCorrection(f);
+    const {pending} = await failedCorrection(f,true);
     if (reset === 'отзыв доступа') f.skills.decide('disable',0,1);
     else if (reset === 'смена адаптера') delete f.adapter.isolatedSummary;
     else f.parent.sendReplacement('Новая задача',crypto.randomUUID());
     f.parent.sendQueued(pending.id);
-    await Bun.sleep(0);
+    expect(f.calls).toHaveLength(2);
+    await Bun.sleep(2150);
     expect(f.normal).toEqual(reset === 'сброс контекста' ? ['Новая задача'] : []);
     expect(f.calls).toHaveLength(2);
     expect(f.parent.queue.length).toBe(0);

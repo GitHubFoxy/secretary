@@ -1,9 +1,16 @@
 <script>
+  import { onMount } from 'svelte';
+  import { retryCaption } from '../retry.js';
   import Icon from './Icon.svelte';
 
-  let { items, queueErrors = new Map(), connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
+  let { offer, items, queueErrors = new Map(), connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
   let open = $state(true);
-  const individualCaptions = $derived(items.some(item => item.mode));
+  const individualCaptions = $derived(!!offer || items.some(item => item.mode || item.launchRetry));
+  let now = $state(Date.now());
+  onMount(() => {
+    const timer = setInterval(() => now = Date.now(), 1000);
+    return () => clearInterval(timer);
+  });
   let expanded = $state(null);
 </script>
 
@@ -28,17 +35,19 @@
                   <span class="block break-all text-xs text-neutral-400">{full ? item.images.map(file => file.name || 'Медиа').join(' · ') : 'Вложений: ' + item.images.length}</span>
                 {/if}
               </button>
-              {#if individualCaptions || item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{item.caption}</span>{/if}
+              {#if individualCaptions || item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{offer?.queueId === item.id ? 'См. поручение в чате' : item.launchRetry ? retryCaption(item.launchRetry, now) : item.caption}</span>{/if}
               {#if queueErrors.get(item.id)}
                 <p role="alert" class="text-xs text-red-400 [overflow-wrap:anywhere]">{queueErrors.get(item.id).message}</p>
               {/if}
             </div>
-            {#if canCancel && !item.delivering}
+            <div class="flex shrink-0 flex-col sm:flex-row">
+            {#if (canCancel || item.cancellable) && !item.delivering && offer?.queueId !== item.id}
               <button type="button" class="min-h-11 shrink-0 rounded-xl px-2 text-sm text-amber-200 disabled:opacity-40" disabled={!connected} onclick={() => oncancelQueued(item.id)}>Отменить</button>
             {/if}
-            {#if !offline && item.sendNow}
+            {#if !offline && !offer && item.sendNow && !(item.launchRetry?.retryAt > now)}
               <button type="button" class="min-h-11 w-24 shrink-0 rounded-xl bg-white/5 px-2 text-xs font-medium text-neutral-100 hover:bg-white/10 disabled:opacity-40 sm:w-auto sm:px-3" disabled={!connected} onclick={() => onsendQueued(item.id)}>{item.retry ? 'Повторить отправку' : 'Отправить сейчас'}</button>
             {/if}
+            </div>
           </li>
         {/each}
       </ol>

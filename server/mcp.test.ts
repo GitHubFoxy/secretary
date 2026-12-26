@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -491,7 +491,7 @@ test('commitments: обещание, длинная просьба, провер
   expect(weekly(db,0).steps.find(s=>s.id===old)?.outcome).toBe('superseded');
 });
 
-test('commitments: #485 лимит → рестарт → продолжение, исходная команда не повторяется', async () => {
+test('commitments: #485 лимит после ACK переживает рестарт без продолжения', async () => {
   const dir = mkdtempSync(join(tmpdir(),'commitment-'));
   const file = join(dir,'db');
   const {weekly} = await import('./commitments');
@@ -513,13 +513,9 @@ test('commitments: #485 лимит → рестарт → продолжение
     const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
     servers.push(b.server);
     for(let i=0;i<2;i++) b.sessions.schedules.tick(Date.now()+7200000);
-    expect(b.calls).toHaveLength(1);
-    expect(b.calls[0].text).toContain('Лимит подписки сбросился');
-    b.calls[0].start();
-    b.calls[0].answer('Проверил');
-    await flush();
+    expect(b.calls).toHaveLength(0);
     expect(weekly(b.db,0).steps[1]).toMatchObject({id:correction,turn_id:id,state:'limit'});
-    expect(weekly(b.db,0).steps[2]).toMatchObject({kind:'resume',parent:correction,state:'reported'});
+    expect(weekly(b.db,0).steps).toHaveLength(2);
     b.db.close();
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
@@ -1099,13 +1095,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1274,7 +1270,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model' && t.name !== 'job_start' && t.name !== 'job_read'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);

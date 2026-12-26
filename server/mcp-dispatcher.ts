@@ -1,3 +1,4 @@
+import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
 import { listAllNotes, listNotes } from './notes';
@@ -508,7 +509,7 @@ function schemas(tools: ReturnType<typeof toolDefinitions>) {
 }
 
 export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
-  return schemas(toolDefinitions(isSecretary, harnesses, replies));
+  return [...schemas(toolDefinitions(isSecretary, harnesses, replies)), ...jobTools];
 }
 
 
@@ -562,6 +563,13 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead);
+    if (transport !== 'internal' && nodeId === null && !lead && !sessions.recallWorker(caller) &&
+        (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
+      for (const tool of jobTools) tools.push({ ...tool, call: async ({resolveTarget}: ToolContext, args: Record<string,unknown>) => {
+        transport.reauthorize();
+        return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);
+      }});
+    }
     const hint = transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.procedureHint;
     if (hint) tools.push({
       name: 'procedure_status',
