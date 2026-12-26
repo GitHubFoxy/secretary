@@ -41,9 +41,13 @@ export function artifactLearning(vault:TextVault,scope:string,epoch:number,input
     }
   }
   function search(command:unknown) {
-    return typeof command==='string' && /(?:^|[\s'"])(?:find|fd|ls|stat|rg|test|realpath)\s/.test(command);
+    if (typeof command!=='string' || command.length>4096) return false;
+    // Recognize a single file listing, never arbitrary shell text containing a keyword.
+    const raw = command.replace(/^\/(?:usr\/)?bin\/(?:ba|z)?sh -lc '([^']+)'$/, '$1');
+    return /^(?:git worktree list --porcelain && )?(?:\/usr\/bin\/)?find (?:[./][A-Za-z0-9._/-]*|'\/[A-Za-z0-9._ /-]+')(?: -maxdepth [1-9])? -type f(?: -(?:iname|name|path) '[A-Za-z0-9._*/-]+')?(?: -print)?$/.test(raw);
   }
-  return {hint:'',observe(event:any) {
+  const hint = 'Проверь только метаданные в рамках доступных прав. Для поиска используй отдельный вызов find с абсолютным каталогом и параметром -type f либо Glob. Не читай содержимое файлов. При однозначном результате покажи найденный абсолютный путь отдельной строкой в выводе поиска и верни только этот путь. Иначе уточни запрос.\n\n';
+  return {hint,observe(event:any) {
     const item=event.params?.item;
     if (event.method==='item/completed' && item?.type==='commandExecution' &&
         item.exitCode===0 && item.status==='completed' && search(item.command)) output(item.aggregatedOutput);
