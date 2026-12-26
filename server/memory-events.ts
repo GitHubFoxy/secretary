@@ -3,7 +3,6 @@ export class MemoryEvents {
   private calls = new Set<string>();
   private values = new Set<string>();
   input = '';
-
   retrieved(results: {value:string}[]) {
     for (const {value} of results) this.values.add(value);
   }
@@ -36,10 +35,28 @@ export class MemoryEvents {
       return;
     }
     if (!this.privateInput) return event;
+    // Diagnostic text may contain even a partial quotation. Never persist it.
+    const message = 'Ошибка исполнителя при работе с памятью';
+    if (event.is_error) return {type:'result',is_error:true,result:message};
+    if (event.type === 'error') return {type:'error',message};
+    if (event.method === 'error') return {method:'error',params:{
+      willRetry:event.params?.willRetry===true,error:{message},
+    }};
+    if (event.method === 'turn/completed' && event.params?.turn?.error)
+      return {method:'turn/completed',params:{turn:{status:'failed',error:{message}}}};
+    const retry=update?._meta?.['opencode/retry'];
+    if (retry) {
+      const time=Date.parse(retry.nextRetryAt);
+      return {method:'session/update',params:{update:{_meta:{'opencode/retry':{
+        attempt:Number.isSafeInteger(retry.attempt)?retry.attempt:null,
+        nextRetryAt:Number.isFinite(time)?new Date(time).toISOString():null,
+      }}}}};
+    }
     // A terminal Codex frame may contain the entire list of completed items.
     return JSON.parse(JSON.stringify(event, (_, value) => {
       if (value?.type === 'mcpToolCall' && ['memory_search','commitments'].includes(value.tool)) return undefined;
-      if (this.input && typeof value === 'string') return value.replaceAll(this.input, '');
+      if (typeof value !== 'string') return value;
+      if (this.input) value = value.replaceAll(this.input, '');
       return value;
     }));
   }

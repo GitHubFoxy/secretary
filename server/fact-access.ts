@@ -11,7 +11,7 @@ import type { Sessions } from './sessions';
 // A Host database belongs to one Owner. Paths and human-readable names are never capabilities.
 type Binding = { scope: string; after_event: number };
 type Target = { id: number; scope: string };
-type Edit = Target & { key: string; value: string; version: number; file?: string; fileVersion?: string };
+type Edit = Target & {epoch?:number;  key: string; value: string; version: number; file?: string; fileVersion?: string };
 
 export class FactAccess {
   private facts: Facts;
@@ -25,7 +25,12 @@ export class FactAccess {
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
       session_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0
     )`);
+    db.run('CREATE TABLE IF NOT EXISTS fact_epochs (scope TEXT PRIMARY KEY, epoch INTEGER NOT NULL)');
     db.run('CREATE INDEX IF NOT EXISTS fact_scope ON fact_bindings(scope)');
+  }
+
+  private epoch(scope:string) {
+    return this.db.query<{epoch:number},[string]>('SELECT epoch FROM fact_epochs WHERE scope=?').get(scope)?.epoch ?? 0;
   }
 
   private eligible(row: SessionRow) {
@@ -62,7 +67,7 @@ export class FactAccess {
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
     const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
-    return {scope, projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),ownerOnly:this.sessions.get(id).ownerProcedures,available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
+    return {scope, epoch:this.epoch(scope), projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),ownerOnly:this.sessions.get(id).ownerProcedures,available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
   procedure(cmd:Target & {action:string; kind:Kind; version:number; revision:number}) {
@@ -106,6 +111,9 @@ export class FactAccess {
       source = 'Markdown · ' + cmd.file;
     }
     this.change(cmd.scope, () => {
+      // An offline create has version zero both before and after a deletion.
+      if ((cmd.epoch === undefined ? 0 : cmd.epoch) !== this.epoch(cmd.scope))
+        throw Error('Память изменилась. Закройте черновик и обновите список.');
       const saved = this.facts.save(cmd.scope, {key:cmd.key, value:cmd.value, version:cmd.version, source});
       return cmd.version !== 0 && saved.version !== cmd.version;
     }, cmd.version);
@@ -129,6 +137,8 @@ export class FactAccess {
       const previous = version ? this.db.query<{value:string}, [string,number]>(
         'SELECT value FROM facts WHERE scope=? AND version=?').get(scope,version) : null;
       if (!write()) return false;
+      if (version) this.db.run(`INSERT INTO fact_epochs VALUES (?,1)
+        ON CONFLICT(scope) DO UPDATE SET epoch=epoch+1`, [scope]);
       if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate(previous?.value);
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});

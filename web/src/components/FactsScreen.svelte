@@ -46,7 +46,7 @@
   function edit({ key = '', value = '', version = 0, file, fileVersion } = {}) {
     markdown = false;
     error = '';
-    draft = { key, value, version, file, fileVersion };
+    draft = { key, value, version, file, fileVersion, epoch: data.epoch };
   }
 
   function back() {

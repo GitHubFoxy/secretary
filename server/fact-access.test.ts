@@ -179,3 +179,27 @@ test('commitments: повтор предпочтения требует одоб
   expect(weekly(db,facts.afterEvent(1),undefined,Date.now()+3600000).steps[0].gap).toBe('stalled');
   await Bun.sleep(0);
 });
+
+test('после забывания старый черновик связанного проекта не возвращает факт даже после рестарта', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'facts-epoch-'));
+  const path = join(dir,'test.sqlite');
+  try {
+    const a = setup(path);
+    const first = await a.create(), second = await a.create();
+    const target = a.target(first.id);
+    a.facts.join({...a.target(second.id),from:first.id,fromScope:target.scope});
+    const draft = {...a.target(second.id),...input,epoch:a.facts.view(second.id).epoch};
+    a.facts.save(draft,markdown);
+    a.facts.forget({...target,key:input.key,version:a.facts.view(first.id).facts[0].version});
+    a.db.close();
+    const b = setup(path);
+    expect(() => b.facts.save(draft,markdown)).toThrow('Память изменилась');
+    expect(() => b.facts.save({...draft,epoch:undefined},markdown)).toThrow();
+    expect(b.facts.search(first.id,input.value)).toEqual([]);
+    const epoch = b.facts.view(first.id).epoch;
+    expect(b.facts.view(second.id).epoch).toBe(epoch);
+    b.facts.save({...draft,epoch,value:'NEW'},markdown);
+    expect(b.facts.search(first.id,'NEW')).toHaveLength(1);
+    b.db.close();
+  } finally { rmSync(dir,{recursive:true}); }
+});
