@@ -111,3 +111,14 @@ test('после отката нельзя использовать старое
   expect(() => archive.apply(raw, all, preview.fingerprint)).toThrow('согласование');
   expect(rows()).toEqual([]);
 });
+
+test('откат другого пакета отменяет прежнее подтверждение', () => {
+  const {batch} = approve([all[0]]);
+  const other = pack(items[1]);
+  const keys = [all[1]];
+  const stale = archive.preview(other, keys);
+  archive.rollback(batch!);
+  expect(() => archive.apply(other, keys, stale.fingerprint)).toThrow();
+  expect(rows()).toEqual([]);
+  expect(approve(keys,other).inserted).toBe(1);
+});

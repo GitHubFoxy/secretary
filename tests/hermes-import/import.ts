@@ -65,6 +65,8 @@ export class FixtureImport {
 
   constructor() {
     this.db.exec(`
+      CREATE TABLE revision (number INTEGER NOT NULL) STRICT;
+      INSERT INTO revision VALUES (0);
       CREATE TABLE archive (
         id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT UNIQUE NOT NULL,
         text TEXT NOT NULL, role TEXT, batch TEXT NOT NULL
@@ -89,7 +91,7 @@ export class FixtureImport {
         current.text === record.text && current.role === record.role ? 'duplicate' : 'conflict';
       return {...record, selected: keys.has(record.key), status, current};
     });
-    const revision = this.db.query("SELECT seq FROM sqlite_sequence WHERE name='archive'").get();
+    const revision = this.db.query('SELECT number FROM revision').get();
     return {items, fingerprint: digest([revision, items])};
   }
 
@@ -110,6 +112,7 @@ export class FixtureImport {
       ), 'Запись не прошла сверку');
       const receipt = this.db.query('INSERT INTO receipts VALUES (?, ?)').run(batch, digest(stored));
       check(receipt.changes === 1, 'Не удалось сохранить квитанцию');
+      this.db.run('UPDATE revision SET number=number+1');
       return {batch, inserted: fresh.length, duplicates: chosen.length - fresh.length};
     })();
   }
@@ -124,6 +127,7 @@ export class FixtureImport {
       check(deleted.changes === rows.length && !this.batchRows(batch).length, 'Неполный откат');
       const closed = this.db.query('DELETE FROM receipts WHERE batch = ?').run(batch);
       check(closed.changes === 1, 'Не удалось завершить откат');
+      this.db.run('UPDATE revision SET number=number+1');
       return rows.length;
     })();
   }
