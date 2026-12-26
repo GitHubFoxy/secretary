@@ -218,14 +218,25 @@ export class Session {
   }
 
   get canRunTest() {
-    return !!this.acceptedItem && this.row.harness === 'codex' && !!this.turn?.unrestrictedCodex &&
+    return !!this.jobItem && this.row.harness === 'codex' && !!this.turn?.unrestrictedCodex &&
       !this.turn.applied && !this.turn.pilot && !this.turn.voice;
   }
 
-  get acceptedItem() {
+  private get acceptedItems() {
     const turn = this.turn;
-    if (!turn || turn.delivery !== 'accepted' || turn.interrupt.signal.aborted || turn.stop.signal.aborted || turn.items.length !== 1) return;
-    return turn.items[0];
+    if (!turn || turn.delivery !== 'accepted' || turn.interrupt.signal.aborted || turn.stop.signal.aborted) return;
+    return turn.items;
+  }
+
+  get acceptedItem() {
+    const items = this.acceptedItems;
+    return items?.length === 1 ? items[0] : undefined;
+  }
+
+  // The queue only combines job notifications with compatible return routes.
+  get jobItem() {
+    const items = this.acceptedItems;
+    return items && (items.length === 1 || items.every(item => item.jobUntil)) ? items[0] : undefined;
   }
 
   get callSource() {

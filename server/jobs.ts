@@ -53,10 +53,10 @@ export class Jobs {
   }
 
   request(session: Session, name: string, args: Record<string, unknown>, resolve: (id: number) => Session) {
-    const item = session.acceptedItem;
+    const read = name === 'job_read';
+    const item = read ? session.jobItem : session.acceptedItem;
     if (!item || item.voice || item.callId || session.inPilot || session.info.node_id !== null) throw Error('Нет активного текстового хода');
     session.requireAccess();
-    const read = name === 'job_read';
     if (Buffer.byteLength(JSON.stringify(args)) > 65536) throw Error('request_too_large');
     if (Object.keys(args).some(key => key !== 'id' && (read || !['target','seconds','test'].includes(key)))) throw Error('policy_unverified');
     if (typeof args.id !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(args.id)) throw Error('Нужен UUID');

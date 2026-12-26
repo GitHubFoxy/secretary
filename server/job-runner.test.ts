@@ -4,7 +4,7 @@ import {openDatabase} from './database';
 import * as runner from './job-runner';
 import type {Turn} from './harness';
 import {test,expect,spyOn} from 'bun:test';
-import {existsSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdirSync,copyFileSync,existsSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runTest} from './job-runner';
@@ -16,6 +16,8 @@ function command(...cmd:string[]) {
 }
 test.skipIf(process.env.JOB_ISOLATION_TEST!=='1')('реальный transient unit, Git HEAD и границы bwrap',async()=>{
   const folder=mkdtempSync(join(tmpdir(),'job-'));
+  const linked=join(folder,'linked');
+  const forged=join(folder,'forged');
   const parent='synthetic-'+crypto.randomUUID()+'.service';
   const git=(...args:string[])=>command('/usr/bin/git','-C',folder,...args);
   let stopped=false;
@@ -56,6 +58,18 @@ test.skipIf(process.env.JOB_ISOLATION_TEST!=='1')('реальный transient un
     expect(failure.state).toBe('failed');
     expect(failure.code).toBe(1);
     expect(failure.err.text).toContain('fixture');
+    git('worktree','add','-qb','profile',linked);
+    writeFileSync(join(linked,'linked.test.ts'),"import {test} from 'bun:test';test('linked',()=>{})");
+    git('-C',linked,'add','linked.test.ts');
+    git('-C',linked,'-c','user.email=test@example.invalid','-c','user.name=test','commit','-qm','linked');
+    writeFileSync(join(linked,'linked.test.ts'),'throw Error("dirty linked")');
+    const linkedResult=await runTest(linked,'linked.test.ts',10,parent,controller.signal).result;
+    expect(linkedResult.state).toBe('succeeded');
+    mkdirSync(forged);
+    copyFileSync(join(linked,'.git'),join(forged,'.git'));
+    expect((await runTest(forged,'linked.test.ts',10,parent,controller.signal).result).state).toBe('rejected');
+    writeFileSync(join(folder,'.git/worktrees/linked/commondir'),'/tmp');
+    expect((await runTest(linked,'linked.test.ts',10,parent,controller.signal).result).state).toBe('rejected');
     await integration(parent,folder);
     const slow=()=>runTest(folder,'slow.test.ts',20,parent,controller.signal);
     const cancelled=slow();

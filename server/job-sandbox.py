@@ -1,5 +1,6 @@
 # Passed verbatim to isolated system Python, never loaded from the project.
 import os
+import stat
 import subprocess
 import sys
 import tarfile
@@ -25,15 +26,52 @@ base = ['/usr/bin/bwrap', '--unshare-all', '--unshare-user', '--unshare-net',
         '--clearenv', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
         '--setenv', 'HOME', '/tmp', '--setenv', 'PATH', '/bin', '--symlink', 'usr/lib', '/lib64']
 flags = os.O_RDONLY | os.O_NOFOLLOW
-repo = os.open(folder, flags | os.O_DIRECTORY)
-git = os.open('.git', flags | os.O_DIRECTORY, dir_fd=repo)
+
+
+def open_dir(path):
+    if path.anchor != '/' or '..' in path.parts:
+        sys.exit(125)
+    fd = os.open('/', flags | os.O_DIRECTORY)
+    for part in path.parts[1:]:
+        child = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+        os.close(fd)
+        fd = child
+    return fd
+
+
+def metadata(directory, name):
+    fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=directory)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(125)
+    with os.fdopen(fd, 'rb') as stream:
+        line = stream.read(4097)
+    if len(line) > 4096 or not line.endswith(b'\n') or line.count(b'\n') != 1:
+        sys.exit(125)
+    return line[:-1].decode()
+
+
+repo = open_dir(Path(folder))
+try:
+    common = head_dir = os.open('.git', flags | os.O_DIRECTORY, dir_fd=repo)
+except NotADirectoryError:
+    # Only Git's absolute, reciprocal registration. Never follow commondir or mount the parent checkout.
+    link = metadata(repo, '.git')
+    admin = Path(link.removeprefix('gitdir: '))
+    if '..' in admin.parts or link != 'gitdir: ' + str(admin) or admin.parts[-3:-1] != ('.git', 'worktrees'):
+        sys.exit(125)
+    common = open_dir(admin.parent.parent)
+    records = os.open('worktrees', flags | os.O_DIRECTORY, dir_fd=common)
+    head_dir = os.open(admin.name, flags | os.O_DIRECTORY, dir_fd=records)
+    if metadata(head_dir, 'commondir') != '../..' or metadata(head_dir, 'gitdir') != str(Path(folder) / '.git'):
+        sys.exit(125)
+
 # A synthetic bare repo prevents local config, filters and hooks from running.
 archive = base + ['--ro-bind', '/usr/lib', '/usr/lib', '--ro-bind', '/usr/bin/git', '/bin/git',
                   '--dir', '/repo', '--setenv', 'GIT_CONFIG_NOSYSTEM', '1']
 fds = []
 for name in ['HEAD', 'objects', 'refs', 'packed-refs']:
     try:
-        fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=git)
+        fd = os.open(name, flags | os.O_NONBLOCK, dir_fd=head_dir if name == 'HEAD' else common)
     except FileNotFoundError:
         if name == 'packed-refs':
             continue

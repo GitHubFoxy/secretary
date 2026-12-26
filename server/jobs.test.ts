@@ -165,7 +165,7 @@ test('очередь объединяет совместимые события,
 test('локальный MCP проверяет токен и принимает только ожидание без запуска процесса',async()=>{
   const {sessions,begin}=setup();
   const {options}=begin();
-  const server=serveMcp(sessions,{port:0});
+  const server=serveMcp(sessions,{port:0,listModels:async()=>[]});
   try {
     const job=args();
     const rpc=(token:string,extra={})=>fetch(server.url+'mcp/1',{
@@ -182,4 +182,60 @@ test('локальный MCP проверяет токен и принимает
     sessions.stop(1);
     server.stop(true);
   }
+});
+
+function rpc(server: ReturnType<typeof serveMcp>, session: number, token: string, name: string, args: object) {
+  return fetch(server.url+'mcp/'+session, {
+    method:'POST', headers:{Authorization:'Bearer '+token},
+    body:JSON.stringify({id:1,method:'tools/call',params:{name,arguments:args}}),
+  });
+}
+
+test('MCP отклоняет старый токен Specialist Claude после перехода к следующему ходу',async()=>{
+  const {sessions,create,begin}=setup();
+  const specialist=await create();
+  const first=begin(specialist);
+  first.answer('NO_REPLY');
+  await tick();
+  const second=begin(specialist);
+  const server=serveMcp(sessions,{port:0,listModels:async()=>[]});
+  try {
+    const job=args();
+    const stale=await rpc(server,specialist.id,first.options.mcpToken!,'job_start',job);
+    expect(stale.status).toBe(401);
+    expect(sessions.db.query('SELECT count(*) AS n FROM async_jobs').get()).toEqual({n:0});
+    const current=second.options.mcpToken!;
+    expect((await (await rpc(server,specialist.id,current,'list',{})).json()).result.isError).not.toBe(true);
+    const started=await (await rpc(server,specialist.id,current,'job_start',job)).json();
+    expect(JSON.parse(started.result.content[0].text).id).toBe(job.id);
+  } finally {sessions.stop(1);server.stop(true);}
+});
+
+test('MCP читает оба результата в объединённом ходе без прав единичного сообщения',async()=>{
+  const {sessions,create,begin,tools,root,calls}=setup();
+  const child=await create();
+  const parent=begin();
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  for(const id of ids) {
+    const task=begin(child);
+    await tools().execute('job_start',{id,target:child.id,seconds:60});
+    task.answer('NO_REPLY');
+    await tick();
+  }
+  parent.answer('NO_REPLY');
+  await tick();
+  const combined=calls.at(-1)!;
+  for(const id of ids) expect(combined.text).toContain(id);
+  combined.options.onDispatching();
+  combined.options.onAccepted();
+  expect(root.acceptedItem).toBeUndefined();
+  const server=serveMcp(sessions,{port:0,listModels:async()=>[]});
+  try {
+    for(const id of ids) {
+      const response=await rpc(server,1,combined.options.mcpToken!,'job_read',{id});
+      const {result}=await response.json();
+      expect(result.isError).not.toBe(true);
+      expect(JSON.parse(result.content[0].text)).toMatchObject({id,state:'idle'});
+    }
+  } finally {sessions.stop(1);server.stop(true);}
 });
