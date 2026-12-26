@@ -12,6 +12,8 @@
   import SkillsScreen from './SkillsScreen.svelte';
   import InstructionsEditor from './InstructionsEditor.svelte';
   import FactsScreen from './FactsScreen.svelte';
+  import { switchAgents } from '../model-switch.js';
+  import SwitchSettings from './SwitchSettings.svelte';
   import SpecialistModel from './SpecialistModel.svelte';
   import McpServers from './McpServers.svelte';
   import { harnessInfo, modelLabel } from '../agents.js';
@@ -25,7 +27,7 @@
     voiceStatus = '',
     assistantStatus = '',
     secretary = null,
-    sessions = [], nodes, initialMachines = false, onthread,
+    sessions = [], nodes, initialMachines = false, initialAgent = null, onthread,
     ownerName = '', routeHost,
     dirty = $bindable(false),
     onback,
@@ -59,6 +61,13 @@
     event.target.checked = browserNotifications;
   }
   let screen = $state('main');
+  let agentId = $derived(initialAgent);
+  const agent = $derived(sessions.find(s => s.id === agentId));
+  function leaveAgents() {
+    if (initialAgent != null) return onback();
+    agentId = null;
+    screen = 'main';
+  }
   if (initialMachines) screen = 'nodes';
   let specialistModel = $state(undefined);
   let editedOwner = $state(ownerName);
@@ -104,7 +113,26 @@
 {/snippet}
 
 
-{#if screen === 'apk'}
+{#if agentId != null && agent}
+  {#key agent.id}
+    <SwitchSettings {agent} {request} {connected} onback={() => initialAgent != null ? onback() : (agentId = null)} />
+  {/key}
+{:else if screen === 'agents' || agentId != null}
+  <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
+    <header class="flex items-center gap-2 border-b border-neutral-900 p-2">
+      <button class="icon-btn" aria-label="Назад" onclick={leaveAgents}><Icon name="back" /></button>
+      <h1 class="text-sm font-medium">Смена модели при лимите</h1>
+    </header>
+    <div class="mx-auto w-full max-w-[620px] overflow-auto px-3.5 py-[18px]">
+      <p class="mb-3.5 text-xs text-neutral-400">Профиль / Агенты</p>
+      <div class="divide-y divide-neutral-800 overflow-hidden rounded-[15px] border border-neutral-800 bg-[#111]">
+        {#each switchAgents(sessions) as s (s.id)}
+          {@render row((s.name || 'Сессия') + ' · #' + s.id, harnessInfo(s.harness).title + ' · ' + modelLabel(s.model), () => agentId = s.id)}
+        {/each}
+      </div>
+    </div>
+  </div>
+{:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
@@ -166,6 +194,7 @@
       <section class="flex flex-col gap-2">
         <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Агенты</h2>
         <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50">
+          {@render row('Смена модели при лимите', 'Настройки для каждого агента', () => (screen = 'agents'))}
           {@render row('Расписания', 'Запланированные сообщения всех Session', () => (screen = 'schedules'))}
           {@render row('Что видят агенты', 'Промпты, инструменты и параметры Session', () => (screen = 'agent-view'))}
           {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}

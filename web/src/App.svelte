@@ -36,6 +36,7 @@
   import LiveProposal from './components/LiveProposal.svelte';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
+  import { applySwitchReply, switchDecisions } from './model-switch.js';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
@@ -905,7 +906,16 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  const switchCommand = switchDecisions();
+  let profileAgent = null;
+  async function decideSwitch(id, offer, decision) {
+    if (!sessionsReceived) throw new Error('Дождитесь обновления списка агентов');
+    const command = switchCommand(id, offer, decision);
+    const reply = await connection.request(command, 15000);
+    sessions = applySwitchReply(sessions, command, reply);
+  }
+
+  function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1122,7 +1132,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
@@ -1239,7 +1249,7 @@
 
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
+        <MessageList onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 

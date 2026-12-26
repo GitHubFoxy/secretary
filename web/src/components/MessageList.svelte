@@ -1,4 +1,6 @@
 <script>
+  import SwitchOffer from './SwitchOffer.svelte';
+  import { chatOffers } from '../model-switch.js';
   import CallRecord from './CallRecord.svelte';
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
@@ -7,7 +9,8 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  const offers = $derived(chatOffers(sessions, sessionId));
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
@@ -237,7 +240,7 @@
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
-    {:else if messages.length === 0}
+    {:else if messages.length === 0 && !offers.length}
       {#if historyLoaded}
         <section class="mx-auto max-w-sm px-4 pt-[15vh] text-center">
           <div class="mx-auto grid size-12 place-items-center rounded-2xl bg-violet-400/15 text-violet-300">
@@ -254,6 +257,9 @@
       {:else}
         <MessageItem {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
       {/if}
+    {/each}
+    {#each offers as agent (agent.id + ':' + agent.switchOffer.queueId + ':' + agent.switchOffer.version)}
+      <SwitchOffer {agent} {connected} onsettings={onswitchsettings} ondecision={onswitchdecision} />
     {/each}
   </div>
 </div>
