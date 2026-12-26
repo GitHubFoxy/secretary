@@ -1,3 +1,4 @@
+import type { Jobs } from './jobs';
 import { discardVoice, finishVoice } from './voice-operations';
 import { acceptDraft } from './drafts';
 import { weekly, finishStep, type Origin } from './commitments';
@@ -142,6 +143,7 @@ export class Session {
   constructor(
     private db: Database,
     private row: SessionRow,
+    private jobs: Jobs,
     private reports: ReportOutbox,
     private facts: FactAccess,
     private resolveTurn: (row: SessionRow) => Turn | undefined,
@@ -431,6 +433,7 @@ export class Session {
       this.clearCheckpoint();
       this.reports.cancelSession(this.id);
       discardVoice(this.db, this.id);
+      this.jobs.forget(this.id);
       this.queue.discard();
       forgetReceipts(this.db, this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
@@ -614,6 +617,7 @@ export class Session {
     this.db.transaction(() => {
       for (const session of tree) {
         session.clearCheckpoint();
+        this.jobs.cancel(session.id);
         // A pending limit continuation must not resurrect a cancelled feature.
         if (session.row.group_lead || this.db.query('SELECT 1 FROM sessions WHERE id=? AND group_lead=1').get(session.row.parent_id))
           this.db.query('UPDATE schedules SET next_run=NULL WHERE session_id=?').run(session.id);
@@ -656,7 +660,7 @@ export class Session {
       ).get(this.id);
       const prior = this.db.query<{id:number},[number]>("SELECT id FROM request_steps WHERE session=? AND state='accepted' ORDER BY input DESC LIMIT 1").get(this.id);
       this.db.run("UPDATE request_steps SET state='unknown' WHERE session=? AND state='accepted'",[this.id]);
-      if (!accepted || !hadHarnessSession || this.row.node_id !== null) return;
+      if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();
   }
@@ -730,6 +734,7 @@ export class Session {
       ...(launchFailed && { newestPendingId: this.queue.newestId }),
     };
     const cursor = this.db.transaction(() => {
+      this.jobs.transition(this.id, status);
       if (status !== 'running') this.clearCheckpoint();
       this.db.query('UPDATE sessions SET status = ? WHERE id = ?').run(status, this.id);
       return writeEvent(this.db, this.id, event);
@@ -757,6 +762,7 @@ export class Session {
     const { items, delay } = this.queue.select(mode);
     if (delay) return this.scheduleRetry(items, delay);
     if (!items.length) {
+      if (!this.queue.length) return;
       if (this.info.status !== 'interrupted') this.setStatus('interrupted');
       return;
     }
@@ -897,7 +903,7 @@ export class Session {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
           if (turn.delivery !== 'dispatched') throw new Error('Harness accepted before dispatch');
           this.queue.accept(items, () => {
-            if (!pilot && items.some(item => !item.system) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           });
@@ -1114,7 +1120,7 @@ export class Session {
     }
     this.setStatus(this.stopped ? 'stopped' : completed || turn.userInterrupt ? 'idle' : 'interrupted', launchFailed);
     if (turn.stop.signal.aborted) this.db.query('DELETE FROM stopping_sessions WHERE session_id = ?').run(this.id);
-    if (!completed && turn.limit && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
+    if (!completed && turn.limit && !turn.items[0]?.jobUntil && !turn.userInterrupt && !turn.stop.signal.aborted && !this.stopped) {
       this.emit({ type: 'usage_limit', ...turn.limit });
       try { this.onUsageLimit?.({ ...turn.limit, sourceId:turn.inbox.latest ?? turn.items[0]?.id, route: turn.route }, turn.items[0]?.clientMessageId, this.reportRecipient(turn)); } catch (error) { console.error('Usage limit recovery failed', error); }
     }

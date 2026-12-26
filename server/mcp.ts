@@ -42,6 +42,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
       const accepted = isSecretary && secretary.inPilot && secretary.acceptedItem;
+      const turnItem = sessions.get(callerId).acceptedItem;
       const msg = await req.json();
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
@@ -49,6 +50,8 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const reauthorize = () => {
+        if (['job_start','job_read'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).acceptedItem !== turnItem))
+          throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
         if (isSecretary && secretary.inPilot && (!accepted || accepted !== secretary.acceptedItem))
           throw new Error('Нет принятого хода пилота');

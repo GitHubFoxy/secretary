@@ -1,3 +1,4 @@
+import { Jobs } from './jobs';
 import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
@@ -116,7 +117,10 @@ export class Sessions {
     return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && (this.isGroupLead(row) || this.recallWorker(row)));
   }
 
+  readonly jobs: Jobs;
+
   constructor(readonly db: Database, private options: Options) {
+    this.jobs = new Jobs(db, this.all);
     this.creations = new CreationReceipts(db);
     this.schedules = new Schedules(db, this);
     this.facts = new FactAccess(db, this);
@@ -187,6 +191,7 @@ export class Sessions {
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
     this.reports.restore();
+    this.jobs.restore();
   }
 
   // Messages confirmed before a restart go now. Call once adapters listen.
@@ -455,7 +460,7 @@ export class Sessions {
   private attach(row: SessionRow) {
     const baseMcp = this.options.mcpUrl ?? defaultMcpUrl;
     if (row.id === SECRETARY_ID || isSpecialist(row)) this.renewToken(row.id);
-    const session = new Session(this.db, row, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
+    const session = new Session(this.db, row, this.jobs, this.reports, this.facts, r => this.resolveTurn(r), (r, voice, restrictTools, compact) => {
       // Reading Session.context must not change the active token or its scope.
       if (r.id === SECRETARY_ID && restrictTools !== undefined) {
         this.restricted = restrictTools;
