@@ -1,17 +1,25 @@
 <script>
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
-  import { harnessInfo, modelLabel } from '../agents.js';
-  import { switchEditor, chooseCandidate } from '../model-switch.js';
+  import { switchEditor, chooseCandidate, providerGroups } from '../model-switch.js';
 
-  let { agent, connected, request, onback } = $props();
+  let { pair, connected, request, onback } = $props();
   const modes = [
     ['ask', 'Спросить', 'Secretary спросит в чате, если выбраны модель, резерв и оба разрешения. Иначе агент подождёт.'],
     ['auto', 'Авто', 'Если поручение ещё не принято, агент продолжит с разрешённой моделью. Без обоих разрешений он подождёт.'],
     ['wait', 'Ждать', 'Агент подождёт до 24 часов. После этого автоматические попытки прекратятся.'],
   ];
-  let settings = $state(null);
   let candidates = $state([]);
+  let sources = $state([]);
+  let source = $state(null);
+  let provider = $state('');
+  let backup = $state('');
+  let target;
+  const groups = $derived(providerGroups(sources));
+  const models = $derived(groups.find(g => g.key === provider)?.models ?? []);
+  const backups = $derived(providerGroups(candidates));
+  const alternatives = $derived(backups.find(g => g.key === backup)?.models ?? []);
+  let settings = $state(null);
   let busy = $state(false);
   let error = $state('');
   const candidate = $derived(candidates.find(c => c.id === settings?.candidateId));
@@ -21,18 +29,36 @@
   ));
 
   const editor = switchEditor(command => request(command), state => {
+    sources = state.sources;
+    source = state.source;
+    if (source) {
+      target = source;
+      provider = groups.find(g => g.models.some(m => m.sourceId === source.sourceId)).key;
+    } else if (!sources.length) provider = '';
     settings = state.settings;
     candidates = state.candidates;
+    backup = backups.find(g => g.models.some(m => m.id === settings?.candidateId))?.key ?? '';
     busy = state.busy;
     error = state.error;
   }, () => onback());
 
-  const agentId = $derived(agent.id);
   $effect(() => {
-    const id = agentId;
-    if (connected) untrack(() => editor.connect(id));
+    if (connected) untrack(() => editor.connect(target ?? pair));
     return editor.disconnect;
   });
+
+  function selectModel(sourceId) {
+    target = null;
+    editor.select(sourceId);
+  }
+  function changeProvider(key) {
+    provider = key;
+    selectModel(null);
+  }
+  function changeBackup(key) {
+    backup = key;
+    settings = chooseCandidate(settings, null);
+  }
 </script>
 
 <main class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
@@ -41,8 +67,38 @@
     <h1>Смена модели при лимите</h1>
   </header>
   <article class="mx-auto w-full max-w-[620px] flex-1 overflow-auto px-3.5 py-[18px] text-neutral-300">
-    <small>Профиль / Агенты / {agent.name || 'Сессия'} · #{agent.id}</small>
-    {#if !connected}<small role="status">Нет связи с Host</small>{/if}
+    <div>
+      <h2 class="font-medium text-neutral-100">Общее правило для модели</h2>
+      <small class="mt-1">Для всех существующих и новых чатов, Specialists и Workers с этой моделью у выбранного провайдера. Правило общее для всех уровней reasoning.</small>
+    </div>
+    {#if !connected}
+      <small role="status">Нет связи с Host</small>
+    {:else if sources.length}
+      <section>
+        <small class="mb-[7px] uppercase">Основная модель</small>
+        <div class="box">
+          <label class="line">Провайдер
+            <select aria-label="Основной провайдер" value={provider} disabled={busy && !!settings} onchange={event => changeProvider(event.currentTarget.value)}>
+              <option value="">Выберите</option>
+              {#each groups as group (group.key)}
+                <option value={group.key}>{group.title}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="line">Модель
+            <select aria-label="Основная модель" value={source?.sourceId ?? ''} disabled={!provider || (busy && !!settings)} onchange={event => selectModel(event.currentTarget.value)}>
+              <option value="">Выберите</option>
+              {#each models as model (model.sourceId)}
+                <option value={model.sourceId}>{model.name}</option>
+              {/each}
+            </select>
+          </label>
+        </div>
+        {#if source}<small class="mt-2">{source.model}</small>{/if}
+      </section>
+    {:else if !busy && !error}
+      <small role="status">Нет доступных основных моделей.</small>
+    {/if}
     {#if settings}
       <fieldset disabled={busy}>
         <div class="flex gap-1 rounded-xl bg-neutral-900 p-1">
@@ -52,20 +108,24 @@
           {/each}
         </div>
         <small>{modes.find(([mode]) => mode === settings.mode)?.[2]}</small>
-        <div class="box">
-          <div class="line">Основная модель<span>{harnessInfo(agent.harness).title} · {modelLabel(agent.model)}{agent.reasoning ? ' · ' + agent.reasoning : ''}</span></div>
-          <div class="line">После замены<small>Основная модель со следующей задачи</small></div>
-        </div>
         {#if settings.mode !== 'wait'}
           <section>
             <small class="mb-[7px] uppercase">Резервная подписка</small>
             <div class="box">
+              <label class="line">Провайдер
+                <select aria-label="Резервный провайдер" value={backup} onchange={event => changeBackup(event.currentTarget.value)}>
+                  <option value="">Не выбран</option>
+                  {#each backups as group (group.key)}
+                    <option value={group.key}>{group.title}</option>
+                  {/each}
+                </select>
+              </label>
               <label class="line">Модель
-                <select aria-label="Резервная модель" value={settings.candidateId ?? ''} onchange={event => settings = chooseCandidate(settings, event.currentTarget.value || null)}>
+                <select aria-label="Резервная модель и reasoning" disabled={!backup} value={settings.candidateId ?? ''} onchange={event => settings = chooseCandidate(settings, event.currentTarget.value || null)}>
                   <option value="">Не выбрана</option>
                   {#if settings.candidateId && !candidate}<option disabled value={settings.candidateId}>Недоступна</option>{/if}
-                  {#each candidates as c (c.id)}
-                    <option value={c.id} disabled={!c.available}>{c.label}{c.reason ? ' · ' + c.reason : ''}</option>
+                  {#each alternatives as c (c.id)}
+                    <option value={c.id} disabled={!c.available}>{c.name} · {c.reasoning}{c.reason ? ' · ' + c.reason : ''}</option>
                   {/each}
                 </select>
               </label>
@@ -85,12 +145,13 @@
             <small class="mt-2.5">{candidate ? candidate.label + ' · ' + candidate.subscription + '.' : 'Только выбранная подписка.'} Платный API и покупка кредитов отключены.</small>
           </section>
         {/if}
+        <small>Замена действует на одно поручение. Со следующей задачи вернётся основная модель.</small>
         <button class="btn w-full rounded-xl" disabled={!connected || incomplete || busy} onclick={() => connected && !incomplete && editor.save(settings)}>{busy ? 'Сохраняю…' : 'Сохранить'}</button>
       </fieldset>
     {:else if busy}
       <small role="status">Загружаю…</small>
-    {:else}
-      <button class="btn" disabled={!connected} onclick={() => editor.connect(agent.id)}>Загрузить настройки</button>
+    {:else if connected && error}
+      <button class="btn" onclick={() => editor.connect(target ?? pair)}>Обновить список моделей</button>
     {/if}
     {#if error}<p role="alert" class="text-red-400">{error}</p>{/if}
   </article>
@@ -98,13 +159,13 @@
 
 <style>
   main { font-size:14px; line-height:1.5; overflow-wrap:anywhere }
+  fieldset { min-width:0 }
   article > *, fieldset > * { margin-bottom:14px }
   section { margin-top:18px }
   small { display:block; font-size:12px; color:#a3a3a3 }
   .box { border:1px solid #262626; border-radius:15px; background:#111 }
   .line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:13px }
   .line + .line { border-top:1px solid #262626 }
-  .line > span:last-child, .line > small { max-width:55%; text-align:right }
   select { text-overflow:ellipsis; min-width:0; max-width:54%; text-align:right; color:#ddd; cursor:pointer }
   option { background:#171717 }
   input { flex-shrink:0 }
