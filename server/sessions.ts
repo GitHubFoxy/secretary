@@ -132,20 +132,29 @@ export class Sessions {
       throw Error('Замещение недоступно для этой сессии');
     return session;
   }
-  async switchSettings(id:unknown) {
-    const session = this.switchTarget(id);
-    const before = session.info;
-    const result = await this.switches.view(session.id,before);
-    const after = this.switchTarget(id).info;
-    if (before.model !== after.model || before.harness !== after.harness || before.reasoning !== after.reasoning)
-      throw Error('Настройки сессии изменились');
-    return result;
+  private switchPairs() {
+    const models = [...this.all.values()].filter(s => !s.revoked && !s.callTask).map(s=>s.info)
+      .filter(row => row.node_id === null && !row.hidden && !row.orphaned_worker && !isInternal(row));
+    return this.switches.sources(models);
   }
-  saveSwitchSettings(id:unknown, settings:Parameters<SwitchPolicy['save']>[2], sourceId:string|null) {
-    const session = this.switchTarget(id);
-    this.switches.save(session.id,session.info,settings,sourceId);
-    session.recheckSwitch();
-    return this.switchSettings(id);
+  switchSources() {
+    return {sources:this.switchPairs().map(({sourceId,harness,model})=>({sourceId,harness,model}))};
+  }
+  private switchPair(sourceId:unknown) {
+    const pair = this.switchPairs().find(p => p.sourceId === sourceId);
+    if (!pair) throw Error('Основной маршрут изменился. Обновите настройки');
+    return pair;
+  }
+  switchSettings(sourceId:unknown) {
+    return this.switches.view(this.switchPair(sourceId));
+  }
+  saveSwitchSettings(sourceId:unknown, settings:Parameters<SwitchPolicy['save']>[1]) {
+    const pair = this.switchPair(sourceId);
+    this.switches.save(pair,settings);
+    for (const session of this.all.values()) {
+      if (session.info.harness === pair.harness && session.info.model === pair.model) session.recheckSwitch();
+    }
+    return this.switches.view(pair);
   }
   switchDecision(cmd:any) {
     const session = this.switchTarget(cmd.id);

@@ -23,14 +23,15 @@ async function setup(db=openDatabase(':memory:'),id?:number) {
   sessions.load('/tmp/.secretary');
   const target=id ? sessions.get(id) : await sessions.create({folder:'/tmp',harness:'codex',model:'main',reasoning:'high'});
   const settings={mode:'ask' as const,candidateId:provider.routes[1].id,reserve:5 as const,allowContext:true,equivalent:true};
-  return {calls,sessions,target,settings,db,quota,provider};
+  const sourceId=sessions.switchSources().sources.find(s=>s.harness==='codex' && s.model==='main')!.sourceId;
+  return {calls,sessions,target,settings,db,quota,provider,sourceId};
 }
 
 test('решение связано с версией и UUID, одно поручение без смены настроек и чужого resume',async()=>{
-  const {sessions,target,settings,calls,quota,provider}=await setup();
+  const {sessions,target,settings,calls,quota,provider,sourceId}=await setup();
   const id=target.id;
-  expect((await sessions.switchSettings(id)).settings.reserve).toBeNull();
-  const saved=await sessions.saveSwitchSettings(id,settings,provider.routes[0].id);
+  expect((await sessions.switchSettings(sourceId)).settings.reserve).toBeNull();
+  const saved=await sessions.saveSwitchSettings(sourceId,settings);
   expect(saved.candidates[0].label).toContain('high');
   target.send('первая');
   await tick();
@@ -69,14 +70,14 @@ test('решение связано с версией и UUID, одно пору
 test('авто требует явный резерв, повторно проверяет остаток и переживает рестарт',async()=>{
   const a=await setup();
   const id=a.target.id;
-  await a.sessions.saveSwitchSettings(id,{...a.settings,mode:'auto',reserve:null},a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto',reserve:null});
   a.target.send('текст');await tick();
   expect(a.target.switchOffer?.state).toBe('waiting');
   expect(a.calls).toHaveLength(0);
   const b=await setup(a.db,id);
-  expect((await b.sessions.switchSettings(id)).settings.reserve).toBeNull();
+  expect((await b.sessions.switchSettings(b.sourceId)).settings.reserve).toBeNull();
   b.quota.opencode=6;
-  await b.sessions.saveSwitchSettings(id,{...b.settings,mode:'auto'},b.provider.routes[0].id);
+  await b.sessions.saveSwitchSettings(b.sourceId,{...b.settings,mode:'auto'});
   await tick();
   expect(b.calls).toHaveLength(0);
   b.quota.opencode=20;
@@ -92,7 +93,7 @@ test('авто требует явный резерв, повторно пров
 
 test('неизвестная квота и пустой каталог не запускают замену',async()=>{
   const a=await setup();
-  await a.sessions.saveSwitchSettings(a.target.id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
   a.provider.catalog=async()=>[];
   a.target.send('задача');await tick();
   expect(a.target.switchOffer?.candidate?.available).toBe(false);
@@ -125,7 +126,7 @@ test('Retry-After поддерживает секунды и HTTP-date, 429 не
 test('явное ожидание сохраняется при перезапуске и заканчивается только при свежей доступности', async()=>{
   const a=await setup();
   const id=a.target.id;
-  await a.sessions.saveSwitchSettings(id,a.settings,a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,a.settings);
   a.target.send('текст');await tick();
   const {queueId,version}=a.target.switchOffer!;
   a.sessions.switchDecision({id,queueId,version,decision:'wait',clientMessageId:crypto.randomUUID()});
@@ -144,7 +145,7 @@ test('просроченное предложение и изменение ма
   for (const expired of [true,false]) {
     const a=await setup();
     const id=a.target.id;
-    await a.sessions.saveSwitchSettings(id,a.settings,a.provider.routes[0].id);
+    await a.sessions.saveSwitchSettings(a.sourceId,a.settings);
     a.target.send('текст');await tick();
     const {queueId,version}=a.target.switchOffer!;
     if (expired) a.db.run("UPDATE switch_pending SET data=json_set(data,'$.offer.expiresAt',1)");
@@ -161,7 +162,7 @@ test('неподтверждённая модель не получает вво
   for (const dispatched of [true,false]) {
     const a=await setup();
     const id=a.target.id;
-    await a.sessions.saveSwitchSettings(id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+    await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
     a.target.send('текст');await tick();
     const {options,end}=a.calls[0];
     if (dispatched) {
@@ -181,7 +182,7 @@ test('неподтверждённая модель не получает вво
 test('две сессии не резервируют одну подписку одновременно',async()=>{
   const a=await setup();
   const other=await a.sessions.create({folder:'/tmp',harness:'codex',model:'main',reasoning:'high'});
-  for(const s of [a.target,other]) await a.sessions.saveSwitchSettings(s.id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
   a.target.send('первая');other.send('вторая');await tick();
   expect(a.calls).toHaveLength(1);
   expect(other.switchOffer?.state).toBe('waiting');
@@ -220,7 +221,7 @@ test('#243: остаток недели не открывает исчерпан
 
 test('остаток перепроверяется перед передачей, внутренний повтор не становится квотой',async()=>{
   const a=await setup();
-  await a.sessions.saveSwitchSettings(a.target.id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
   a.target.send('текст');await tick();
   const {options,end}=a.calls[0];
   a.quota.opencode=5;
@@ -239,8 +240,8 @@ test('остаток перепроверяется перед передаче�
 });
 
 test('завершение фоновой задачи не передаёт историю другому провайдеру и не продлевает срок', async () => {
-  const {sessions,target,settings,calls,provider}=await setup();
-  await sessions.saveSwitchSettings(target.id,{...settings,mode:'auto'},provider.routes[0].id);
+  const {sessions,target,settings,calls,provider,sourceId}=await setup();
+  await sessions.saveSwitchSettings(sourceId,{...settings,mode:'auto'});
   const jobUntil = Date.now()+120000;
   target.queue.add('событие завершения',[],false,false,undefined,[],{jobUntil});
   target.resumePending();
@@ -265,23 +266,58 @@ test('пять рестартов до передачи не дают четвё
   expect(a.target.queue.length).toBe(1);
 });
 
-test('устаревший sourceId и пропущенный sourceId не дают согласия другому маршруту',async()=>{
+test('устаревший маршрут, старый клиент и смена подписки не переносят согласие',async()=>{
   const a=await setup();
-  const id=a.target.id;
-  const before=await a.sessions.switchSettings(id);
-  expect(before.sourceId).toBe(a.provider.routes[0].id);
+  const auto={...a.settings,mode:'auto' as const};
+  a.db.run('INSERT INTO switch_settings VALUES(?,?,?)',[a.target.id,a.provider.routes[0].id,JSON.stringify(auto)]);
+  expect((await a.sessions.switchSettings(a.sourceId)).settings.allowContext).toBe(false);
+  await a.sessions.saveSwitchSettings(a.sourceId,auto);
+  a.provider.routes[0]={...a.provider.routes[0],id:'new-route',account:'d'.repeat(64)};
+  for(const stale of [a.sourceId,a.provider.routes[0].id,a.target.id,null,undefined])
+    expect(()=>a.sessions.saveSwitchSettings(stale,auto)).toThrow();
+  const changed=a.sessions.switchSources().sources.find(s=>s.model==='main')!;
+  expect((await a.sessions.switchSettings(changed.sourceId)).settings.mode).toBe('ask');
+  a.target.send('проверка');
+  await tick();
+  expect(a.calls).toHaveLength(0);
+  a.target.stop();
+});
+
+test('правило пары общее для чатов и нового Worker, смена модели и провайдера отделяет правила',async()=>{
+  const a=await setup();
+  const base={folder:'/tmp',harness:'codex',model:'main',reasoning:'high'};
+  const other=await a.sessions.create(base);
+  const sameName=await a.sessions.create({...base,harness:'opencode',model:'pag/main'});
+  const more=await a.sessions.create({...base,harness:'opencode',model:'other/main'});
+  await a.sessions.saveSwitchSettings(a.sourceId,a.settings);
+  const worker=await a.sessions.create({...base,parentId:a.target.id});
+  const list=a.sessions.switchSources().sources;
+  expect(list.filter(s=>s.model==='main')).toHaveLength(1);
+  expect(new Set(list.map(s=>s.sourceId)).size).toBe(4);
+  for(const s of [sameName,more]) {
+    const pair=list.find(p=>p.model===s.info.model)!;
+    expect((await a.sessions.switchSettings(pair.sourceId)).settings.allowContext).toBe(false);
+  }
+  for(const s of [a.target,other,worker]) s.send('проверка');
+  await tick();
+  for(const s of [a.target,other,worker]) expect(s.switchOffer?.state).toBe('ask');
+  const offer=worker.switchOffer!;
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'wait'});
+  await tick();
+  for(const s of [a.target,other,worker]) expect(s.switchOffer?.state).toBe('waiting');
+  expect(()=>a.sessions.switchDecision({id:worker.id,version:offer.version,queueId:offer.queueId,decision:'continue',clientMessageId:crypto.randomUUID()})).toThrow();
+  for(const s of [a.target,other,worker]) s.stop();
   a.provider.routes.push({...a.provider.routes[0],model:'other',id:'other-route'});
-  a.target.configure('codex','other','high');
-  for(const stale of [before.sourceId,null,undefined])
-    expect(()=>a.sessions.saveSwitchSettings(id,{...a.settings,mode:'auto'},stale)).toThrow();
-  expect((await a.sessions.switchSettings(id)).settings.mode).toBe('ask');
-  a.target.configure('codex','unbound',null);
-  expect((await a.sessions.switchSettings(id)).sourceId).toBeNull();
+  sameName.configure('codex','other','high');
+  sameName.send('другая пара');await tick();
+  expect(sameName.switchOffer?.candidate).toBeNull();
+  expect(a.calls).toHaveLength(0);
+  sameName.stop();
 });
 
 test('основная восстановилась перед dispatch, резерв не получает текст',async()=>{
   const a=await setup();
-  await a.sessions.saveSwitchSettings(a.target.id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+  await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
   a.target.send('текст');await tick();
   const backup=a.calls[0];
   a.quota.codex=80;
@@ -298,7 +334,7 @@ test('принятый основной ход сохраняет checkpoint, р
     const a=await setup();
     const id=a.target.id;
     if (!backup) a.quota.codex=80;
-    await a.sessions.saveSwitchSettings(id,{...a.settings,mode:'auto'},a.provider.routes[0].id);
+    await a.sessions.saveSwitchSettings(a.sourceId,{...a.settings,mode:'auto'});
     a.target.send('работа');await tick();
     const {options}=a.calls[0];
     options.onSessionId('thread');
