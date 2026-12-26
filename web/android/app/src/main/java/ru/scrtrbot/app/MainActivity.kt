@@ -1,5 +1,7 @@
 package ru.scrtrbot.app
 
+import android.app.KeyguardManager
+import android.os.PowerManager
 import android.os.Bundle
 import android.Manifest
 import android.content.Intent
@@ -29,6 +31,11 @@ class MainActivity : BridgeActivity() {
 
     public override fun onResume() { super.onResume(); resumed = this; openReply() }
     public override fun onPause() { resumed = null; super.onPause() }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) openReply()
+    }
 
     override fun load() {
         HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).bindHost(it) }
@@ -102,9 +109,12 @@ class MainActivity : BridgeActivity() {
     }
 
     internal fun openReply() {
+        if (replyClick.action == null || resumed !== this || !hasWindowFocus()) return
         val target = ReplyService.target ?: return
         if (target.address != HostAddress.get(this)) return
-        val path = replyClick.consume(target) ?: return
+        val unlocked = getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val path = replyClick.consume(target, unlocked) ?: return
         bridge.webView.loadUrl(target.address + path)
     }
 

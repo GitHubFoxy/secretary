@@ -35,9 +35,9 @@ internal class ReplyTarget(
 internal class ReplyClick {
     var action: String? = null
 
-    fun consume(target: ReplyTarget?): String? {
+    fun consume(target: ReplyTarget?, unlocked: Boolean): String? {
         val click = action ?: return null
-        if (target == null) return null
+        if (target == null || !unlocked) return null
         action = null
         return target.path(click)
     }
@@ -48,8 +48,10 @@ internal class ReplyQueue(
     private val save: (Long) -> Unit,
     private val request: (Long) -> Unit,
     private val later: (Long, () -> Unit) -> Unit,
-    private val show: (Reply) -> Unit,
-    private val cancel: (Long) -> Unit
+    private val show: (Reply) -> Boolean,
+    private val cancel: (Long) -> Unit,
+    private val diagnostic: (Long, String) -> Unit = { _, _ -> },
+    private val states: ((Set<Long>) -> Unit)? = null
 ) {
     private val pending = TreeMap<Long, Reply>()
     private val suppressed = mutableSetOf<Long>()
@@ -59,14 +61,25 @@ internal class ReplyQueue(
     private var waiting = false
     private var checking: Long? = null
     private var scheduled = false
+    var blocked = false
+        private set
+    private var catchUpTo = 0L
+
+    fun resume() {
+        if (!blocked) return
+        blocked = false
+        drain()
+    }
 
     fun start(previous: Long?, maximum: Long, cards: Set<Long> = emptySet()) {
+        catchUpTo = maximum
         position = previous ?: maximum
         if (previous == null) {
             save(position)
             if (cards.isEmpty()) return
         }
-        active.addAll(cards)
+        if (states == null) active.addAll(cards)
+        else if (cards.isNotEmpty()) states.invoke(cards)
         // Android may have posted a card before the cursor reached disk.
         cards.filterTo(suppressed) { it > position }
         fetch(position)
@@ -80,14 +93,22 @@ internal class ReplyQueue(
     }
 
     fun live(reply: Reply) {
-        if (reply.cursor <= position) return
-        pending.putIfAbsent(reply.cursor, reply)
+        if (reply.cursor <= position || reply.cursor in pending) {
+            diagnostic(reply.cursor, "duplicate")
+            return
+        }
+        if (blocked) {
+            // While disabled, retain a watermark instead of all incoming message bodies.
+            catchUpTo = maxOf(catchUpTo, reply.cursor)
+            return
+        }
+        pending[reply.cursor] = reply
         drain()
     }
 
     fun page(items: List<Reply>, through: Long, hasMore: Boolean) {
         require(waiting && through >= after && (!hasMore || through > after))
-        require(hasMore || through >= (checking ?: 0L))
+
         for (item in items) {
             require(item.cursor > after && item.cursor <= through)
             if (item.cursor > position && item.cursor !in suppressed) {
@@ -97,11 +118,14 @@ internal class ReplyQueue(
         // A live event omitted from this range was already read on the server.
         val unread = items.mapTo(mutableSetOf()) { it.cursor }
         active.removeAll { cursor ->
-            val covered = cursor <= through || !hasMore
+            val covered = cursor <= through
             if (covered && cursor !in unread) cancel(cursor)
             covered
         }
-        pending.headMap(through, true).keys.removeAll { it !in unread || it in suppressed }
+        pending.headMap(through, true).keys.removeAll {
+            if (it !in unread && it !in suppressed) diagnostic(it, "suppressed")
+            it !in unread || it in suppressed
+        }
         val candidate = checking
         checking = null
         waiting = false
@@ -111,16 +135,21 @@ internal class ReplyQueue(
             scheduled = true
             later(0) {
                 scheduled = false
-                if (first.cursor !in suppressed && first.text.isNotBlank()) {
-                    show(first)
+                if (first.cursor !in suppressed) {
+                    if (!show(first)) {
+                        catchUpTo = maxOf(catchUpTo, through, pending.lastKey())
+                        pending.tailMap(first.cursor, false).clear()
+                        blocked = true
+                        return@later
+                    }
                     // Reconcile a read that raced the last snapshot and notification.
-                    active.add(first.cursor)
+                    if (states != null) states.invoke(setOf(first.cursor)) else active.add(first.cursor)
                 }
                 advance(first.cursor)
                 finishPage(through, hasMore, 350)
             }
         } else {
-            finishPage(through, hasMore, 0)
+            finishPage(through, hasMore, if (candidate != null && candidate > through) 750 else 0)
         }
     }
 
@@ -133,10 +162,11 @@ internal class ReplyQueue(
     }
 
     fun read(cursor: Long, sessionId: Long = 1L) {
-        if (sessionId != 1L) return
-        if (cursor > position) suppressed.add(cursor)
+        if (sessionId != 1L || cursor <= 0L) return
+        if (cursor > position && suppressed.add(cursor) && cursor in pending) diagnostic(cursor, "suppressed")
         active.remove(cursor)
         cancel(cursor)
+        if (blocked && cursor == pending.firstKey()) resume()
     }
 
     private fun advance(cursor: Long) {
@@ -148,12 +178,13 @@ internal class ReplyQueue(
     }
 
     private fun drain(minDelay: Long = 0) {
-        if (waiting || scheduled) return
+        if (waiting || scheduled || blocked) return
         val first = pending.firstEntry()?.value
-        if (first == null && active.isEmpty()) return
+        if (first == null && active.isEmpty() && position >= catchUpTo) return
         scheduled = true
-        val grace = if (first == null) 0L else 1500 - (System.nanoTime() - first.receivedAt) / 1_000_000
-        later(maxOf(minDelay, grace)) {
+        // New Hosts apply their read window to both live and paged replies.
+        val grace = if (first == null || states != null) 0L else 750 - (System.nanoTime() - first.receivedAt) / 1_000_000
+        later(maxOf(minDelay, grace, if (first == null && position < catchUpTo) 750L else 0L)) {
             scheduled = false
             // A broadcast can lag behind a desktop read. Recheck from the committed
             // cursor so a delayed live event cannot jump over another unread reply.

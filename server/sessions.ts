@@ -1,3 +1,4 @@
+import {recordNotice} from './notification-log';
 import { Jobs } from './jobs';
 import { SwitchPolicy } from './switch';
 import { subscriptions, type Subscriptions } from './subscriptions';
@@ -84,6 +85,7 @@ export class Sessions {
     const pending = this.get(sessionId).pendingReply;
     if (pending?.cursor === cursor) {
       // Only a successful turn can turn this observation into a receipt.
+      pending.seenAt ??= Date.now();
       pending.receipt ??= Promise.withResolvers<boolean>();
       return pending.receipt.promise;
     }
@@ -533,7 +535,10 @@ export class Sessions {
     session.onReplies = registered => {
       const cursors = [];
       for (const {cursor, sessionId, seen} of registered) {
-        if (seen) this.pendingSeen.set(cursor, sessionId);
+        if (seen) {
+          this.pendingSeen.set(cursor, sessionId);
+          if (sessionId===SECRETARY_ID) recordNotice(this.db,cursor,'suppressed');
+        }
         else {
           this.countsChanged = true;
           if (sessionId === SECRETARY_ID) cursors.push(cursor);

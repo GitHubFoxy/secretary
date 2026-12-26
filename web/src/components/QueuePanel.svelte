@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import { retryCaption } from '../retry.js';
+  import Receipt from './Receipt.svelte';
   import Icon from './Icon.svelte';
 
   let { offer, items, queueErrors = new Map(), connected, keyboard, canCancel, offline, oncancelQueued, onsendQueued } = $props();
@@ -35,6 +36,7 @@
                   <span class="block break-all text-xs text-neutral-400">{full ? item.images.map(file => file.name || 'Медиа').join(' · ') : 'Вложений: ' + item.images.length}</span>
                 {/if}
               </button>
+              {#if item.acknowledged}<Receipt message={item} />{/if}
               {#if individualCaptions || item.caption !== items[0].caption}<span class="text-xs text-neutral-400">{offer?.queueId === item.id ? 'См. поручение в чате' : item.launchRetry ? retryCaption(item.launchRetry, now) : item.caption}</span>{/if}
               {#if queueErrors.get(item.id)}
                 <p role="alert" class="text-xs text-red-400 [overflow-wrap:anywhere]">{queueErrors.get(item.id).message}</p>

@@ -90,7 +90,7 @@ export class MessageQueue {
   }
 
   list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, receivedAt, delivering, ...item }) =>
+    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, delivering, ...item }) =>
       ({...item, ...this.retryInfo(item), ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
@@ -305,7 +305,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[], commit: () => void, turnId = batch[0]?.id) {
-    this.resolve(batch, item => ({ type: item.jobUntil ? 'job_completed' : item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit, turnId });
+    this.resolve(batch, item => ({ savedAt:item.receivedAt, type: item.jobUntil ? 'job_completed' : item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit, turnId });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {

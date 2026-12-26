@@ -108,6 +108,31 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
   // Existing rows belong exclusively to Secretary. No replay of historical thread events.
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
+  // Legacy seen flags have no timestamp. Do not invent a viewing time at migration.
+  db.exec(`CREATE TABLE IF NOT EXISTS reply_times (
+    cursor INTEGER PRIMARY KEY, registered_at INTEGER, seen_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS notification_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, cursor INTEGER NOT NULL, at INTEGER NOT NULL,
+    device TEXT NOT NULL, client TEXT NOT NULL, reason TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS notices_by_reply ON notification_log(cursor,id);
+  CREATE TRIGGER IF NOT EXISTS trim_notices AFTER INSERT ON notification_log BEGIN
+    DELETE FROM notification_log WHERE id<=NEW.id-4096;
+  END;
+  CREATE TRIGGER IF NOT EXISTS register_reply_time AFTER INSERT ON secretary_replies BEGIN
+    INSERT INTO reply_times(cursor,registered_at,seen_at)
+    VALUES(NEW.cursor,round(unixepoch('subsec')*1000),CASE WHEN NEW.seen THEN round(unixepoch('subsec')*1000) END);
+  END;
+  CREATE TRIGGER IF NOT EXISTS mark_reply_time AFTER UPDATE OF seen ON secretary_replies
+    WHEN OLD.seen=0 AND NEW.seen=1 BEGIN
+    INSERT INTO reply_times(cursor,seen_at) VALUES(NEW.cursor,round(unixepoch('subsec')*1000))
+      ON CONFLICT(cursor) DO UPDATE SET seen_at=excluded.seen_at;
+  END;
+  CREATE TRIGGER IF NOT EXISTS forget_reply_time AFTER DELETE ON secretary_replies BEGIN
+    DELETE FROM reply_times WHERE cursor=OLD.cursor;
+    DELETE FROM notification_log WHERE cursor=OLD.cursor;
+  END;`);
   db.run('CREATE INDEX IF NOT EXISTS replies_by_session ON secretary_replies(session_id, cursor)');
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   // Legacy call replies still advance Android's cursor, but have no message to read in chat.
