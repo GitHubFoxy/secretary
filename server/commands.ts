@@ -7,12 +7,15 @@ export type SlashCommand = { name: string; description: string; path?: string; s
 function listedCommands(items: any[]): SlashCommand[] {
   return items.filter(item => typeof item?.name === 'string' && item.name !== 'compact')
     .map(item => ({name:item.name, description:item.description || '',
+      ...(['repo','user','plugin','admin','system'].includes(item.scope) ? {scope:item.scope} : {}),
       ...(item.enabled === false || item.disabled ? {disabled:true} : {})}));
 }
 
 export function parseClaudeCommands(message: any): SlashCommand[] {
   if (message.response?.subtype !== 'success' || !Array.isArray(message.response.response?.commands)) throw new Error('Claude Code не вернул список команд');
-  return listedCommands(message.response.response.commands);
+  return listedCommands(message.response.response.commands.map((item:any) => ({
+    ...item, scope:item?.source==='project' ? 'repo' : item?.source,
+  })));
 }
 
 export function parseCodexSkills(result: any, cwd?: string): SlashCommand[] {

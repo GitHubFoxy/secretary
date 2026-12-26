@@ -13,7 +13,7 @@ function catalog(commands: SlashCommand[], harness: string) {
   for (const command of commands) {
     const {name, description, path, scope} = command;
     if (!name.trim()) continue;
-    const source = path ? sources.get(scope ?? '') ?? 'Codex' : harness;
+    const source = sources.get(scope ?? '') ?? (path ? 'Codex' : harness);
     const previous = rows.get(name);
     if (previous) {
       previous.ambiguous = true;
