@@ -3,7 +3,6 @@ import { codexSubscription } from './codex';
 import { goKey, opencodeLimits } from './opencode-limits';
 import { modelDetails } from './models';
 import { hostDenial } from './model-policy';
-import { opencodeWindows } from '../web/src/opencode-limits.js';
 
 export type Model = { harness: string; model: string; reasoning: string | null };
 export type Route = Model & {
@@ -58,11 +57,7 @@ export function goQuota(windows:import('./opencode-limits').OpencodeWindow[], no
   if (windows.length !== 3 || !['rolling','weekly','monthly'].every(id =>
       windows.some(w => w.id === id && typeof w.limited === 'boolean')))
     throw Error('Окна подписки Go не подтверждены');
-  const effective = opencodeWindows(windows, now);
-  const result = quotaWindows(windows.map(w => ({ used: w.percent, limited: w.limited, reset: Date.parse(w.resetsAt ?? '') })), now);
-  if (effective.some(w => w.waitingForRefresh)) result.retryAt = undefined;
-  if (effective.some(w => (w.effectivePercent ?? w.percent) >= 100)) result.left = 0;
-  return result;
+  return quotaWindows(windows.map(w => ({ used: w.percent, limited: w.limited, reset: Date.parse(w.resetsAt ?? '') })), now);
 }
 
 // Only the Host can attest that overages are disabled and an exclusive subscription
