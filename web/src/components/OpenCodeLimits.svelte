@@ -35,11 +35,11 @@
         {#if window.blockedBy}
           <p class="text-xs text-red-400">
             {#if window.blockedBy.length}
-              Запросы заблокированы. Исчерпаны лимиты окон «{window.blockedBy.map(id => names[id]).join('», «')}».
+              Блокировка по лимиту «{window.blockedBy.map(id => names[id]).join('» и «')}».
             {:else}
               Лимит исчерпан.
             {/if}
-            Остаток этого окна — {Math.max(0, 100 - window.percent)}%.
+            Собственный остаток — {Math.max(0, 100 - window.percent)}%.
             {#if window.waitingForRefresh}Ждём обновления данных.{/if}
           </p>
         {/if}
@@ -48,10 +48,10 @@
         </div>
         {#if Number.isFinite(Date.parse(window.resetsAt))}
           {@const reset = Date.parse(window.resetsAt)}
-          <p class="text-xs text-neutral-500">Сброс окна · {resetText(reset)}{#if reset > now} · {countdown(reset, now)}{/if}</p>
+          <p class="text-xs text-neutral-500">Сброс · {resetText(reset)}{#if reset > now} · {countdown(reset, now)}{/if}</p>
         {/if}
         {#if window.effectiveResetsAt && window.effectiveResetsAt !== window.resetsAt}
-          <p class="text-xs text-neutral-400">Все ограничения снимутся не раньше {resetText(Date.parse(window.effectiveResetsAt))}</p>
+          <p class="text-xs text-neutral-400">Доступ возможен не раньше {resetText(Date.parse(window.effectiveResetsAt))}</p>
         {/if}
       </div>
     {/each}
