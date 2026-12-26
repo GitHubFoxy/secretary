@@ -27,12 +27,12 @@ export function splitQueue(items, status, failedIds = new Set(), remote = false)
     }
     const deliveryLabel = inlineDelivery(item, status, remote);
     if (deliveryLabel) {
-      inline.push({kind:'user', ...(item.time != null ? {time:item.time} : {}), key:item.clientMessageId, text:item.text, deliveryLabel,
+      inline.push({kind:'user', ...(item.receivedAt != null ? {receivedAt:item.receivedAt} : {}), key:item.clientMessageId, text:item.text, deliveryLabel,
         images:[...(item.images ?? []), ...(item.files ?? [])]});
       continue;
     }
     waiting.push({
-      ...(item.clientMessageId && !item.report && !item.uncertain ? {acknowledged:true, time:item.time} : {}),
+      ...(item.clientMessageId && !item.report && !item.uncertain ? {acknowledged:true, receivedAt:item.receivedAt} : {}),
       retry, ...retryActions(item), delivering:item.delivering,
       key, id:item.id, text:item.report ? "Отчёт #" + item.report.id : item.text, images:[...(item.images ?? []), ...(item.files ?? [])],
       sendNow, caption, mode:item.mode,

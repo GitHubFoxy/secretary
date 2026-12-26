@@ -1,6 +1,7 @@
 <script>
   import { receipt } from '../receipts.js';
-  let { message } = $props();
+  import NotificationDiagnostics from './NotificationDiagnostics.svelte';
+  let { message, loadDiagnostics } = $props();
   let expanded = $state(false);
   const status = $derived(receipt(message));
   const exact = $derived(status.at == null ? '' : new Date(status.at).toLocaleString('ru-RU'));
@@ -21,9 +22,18 @@
 </button>
 {#if expanded}
   <div class="w-fit max-w-full rounded-xl border border-neutral-800 bg-neutral-900 px-3 py-2 text-xs leading-5 text-neutral-300">
-    <div>{status.label}</div>
+    {#if status.savedAt != null}
+      <div>Сохранено на Host · {new Date(status.savedAt).toLocaleString('ru-RU')}</div>
+    {/if}
+    <div>{status.savedAt != null && !status.confirmed ? 'Принятие агентом не подтверждено' : status.label}</div>
     <div class="text-neutral-400">
-      {exact || 'Точное время статуса неизвестно'}{#if message.cursor} · #{message.cursor}{/if}
+      {#if exact}{exact}{:else if status.savedAt == null}Точное время статуса неизвестно{/if}
+      {#if message.cursor}{exact || status.savedAt == null ? ' · ' : ''}#{message.cursor}{/if}
     </div>
+    {#if loadDiagnostics && message.cursor}
+      {#key loadDiagnostics}
+        <NotificationDiagnostics load={loadDiagnostics} cursor={message.cursor} />
+      {/key}
+    {/if}
   </div>
 {/if}
