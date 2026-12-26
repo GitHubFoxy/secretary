@@ -25,7 +25,7 @@
     videoInterval = '1',
     voiceStatus = '',
     assistantStatus = '',
-    secretary = null,
+    secretary = null, agent,
     sessions = [], nodes, initialMachines = false, initialAgent = null, onthread,
     ownerName = '', routeHost,
     dirty = $bindable(false),
@@ -123,7 +123,7 @@
 {:else if screen === 'secretary' || screen === 'specialist'}
   <InstructionsEditor role={screen} {...editors[screen]} bind:dirty onback={() => (screen = 'main')} />
 {:else if screen === 'skills'}
-  <SkillsScreen onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
+  <SkillsScreen {agent} {connected} {request} onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
 {:else if screen === 'procedures'}
   <FactsScreen procedures {request} bind:dirty onback={() => (screen = 'skills')} />
 {:else if screen === 'memory'}
@@ -176,7 +176,7 @@
           {@render row('Расписания', 'Запланированные сообщения всех Session', () => (screen = 'schedules'))}
           {@render row('Что видят агенты', 'Промпты, инструменты и параметры Session', () => (screen = 'agent-view'))}
           {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}
-          {@render row('Skills', 'Навыки и их версии', () => (screen = 'skills'))}
+          {@render row('Skills', 'Навыки текущего агента и версии Secretary', () => (screen = 'skills'))}
           {@render row('Машины', 'Подключение и отзыв доступа', () => (screen = 'nodes'))}
           {@render row('MCP-серверы', 'Внешние инструменты агентов', () => (screen = 'mcp'))}
           {@render row('Память', 'Факты и договорённости', () => (screen = 'memory'))}
