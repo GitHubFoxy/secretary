@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { providerGroups, switchEditor, decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
+import { withReserve, providerGroups, switchEditor, decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
 
 test('автоматическая смена и оба разрешения требуют явного выбора', () => {
   expect(switchDraft()).toEqual({mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false});
@@ -104,7 +104,7 @@ const sources = [
   {sourceId:'three', harness:'opencode', model:'alpha/b'},
   {sourceId:'four', harness:'codex', model:'alpha/group/a'},
 ];
-const reply = sourceId => ({sourceId, settings:switchDraft(), candidates:[]});
+const reply = sourceId => ({sourceId, revision:7, settings:switchDraft(), candidates:[]});
 
 test('провайдер OpenCode задаёт первый сегмент, остальные сегменты остаются в имени', () => {
   const groups = providerGroups([...sources, {...sources[0]}]);
@@ -127,7 +127,7 @@ test('из чата открывается правило точной пары 
   await editor.connect({id:42, harness:'opencode', model:'beta/group/a', reasoning:'low'});
   await editor.save(state.settings);
   expect(calls).toEqual([{type:'switchSources'}, {type:'switchSettings', sourceId:'two'},
-    {type:'saveSwitchSettings', sourceId:'two', settings:switchDraft()}]);
+    {type:'saveSwitchSettings', sourceId:'two', revision:7, settings:switchDraft()}]);
   expect(saved).toBe(true);
 });
 
@@ -198,4 +198,11 @@ test('ошибка каталога или ответ для другой пар
   expect(state.error).toBeTruthy();
   await editor.save(switchDraft());
   expect(requests).toBe(3);
+});
+
+test('снижение резерва пересчитывает доступность по остатку без нового запроса',()=>{
+  const candidate={available:false,maxReserve:7};
+  expect(withReserve(candidate,10).available).toBe(false);
+  expect(withReserve(candidate,5).available).toBe(true);
+  expect(withReserve({available:false},5).available).toBe(false);
 });

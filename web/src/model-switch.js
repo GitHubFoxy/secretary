@@ -91,6 +91,12 @@ export function providerGroups(routes) {
   return [...groups.values()];
 }
 
+export function withReserve(candidate, reserve) {
+  if (!Number.isFinite(candidate.maxReserve)) return candidate;
+  const available = candidate.maxReserve >= (reserve ?? 5);
+  return {...candidate, available, reason:available ? null : 'Недостаточно остатка с учётом резерва'};
+}
+
 export function switchEditor(request, publish, saved) {
   let generation = 0;
   let state;
@@ -106,10 +112,10 @@ export function switchEditor(request, publish, saved) {
     try {
       const result = await request(command);
       if (current !== generation) return;
-      if (result.sourceId !== command.sourceId || !result.settings || !Array.isArray(result.candidates)) {
+      if (result.sourceId !== command.sourceId || !Number.isSafeInteger(result.revision) || !result.settings || !Array.isArray(result.candidates)) {
         throw new Error('Не удалось получить правило для выбранной модели');
       }
-      state = {...state, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
+      state = {...state, revision:result.revision, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
       publish(state);
       if (command.type === 'saveSwitchSettings') saved();
     } catch (error) {
@@ -149,7 +155,7 @@ export function switchEditor(request, publish, saved) {
     select,
     save(settings) {
       if (!state?.settings || state.busy) return;
-      return submit({type:'saveSwitchSettings', sourceId:state.source.sourceId, settings});
+      return submit({type:'saveSwitchSettings', sourceId:state.source.sourceId, revision:state.revision, settings});
     },
   };
 }

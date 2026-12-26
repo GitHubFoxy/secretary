@@ -9,7 +9,7 @@ type Settings = {
   allowContext: boolean; equivalent: boolean;
 };
 type Candidate = Pick<Route,'id'|'harness'|'model'|'subscription'|'reasoning'> & {
-  label: string; available: boolean; reason: string|null;
+  maxReserve?: number; label: string; available: boolean; reason: string|null;
 };
 type Offer = {
   queueId: number; version: number; state:'ask'|'waiting'|'switching'|'blocked';
@@ -120,6 +120,7 @@ export class SwitchPolicy {
     const {id,harness,model,subscription,reasoning} = route;
     const label = model + ' · ' + reasoning;
     let reason:string|null = null;
+    let maxReserve: number|undefined;
     let discovered = false;
     try {
       const models = await this.provider.catalog(harness,true);
@@ -131,12 +132,23 @@ export class SwitchPolicy {
       else if (this.active.has(route.account)) reason = 'Подписка занята';
       else {
         const {left} = await this.quota(route);
-        if (!Number.isFinite(left) || left < (reserve ?? 0) + route.maxDebit) reason = 'Недостаточно остатка с учётом резерва';
+        if (Number.isFinite(left)) maxReserve = left - route.maxDebit;
+        if (maxReserve === undefined || maxReserve < (reserve ?? 0)) reason = 'Недостаточно остатка с учётом резерва';
       }
     } catch {
       reason = discovered ? 'Не удалось подтвердить доступность подписки' : 'Не удалось загрузить каталог моделей';
     }
-    return {id,harness,model,subscription,reasoning,label,available:!reason,reason};
+    return {id,harness,model,subscription,reasoning,label,maxReserve,available:!reason,reason};
+  }
+
+  private revision(pair:Pair) {
+    return this.db.query<{revision:number},[string,string]>('SELECT revision FROM switch_rules WHERE harness=? AND model=?')
+      .get(pair.harness,pair.model)?.revision ?? 0;
+  }
+
+  requiresRoute(model:Model) {
+    const pair = this.pair(model);
+    return pair.routes.length > 0 && this.revision(pair) > 0;
   }
 
   async view(pair:Pair) {
@@ -145,10 +157,11 @@ export class SwitchPolicy {
     const candidates:Candidate[] = [];
     const settings = this.settings(pair);
     for (const route of this.alternatives(source)) candidates.push(await this.candidate(route,settings.reserve));
-    return {sourceId,settings:this.settings(pair),candidates};
+    return {sourceId,revision:this.revision(pair),settings:this.settings(pair),candidates};
   }
 
-  save({sourceId,harness,model,routes}:Pair, value:Settings) {
+  save(pair:Pair, value:Settings, revision:unknown) {
+    const {sourceId,harness,model,routes} = pair;
     const source = routes[0];
     if (routes.some(r => r.account !== source.account || r.limitId !== source.limitId))
       throw Error('Для этой модели настроены разные подписки');
@@ -158,6 +171,7 @@ export class SwitchPolicy {
       throw Error('Неверные настройки замещения');
     const {mode,candidateId,reserve,allowContext,equivalent} = value;
     this.db.transaction(() => {
+      if (revision !== this.revision(pair)) throw Error('Правило уже изменилось. Откройте настройки заново');
       const rows = this.db.query('SELECT session,data FROM switch_pending').all() as {session:number;data:string}[];
       for (const row of rows) {
         const pending:Pending = JSON.parse(row.data);
@@ -167,11 +181,11 @@ export class SwitchPolicy {
         pending.offer.canContinue = false;
         pending.offer.state = 'waiting';
         pending.offer.candidate = null;
-        pending.decision = undefined;
+        if (pending.decision !== 'wait') pending.decision = undefined;
         this.store(row.session,pending,false);
       }
-      this.db.run('INSERT OR REPLACE INTO switch_rules(harness,model,source,settings) VALUES(?,?,?,?)',
-        [harness,model,sourceId,JSON.stringify({mode,candidateId,reserve,allowContext,equivalent})]);
+      this.db.run('INSERT OR REPLACE INTO switch_rules(harness,model,source,settings,revision) VALUES(?,?,?,?,?)',
+        [harness,model,sourceId,JSON.stringify({mode,candidateId,reserve,allowContext,equivalent}),Number(revision)+1]);
     })();
     this.publish();
   }
@@ -231,7 +245,8 @@ export class SwitchPolicy {
       return {wait:Math.min(offer.expiresAt,at) - Date.now()};
     }
     const choose = async () => {
-      if (!source || p.source !== source.id) return wait('Маршрут изменился','blocked');
+      if (!source) return wait('Не подтверждён маршрут модели и reasoning','blocked');
+      if (p.source !== source.id) return wait('Маршрут изменился','blocked');
       if (Date.now() >= offer.expiresAt) return wait('Срок ожидания истёк','blocked');
       if (prior?.offer.state === 'switching' || prior?.offer.state === 'blocked')
         return wait('Нужна проверка поручения','blocked');

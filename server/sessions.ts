@@ -148,9 +148,9 @@ export class Sessions {
   switchSettings(sourceId:unknown) {
     return this.switches.view(this.switchPair(sourceId));
   }
-  saveSwitchSettings(sourceId:unknown, settings:Parameters<SwitchPolicy['save']>[1]) {
+  saveSwitchSettings(sourceId:unknown, settings:Parameters<SwitchPolicy['save']>[1], revision:unknown) {
     const pair = this.switchPair(sourceId);
-    this.switches.save(pair,settings);
+    this.switches.save(pair,settings,revision);
     for (const session of this.all.values()) {
       if (session.info.harness === pair.harness && session.info.model === pair.model) session.recheckSwitch();
     }

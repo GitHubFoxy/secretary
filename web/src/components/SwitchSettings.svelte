@@ -1,7 +1,8 @@
 <script>
   import { untrack } from 'svelte';
+  import { modelLabel } from '../agents.js';
   import Icon from './Icon.svelte';
-  import { switchEditor, chooseCandidate, providerGroups } from '../model-switch.js';
+  import { switchEditor, chooseCandidate, providerGroups, withReserve } from '../model-switch.js';
 
   let { pair, connected, request, onback } = $props();
   const modes = [
@@ -17,14 +18,15 @@
   let target;
   const groups = $derived(providerGroups(sources));
   const models = $derived(groups.find(g => g.key === provider)?.models ?? []);
-  const backups = $derived(providerGroups(candidates));
+  const choices = $derived(candidates.map(c => withReserve(c, settings?.reserve)));
+  const backups = $derived(providerGroups(choices));
   const alternatives = $derived(backups.find(g => g.key === backup)?.models ?? []);
   let settings = $state(null);
   let busy = $state(false);
   let error = $state('');
-  const candidate = $derived(candidates.find(c => c.id === settings?.candidateId));
+  const candidate = $derived(choices.find(c => c.id === settings?.candidateId));
   const incomplete = $derived(settings?.mode !== 'wait' && (
-    (settings?.candidateId != null && (!candidate?.available || settings.reserve == null)) ||
+    (settings?.candidateId != null && settings.allowContext && settings.equivalent && (!candidate?.available || settings.reserve == null)) ||
     (settings?.mode === 'auto' && (!candidate || !settings.allowContext || !settings.equivalent))
   ));
 
@@ -46,6 +48,11 @@
     if (connected) untrack(() => editor.connect(target ?? pair));
     return editor.disconnect;
   });
+
+  function labelFor(name, list) {
+    const title = modelLabel(name);
+    return title && !list.some(m => m.name !== name && modelLabel(m.name) === title) ? title : name;
+  }
 
   function selectModel(sourceId) {
     target = null;
@@ -89,12 +96,12 @@
             <select aria-label="Основная модель" value={source?.sourceId ?? ''} disabled={!provider || (busy && !!settings)} onchange={event => selectModel(event.currentTarget.value)}>
               <option value="">Выберите</option>
               {#each models as model (model.sourceId)}
-                <option value={model.sourceId}>{model.name}</option>
+                <option value={model.sourceId}>{labelFor(model.name, models)}</option>
               {/each}
             </select>
           </label>
         </div>
-        {#if source}<small class="mt-2">{source.model}</small>{/if}
+        {#if source && source.model.length > 20}<small class="mt-2">{source.model}</small>{/if}
       </section>
     {:else if !busy && !error}
       <small role="status">Нет доступных основных моделей.</small>
@@ -125,7 +132,7 @@
                   <option value="">Не выбрана</option>
                   {#if settings.candidateId && !candidate}<option disabled value={settings.candidateId}>Недоступна</option>{/if}
                   {#each alternatives as c (c.id)}
-                    <option value={c.id} disabled={!c.available}>{c.name} · {c.reasoning}{c.reason ? ' · ' + c.reason : ''}</option>
+                    <option value={c.id} disabled={!withReserve(c, 5).available}>{c.name} · {c.reasoning}{c.reason ? ' · ' + c.reason : ''}</option>
                   {/each}
                 </select>
               </label>
@@ -136,12 +143,12 @@
                 </select>
               </label>
               <label class="line"><span>Передавать контекст<small>Другой провайдер получит до 100 000 символов истории.</small></span>
-                <input type="checkbox" disabled={!candidate?.available} bind:checked={settings.allowContext} />
+                <input type="checkbox" disabled={!candidate?.available && !settings.allowContext} bind:checked={settings.allowContext} />
               </label>
-              <label class="line">Считаю замену равноценной<input type="checkbox" disabled={!candidate?.available} bind:checked={settings.equivalent} /></label>
+              <label class="line">Считаю замену равноценной<input type="checkbox" disabled={!candidate?.available && !settings.equivalent} bind:checked={settings.equivalent} /></label>
             </div>
             {#if candidate && !candidate.available}<small class="mt-2">{candidate.reason || 'Модель недоступна.'}</small>
-            {:else if !candidates.some(c => c.available)}<small class="mt-2">Нет доступных моделей по подписке.</small>{/if}
+            {:else if !choices.some(c => c.available)}<small class="mt-2">Нет доступных моделей по подписке.</small>{/if}
             <small class="mt-2.5">{candidate ? candidate.label + ' · ' + candidate.subscription + '.' : 'Только выбранная подписка.'} Платный API и покупка кредитов отключены.</small>
           </section>
         {/if}

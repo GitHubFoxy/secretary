@@ -143,7 +143,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
   switchSources: () => sessions.switchSources(),
   switchSettings: cmd => sessions.switchSettings(cmd.sourceId),
-  saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings),
+  saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
   switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
