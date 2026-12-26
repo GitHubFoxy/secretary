@@ -37,12 +37,12 @@ export async function agentSkills(sessions: Sessions, id: unknown) {
     return row;
   }
 
-  const {harness, folder} = target();
+  const {harness, folder, model} = target();
   const result = await refreshCommands(harness, folder, sessions.harnesses.includes('codex')).catch(() => {
     throw Error('Не удалось получить каталог агента. Проверьте подключение и вход.');
   });
   const current = target();
-  if (current.harness !== harness || current.folder !== folder) throw Error('Агент изменился. Обновите список.');
+  if (current.harness !== harness || current.folder !== folder || current.model !== model) throw Error('Агент изменился. Обновите список.');
   return {id, harness, items:catalog(result.commands, harness),
     warning:result.incomplete ? 'Не удалось проверить дополнительные навыки Codex.' : null};
 }

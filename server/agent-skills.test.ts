@@ -53,6 +53,9 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-${name}.ts"
     expect(mixed.items.some(i => i.name === 'added')).toBe(true);
     sessions.harnesses.shift();
     expect((await agentSkills(sessions,2)).items.map(i => i.name)).toEqual(['review']);
+    const changed = agentSkills(sessions,2);
+    row.model = 'different';
+    await expect(changed).rejects.toThrow('Агент изменился');
     const reading = agentSkills(sessions,2);
     denied = true;
     await expect(reading).rejects.toThrow('Нет доступа');
@@ -70,5 +73,6 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-${name}.ts"
 
 test('каталог не включает навыки из другой рабочей папки', () => {
   const skill = {name:'other',enabled:true,path:'/private'};
+  expect(parseCodexSkills({data:[{skills:[skill]}]}, '/current')).toEqual([]);
   expect(parseCodexSkills({data:[{cwd:'/other',skills:[skill]}]}, '/current')).toEqual([]);
 });

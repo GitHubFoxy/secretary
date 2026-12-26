@@ -19,7 +19,7 @@ export function parseCodexSkills(result: any, cwd?: string): SlashCommand[] {
   if (!Array.isArray(result?.data)) throw new Error('Codex не вернул список skills');
   const commands: SlashCommand[] = [];
   for (const group of result.data) {
-    if (cwd && group.cwd && group.cwd !== cwd) continue;
+    if (cwd && group.cwd !== cwd) continue;
     if (group.errors?.length) throw new Error(group.errors.map((error: any) => error.message).join(', '));
     for (const skill of group.skills || []) {
       if (skill.enabled !== true || skill.disabled || skill.name === 'compact' || typeof skill.name !== 'string' ||
