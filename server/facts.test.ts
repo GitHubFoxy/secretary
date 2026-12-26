@@ -91,3 +91,21 @@ test('поиск среди 10 000 синтетических фактов', () 
     console.log(`«${query}», 10 000 фактов, среднее за 50 запросов: ${ms.toFixed(3)} мс`);
   }
 });
+
+test('точный ключ опережает более короткое совпадение в значении', () => {
+  const match = facts.save('a',{...input,key:'режим',value:'подробно '.repeat(30)});
+  facts.save('a',{...input,key:'режим проекта',value:'режим'});
+  expect(facts.search('a','Режим',1)).toEqual([match]);
+});
+
+test('распознаваемые секреты не попадают в память и индекс', () => {
+  for (const [key,value] of [
+    ['API key','synthetic'],
+    ['доступ','password: test-only'],
+    ['проект','ghp_'+'a'.repeat(36)],
+    ['подключение','Bearer test-fixture-not-a-real-key'],
+    ['Пароль','тестовая строка'],
+  ]) expect(()=>facts.save('a',{...input,key,value})).toThrow();
+  expect(facts.search('a','подключение')).toEqual([]);
+  expect(facts.list('a')).toEqual([]);
+});

@@ -45,13 +45,14 @@ export class Facts {
   }
 
   search(scope: string, query: string, limit = 5): Fact[] {
-    const words = [...new Set(terms(query.slice(0, 2048)).slice(0, 100))];
+    const tokens = terms(query.slice(0, 2048)).slice(0, 100);
+    const words = [...new Set(tokens)];
     if (!words.length || !Number.isSafeInteger(limit) || limit <= 0) return [];
     const match = words.map(word => `"${word}"`).join(' OR ');
     // CROSS JOIN заставляет SQLite сначала найти совпадения FTS, иначе MATCH повторяется для каждого факта.
     return this.db.query(`SELECT ${fields} FROM fact_search CROSS JOIN facts ON version = fact_search.rowid
       WHERE fact_search MATCH ? AND scope = ?
-      ORDER BY bm25(fact_search, 5, 1), version DESC LIMIT ?`).all(match, scope, limit) as Fact[];
+      ORDER BY (fact_search.topic = ?) DESC, bm25(fact_search, 5, 1), version DESC LIMIT ?`).all(match, scope, tokens.join(' '), limit) as Fact[];
   }
 
   save(scope: string, input: Omit<Fact, 'updatedAt'>): Fact {
@@ -59,6 +60,10 @@ export class Facts {
     validate(key, 60);
     validate(value, 300);
     validate(source, 150, false);
+    // Catch common pasted credentials. Ordinary preferences may mention password managers.
+    const normalized = (key + ': ' + value).normalize('NFKC').replaceAll(/\p{Cf}/gu, '');
+    if (/(?:^|\s)(?:password|пароль|api[ _-]?key|токен доступа|client[ _-]?secret)\s*[:=]|\bbearer\s+\S{8,}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/iu.test(normalized))
+      throw Error('Похоже на секрет. Уберите его перед сохранением факта.');
     if (!Number.isSafeInteger(version) || version < 0) throw new Error('Invalid fact version');
 
     return this.db.transaction(() => {
