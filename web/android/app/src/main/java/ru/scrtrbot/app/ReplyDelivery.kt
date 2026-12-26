@@ -1,9 +1,20 @@
 package ru.scrtrbot.app
 
-internal fun diagnosticMessage(host: String, cursor: Long, reason: String) = mapOf(
-    "type" to "notificationDiagnostic", "replyHost" to host, "cursor" to cursor,
-    "id" to 1, "device" to "android", "reason" to reason
-)
+internal class NotificationProtocol private constructor(private val host: String) {
+    companion object {
+        fun negotiate(host: String, version: Any?) =
+            if (version == 1 || version == 1L) NotificationProtocol(host) else null
+    }
+
+    fun diagnostic(cursor: Long, reason: String) = mapOf(
+        "type" to "notificationDiagnostic", "replyHost" to host, "cursor" to cursor,
+        "id" to 1, "device" to "android", "reason" to reason
+    )
+
+    fun states(send: (List<Long>) -> Unit): (Set<Long>) -> Unit = { cursors ->
+        cursors.chunked(128).forEach(send)
+    }
+}
 
 // notify/cancel return before Android updates activeNotifications. A successful
 // binder call alone is not evidence that a card appeared or disappeared.

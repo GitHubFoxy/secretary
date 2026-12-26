@@ -143,7 +143,8 @@ class ReplyService : Service() {
             }
             replyHost = db
             if (db.isNotEmpty() && maximum >= 0)
-                startQueue(ws, confirmed.resumeFrom, maximum, message.optBoolean("replyStates"))
+                startQueue(ws, confirmed.resumeFrom, maximum,
+                    NotificationProtocol.negotiate(db, message.opt("notificationDiagnostics")))
             if (!current(ws)) return
             target = confirmed
             MainActivity.resumed?.openReply()
@@ -158,7 +159,7 @@ class ReplyService : Service() {
             }, 30_000)
         }
 
-        private fun startQueue(ws: WebSocket, previous: Long?, maximum: Long, supportsStates: Boolean) {
+        private fun startQueue(ws: WebSocket, previous: Long?, maximum: Long, protocol: NotificationProtocol?) {
             val prefs = state(this@ReplyService)
             val manager = getSystemService(NotificationManager::class.java)
             fun cards() = manager.activeNotifications.mapNotNullTo(mutableSetOf()) {
@@ -166,8 +167,8 @@ class ReplyService : Service() {
             }
             val existing = try { cards() } catch (_: RuntimeException) { return disconnect(ws) }
             fun diagnostic(cursor: Long, reason: String) {
-                if (current(ws) && cursor > 0)
-                    ws.send(JSONObject(diagnosticMessage(replyHost, cursor, reason)).toString())
+                if (protocol != null && current(ws) && cursor > 0)
+                    ws.send(JSONObject(protocol.diagnostic(cursor, reason)).toString())
             }
             fun later(delay: Long, task: () -> Unit) {
                 handler.postDelayed({ if (current(ws)) task() }, delay)
@@ -199,11 +200,9 @@ class ReplyService : Service() {
                 // Reconnect scans active cards again if Android refused a withdrawal.
                 cancel = { if (!delivery.cancel(it)) disconnect(ws) },
                 diagnostic = ::diagnostic,
-                states = if (!supportsStates) null else { cursors ->
-                    for (batch in cursors.chunked(50)) {
-                        request(ws, JSONObject().put("type", "replyStates")
-                            .put("replyHost", replyHost).put("cursors", JSONArray(batch)), batch.toSet())
-                    }
+                states = protocol?.states { batch ->
+                    request(ws, JSONObject().put("type", "replyStates")
+                        .put("replyHost", replyHost).put("cursors", JSONArray(batch)), batch.toSet())
                 }
             ).also { it.start(previous, maximum, existing) }
         }

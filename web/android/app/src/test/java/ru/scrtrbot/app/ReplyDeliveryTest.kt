@@ -24,6 +24,19 @@ class ReplyDeliveryTest {
         diagnostic = { cursor, reason -> events.add(cursor to reason) }
     )
 
+    @Test fun onlyVersionOneEnablesDiagnosticsAndBatchedStateChecks() {
+        for (version in listOf(null, 0, true, "1", 2)) {
+            assertNull(NotificationProtocol.negotiate("db", version))
+        }
+        val protocol = NotificationProtocol.negotiate("db", 1)!!
+        val batches = mutableListOf<List<Long>>()
+        val checkCards = protocol.states { batches.add(it) }
+        val cards = (1L..257L).toSet()
+        checkCards(cards)
+        assertEquals(listOf(128, 128, 1), batches.map { it.size })
+        assertEquals(cards.toList(), batches.flatten())
+    }
+
     @Test fun disabledAndFailedAreRetryableAndNeverReportedAsShown() {
         enabled = false
         assertFalse(delivery.show(reply))
@@ -47,7 +60,7 @@ class ReplyDeliveryTest {
         assertEquals(reply.cursor to "closed", events.last())
         assertEquals(mapOf("type" to "notificationDiagnostic", "cursor" to reply.cursor,
             "id" to 1, "replyHost" to "db", "device" to "android", "reason" to "closed"),
-            diagnosticMessage("db", reply.cursor, events.last().second))
+            NotificationProtocol.negotiate("db", 1)!!.diagnostic(reply.cursor, events.last().second))
     }
 
     @Test fun failedWithdrawalRequiresReconciliationAndDoesNotClaimClosed() {
