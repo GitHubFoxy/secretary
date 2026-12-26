@@ -10,7 +10,7 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, switchLocks, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { loadDiagnostics, onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, switchLocks, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
   const retries = $derived(sessions.filter(s => s.harnessRetry && (s.id === sessionId || (sessionId === 1 && s.parent_id != null && !s.hidden && !s.internal))));
   const offers = $derived(chatOffers(sessions, sessionId));
   setContext('reportState', () => reportState);
@@ -257,7 +257,7 @@
       {#if m.kind === 'call'}
         <CallRecord call={m} {loadTranscript} />
       {:else}
-        <MessageItem {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
+        <MessageItem loadDiagnostics={sessionId === 1 ? loadDiagnostics : null} {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
       {/if}
     {/each}
     {#each retries as s (s.id)}

@@ -68,7 +68,7 @@ function updateReplies(name, commit) {
   });
 }
 
-export function createReplyNotifications({request, open, native, hosted = false, diagnostic, onSeen}) {
+export function createReplyNotifications({request, open, native, hosted = false, diagnostics, onSeen}) {
   let current, destroyed = false;
   const cards = new Map();
   const timers = new Map();
@@ -98,8 +98,8 @@ export function createReplyNotifications({request, open, native, hosted = false,
   }
 
   function report(host, cursor, reason) {
-    if (!host || current?.host !== host || !cursor || !diagnostic) return;
-    diagnostic({type:'notificationDiagnostic', cursor, id:1, device:'browser', reason})?.catch(() => {});
+    if (!host || current?.host !== host || !cursor || !current.diagnostics) return;
+    request({type:'notificationDiagnostic', replyHost:host, cursor, id:1, device:'browser', reason}).catch(() => {});
   }
 
   function show(host, cursor, text) {
@@ -132,6 +132,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
     if (current && !notificationsEnabled(scope(current.host))) saveBaseline = undefined;
     if (current) for (const timer of current.retries.values()) clearTimeout(timer);
     current = null;
+    diagnostics?.(null);
     for (const [timer, resolve] of timers) {
       clearTimeout(timer);
       resolve();
@@ -139,13 +140,21 @@ export function createReplyNotifications({request, open, native, hosted = false,
     timers.clear();
   }
 
-  function connect(host, maximum, readSync) {
+  function connect(host, maximum, readSync, supported) {
     disconnect();
     const changedHost = host !== lastHost;
     if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host, readSync, confirmed:new Set(), retries:new Map()};
+    const session = current = {host, readSync, diagnostics:supported, confirmed:new Set(), retries:new Map()};
+    if (supported && host) diagnostics?.(async cursor => {
+      if (current !== session || !valid(cursor) || !cursor) throw Error('Запрос устарел');
+      const result = await request({type:'notificationDiagnostics', replyHost:host, cursor, id:1});
+      if (current !== session) throw Error('Подключение изменилось');
+      if (!Array.isArray(result.events)) throw Error('Нет данных диагностики');
+      if (Number.isFinite(result.seenAt)) receive({type:'replySeen', sessionId:1, cursor, seenAt:result.seenAt});
+      return result.events;
+    });
     if (!readSync || !host || changedHost) unconfirmed.clear();
     else {
       const outstanding = [...unconfirmed.values()];
@@ -320,11 +329,11 @@ export function createReplyNotifications({request, open, native, hosted = false,
     if (destroyed) return;
     if (msg.type === 'hello') {
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
-      connect(host, msg.replyCursor, msg.readSync === true);
+      connect(host, msg.replyCursor, msg.readSync === true, msg.notificationDiagnostics === 1);
     } else if (msg.type === 'secretary_reply') current?.live?.(msg);
     else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
       if (msg.replyHost && msg.replyHost !== current.host) return;
-      const sessionId = msg.id ?? msg.sessionId ?? 1;
+      const sessionId = msg.sessionId ?? msg.id ?? 1;
       if (!valid(sessionId) || !sessionId) return;
       confirm(current, {sessionId, cursor:msg.cursor});
       if (sessionId === 1) current.read?.(msg.cursor);

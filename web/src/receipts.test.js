@@ -8,13 +8,13 @@ test('сохранение и постановка в очередь не под
     expect(status.label).toContain('Сохранено на Host');
     expect(status.at).toBeNull();
   }
-  expect(receipt({kind:'user', time:1000, acceptedAt:3000})).toMatchObject({
+  expect(receipt({kind:'user', timeMs:1000, acceptedAt:3000})).toMatchObject({
     label:'Агент принял сообщение', time:1000, at:3000, confirmed:true
   });
 });
 
 test('без отметки просмотра не подставляется время доставки', () => {
-  expect(receipt({kind:'agent', time:500, acceptedAt:1000, seenAt:null})).toMatchObject({
+  expect(receipt({kind:'agent', timeMs:500, acceptedAt:1000, seenAt:null})).toMatchObject({
     confirmed:false, at:null, time:500
   });
   expect(receipt({kind:'agent', seenAt:700})).toMatchObject({confirmed:true, at:700});
@@ -31,4 +31,10 @@ test('опередившая историю отметка применяетс�
   expect(marks.apply(3,{...reply,seenAt:800}).seenAt).toBe(800);
   marks.clear();
   expect(marks.apply(3,reply)).toBe(reply);
+});
+
+test('время события, сохранения и принятия различаются', () => {
+  expect(receipt({kind:'user',timeMs:20,savedAt:10,acceptedAt:30})).toMatchObject({time:20,savedAt:10,at:30});
+  expect(receipt({kind:'user',receivedAt:10})).toMatchObject({time:10,savedAt:10,at:null,confirmed:false});
+  expect(receipt({kind:'user',timeMs:null,savedAt:null,acceptedAt:null})).toMatchObject({time:null,savedAt:null,at:null});
 });

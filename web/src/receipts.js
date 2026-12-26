@@ -5,8 +5,9 @@ export function receipt(message) {
   const label = outgoing
     ? confirmed ? 'Агент принял сообщение' : 'Сохранено на Host. Принятие агентом не подтверждено'
     : confirmed ? 'Вы просмотрели ответ' : 'Просмотр не подтверждён';
-  const time = Number.isFinite(message.time) ? message.time : confirmed ? at : null;
-  return {confirmed, label, time, at:confirmed ? at : null};
+  const savedAt = outgoing ? message.savedAt ?? message.receivedAt ?? null : null;
+  const time = message.timeMs ?? savedAt ?? (confirmed ? at : null);
+  return {confirmed, label, time, savedAt, at:confirmed ? at : null};
 }
 
 // A broadcast can precede the live message or arrive during a history request.
