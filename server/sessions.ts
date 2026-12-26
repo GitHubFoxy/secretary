@@ -141,9 +141,9 @@ export class Sessions {
       throw Error('Настройки сессии изменились');
     return result;
   }
-  saveSwitchSettings(id:unknown, settings:Parameters<SwitchPolicy['save']>[2]) {
+  saveSwitchSettings(id:unknown, settings:Parameters<SwitchPolicy['save']>[2], sourceId:string|null) {
     const session = this.switchTarget(id);
-    this.switches.save(session.id,session.info,settings);
+    this.switches.save(session.id,session.info,settings,sourceId);
     session.recheckSwitch();
     return this.switchSettings(id);
   }

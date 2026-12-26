@@ -130,6 +130,7 @@ export function openDatabase(path: string) {
   // A harness id can outlive many turns. Only acceptance of this turn permits a continuation.
   db.run('CREATE TABLE IF NOT EXISTS pending_reports (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, text TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS active_turns (session_id INTEGER PRIMARY KEY)');
+  addColumn('active_turns', 'substitute_id INTEGER');
   addColumn('active_turns', 'delegated INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'launch_failures INTEGER');
   // Stable client message identities survive queue resolution and process restarts.

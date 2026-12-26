@@ -53,6 +53,7 @@ function repeatedIntro(turn: ActiveTurn, text: string) {
 
 type ActiveTurn = {
   unrestrictedCodex?: boolean;
+  returnPrimary?: boolean;
   delegationIntro?: string;
   delegationErrors?: Map<string | symbol, string>;
   preview?: string;
@@ -691,11 +692,15 @@ export class Session {
   recoverInterrupted(hadHarnessSession: boolean) {
     this.db.transaction(() => {
       this.db.query("UPDATE sessions SET status = 'interrupted' WHERE id = ?").run(this.id);
-      const accepted = this.db.query<{delegated: ReportRoute}, [number]>(
-        'DELETE FROM active_turns WHERE session_id = ? RETURNING delegated'
+      const accepted = this.db.query<{substitute_id:number|null; delegated: ReportRoute}, [number]>(
+        'DELETE FROM active_turns WHERE session_id = ? RETURNING substitute_id, delegated'
       ).get(this.id);
       const prior = this.db.query<{id:number},[number]>("SELECT id FROM request_steps WHERE session=? AND state='accepted' ORDER BY input DESC LIMIT 1").get(this.id);
       this.db.run("UPDATE request_steps SET state='unknown' WHERE session=? AND state='accepted'",[this.id]);
+      if (accepted?.substitute_id != null) {
+        writeEvent(this.db,this.id,{type:'substitute_interrupted',queueId:accepted.substitute_id});
+        return;
+      }
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();
@@ -878,25 +883,25 @@ export class Session {
   }
 
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
-  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}) {
+  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;recovering:boolean;expiresAt:number}) {
     const substitute = selection?.substitute;
     const target = substitute ? {
       ...this.row, harness:selection.route.harness, model:selection.route.model,
       reasoning:selection.route.reasoning, harness_session_id:null,
     } : this.row;
-    if (!compact && this.row.node_id === null && !this.queue.claim(items,JSON.stringify([
-      this.row.harness,this.row.model,this.row.reasoning,this.switches?.source(this.row)?.id
-    ]),selection?.expiresAt)) {
-      this.setStatus('interrupted');
-      this.queue.publishQueue();
-      return;
-    }
-    const recovering = !!selection || items.some(item => this.queue.expiry(item.id));
     const run = this.resolveTurn(target);
     if (!run) {
       if (compact) throw new Error('Машина или harness недоступны');
       this.queue.publishQueue();
       if (this.info.status === 'running') this.setStatus('interrupted');
+      return;
+    }
+    const claim = compact || this.row.node_id !== null ? {recovering:false} : this.queue.claim(items,JSON.stringify([
+      this.row.harness,this.row.model,this.row.reasoning,this.switches?.source(this.row)?.id
+    ]),selection?.expiresAt,selection?.recovering);
+    if (!claim) {
+      this.setStatus('interrupted');
+      this.queue.publishQueue();
       return;
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
@@ -964,8 +969,15 @@ export class Session {
       if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
         turn.todoKey = crypto.randomUUID();
       let confirmed = false;
+      let verified = !selection;
       const options: TurnOptions = {
-        verifySubscription: selection ? () => this.switches!.verify(this.id, selection.route, !!substitute) : undefined,
+        verifySubscription: selection ? async () => {
+          verified = await this.switches!.verify(this.id,selection.route,!!substitute);
+          if (!verified) {
+            turn.returnPrimary = true;
+            throw Error('Основная подписка восстановилась');
+          }
+        } : undefined,
         todoKey:turn.todoKey,
         subscriptionAccount: selection?.route.account,
         legacyProcedureCheck: !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
@@ -996,7 +1008,7 @@ export class Session {
           if (substitute && (this.info.hidden || this.info.orphaned_worker || this.db.query(
             'SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get()))
             throw Error('Замещение недоступно');
-          if (selection && (!confirmed || Date.now() >= selection.expiresAt || this.nextModel || this.cancelled() ||
+          if (selection && (!verified || !confirmed || Date.now() >= selection.expiresAt || this.nextModel || this.cancelled() ||
               turn.interrupt.signal.aborted || turn.stop.signal.aborted || this.revoked ||
               (substitute && this.switchOffer?.state !== 'switching')))
             throw Error('Разовый маршрут не подтверждён');
@@ -1009,14 +1021,18 @@ export class Session {
           this.queue.accept(items, () => {
             if (substitute) {
               this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?',[this.id]);
-              this.row.harness_session_id = null;
+              this.db.run('INSERT OR REPLACE INTO active_turns(session_id,substitute_id) VALUES(?,?)',[this.id,items[0].id]);
+              writeEvent(this.db,this.id,{type:'substitute_accepted',queueId:items[0].id,model:target.model});
             }
-            if (!recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           });
           turn.delivery = 'accepted';
-          if (substitute) this.switches?.changed();
+          if (substitute) {
+            this.row.harness_session_id = null;
+            this.switches?.changed();
+          }
         },
         onPreview: turn.replies || pilot || compact || turn.voice || sent.size ? undefined : text => {
           if (this.turn !== turn || turn.delivery !== 'accepted') return;
@@ -1123,7 +1139,7 @@ export class Session {
       } else if (completed && !turn.reply && !turn.replies?.sent.size && !turn.userInterrupt && !turn.stop.signal.aborted) {
         this.onReplies?.([]);
       }
-      if (!completed && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
+      if (!completed && !turn.returnPrimary && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
         if (compact) this.emit({type:'error', message:'Не удалось сжать контекст'});
         else if (turn.delivery !== 'accepted') this.emit({type:'error', ...delivery, message:'Агент завершился без подтверждения сообщения'});
       }
@@ -1131,7 +1147,7 @@ export class Session {
       turn.reply?.receipt?.resolve(false);
       completed = false;
       // A turn interrupted for an urgent message restarts at once, so its error is not shown.
-      if (!turn.stop.signal.aborted && (compact || !turn.restarting)) {
+      if (!turn.returnPrimary && !turn.stop.signal.aborted && (compact || !turn.restarting)) {
         if (selection) this.switches?.defer(selection.route,error);
         launchError = error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
@@ -1223,6 +1239,11 @@ export class Session {
     // A turn interrupted for an urgent message is not finished: status stays running, no report.
     if (!this.stopped && !turn.stop.signal.aborted && turn.restarting && !completed && this.queue.length) { void this.next(); return; }
     const launchFailed = turn.items.some(item => this.queue.has(item));
+    if (launchFailed && !this.stopped && turn.returnPrimary && turn.delivery === 'waiting' &&
+        !turn.stop.signal.aborted && !turn.userInterrupt && this.switches?.returnToPrimary(this.id,turn.items[0].id)) {
+      void this.next();
+      return;
+    }
     if (launchFailed && !this.stopped && this.row.node_id === null) {
       this.queue.recordFailure(turn.items, turn.limit ? {quota:true} : this.switchOffer?.state === 'switching' ? {blocked:true} : failure);
       const { items, delay } = this.queue.select('retry');

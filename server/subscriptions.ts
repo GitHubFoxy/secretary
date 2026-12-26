@@ -33,9 +33,15 @@ export function quotaWindows(windows: { used: number; limited?: boolean; reset?:
 export function codexQuota(data: any, id: string) {
   const groups = data?.rateLimitsByLimitId;
   const snapshot = groups && Object.keys(groups).length ? groups[id] : data?.rateLimits;
-  if (!snapshot || snapshot.limitId !== id || snapshot.credits?.hasCredits || snapshot.credits?.unlimited)
+  if (!snapshot || snapshot.limitId !== id || snapshot.credits?.hasCredits !== false || snapshot.credits?.unlimited !== false ||
+      !snapshot.primary || !snapshot.secondary)
     throw Error('Группа подписки Codex не подтверждена');
-  const quota = quotaWindows([snapshot.primary, snapshot.secondary].filter(Boolean).map(w => ({
+  const windows = [snapshot.primary,snapshot.secondary];
+  if (windows.some(w => !Number.isSafeInteger(w.windowDurationMins) || w.windowDurationMins <= 0 ||
+      !Number.isSafeInteger(w.resetsAt) || w.resetsAt * 1000 <= Date.now()) ||
+      snapshot.primary.windowDurationMins === snapshot.secondary.windowDurationMins)
+    throw Error('Окна подписки Codex не подтверждены');
+  const quota = quotaWindows(windows.map(w => ({
     used: w.usedPercent, reset: w.resetsAt * 1000,
   })));
   if (snapshot.rateLimitReachedType && quota.left > 0) throw Error('Противоречивые данные Codex');
@@ -49,6 +55,9 @@ async function quota(route: Route) {
 }
 
 export function goQuota(windows:import('./opencode-limits').OpencodeWindow[], now = Date.now()) {
+  if (windows.length !== 3 || !['rolling','weekly','monthly'].every(id =>
+      windows.some(w => w.id === id && typeof w.limited === 'boolean')))
+    throw Error('Окна подписки Go не подтверждены');
   const effective = opencodeWindows(windows, now);
   const result = quotaWindows(windows.map(w => ({ used: w.percent, limited: w.limited, reset: Date.parse(w.resetsAt ?? '') })), now);
   if (effective.some(w => w.waitingForRefresh)) result.retryAt = undefined;

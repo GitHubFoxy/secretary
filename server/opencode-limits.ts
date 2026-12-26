@@ -14,7 +14,7 @@ export function parseOpencodeLimits(data: any): OpencodeLimits {
   const windows: OpencodeWindow[] = [];
   for (const id of ['rolling', 'weekly', 'monthly'] as const) {
     const meter = usage[id];
-    if (!meter || typeof meter.percent !== 'number') throw new Error('OpenCode вернул лимиты без окна ' + id);
+    if (!meter || !['ok','rate-limited'].includes(meter.status) || !Number.isFinite(meter.percent) || meter.percent < 0 || meter.percent > 100) throw new Error('OpenCode вернул лимиты без окна ' + id);
     windows.push({ id, percent: meter.percent, ...(typeof meter.resetsAt === 'string' ? { resetsAt: meter.resetsAt } : {}), limited: meter.status === 'rate-limited' });
   }
   return { windows };

@@ -43,6 +43,16 @@ export class SwitchPolicy {
       throw error;
     }
   }
+  returnToPrimary(id:number, queueId:number) {
+    const p = this.pending(id);
+    if (!p || p.offer.state !== 'switching' || p.offer.queueId !== queueId) return false;
+    p.offer.state = 'waiting';
+    p.offer.reason = 'Проверяем восстановившуюся основную подписку';
+    p.decision = 'wait';
+    this.store(id,p);
+    return true;
+  }
+
   block(id:number) {
     const p = this.pending(id);
     if (!p) return;
@@ -53,12 +63,21 @@ export class SwitchPolicy {
 
   async verify(id:number,route:Route,substitute:boolean) {
     const { left } = await this.quota(route);
-    const offer = this.pending(id)?.offer;
+    const pending = this.pending(id);
+    const offer = pending?.offer;
     if (substitute && (offer?.state !== 'switching' || offer.candidate?.id !== route.id || !offer.reserve))
       throw Error('Разрешение на замещение устарело');
+    if (substitute) {
+      const source = this.provider.routes.find(r => r.id === pending?.source);
+      if (!source || this.cooldown(source)) throw Error('Не удалось проверить основной маршрут');
+      const current = await this.quota(source);
+      if (current.left > 0) return false;
+      if (current.left !== 0) throw Error('Исчерпание основной подписки не подтверждено');
+    }
     const floor = substitute ? offer!.reserve! + route.maxDebit : route.maxDebit;
     if (this.cooldown(route) || !Number.isFinite(left) || left < floor)
       throw Error('Остаток подписки не подтверждён');
+    return true;
   }
 
   source(model: Model) {
@@ -106,11 +125,12 @@ export class SwitchPolicy {
     const candidates:Candidate[] = [];
     const settings = this.settings(id,source);
     for (const route of this.alternatives(source)) candidates.push(await this.candidate(route,settings.reserve));
-    return {id,settings:this.settings(id,source),candidates};
+    return {id,sourceId:source?.id ?? null,settings:this.settings(id,source),candidates};
   }
 
-  save(id:number, model:Model, value:Settings) {
+  save(id:number, model:Model, value:Settings, sourceId:string|null) {
     const source = this.source(model);
+    if (sourceId !== (source?.id ?? null)) throw Error('Основной маршрут изменился. Обновите настройки');
     if (!value || !['ask','auto','wait'].includes(value.mode) || ![null,5,10,20].includes(value.reserve) ||
         typeof value.allowContext !== 'boolean' || typeof value.equivalent !== 'boolean' ||
         (value.candidateId !== null && !this.alternatives(source).some(r => r.id === value.candidateId)))
@@ -231,6 +251,6 @@ export class SwitchPolicy {
       this.publish();
     }
     this.active.add(route.account);
-    return {route,substitute,expiresAt:offer.expiresAt,release:()=>this.active.delete(route.account)};
+    return {route,substitute,recovering:!!prior,expiresAt:offer.expiresAt,release:()=>this.active.delete(route.account)};
   }
 }

@@ -245,6 +245,10 @@ test('отмена удаляет продолжения Specialist и Worker д
   await Bun.sleep(0);
   hitLimit(calls[0]);
   await Bun.sleep(0);
+  expect(sessions.schedules.list([task, worker.id])).toEqual([]);
+  // Older versions could leave both continuations scheduled after ACK.
+  for (const id of [task,worker.id])
+    db.run("INSERT INTO schedules(session_id,text,next_run) VALUES (?, 'продолжение', ?)",[id,Date.now()+3600000]);
   expect(sessions.schedules.list([task, worker.id])).toHaveLength(2);
   // Worker reported to the busy Specialist, so its next turn is already running.
   expect(sessions.get(task).info.status).toBe('running');
