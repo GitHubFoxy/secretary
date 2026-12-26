@@ -822,7 +822,7 @@ export class Session {
       return;
     }
     const source = this.switches?.source(this.row);
-    if (!this.switches || this.row.node_id !== null || (!source && !pending)) return this.runTurn(items,false);
+    if (!this.switches || this.row.node_id !== null || (!source && !pending && !this.switches.requiresRoute(this.row))) return this.runTurn(items,false);
     const item = items[0];
     const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
       !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&

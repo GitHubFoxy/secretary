@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
 import { matches, type Model, type Route, type Subscriptions } from './subscriptions';
 import { lifetime, launchFailure } from './retry';
 
+type Pair = Pick<Model,'harness'|'model'> & {sourceId:string;routes:Route[]};
 type Settings = {
   mode: 'ask'|'wait'|'auto'; candidateId: string|null; reserve: 5|10|20|null;
   allowContext: boolean; equivalent: boolean;
 };
-type Candidate = Pick<Route,'id'|'harness'|'model'|'subscription'> & {
-  label: string; available: boolean; reason: string|null;
+type Candidate = Pick<Route,'id'|'harness'|'model'|'subscription'|'reasoning'> & {
+  maxReserve?: number; label: string; available: boolean; reason: string|null;
 };
 type Offer = {
   queueId: number; version: number; state:'ask'|'waiting'|'switching'|'blocked';
@@ -84,12 +86,29 @@ export class SwitchPolicy {
     return this.provider.routes.find(route => matches(route,model));
   }
 
-  private settings(id:number, source?:Route):Settings {
-    const row = this.db.query('SELECT source,settings FROM switch_settings WHERE session=?').get(id) as any;
-    if (!row) return initial;
+  // The full OpenCode model ID includes the provider prefix. Pin consent to
+  // the exact configured routes too, so changing accounts requires a new rule.
+  private pair({harness,model}:Pick<Model,'harness'|'model'>) {
+    const routes = this.provider.routes.filter(r => r.harness === harness && r.model === model);
+    const sourceId = createHash('sha256').update(JSON.stringify([harness,model,routes.map(r=>r.id).sort()])).digest('hex');
+    return {harness,model,sourceId,routes};
+  }
+
+  sources(models: Model[]) {
+    const unique = new Map<string,Pair>();
+    for (const model of [...this.provider.routes,...models]) {
+      const key = JSON.stringify([model.harness,model.model]);
+      if (!unique.has(key)) unique.set(key,this.pair(model));
+    }
+    return [...unique.values()];
+  }
+
+  private settings(pair:Pair):Settings {
+    const row = this.db.query('SELECT source,settings FROM switch_rules WHERE harness=? AND model=?')
+      .get(pair.harness,pair.model) as {source:string;settings:string}|null;
+    if (!row || row.source !== pair.sourceId) return initial;
     const value = JSON.parse(row.settings);
-    if (row.source !== (source?.id ?? '')) return initial;
-    if (value.candidateId && !this.alternatives(source).some(route => route.id === value.candidateId)) return initial;
+    if (value.candidateId && !this.alternatives(pair.routes[0]).some(route => route.id === value.candidateId)) return initial;
     return value;
   }
 
@@ -101,6 +120,7 @@ export class SwitchPolicy {
     const {id,harness,model,subscription,reasoning} = route;
     const label = model + ' · ' + reasoning;
     let reason:string|null = null;
+    let maxReserve: number|undefined;
     let discovered = false;
     try {
       const models = await this.provider.catalog(harness,true);
@@ -112,41 +132,62 @@ export class SwitchPolicy {
       else if (this.active.has(route.account)) reason = 'Подписка занята';
       else {
         const {left} = await this.quota(route);
-        if (!Number.isFinite(left) || left < (reserve ?? 0) + route.maxDebit) reason = 'Недостаточно остатка с учётом резерва';
+        if (Number.isFinite(left)) maxReserve = left - route.maxDebit;
+        if (maxReserve === undefined || maxReserve < (reserve ?? 0)) reason = 'Недостаточно остатка с учётом резерва';
       }
     } catch {
       reason = discovered ? 'Не удалось подтвердить доступность подписки' : 'Не удалось загрузить каталог моделей';
     }
-    return {id,harness,model,subscription,label,available:!reason,reason};
+    return {id,harness,model,subscription,reasoning,label,maxReserve,available:!reason,reason};
   }
 
-  async view(id:number, model:Model) {
-    const source = this.source(model);
+  private revision(pair:Pair) {
+    return this.db.query<{revision:number},[string,string]>('SELECT revision FROM switch_rules WHERE harness=? AND model=?')
+      .get(pair.harness,pair.model)?.revision ?? 0;
+  }
+
+  requiresRoute(model:Model) {
+    const pair = this.pair(model);
+    return pair.routes.length > 0 && this.revision(pair) > 0;
+  }
+
+  async view(pair:Pair) {
+    const {sourceId,routes} = pair;
+    const source = routes[0];
     const candidates:Candidate[] = [];
-    const settings = this.settings(id,source);
+    const settings = this.settings(pair);
     for (const route of this.alternatives(source)) candidates.push(await this.candidate(route,settings.reserve));
-    return {id,sourceId:source?.id ?? null,settings:this.settings(id,source),candidates};
+    return {sourceId,revision:this.revision(pair),settings:this.settings(pair),candidates};
   }
 
-  save(id:number, model:Model, value:Settings, sourceId:string|null) {
-    const source = this.source(model);
-    if (sourceId !== (source?.id ?? null)) throw Error('Основной маршрут изменился. Обновите настройки');
+  save(pair:Pair, value:Settings, revision:unknown) {
+    const {sourceId,harness,model,routes} = pair;
+    const source = routes[0];
+    if (routes.some(r => r.account !== source.account || r.limitId !== source.limitId))
+      throw Error('Для этой модели настроены разные подписки');
     if (!value || !['ask','auto','wait'].includes(value.mode) || ![null,5,10,20].includes(value.reserve) ||
         typeof value.allowContext !== 'boolean' || typeof value.equivalent !== 'boolean' ||
         (value.candidateId !== null && !this.alternatives(source).some(r => r.id === value.candidateId)))
       throw Error('Неверные настройки замещения');
     const {mode,candidateId,reserve,allowContext,equivalent} = value;
-    const pending = this.pending(id);
-    if (pending?.offer.state === 'switching') throw Error('Разовый запуск уже начался');
-    this.db.run('INSERT OR REPLACE INTO switch_settings(session,source,settings) VALUES(?,?,?)',
-      [id,source?.id ?? '', JSON.stringify({mode,candidateId,reserve,allowContext,equivalent})]);
-    if (pending && pending.offer.state !== 'blocked') {
-      pending.offer.canContinue = false;
-      pending.offer.state = 'waiting';
-      pending.offer.candidate = null;
-      pending.decision = undefined;
-      this.store(id,pending);
-    }
+    this.db.transaction(() => {
+      if (revision !== this.revision(pair)) throw Error('Правило уже изменилось. Откройте настройки заново');
+      const rows = this.db.query('SELECT session,data FROM switch_pending').all() as {session:number;data:string}[];
+      for (const row of rows) {
+        const pending:Pending = JSON.parse(row.data);
+        if (!routes.some(r => r.id === pending.source)) continue;
+        if (pending.offer.state === 'switching') throw Error('Разовый запуск уже начался');
+        if (pending.offer.state === 'blocked') continue;
+        pending.offer.canContinue = false;
+        pending.offer.state = 'waiting';
+        pending.offer.candidate = null;
+        if (pending.decision !== 'wait') pending.decision = undefined;
+        this.store(row.session,pending,false);
+      }
+      this.db.run('INSERT OR REPLACE INTO switch_rules(harness,model,source,settings,revision) VALUES(?,?,?,?,?)',
+        [harness,model,sourceId,JSON.stringify({mode,candidateId,reserve,allowContext,equivalent}),Number(revision)+1]);
+    })();
+    this.publish();
   }
 
   pending(id:number):Pending|undefined {
@@ -189,13 +230,14 @@ export class SwitchPolicy {
 
   async check(id:number, queueId:number, source:Route|undefined, eligible:boolean, valid:()=>boolean, expires?:number) {
     const prior = this.pending(id);
-    const settings = this.settings(id,source);
+    const pair = source && this.pair(source);
+    const settings = pair ? this.settings(pair) : initial;
     const offer:Offer = {queueId,version:prior?.offer.version ?? 0,state:'waiting',candidate:null,
       reason:'',retryAt:null,expiresAt:prior?.offer.expiresAt ?? expires ?? Date.now()+lifetime,
       reserve:settings.reserve,canContinue:false};
     const p:Pending = {offer,source:prior?.source ?? source?.id ?? '',decision:prior?.decision};
     const current = () => valid() && this.pending(id)?.offer.version === prior?.offer.version &&
-      JSON.stringify(this.settings(id,source)) === JSON.stringify(settings);
+      JSON.stringify(pair ? this.settings(pair) : initial) === JSON.stringify(settings);
     function wait(reason:string, state:Offer['state']='waiting', at=Date.now()+60_000) {
       offer.state = state;
       if (state !== 'ask') offer.canContinue=false;
@@ -203,7 +245,8 @@ export class SwitchPolicy {
       return {wait:Math.min(offer.expiresAt,at) - Date.now()};
     }
     const choose = async () => {
-      if (!source || p.source !== source.id) return wait('Маршрут изменился','blocked');
+      if (!source) return wait('Не подтверждён маршрут модели и reasoning','blocked');
+      if (p.source !== source.id) return wait('Маршрут изменился','blocked');
       if (Date.now() >= offer.expiresAt) return wait('Срок ожидания истёк','blocked');
       if (prior?.offer.state === 'switching' || prior?.offer.state === 'blocked')
         return wait('Нужна проверка поручения','blocked');

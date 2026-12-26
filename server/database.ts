@@ -71,6 +71,8 @@ export function openDatabase(path: string) {
     intent TEXT NOT NULL, settings TEXT NOT NULL, pending INTEGER NOT NULL
   )`);
   db.run('CREATE UNIQUE INDEX IF NOT EXISTS next_model ON model_changes(session_id) WHERE pending=1');
+  // Legacy session consent must never become a shared rule.
+  db.run('CREATE TABLE IF NOT EXISTS switch_rules(harness TEXT, model TEXT, source TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(harness,model))');
   db.run('CREATE TABLE IF NOT EXISTS switch_settings(session INTEGER PRIMARY KEY, source TEXT NOT NULL, settings TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS switch_decisions(uuid TEXT PRIMARY KEY COLLATE NOCASE, intent TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS subscription_wait(scope TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)');
