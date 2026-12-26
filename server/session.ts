@@ -883,7 +883,7 @@ export class Session {
   }
 
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
-  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;recovering:boolean;expiresAt:number}) {
+  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}) {
     const substitute = selection?.substitute;
     const target = substitute ? {
       ...this.row, harness:selection.route.harness, model:selection.route.model,
@@ -898,7 +898,7 @@ export class Session {
     }
     const claim = compact || this.row.node_id !== null ? {recovering:false} : this.queue.claim(items,JSON.stringify([
       this.row.harness,this.row.model,this.row.reasoning,this.switches?.source(this.row)?.id
-    ]),selection?.expiresAt,selection?.recovering);
+    ]),selection?.expiresAt);
     if (!claim) {
       this.setStatus('interrupted');
       this.queue.publishQueue();

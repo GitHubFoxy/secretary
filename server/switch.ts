@@ -251,6 +251,6 @@ export class SwitchPolicy {
       this.publish();
     }
     this.active.add(route.account);
-    return {route,substitute,recovering:!!prior,expiresAt:offer.expiresAt,release:()=>this.active.delete(route.account)};
+    return {route,substitute,expiresAt:offer.expiresAt,release:()=>this.active.delete(route.account)};
   }
 }

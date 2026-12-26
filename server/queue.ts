@@ -126,8 +126,9 @@ export class MessageQueue {
   }
 
   // Count every launch, including a process lost before its first dispatch callback.
-  claim(batch: Message[], route: string, expiresAt?:number, recovering=false) {
+  claim(batch: Message[], route: string, expiresAt?:number) {
     return this.db.transaction(() => {
+      let recovering = false;
       const claims: {id:number;count:number}[] = [];
       for (const item of batch) {
         const row = this.db.query(`SELECT json_extract(images,'$.launchRoute') route,
@@ -162,7 +163,7 @@ export class MessageQueue {
   select(mode: Selection, queueId?: number) {
     const expired = this.items.filter(item => item.jobUntil && item.jobUntil <= Date.now() && !item.delivering && !item.uncertain);
     if (expired.length) this.drop(expired, 'cancelled');
-    if (queueId) return {items:this.available.filter(item => item.id === queueId),delay:0};
+    if (queueId && !expired.some(item => item.id === queueId)) return {items:this.available.filter(item => item.id === queueId),delay:0};
     if (typeof mode === 'object') return { items: [mode.manual], delay: 0 };
     const batch = this.peek();
     for (const item of batch) {

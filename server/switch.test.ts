@@ -341,3 +341,43 @@ test('маршрут уже запущенной операции закрепл
   expect(a.calls).toHaveLength(1);
   expect(child.queue.length).toBe(1);
 });
+
+test('ожидание квоты до первого запуска сохраняет восстановление основного хода', async()=>{
+  const {target,calls,db,quota}=await setup();
+  target.send('работа');
+  await tick();
+  expect(target.switchOffer?.state).toBe('waiting');
+  quota.codex=80;
+  target.recheckSwitch();
+  await tick();
+  const {options}=calls[0];
+  options.onSessionId('thread');
+  options.onModel!(options.model,'high');
+  await options.verifySubscription!();
+  options.onDispatching();
+  options.onAccepted();
+  expect(db.query('SELECT session_id FROM active_turns WHERE session_id=?').get(target.id)).toBeTruthy();
+  const restored=await setup(db,target.id);
+  restored.quota.codex=80;
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+});
+
+test('просроченное фоновое событие освобождает очередь владельца',async()=>{
+  const {target,calls,quota}=await setup();
+  const jobUntil=Date.now()+150;
+  target.queue.add('фоновое событие',[],false,false,undefined,[],{jobUntil});
+  target.resumePending();
+  await tick();
+  expect(target.switchOffer?.expiresAt).toBe(jobUntil);
+  target.send('следующее сообщение');
+  quota.codex=80;
+  await Bun.sleep(160);
+  target.recheckSwitch();
+  await tick();
+  expect(target.switchOffer).toBeNull();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toContain('следующее сообщение');
+  expect(calls[0].text).not.toContain('фоновое событие');
+});
