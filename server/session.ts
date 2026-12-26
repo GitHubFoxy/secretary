@@ -1064,6 +1064,7 @@ export class Session {
           event = memoryEvents.filter(event);
           if (!event) return;
           if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
+          if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
           const retry = event.params?.update?._meta?.['opencode/retry'];
           if (retry || (event.method === 'error' && event.params?.willRetry)) {
             const at = Date.parse(retry?.nextRetryAt);
@@ -1234,7 +1235,7 @@ export class Session {
         !turn.stop.signal.aborted && !turn.interrupt.signal.aborted && !turn.mismatch && !this.nextModel &&
         !this.queue.length && !turn.inbox.latest) {
       try {
-        if (turn.learning.valid()) this.example = turn.learning.finish(turn.answer);
+        if (turn.learning.valid()) this.example = turn.learning.finish(turn.answer) || undefined;
       } catch { console.warn('Не удалось записать обученную процедуру'); }
     }
     if (!turn.pilot && turn.directOwner && direct?.clientMessageId && completed && turn.reply && !failure &&

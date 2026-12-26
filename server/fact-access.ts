@@ -1,3 +1,4 @@
+import {artifactLearning} from './artifact-learning';
 import { writeEvent } from './database';
 import { preferences } from './commitments';
 import type { Database } from 'bun:sqlite';
@@ -66,7 +67,7 @@ export class FactAccess {
     if (!this.vault || !this.eligible(row) || row.harness==='agy' || row.hidden ||
         (row.id!==SECRETARY_ID && isInternal(row))) return;
     const {vault,scope,epoch} = this.textTarget(row.id);
-    const plan = prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous);
+    const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) || prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous);
     if (!plan) return;
     const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
     const valid = () => {
