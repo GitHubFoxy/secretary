@@ -686,7 +686,7 @@
     }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
-      decisions.sync();
+      decisions.sync(msg.sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();

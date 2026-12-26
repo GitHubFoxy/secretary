@@ -54,7 +54,7 @@ test('оба чата блокируют конкурирующие решени
   }, value => locks = value);
   const first = decisions.send(2, offer, 'continue');
   expect(locks.get(offerKey(2, {...offer})).pending).toBe(true);
-  decisions.sync();
+  decisions.sync([]);
   await decisions.send(2, {...offer}, 'wait');
   await decisions.send(2, offer, 'continue');
   const next = decisions.send(2, {...offer, version:4}, 'wait');
@@ -76,8 +76,12 @@ for (const failure of [{uncertain:true}, {disconnected:true, dispatched:true}]) 
     await expect(decisions.send(2, offer, 'wait')).rejects.toThrow();
     expect(sent).toHaveLength(2);
     expect(sent[1]).toEqual(sent[0]);
-    decisions.sync();
-    await expect(decisions.send(2, offer, 'continue')).rejects.toThrow();
+    decisions.sync([{id:2, switchOffer:{...offer}}, {id:3, switchOffer:null}]);
+    await decisions.send(2, offer, 'continue');
+    expect(sent).toHaveLength(2);
+    const fresh = {...offer, version:4};
+    decisions.sync([{id:2, switchOffer:fresh}]);
+    await expect(decisions.send(2, fresh, 'continue')).rejects.toThrow();
     expect(sent.at(-1).decision).toBe('continue');
   });
 }

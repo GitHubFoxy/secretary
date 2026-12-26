@@ -46,8 +46,9 @@ export function decisionLocks(request, publish) {
     publish(new Map(locks));
   }
   return {
-    sync() {
-      for (const [key, lock] of locks) if (!lock.pending) update(key, null);
+    sync(sessions) {
+      const active = new Set(sessions.filter(s => s.switchOffer).map(s => offerKey(s.id, s.switchOffer)));
+      for (const [key, lock] of locks) if (!lock.pending && !active.has(key)) update(key, null);
     },
     async send(id, offer, decision) {
       const key = offerKey(id, offer);
