@@ -216,10 +216,7 @@
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
-    <div class="flex flex-col items-start">
-      <p data-seen={m.seenAt != null || undefined} data-reply={m.cursor} class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
-      {#if m.cursor}<Receipt message={m} />{/if}
-    </div>
+    <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">

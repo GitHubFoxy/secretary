@@ -20,7 +20,7 @@ export function replyReceipts() {
       if (marks.size > 1024) marks.delete(marks.keys().next().value);
     },
     apply(id, message) {
-      if (message.kind !== 'agent' && message.kind !== 'error') return message;
+      if (message.kind !== 'agent') return message;
       const seenAt = marks.get(id + ':' + message.cursor);
       return seenAt == null || message.seenAt != null ? message : {...message, seenAt};
     },

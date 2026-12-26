@@ -28,6 +28,7 @@ test('опередившая историю отметка применяетс�
   expect(marks.apply(1,reply).seenAt).toBeNull();
   expect(marks.apply(3,{...reply,cursor:9}).seenAt).toBeNull();
   expect(marks.apply(3,{...reply,kind:'user'}).seenAt).toBeNull();
+  expect(marks.apply(3,{...reply,kind:'error'}).seenAt).toBeNull();
   expect(marks.apply(3,{...reply,seenAt:800}).seenAt).toBe(800);
   marks.clear();
   expect(marks.apply(3,reply)).toBe(reply);
