@@ -3,6 +3,7 @@
   const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   import AgentSkills from './AgentSkills.svelte';
+  import TextSkills from './TextSkills.svelte';
   let managed = $state(false);
   let { agent, connected, request, onback, onprocedures } = $props();
   let skills = $state([]), selected = $state(null), error = $state('');
@@ -47,6 +48,9 @@
           <button class="btn-ghost" onclick={onprocedures}>Процедурные навыки и предложения</button>
         </div>
         {#key JSON.stringify([agent?.id, agent?.folder, agent?.harness, agent?.model, agent?.hidden, agent?.orphaned_worker])}
+          {#if connected && agent?.id && agent.node_id == null}
+            <TextSkills {agent} {request} />
+          {/if}
           <AgentSkills {agent} {connected} {request} />
         {/key}
       </div>

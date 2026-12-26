@@ -5,7 +5,9 @@ import { Evolution, type Kind } from './evolution';
 import { AutoSkills } from './auto-skills';
 import { Facts } from './facts';
 import type { Memory } from './memory';
-import { isSpecialist, SECRETARY_ID, type SessionRow } from './session';
+import { TextVault } from './text-vault';
+import { prepareText, type Example } from './text-learning';
+import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
 import type { Sessions } from './sessions';
 
 // A Host database belongs to one Owner. Paths and human-readable names are never capabilities.
@@ -18,7 +20,13 @@ export class FactAccess {
   readonly evolution: Evolution;
   readonly skills: AutoSkills;
 
-  constructor(private db: Database, private sessions: Sessions) {
+  private vault?:TextVault;
+
+  constructor(private db: Database, private sessions: Sessions, textRoot?:string) {
+    if (textRoot) {
+      try { this.vault = new TextVault(db,textRoot); }
+      catch { console.error('Хранилище процедур недоступно. Текстовое обучение отключено.'); }
+    }
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
@@ -27,6 +35,47 @@ export class FactAccess {
     )`);
     db.run('CREATE TABLE IF NOT EXISTS fact_epochs (scope TEXT PRIMARY KEY, epoch INTEGER NOT NULL)');
     db.run('CREATE INDEX IF NOT EXISTS fact_scope ON fact_bindings(scope)');
+  }
+
+  private textTarget(id:number) {
+    const session = this.sessions.getLocal(id);
+    session.requireAccess();
+    const row = session.info;
+    if (!this.vault || !this.eligible(row) || row.hidden || (id!==SECRETARY_ID && isInternal(row)) ||
+        !this.sessions.harnesses.includes(row.harness) || row.harness==='agy') throw Error('Процедуры недоступны');
+    const {scope} = this.binding(row);
+    return {vault:this.vault,scope,epoch:this.epoch(scope)};
+  }
+
+  textSkills(id:number) {
+    const {vault,scope,epoch} = this.textTarget(id);
+    return {scope,epoch,items:vault.list(scope,epoch)};
+  }
+
+  rollbackText(cmd:Target & {epoch:number;name:string;version:number;expected:number}) {
+    const {vault,scope,epoch} = this.textTarget(cmd.id);
+    if (scope!==cmd.scope || epoch!==cmd.epoch) throw Error('Обновите список процедур');
+    this.change(scope,()=>{
+      vault.rollback(scope,epoch,cmd.name,cmd.version,cmd.expected);
+      return true;
+    });
+    return this.textSkills(cmd.id);
+  }
+
+  prepare(row:SessionRow,input:string,previous?:Example) {
+    if (!this.vault || !this.eligible(row) || row.harness==='agy' || row.hidden ||
+        (row.id!==SECRETARY_ID && isInternal(row))) return;
+    const {vault,scope,epoch} = this.textTarget(row.id);
+    const plan = prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous);
+    if (!plan) return;
+    const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
+    const valid = () => {
+      const current=this.textTarget(row.id);
+      const info=this.sessions.get(row.id).info;
+      return current.scope===scope && current.epoch===epoch && info.model===model &&
+        info.harness===harness && boundary===this.afterEvent(row.id);
+    };
+    return {...plan,valid};
   }
 
   private epoch(scope:string) {

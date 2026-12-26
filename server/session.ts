@@ -66,6 +66,8 @@ type ActiveTurn = {
   pilot?: Pilot;
   applied?: ReturnType<FactAccess['evolution']['instruction']>;
   directOwner?: boolean;
+  learning?: ReturnType<FactAccess['prepare']>;
+  mismatch?: boolean;
   skillToken?: string;
   memoryEvents?: MemoryEvents;
   voice: boolean;
@@ -133,6 +135,7 @@ export class Session {
   }
 
   readonly queue: MessageQueue;
+  private example?: import('./text-learning').Example;
   private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -366,6 +369,8 @@ export class Session {
 
   get context() { return this.turn?.context ?? this.turnContext(this.info); }
   clearResume() {
+    this.example = undefined;
+    if (this.turn) this.turn.learning = undefined;
     this.row.harness_session_id = null;
     this.pilots = new WeakMap();
   }
@@ -565,7 +570,7 @@ export class Session {
         receipt.commit(pendingId);
       },
     });
-    if (this.id === SECRETARY_ID && this.row.node_id === null && message.ownerInput &&
+    if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) this.direct.add(message);
     if (cleared) this.publish({type:'draftChanged', ...cleared});
@@ -930,7 +935,16 @@ export class Session {
       turn.directOwner = !!item && this.direct.delete(item);
       const pilot = substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
       const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
-      memoryEvents.input = memory;
+      const previous = this.example;
+      this.example = undefined;
+      if (turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
+        try {
+          turn.learning = this.facts.prepare(this.info,item.text,
+            previous && Date.now()-previous.at<1800000 ? previous : undefined);
+        } catch { console.warn('Не удалось проверить обученные процедуры'); }
+      }
+      const hint = turn.learning?.hint ?? '';
+      memoryEvents.input = memory + hint;
       let history = '';
       if (!pilot && !compact && !target.harness_session_id) history = chatTranscript(this.db, this.id, this.facts.afterEvent(this.id));
       if (!pilot && !compact && this.id === SECRETARY_ID && target.harness_session_id) {
@@ -939,7 +953,7 @@ export class Session {
       }
       if (!compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
         turn.applied = this.facts.evolution.instruction(item.text);
-      const text = compact ? '/compact' : history + memory + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
       if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
@@ -994,6 +1008,7 @@ export class Session {
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
         onModel: (model,reasoning) => {
+          if (turn.learning && model !== target.model) turn.mismatch = true;
           confirmed = model === target.model && reasoning === target.reasoning;
           if (!substitute && this.turn === turn && !pilot) this.observedModel = {model,reasoning};
         },
@@ -1003,6 +1018,7 @@ export class Session {
           this.row.harness_session_id = id;
         },
         onDispatching: () => {
+          if (hint && (turn.mismatch || !turn.learning?.valid())) throw Error('Контекст процедуры изменился');
           if (this.turn !== turn || turn.delivery !== 'waiting') {
             if (selection) throw Error('Повторная отправка запрещена');
             return;
@@ -1213,6 +1229,14 @@ export class Session {
       }
     }
     const direct=this.acceptedItem;
+    if (turn.learning && direct?.clientMessageId && completed && turn.reply && !failure &&
+        !turn.terminalFailure && !turn.limit && !turn.noReply && !awaitingCodexEnd && !turn.userInterrupt &&
+        !turn.stop.signal.aborted && !turn.interrupt.signal.aborted && !turn.mismatch && !this.nextModel &&
+        !this.queue.length && !turn.inbox.latest) {
+      try {
+        if (turn.learning.valid()) this.example = turn.learning.finish(turn.answer);
+      } catch { console.warn('Не удалось записать обученную процедуру'); }
+    }
     if (!turn.pilot && turn.directOwner && direct?.clientMessageId && completed && turn.reply && !failure &&
         !turn.terminalFailure && !turn.limit && !turn.noReply && !awaitingCodexEnd && !turn.memoryEvents?.privateInput &&
         !this.queue.length && !turn.inbox.latest && this.procedureAvailable) {

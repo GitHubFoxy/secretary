@@ -28,6 +28,7 @@ export type SessionSettings = { harness: string; model: string; reasoning: strin
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
 type Options = {
+  textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
     onRevoke?: (id: string) => void;
@@ -169,7 +170,7 @@ export class Sessions {
     this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);
     this.schedules = new Schedules(db, this);
-    this.facts = new FactAccess(db, this);
+    this.facts = new FactAccess(db, this, options.textRoot);
     this.reports = new ReportOutbox(db, this.all, this.schedules);
     if (options.nodes) options.nodes.onRevoke = id => {
       for (const session of this.all.values()) {
