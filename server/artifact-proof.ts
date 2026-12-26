@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 // Linux O_PATH pins the inode without opening the artifact for reading, even for special files.
@@ -79,6 +79,18 @@ export function verifiedArtifact(folder:string, branch:string, relative:string, 
     const admin = dir(records,id);
     if (metadata(admin,'gitdir')!==tree+'/.git' || metadata(admin,'commondir')!=='../..' ||
         metadata(admin,'HEAD')!=='ref: refs/heads/'+branch) return false;
+
+    // A branch checked out more than once cannot identify a unique source.
+    const expectedHead = 'ref: refs/heads/'+branch;
+    if (head===expectedHead) return false;
+    const entries = opendirSync('/proc/self/fd/'+records);
+    try {
+      let count=0;
+      for (let entry; (entry=entries.readSync());) {
+        if (++count>64 || !component(entry.name)) return false;
+        if (entry.name!==id && metadata(dir(records,entry.name),'HEAD')===expectedHead) return false;
+      }
+    } finally { entries.closeSync(); }
 
     let location = linked;
     for (const part of path.slice(0,-1)) {

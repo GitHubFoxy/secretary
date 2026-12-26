@@ -29,7 +29,9 @@ test.skipIf(process.platform!=='linux')('discover a worktree rule, transfer acro
    const adapter:Turn=async(o,text)=>{
      prompt=text;
      o.onDispatching();o.onAccepted();
-     o.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'step',name:'Bash',input:{command:'find'}}]}});
+     o.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'other',name:'TodoWrite'}]}});
+     o.onEvent({type:'user',message:{content:[{type:'tool_result',tool_use_id:'other',content:answer,is_error:false}]}});
+     o.onEvent({type:'assistant',message:{content:[{type:'tool_use',id:'step',name:'Bash',input:{command:'find . -type f'}}]}});
      o.onEvent({type:'user',message:{content:[{type:'tool_result',tool_use_id:'step',content:answer,is_error:!success}]}});
      o.onEvent({type:'result',result:answer});
      return true;

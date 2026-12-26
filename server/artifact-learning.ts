@@ -1,4 +1,3 @@
-import {toolEvent} from './tool-events';
 import {verifiedArtifact} from './artifact-proof';
 import type {TextVault} from './text-vault';
 
@@ -31,13 +30,40 @@ export function artifactLearning(vault:TextVault,scope:string,epoch:number,input
     return {hint:'Регламент поиска для текущего проекта, только в пределах уже имеющихся прав.\n'+current.text+'\n\n',finish(){}};
   }
   if (!branches.includes(branch) || !!current!==!!correction) return;
-  let completedTool=false;
-  return {hint:'',observe(event:unknown) {
-    const step=toolEvent(event);
-    if (step?.kind==='stepResult' && step.calls.some(call=>call.status==='ok')) completedTool=true;
+  // Keep only matching output lines for this turn. An unrelated successful tool,
+  // or a command merely mentioning the path, cannot corroborate the final answer.
+  const paths = new Set<string>();
+  const searches = new Set<string>();
+  function output(value:unknown) {
+    if (typeof value!=='string' || value.length>65536) return;
+    for (const line of value.split('\n')) {
+      if (paths.size<32 && line.startsWith('/') && line.includes('/'+key+'/')) paths.add(line);
+    }
+  }
+  function search(command:unknown) {
+    return typeof command==='string' && /(?:^|[\s'"])(?:find|fd|ls|stat|rg|test|realpath)\s/.test(command);
+  }
+  return {hint:'',observe(event:any) {
+    const item=event.params?.item;
+    if (event.method==='item/completed' && item?.type==='commandExecution' &&
+        item.exitCode===0 && item.status==='completed' && search(item.command)) output(item.aggregatedOutput);
+    const blocks=event.message?.content;
+    if (Array.isArray(blocks)) for (const b of blocks) {
+      if (event.type==='assistant' && b?.type==='tool_use' && b.id &&
+          (b.name==='Glob' || (b.name==='Bash' && search(b.input?.command)))) searches.add(b.id);
+      if (event.type==='user' && b?.type==='tool_result' && searches.delete(b.tool_use_id) && b.is_error===false)
+        output(b.content);
+    }
+    const u=event.params?.update;
+    if (event.method==='session/update' && u?.toolCallId) {
+      if (u.sessionUpdate==='tool_call' && (u.kind==='search' || search(u.rawInput?.command))) searches.add(u.toolCallId);
+      if (u.sessionUpdate==='tool_call_update' && u.status==='completed' && searches.delete(u.toolCallId) && !u.rawOutput?.isError) {
+        if (Array.isArray(u.content)) for (const c of u.content) output(c?.content?.text);
+      }
+    }
   },finish(answer:string) {
-    if (!completedTool) return;
     const path=answer.trim();
+    if (!paths.has(path)) return;
     if (!path.startsWith('/') || path.length>4096 || /[\x00-\x1f]/.test(path)) return;
     for (const dir of layouts) for (const report of reports) {
       const relative=dir+'/'+key+'/'+report;

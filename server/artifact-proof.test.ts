@@ -119,3 +119,11 @@ test('rejects a shared symlink ancestor even if both Git pointers use the alias'
   writeFileSync(f.admin+'/gitdir',alias+'/other tree/.git\n');
   expect(verifiedArtifact(alias+'/project',branch,relative,alias+'/other tree/'+relative)).toBe(false);
 });
+
+test('rejects duplicate branch checkouts even if one registration is stale',()=>{
+ using f=fixture();
+ const duplicate=f.git+'/worktrees/another';
+ mkdirSync(duplicate);
+ writeFileSync(duplicate+'/HEAD','ref: refs/heads/'+branch+'\n');
+ expect(f.verify()).toBe(false);
+});
