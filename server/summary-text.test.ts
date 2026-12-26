@@ -72,7 +72,7 @@ test('случайный номер, отказ после согласия и �
   const unrelated = {text:text.replace('Private-42','42'), answer:'Температура воздуха 42 градуса.'};
   expect(summaryText(fix,ack,unrelated)).toBeUndefined();
   expect(summaryText(fix,'Всего 42 письма.',{...unrelated,answer:'Готово: 42'})).toBeUndefined();
-  for (const bad of ['Понял, отказываюсь.', 'Понял. Буду считать по дате создания.',
+  for (const bad of ['Понял, отказываюсь.', 'Понял. Отклоняю поправку к сводке.', 'Понял. Буду считать по дате создания.',
     'Понял, но сохранить невозможно.', 'Понял. Без даты уточню.', 'Понял задачу про погоду.',
     'Уточните данные по Private-42.', 'Всего 42 письма.', 'Понял. Не сохраняй.'])
     expect(summaryText(fix,bad,previous)).toBeUndefined();

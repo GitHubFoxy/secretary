@@ -40,7 +40,7 @@ export function summaryTask(text: string): boolean {
 }
 
 function affirmative(answer: string) {
-  const refusal = /(?:^|[^а-я])(?:не|нет доступа|отказ[а-я]*|ошибк[а-я]*|невозможно|уточните|уточни|запрещено|нельзя|отменено|неудача)(?![а-я])/u;
+  const refusal = /(?:^|[^а-я])(?:не|нет доступа|отказ[а-я]*|отклон[а-я]*|отверг[а-я]*|запрещ[а-я]*|нет|ошибк[а-я]*|невозможно|уточните|уточни|запрещено|нельзя|отменено|неудача)(?![а-я])/u;
   return !!answer.trim() && !/[?？`]|NO_REPLY|\p{Cf}/iu.test(answer) && !refusal.test(normalized(answer));
 }
 
