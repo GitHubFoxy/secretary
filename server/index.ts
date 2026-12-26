@@ -1,3 +1,4 @@
+import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
@@ -15,7 +16,7 @@ import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
-import { publishUnread, replies, replyHello, unreadCounts } from './replies';
+import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { slashCommands } from './commands';
 import { findFiles } from './references';
 import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
@@ -55,7 +56,11 @@ ensurePersona(secretaryFolder);
 const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
-const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const publish = (message: object) => {
+  const event=message as {type?:string; cursor:number; sessionId:number};
+  const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
+  return server.publish('events', JSON.stringify(payload));
+};
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
@@ -98,7 +103,7 @@ const sessions = new Sessions(db, {
       if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});
       return;
     }
-    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
+    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, ...receiptFields(db,cursor,message.kind), cursor, callId:event.callId} });
     else if (event.type === 'draftChanged' || event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
@@ -124,15 +129,24 @@ const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(ev
 }, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId));
+const connections=new WeakMap<Client,string>();
+function requireReplyHost(cmd:any) {
+  if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
+}
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
-  replies: cmd => replies(db, cmd.after),
-  replySeen: async cmd => {
+  replies: (cmd,send) => catchUp(db, cmd.after,connections.get(send)!),
+  replyStates: cmd => {requireReplyHost(cmd); return replyStates(db,cmd.cursors);},
+  notificationDiagnostic: (cmd,send) => {requireReplyHost(cmd); clientNotice(db,cmd,connections.get(send)!);},
+  notificationDiagnostics: cmd => {requireReplyHost(cmd); return noticeHistory(db,cmd);},
+  replySeen: async (cmd,send) => {
     if (cmd.sessionId !== undefined && cmd.replyHost === undefined) throw new Error('Не указан replyHost');
     const committed = await sessions.replySeen(cmd.cursor, cmd.sessionId, cmd.replyHost);
     if (!committed) throw new Error('Ответ не сохранён');
+    recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
+    return {seenAt:seenTime(db,cmd.cursor)};
   },
   facts: cmd => sessions.facts.view(cmd.id),
   procedureDecision: cmd => sessions.facts.procedure(cmd),
@@ -185,7 +199,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
+    return {...page,queue: session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -264,10 +280,12 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
+      const device=socket.data.device;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -335,7 +353,8 @@ function handleRequest(request: Request, server: any) {
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (url.pathname === '/movie-picker/' && request.method === 'GET') return moviePickerShell();
-    if (!auth.authorized(request)) {
+    const device = auth.pairedDevice(request);
+    if (!device) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -459,7 +478,7 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
     if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {

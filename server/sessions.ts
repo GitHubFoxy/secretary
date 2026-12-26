@@ -1,3 +1,4 @@
+import {recordNotice} from './notification-log';
 import { Jobs } from './jobs';
 import { SwitchPolicy } from './switch';
 import { subscriptions, type Subscriptions } from './subscriptions';
@@ -533,7 +534,10 @@ export class Sessions {
     session.onReplies = registered => {
       const cursors = [];
       for (const {cursor, sessionId, seen} of registered) {
-        if (seen) this.pendingSeen.set(cursor, sessionId);
+        if (seen) {
+          this.pendingSeen.set(cursor, sessionId);
+          if (sessionId===SECRETARY_ID) recordNotice(this.db,cursor,'suppressed');
+        }
         else {
           this.countsChanged = true;
           if (sessionId === SECRETARY_ID) cursors.push(cursor);
