@@ -235,3 +235,15 @@ test('остаток перепроверяется перед передаче�
   expect(child.harnessRetry).toBeUndefined();
   expect(child.events().some(e=>e.type==='usage_limit')).toBe(false);
 });
+
+test('завершение фоновой задачи не передаёт историю другому провайдеру и не продлевает срок', async () => {
+  const {sessions,target,settings,calls}=await setup();
+  await sessions.saveSwitchSettings(target.id,{...settings,mode:'auto'});
+  const jobUntil = Date.now()+120000;
+  target.queue.add('событие завершения',[],false,false,undefined,[],{jobUntil});
+  target.resumePending();
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(target.switchOffer).toMatchObject({state:'waiting',candidate:null,expiresAt:jobUntil});
+  sessions.stop(target.id);
+});

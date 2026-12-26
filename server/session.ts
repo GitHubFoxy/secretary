@@ -811,11 +811,11 @@ export class Session {
     const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
       !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&
       this.switches?.source(this.row) === source;
-    const eligible = !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
+    const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
       !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
       !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
     this.probing = true;
-    const result = await this.switches.check(this.id,item.id,source,eligible,valid,this.queue.expiry(item.id));
+    const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
     if (token === this.checking) this.probing = false;
     if (!result) return;
     if (!valid()) {
