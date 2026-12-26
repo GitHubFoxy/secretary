@@ -85,6 +85,7 @@ export class Sessions {
     const pending = this.get(sessionId).pendingReply;
     if (pending?.cursor === cursor) {
       // Only a successful turn can turn this observation into a receipt.
+      pending.seenAt ??= Date.now();
       pending.receipt ??= Promise.withResolvers<boolean>();
       return pending.receipt.promise;
     }

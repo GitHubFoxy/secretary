@@ -67,10 +67,12 @@ export function restoreReplies(db: Database) {
   CREATE TRIGGER IF NOT EXISTS delete_confirmed_reply AFTER DELETE ON events BEGIN
     DELETE FROM confirmed_replies WHERE cursor = OLD.rowid;
   END`);
+  if (!db.query("SELECT 1 FROM pragma_table_info('confirmed_replies') WHERE name='seen_at'").get())
+    db.run('ALTER TABLE confirmed_replies ADD COLUMN seen_at INTEGER');
   flushReplies(db);
 }
 
-type Reply = {cursor: number; sessionId: number; seen: boolean};
+type Reply = {cursor: number; sessionId: number; seen: boolean; seenAt?: number};
 
 export function flushReplies(db: Database, direct?: Reply) {
   return db.transaction(() => {
@@ -79,12 +81,15 @@ export function flushReplies(db: Database, direct?: Reply) {
       ON CONFLICT(cursor) DO UPDATE SET seen = max(seen, excluded.seen)
       RETURNING cursor, session_id AS sessionId, seen`).all() as
       {cursor: number; sessionId: number; seen: number}[];
+    db.run(`UPDATE reply_times SET seen_at=c.seen_at FROM confirmed_replies c
+      WHERE reply_times.cursor=c.cursor AND c.seen_at IS NOT NULL`);
     if (db.query('DELETE FROM confirmed_replies').run().changes !== registered.length)
       throw new Error('Не удалось зарегистрировать все ответы');
     if (direct) {
       const {cursor, sessionId, seen} = direct;
       const saved = db.query('INSERT INTO secretary_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
       if (!saved.changes) throw new Error('Не удалось зарегистрировать ответ');
+      if (direct.seenAt != null) db.run('UPDATE reply_times SET seen_at=? WHERE cursor=?',[direct.seenAt,cursor]);
       registered.push({cursor, sessionId, seen:Number(seen)});
     }
     // SQLite does not guarantee RETURNING order. Clients advance their cursor on each notification.
@@ -103,7 +108,7 @@ export function confirmReply(db: Database, reply: Reply) {
   try {
     // Roll back even a trigger's RAISE(FAIL) before trying the delivery log directly.
     db.transaction(() => {
-      const saved = db.query('INSERT INTO confirmed_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
+      const saved = db.query('INSERT INTO confirmed_replies (cursor, session_id, seen, seen_at) VALUES (?, ?, ?, ?)').run(cursor, sessionId, Number(seen), reply.seenAt ?? null);
       if (!saved.changes) throw new Error('Не удалось сохранить подтверждение ответа');
     })();
   } catch (error) {

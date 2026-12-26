@@ -51,3 +51,13 @@ test('уведомление не подтверждает просмотр, ж�
   expect(()=>noticeHistory(db,cmd)).toThrow();
   db.close();
 });
+
+test('удаление во время синхронизации не оставляет диагностику',async()=>{
+  const {db,add}=fixture();
+  const cursor=add();
+  const fetching=catchUp(db,0,'phone');
+  db.run('DELETE FROM events WHERE rowid=?',[cursor]);
+  await fetching;
+  expect(db.query('SELECT count(*) FROM notification_log').values()[0][0]).toBe(0);
+  db.close();
+});

@@ -6,7 +6,7 @@ const clientReasons = ['shown','closed','suppressed','failed','duplicate','disab
 // A socket is not proof of display. Client reports are advisory only, never receipts.
 export function recordNotice(db:Database, cursor:number, reason:string, device='host', client='') {
   try {
-    db.run('INSERT INTO notification_log(cursor,at,device,client,reason) VALUES(?,?,?,?,?)',
+    db.run('INSERT INTO notification_log(cursor,at,device,client,reason) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM chat_replies WHERE cursor=?1)',
       [cursor,Date.now(),device,client,reason]);
   } catch {
     console.error('Notification diagnostics unavailable');

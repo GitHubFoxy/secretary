@@ -85,7 +85,7 @@ type ActiveTurn = {
   ownerEvidence?: {cursor:number; text:string};
   errorReport?: string;
   answer: string;
-  reply?: { cursor: number; receipt?: PromiseWithResolvers<boolean> };
+  reply?: { cursor: number; seenAt?: number; receipt?: PromiseWithResolvers<boolean> };
   limit?: { resetsAt?: number };
 };
 
@@ -1128,7 +1128,7 @@ export class Session {
       if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
         const { cursor, receipt } = turn.reply;
         try {
-          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt});
+          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt, seenAt:turn.reply.seenAt});
           receipt?.resolve(true);
           this.onReplies?.(batch);
         } catch (error) {

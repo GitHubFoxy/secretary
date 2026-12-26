@@ -3553,9 +3553,13 @@ test('сбой публикации раннего прочтения не от�
   calls[0].start();
   calls[0].options.onEvent({type:'result', result:'ответ'});
   const cursor = chatPage(db, 1).messages.at(-1)!.cursor;
-  const receipts = [sessions.replySeen(cursor), sessions.replySeen(cursor)];
+  const first = sessions.replySeen(cursor);
+  const deadline = Date.now();
+  await Bun.sleep(20);
+  const receipts = [first, sessions.replySeen(cursor)];
   calls[0].end(true);
   expect(await Promise.all(receipts)).toEqual([true, true]);
+  expect(db.query('SELECT seen_at FROM reply_times WHERE cursor=?').values(cursor)[0][0]).toBeLessThanOrEqual(deadline);
   await tick();
   broken = false;
   await answer('NO_REPLY');
