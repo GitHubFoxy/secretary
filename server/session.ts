@@ -928,7 +928,8 @@ export class Session {
       const isolated = run.isolatedSummary;
       turn.directOwner = !!item && this.direct.delete(item);
       const pilot = substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
-      const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '),
+        (key,value) => memoryEvents.include(key,value));
       memoryEvents.input = memory;
       let history = '';
       if (!pilot && !compact && !target.harness_session_id) history = chatTranscript(this.db, this.id, this.facts.afterEvent(this.id));
@@ -1042,6 +1043,7 @@ export class Session {
           this.publish({type:'agent_preview', text});
         },
         onEvent: event => {
+          const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;
           if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
@@ -1051,7 +1053,7 @@ export class Session {
             this.harnessRetry = { retryAt:Number.isFinite(at) ? at : null, attempt:Number.isSafeInteger(retry?.attempt) ? retry.attempt : null };
             this.switches?.changed();
           }
-          if (!compact) turn.limit = usageLimit(event) ?? turn.limit;
+          if (limit) turn.limit = limit;
           const codexEnd = event.method === 'turn/completed';
           const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
             (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');

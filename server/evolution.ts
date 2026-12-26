@@ -89,6 +89,12 @@ export type ProcedureTurn = {
 function empty(): Skill {
   return { versions: [], active: 0, locked: false, pinned: false, archived: false, rejected: [], uses: 0 };
 }
+// Sentence boundaries and typography may differ between the fact and the rule.
+function memoryText(text: string) {
+  const plain = normalized(text);
+  return plain.replace(/[\p{P}\s]+/gu, ' ').trim() || plain;
+}
+
 function active(s: Skill) {
   const v = s.versions.find((v) => v.id === s.active);
   if (s.active && !v) reject();
@@ -261,8 +267,8 @@ export class Evolution {
   private clean(text: string, max = 1800) {
     if (!safe(text, max)) reject();
     const values = this.db.query('SELECT value FROM facts WHERE scope=?').all(this.scope()) as { value: string }[];
-    const plain = normalized(text);
-    if (values.some(({ value }) => value.trim() && plain.includes(normalized(value)))) reject();
+    const plain = memoryText(text);
+    if (values.some(({ value }) => value.trim() && plain.includes(memoryText(value)))) reject();
   }
   private files(kind: string, v: Candidate) {
     const row = this.db.query('SELECT files FROM managed_blobs WHERE hash=?').get(v.hash) as { files: string } | null;
@@ -368,9 +374,9 @@ export class Evolution {
       delete s.first;
       delete s.pending;
       if (forgotten) {
-        const value = normalized(forgotten);
+        const value = memoryText(forgotten);
         for (const v of s.versions) {
-          if (value && (v.ownerRule ? [kind, v.ownerRule] : [kind, ...Object.values(v.files)]).some(text => normalized(text).includes(value))) {
+          if (value && (v.ownerRule ? [kind, v.ownerRule] : [kind, ...Object.values(v.files)]).some(text => memoryText(text).includes(value))) {
             v.withdrawn = true;
             if (v.id === s.active) s.archived = true;
           }
