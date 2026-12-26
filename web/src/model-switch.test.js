@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { switchEditor, decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
+import { providerGroups, switchEditor, decisionLocks, offerKey, applySwitchReply, chatOffers, switchAgents, chooseCandidate, switchDecisions, switchDraft } from './model-switch.js';
 
 test('автоматическая смена и оба разрешения требуют явного выбора', () => {
   expect(switchDraft()).toEqual({mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false});
@@ -87,75 +87,6 @@ for (const failure of [{uncertain:true}, {disconnected:true, dispatched:true}]) 
   });
 }
 
-test('после реконнекта нельзя сохранить старый черновик до свежего ответа', async () => {
-  const calls = [];
-  let state;
-  const editor = switchEditor(command => {
-    const reply = Promise.withResolvers();
-    calls.push({command, ...reply});
-    return reply.promise;
-  }, value => state = value, () => { throw new Error('старое сохранение закрыло профиль'); });
-  const old = {id:2, sourceId:"old", settings:switchDraft({mode:'auto', candidateId:'a', allowContext:true, equivalent:true}), candidates:[{id:'a'}]};
-  const fresh = {id:2, sourceId:"new", settings:switchDraft(), candidates:[]};
-  const first = editor.connect(2);
-  calls[0].resolve(old);
-  await first;
-  const draft = state.settings;
-  const saving = editor.save(draft);
-  expect(calls[1].command.sourceId).toBe("old");
-  editor.disconnect();
-  expect(state.settings).toBeNull();
-  expect(state.candidates).toEqual([]);
-  const loading = editor.connect(2);
-  await editor.save(draft);
-  expect(calls.map(c => c.command.type)).toEqual(['switchSettings', 'saveSwitchSettings', 'switchSettings']);
-  calls[1].resolve(old);
-  await saving;
-  expect(state.busy).toBe(true);
-  expect(state.settings).toBeNull();
-  calls[2].resolve(fresh);
-  await loading;
-  expect(state.settings).toEqual(fresh.settings);
-  expect(state.busy).toBe(false);
-  const retry = editor.save(state.settings);
-  expect(calls[3].command).toEqual({type:'saveSwitchSettings', id:2, sourceId:'new', settings:fresh.settings});
-  calls[3].reject(new Error('основная модель изменилась'));
-  await retry;
-});
-
-test('устаревшая загрузка не заменяет текущий профиль и его разрешения', async () => {
-  const stale = Promise.withResolvers();
-  let state;
-  const editor = switchEditor(({id}) => id === 2 ? stale.promise : {id, sourceId:null, settings:switchDraft(), candidates:[]}, value => state = value);
-  const old = editor.connect(2);
-  editor.disconnect();
-  await editor.connect(3);
-  stale.resolve({id:2, sourceId:null, settings:switchDraft({allowContext:true}), candidates:[{id:'old'}]});
-  await old;
-  expect(state.settings.allowContext).toBe(false);
-  expect(state.candidates).toEqual([]);
-});
-
-test('ошибка обновления оставляет сохранение заблокированным до успешной загрузки', async () => {
-  let state;
-  const sent = [];
-  const editor = switchEditor(async command => {
-    sent.push(command);
-    if (sent.length === 2) throw new Error('обрыв связи');
-    return {id:command.id, sourceId:null, settings:switchDraft(), candidates:[]};
-  }, value => state = value, () => {});
-  await editor.connect(2);
-  const old = state.settings;
-  editor.disconnect();
-  await editor.connect(2);
-  expect(state.error).toBe('обрыв связи');
-  await editor.save(old);
-  expect(sent).toHaveLength(2);
-  await editor.connect(2);
-  await editor.save(state.settings);
-  expect(sent.at(-1)).toEqual({type:'saveSwitchSettings', id:2, sourceId:null, settings:switchDraft()});
-});
-
 test('отмена в родительском чате адресована очереди исполнителя и блокирует выбор', async () => {
   const request = Promise.withResolvers();
   const sent = [];
@@ -167,13 +98,104 @@ test('отмена в родительском чате адресована о�
   await cancel;
 });
 
-test('пропущенный sourceId не равнозначен явному null', async () => {
-  const sent = [];
-  const editor = switchEditor(async cmd => {
-    sent.push(cmd);
-    return {id:2, settings:switchDraft(), candidates:[]};
-  }, () => {});
-  await editor.connect(2);
+const sources = [
+  {sourceId:'one', harness:'opencode', model:'alpha/group/a'},
+  {sourceId:'two', harness:'opencode', model:'beta/group/a'},
+  {sourceId:'three', harness:'opencode', model:'alpha/b'},
+  {sourceId:'four', harness:'codex', model:'alpha/group/a'},
+];
+const reply = sourceId => ({sourceId, settings:switchDraft(), candidates:[]});
+
+test('провайдер OpenCode задаёт первый сегмент, остальные сегменты остаются в имени', () => {
+  const groups = providerGroups([...sources, {...sources[0]}]);
+  expect(groups.map(g => g.models.map(m => m.name))).toEqual([['group/a','b'], ['group/a'], ['alpha/group/a']]);
+  expect(groups[0].title).toContain('alpha');
+  expect(groups[1].title).toContain('beta');
+  const [backup] = providerGroups(['high','low'].map(reasoning => ({
+    harness:'opencode', model:'alpha/group/a', reasoning, id:reasoning
+  })));
+  expect(backup.models.map(m => m.reasoning)).toEqual(['high','low']);
+});
+
+test('из чата открывается правило точной пары без id агента и reasoning основной модели', async () => {
+  const calls = [];
+  let state, saved = false;
+  const editor = switchEditor(async command => {
+    calls.push(command);
+    return command.type === 'switchSources' ? {sources} : reply(command.sourceId);
+  }, value => state = value, () => saved = true);
+  await editor.connect({id:42, harness:'opencode', model:'beta/group/a', reasoning:'low'});
+  await editor.save(state.settings);
+  expect(calls).toEqual([{type:'switchSources'}, {type:'switchSettings', sourceId:'two'},
+    {type:'saveSwitchSettings', sourceId:'two', settings:switchDraft()}]);
+  expect(saved).toBe(true);
+});
+
+test('нет автоматического выбора чужого правила и запроса с неизвестным sourceId', async () => {
+  const calls = [];
+  let state;
+  const editor = switchEditor(async command => { calls.push(command); return {sources}; }, value => state = value);
+  await editor.connect({harness:'codex', model:'beta/group/a'});
+  expect(state.error).toBeTruthy();
+  await editor.select('invalid');
   await editor.save(switchDraft());
-  expect(sent).toHaveLength(1);
+  expect(calls).toEqual([{type:'switchSources'}]);
+});
+
+test('смена пары удаляет черновик с согласиями и игнорирует запоздалый ответ', async () => {
+  const late = Promise.withResolvers();
+  let state;
+  const editor = switchEditor(async ({sourceId}) => {
+    if (!sourceId) return {sources};
+    return sourceId === 'two' ? late.promise : reply(sourceId);
+  }, value => state = value);
+  await editor.connect();
+  await editor.select('one');
+  state.settings.allowContext = state.settings.equivalent = true;
+  const old = editor.select('two');
+  expect(state.settings).toBeNull();
+  await editor.select('three');
+  late.resolve({...reply('two'), settings:switchDraft({allowContext:true})});
+  await old;
+  expect(state.source.sourceId).toBe('three');
+  expect(state.settings).toEqual(switchDraft());
+});
+
+test('после реконнекта перечитываются каталог и правило, старое сохранение не закрывает форму', async () => {
+  const saving = Promise.withResolvers();
+  let state, saved = false, loads = 0;
+  const calls = [];
+  const editor = switchEditor(async command => {
+    calls.push(command);
+    if (command.type === 'switchSources') return {sources:[{...sources[0], sourceId:String(++loads)}]};
+    if (command.type === 'saveSwitchSettings') return saving.promise;
+    return reply(command.sourceId);
+  }, value => state = value, () => saved = true);
+  await editor.connect(sources[0]);
+  const draft = state.settings;
+  const old = editor.save(draft);
+  editor.disconnect();
+  const fresh = editor.connect(sources[0]);
+  expect(state.settings).toBeNull();
+  await editor.save(draft);
+  await fresh;
+  saving.resolve(reply('1'));
+  await old;
+  expect(calls.map(c => c.type)).toEqual(['switchSources','switchSettings','saveSwitchSettings','switchSources','switchSettings']);
+  expect(state.source.sourceId).toBe('2');
+  expect(saved).toBe(false);
+});
+
+test('ошибка каталога или ответ для другой пары не разрешают сохранение', async () => {
+  let state, requests = 0;
+  const editor = switchEditor(async ({type}) => {
+    if (++requests === 1) throw Error('нет связи');
+    return type === 'switchSources' ? {sources} : reply('two');
+  }, value => state = value);
+  await editor.connect(sources[0]);
+  expect(state.error).toBe('нет связи');
+  await editor.connect(sources[0]);
+  expect(state.error).toBeTruthy();
+  await editor.save(switchDraft());
+  expect(requests).toBe(3);
 });

@@ -1,3 +1,5 @@
+import { harnessInfo } from './agents.js';
+
 export function switchDraft(settings) {
   return { mode:'ask', candidateId:null, reserve:null, allowContext:false, equivalent:false, ...settings };
 }
@@ -70,12 +72,31 @@ export function decisionLocks(request, publish) {
   };
 }
 
+export function providerGroups(routes) {
+  const groups = new Map();
+  for (const route of routes) {
+    const {harness, model} = route;
+    const slash = harness === 'opencode' ? model.indexOf('/') : -1;
+    const provider = slash > 0 ? model.slice(0, slash) : '';
+    const key = JSON.stringify([harness, provider]);
+    if (!groups.has(key)) {
+      const title = harnessInfo(harness).title;
+      groups.set(key, {key, title:provider ? provider + ' · ' + title : title, models:[]});
+    }
+    const group = groups.get(key);
+    if (!group.models.some(m => m.model === model && m.reasoning === route.reasoning)) {
+      group.models.push({...route, name:provider ? model.slice(slash + 1) : model});
+    }
+  }
+  return [...groups.values()];
+}
+
 export function switchEditor(request, publish, saved) {
   let generation = 0;
   let state;
-  function reset() {
+  function reset(sources = [], source = null) {
     generation++;
-    state = {settings:null, candidates:[], busy:false, error:''};
+    state = {sources, source, settings:null, candidates:[], busy:false, error:''};
     publish(state);
   }
   async function submit(command) {
@@ -85,11 +106,10 @@ export function switchEditor(request, publish, saved) {
     try {
       const result = await request(command);
       if (current !== generation) return;
-      if (result.id !== command.id || (result.sourceId !== null && typeof result.sourceId !== 'string') ||
-          !result.settings || !Array.isArray(result.candidates)) {
-        throw new Error('Не удалось получить настройки агента');
+      if (result.sourceId !== command.sourceId || !result.settings || !Array.isArray(result.candidates)) {
+        throw new Error('Не удалось получить правило для выбранной модели');
       }
-      state = {...state, sourceId:result.sourceId, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
+      state = {...state, settings:switchDraft(result.settings), candidates:result.candidates, busy:false};
       publish(state);
       if (command.type === 'saveSwitchSettings') saved();
     } catch (error) {
@@ -98,16 +118,38 @@ export function switchEditor(request, publish, saved) {
       publish(state);
     }
   }
+  function select(sourceId) {
+    const source = state.sources.find(s => s.sourceId === sourceId);
+    reset(state.sources, source);
+    if (source) return submit({type:'switchSettings', sourceId});
+  }
   return {
-    disconnect:reset,
-    connect(id) {
+    disconnect:() => reset(),
+    async connect(pair) {
       reset();
-      state = {...state, id};
-      return submit({type:'switchSettings', id});
+      const current = generation;
+      state = {...state, busy:true};
+      publish(state);
+      try {
+        const {sources} = await request({type:'switchSources'});
+        if (current !== generation) return;
+        if (!Array.isArray(sources) || sources.some(s => !s.sourceId || typeof s.sourceId !== 'string' || !s.harness || !s.model)) {
+          throw new Error('Не удалось получить список моделей');
+        }
+        const source = pair && sources.find(s => s.harness === pair.harness && s.model === pair.model);
+        state = {...state, sources, busy:false, error:pair && !source ? 'Текущая модель недоступна для настройки.' : ''};
+        if (source) return select(source.sourceId);
+        publish(state);
+      } catch (error) {
+        if (current !== generation) return;
+        state = {...state, busy:false, error:error.message};
+        publish(state);
+      }
     },
+    select,
     save(settings) {
       if (!state?.settings || state.busy) return;
-      return submit({type:'saveSwitchSettings', id:state.id, sourceId:state.sourceId, settings});
+      return submit({type:'saveSwitchSettings', sourceId:state.source.sourceId, settings});
     },
   };
 }
