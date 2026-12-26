@@ -134,6 +134,9 @@ export const codexTurn: Turn = async (options, text, images) => {
       }
       if (options.legacyProcedureCheck(messages)) throw Error(blocked);
     }
+    if (thread.sandbox?.type === 'dangerFullAccess' && thread.approvalPolicy === 'never' &&
+        thread.cwd === options.folder && threadId && (!options.resumeId || threadId === options.resumeId))
+      options.onUnrestrictedCodex?.();
     options.onSessionId(threadId);
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.compact) {

@@ -467,6 +467,7 @@ export class Sessions {
         // A delayed MCP request from a previous turn cannot act on a new turn.
         this.renewToken(r.id);
       }
+      if (r.harness === 'codex' && isSpecialist(r) && restrictTools !== undefined) this.renewToken(r.id);
       const token = this.tokens.get(r.id);
       if (r.id === SECRETARY_ID) {
         const experimentalMode = !restrictTools && !voice && this.experimentalMode;

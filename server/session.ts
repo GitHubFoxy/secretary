@@ -50,6 +50,7 @@ function repeatedIntro(turn: ActiveTurn, text: string) {
 }
 
 type ActiveTurn = {
+  unrestrictedCodex?: boolean;
   delegationIntro?: string;
   delegationErrors?: Map<string | symbol, string>;
   preview?: string;
@@ -211,6 +212,11 @@ export class Session {
     if (!turn.preview) return;
     turn.preview = undefined;
     this.publish({type:'agent_preview', text:null});
+  }
+
+  get canRunTest() {
+    return !!this.acceptedItem && this.row.harness === 'codex' && !!this.turn?.unrestrictedCodex &&
+      !this.turn.applied && !this.turn.pilot && !this.turn.voice;
   }
 
   get acceptedItem() {
@@ -886,6 +892,7 @@ export class Session {
         onSteer: compact || turn.applied || speechTarget || callId ? undefined : channel => {
           if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
+        onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
         onModel: (model,reasoning) => {
           if (this.turn === turn && !pilot) this.observedModel = {model,reasoning};
         },
