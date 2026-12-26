@@ -108,3 +108,62 @@ test('staged changes remain visible even after restoring the working copy',()=>f
   write('server/a.ts','export const a=1');
   expect(run('--dry-run','--base','HEAD').text).toContain('./src/b.test.js');
 }));
+
+test('Bun test names across both roots stay reachable alongside an existing test',()=>fixture((write,run,root)=>{
+  const paths = [];
+  for (const suffix of ['.test','.spec','_test','_spec','.TEST']) {
+    for (const ext of ['js','ts','jsx','tsx','mjs','cjs','mts','cts','JS']) {
+      const file = 'web/check'+suffix+'.'+ext;
+      write(file, "import '../server/a';");
+      paths.push(file);
+    }
+  }
+  for (const cmd of [['add','web'],['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','tests']])
+    expect(Bun.spawnSync(['git',...cmd],{cwd:root}).success).toBe(true);
+  write('server/a.ts','export const a=2');
+  const result = run('--base','HEAD','--dry-run');
+  expect(result.text).toContain('./src/b.test.js');
+  for (const path of paths) expect(result.text).toContain('./'+path.slice(4));
+}));
+
+test('unknown paths and parser errors do not print source content',()=>fixture((write,run)=>{
+  for (const code of ["import '@/PRIVATE_MARKER'", "import './PRIVATE_MARKER'", "const PRIVATE_MARKER = ;"]) {
+    write('server/a.ts',code);
+    const result = run('--base','HEAD','--dry-run');
+    expect(result.text).toContain('bun run verify');
+    expect(result.text).not.toContain('PRIVATE_MARKER');
+  }
+}));
+
+test('misses cannot count as savings, percentiles or x10 samples',()=>{
+  const miss = {kind:'module',previous:10000,selected:1,full:20000,missed:true};
+  const valid = {...miss,previous:100,selected:10,full:200,missed:false};
+  expect(report([miss])[0]).toMatchObject({misses:1,n:0,x10:false});
+  expect(report([miss])[0].savedPercent).toBeUndefined();
+  expect(report([...Array(9).fill(valid),miss])[1]).toMatchObject({
+    misses:1,n:9,x10:false,savedMs:810,savedPercent:90,median:10,fullRatio:20,p95Before:100,p95After:10,
+  });
+});
+
+test('finishing and restarting cannot clear a miss without explicit confirmation',()=>fixture((_,run)=>{
+  const plan = () => run('--base','HEAD','--dry-run').text;
+  expect(run('--record','test','100','1','200','miss').code).toBe(0);
+  expect(run('--confirm-fixed').code).not.toBe(0);
+  expect(run('--finish').code).toBe(0);
+  expect(run('--finish').code).toBe(0);
+  expect(plan()).toContain('bun run verify');
+  expect(run('--record','test','100','1','200','ok').code).not.toBe(0);
+  expect(run('--confirm-fixed').code).toBe(0);
+  expect(plan()).toContain('Нет изменений');
+}));
+
+test('a failing .test.mjs runs even when a sibling .test.js passes',()=>fixture((write,run)=>{
+  write('web/src/red.test.mjs',`import {test,expect} from 'bun:test';
+    import {a} from './b.js';
+    test('mjs-regression',()=>expect(a).toBe(2))`);
+  write('server/a.ts','export const a=1;');
+  const result = run('--base','HEAD');
+  expect(result.code).toBe(1);
+  expect(result.text).toContain('(pass) red-example');
+  expect(result.text).toContain('(fail) mjs-regression');
+}));

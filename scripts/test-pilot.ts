@@ -12,9 +12,12 @@ function percentile(values: number[], p: number) {
 
 export function report(pairs: Pair[]) {
   return ['all', ...kinds].flatMap(kind => {
-    const rows = pairs.filter(row => kind === 'all' || row.kind === kind);
+    const samples = pairs.filter(row => kind === 'all' || row.kind === kind);
+    if (!samples.length) return [];
+    const rows = samples.filter(row => !row.missed);
     const n = rows.length;
-    if (!n) return [];
+    const misses = samples.length - n;
+    if (!n) return [{kind, n, misses, x10:false}];
     const savedMs = rows.reduce((sum, r) => sum + r.previous - r.selected, 0);
     const ratios = rows.map(r => r.previous / r.selected).sort((a,b) => a-b);
     const median = (ratios[Math.floor(n/2)] + ratios[Math.floor((n-1)/2)]) / 2;
@@ -24,7 +27,7 @@ export function report(pairs: Pair[]) {
       fullRatio: rows.reduce((sum,r) => sum + r.full, 0) / rows.reduce((sum,r) => sum + r.selected, 0),
       p95Before: percentile(rows.map(r => r.previous), .95),
       p95After: percentile(rows.map(r => r.selected), .95),
-      misses: rows.filter(r => r.missed).length,
+      misses,
     }];
   });
 }
@@ -40,7 +43,8 @@ function readPilot(file: string): Pilot {
 }
 
 export function missedRegression() {
-  return readPilot(pilotFile()).pairs.some(row => row.missed);
+  const file = pilotFile();
+  return existsSync(file + '.blocked') || readPilot(file).pairs.some(row => row.missed);
 }
 
 export function pilot(args: string[]) {
@@ -50,11 +54,20 @@ export function pilot(args: string[]) {
   try {
     const state = readPilot(file);
     const [action, kind, a, b, c, status] = args;
-    if (action === '--finish' && args.length === 1) {
-      console.table(report(state.pairs));
-      if (existsSync(file)) unlinkSync(file);
+    const blocked = file + '.blocked';
+    if (action === '--confirm-fixed' && args.length === 1) {
+      if (existsSync(file) || !existsSync(blocked)) throw Error('Сначала завершите пилот с пропуском через --finish');
+      unlinkSync(blocked);
       return;
     }
+    if (action === '--finish' && args.length === 1) {
+      console.table(report(state.pairs));
+      if (state.pairs.some(row => row.missed)) writeFileSync(blocked, '', {mode:0o600});
+      if (existsSync(file)) unlinkSync(file);
+      if (existsSync(blocked)) console.log('Выбор заблокирован. После исправления и проверки выполните --confirm-fixed');
+      return;
+    }
+    if (existsSync(blocked)) throw Error('Пропуск требует исправления и подтверждения');
     const [previous, selected, full] = [a,b,c].map(Number);
     if (action !== '--record' || args.length !== 6 || !kinds.includes(kind) ||
         ![previous, selected, full].every(n => Number.isSafeInteger(n) && n > 0) ||
