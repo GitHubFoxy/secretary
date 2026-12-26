@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { agentSkills } from './agent-skills';
+import { agentCommands, agentSkills } from './agent-skills';
 import { parseCodexSkills, slashCommands } from './commands';
 import type { Sessions } from './sessions';
 
@@ -51,7 +51,9 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-${name}.ts"
     const mixed = await agentSkills(sessions,2);
     expect(mixed.items.filter(i => i.name === 'review')).toMatchObject([{skill:false, ambiguous:false}]);
     expect(mixed.items.some(i => i.name === 'added')).toBe(true);
+    expect((await agentCommands(sessions,2)).commands.some(c => c.name === 'added')).toBe(true);
     sessions.harnesses.shift();
+    expect((await agentCommands(sessions,2)).commands.map(c => c.name)).toEqual(['review']);
     expect((await agentSkills(sessions,2)).items.map(i => i.name)).toEqual(['review']);
     const changed = agentSkills(sessions,2);
     row.model = 'different';

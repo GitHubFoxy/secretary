@@ -234,7 +234,7 @@ export const opencodeTurn: Turn = (options, text, images) => acpTurn({
   resultType: 'opencode_result',
   preparePrompt: async (text, options) => {
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
-    const skills = match ? (await slashCommands('opencode', options.folder)).filter(skill => skill.name === match[1] && skill.path) : [];
+    const skills = match && options.allowCodexSkills ? (await slashCommands('opencode', options.folder, true)).filter(skill => skill.name === match[1] && skill.path) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     return skill ? `${text}\n\nПрочитай и выполни инструкции skill: ${skill.path}` : text;
   },

@@ -1,4 +1,4 @@
-import { refreshCommands, type SlashCommand } from './commands';
+import { slashCommands, refreshCommands, type SlashCommand } from './commands';
 import { hostDenial } from './model-policy';
 import { isInternal, SECRETARY_ID } from './session';
 import type { Sessions } from './sessions';
@@ -26,7 +26,7 @@ function catalog(commands: SlashCommand[], harness: string) {
   return [...rows.values()].sort((a,b) => a.name.localeCompare(b.name));
 }
 
-export async function agentSkills(sessions: Sessions, id: unknown) {
+async function withAgent<T>(sessions: Sessions, id: unknown, read: (harness:string, folder:string, codex:boolean) => Promise<T>) {
   if (!Number.isSafeInteger(id)) throw Error('Неверный номер чата');
   function target() {
     const session = sessions.getLocal(id);
@@ -38,11 +38,22 @@ export async function agentSkills(sessions: Sessions, id: unknown) {
   }
 
   const {harness, folder, model} = target();
-  const result = await refreshCommands(harness, folder, sessions.harnesses.includes('codex')).catch(() => {
+  const codex = sessions.harnesses.includes('codex');
+  const result = await read(harness, folder, codex).catch(() => {
     throw Error('Не удалось получить каталог агента. Проверьте подключение и вход.');
   });
   const current = target();
-  if (current.harness !== harness || current.folder !== folder || current.model !== model) throw Error('Агент изменился. Обновите список.');
+  if (codex !== sessions.harnesses.includes('codex') || current.harness !== harness || current.folder !== folder || current.model !== model) throw Error('Агент изменился. Обновите список.');
+  return {harness, result};
+}
+
+export async function agentCommands(sessions: Sessions, id: unknown) {
+  const {result} = await withAgent(sessions, id, slashCommands);
+  return {commands:result};
+}
+
+export async function agentSkills(sessions: Sessions, id: unknown) {
+  const {harness, result} = await withAgent(sessions, id, refreshCommands);
   return {id, harness, items:catalog(result.commands, harness),
     warning:result.incomplete ? 'Не удалось проверить дополнительные навыки Codex.' : null};
 }

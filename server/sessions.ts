@@ -530,7 +530,8 @@ export class Sessions {
         return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id) };
       }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
-    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches);
+    }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
+    () => this.harnesses.includes('codex'));
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];

@@ -77,7 +77,7 @@ function combine(native: SlashCommand[], extra: SlashCommand[]) {
   return [...native.filter(command => !command.disabled), ...extra.filter(skill => !names.has(skill.name))];
 }
 
-async function load(harness: string, cwd: string, refresh = false, codex = true) {
+async function load(harness: string, cwd: string, refresh: boolean, codex: boolean) {
   if (!isHarness(harness)) throw new Error('Неизвестный harness');
   const [native, extra] = await Promise.all([
     loadNative(harness, cwd, refresh),
@@ -112,11 +112,11 @@ async function loadNative(harness: Harness, cwd: string, refresh: boolean): Prom
 }
 
 const cache = new Map<string, {expires: number; value: Promise<SlashCommand[]>}>();
-export function slashCommands(harness: string, cwd: string) {
-  const key = JSON.stringify([harness, cwd]);
+export function slashCommands(harness: string, cwd: string, codex = false) {
+  const key = JSON.stringify([harness, cwd, codex]);
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.value;
-  const value = load(harness, cwd).then(({commands}) => commands.map(({scope, ...command}) => command));
+  const value = load(harness, cwd, false, codex).then(({commands}) => commands.map(({scope, ...command}) => command));
   cache.set(key, {expires: Date.now() + 30000, value});
   value.catch(() => { if (cache.get(key)?.value === value) cache.delete(key); });
   return value;
@@ -124,6 +124,6 @@ export function slashCommands(harness: string, cwd: string) {
 
 export async function refreshCommands(harness: string, cwd: string, codex: boolean) {
   const result = await load(harness, cwd, true, codex);
-  cache.delete(JSON.stringify([harness, cwd]));
+  for (const allowed of [false, true]) cache.delete(JSON.stringify([harness, cwd, allowed]));
   return result;
 }
