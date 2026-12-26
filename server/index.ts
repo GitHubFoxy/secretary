@@ -79,6 +79,7 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
+  textRoot: secretaryFolder + "/learned-text",
   subscriptions: subscriptions([...enabled]),
   nodes,
   turns,
@@ -148,6 +149,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
     return {seenAt:seenTime(db,cmd.cursor)};
   },
+  textSkills: cmd => sessions.facts.textSkills(cmd.id),
+  textSkillRollback: cmd => sessions.facts.rollbackText(cmd),
   facts: cmd => sessions.facts.view(cmd.id),
   procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
