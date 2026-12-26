@@ -39,7 +39,7 @@ export function runTest(folder:string, file:string, seconds:number, parent:strin
   const env = {XDG_RUNTIME_DIR:'/run/user/'+process.getuid!(), PATH:'/usr/bin'};
   const properties = ['BindsTo='+parent,'After='+parent,'KillMode=control-group','TimeoutStopSec=2',
     'RuntimeMaxSec='+seconds,'CPUQuota=100%','MemoryMax=1G','TasksMax=128','NoNewPrivileges=yes',
-    'RestrictAddressFamilies=AF_UNIX AF_NETLINK','LimitCORE=0','MemorySwapMax=0','OOMPolicy=kill'];
+    'RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET','LimitCORE=0','MemorySwapMax=0','OOMPolicy=kill'];
   const proc = Bun.spawn(['/usr/bin/systemd-run','--user','--pipe','--quiet','--collect','--wait',
     '--expand-environment=no','--unit='+unit,...properties.map(p=>'--property='+p),
     '/usr/bin/env','-i','/usr/bin/python3','-I','-B','-S','-c',sandbox,unit,process.execPath,folder,file],

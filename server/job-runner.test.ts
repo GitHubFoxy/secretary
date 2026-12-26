@@ -36,6 +36,8 @@ test.skipIf(process.env.JOB_ISOLATION_TEST!=='1')('реальный transient un
         expect(await Bun.file('/project/server/job-sandbox.py').text()).toBe('embedded resource');
         expect(process.env.SECRET).toBeUndefined();
         expect(await Bun.file('/proc/net/dev').text()).not.toContain('eth0');
+        const server=Bun.serve({hostname:'127.0.0.1',port:0,fetch:()=>new Response('loopback')});
+        try {expect(await (await fetch(server.url)).text()).toBe('loopback')} finally {server.stop(true)}
         await expect(Bun.connect({hostname:'192.0.2.1',port:443,socket:{data(){}}})).rejects.toThrow();
         console.log('BEGIN'+'x'.repeat(80000)+'END');
       });`);
