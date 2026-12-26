@@ -101,6 +101,8 @@ test('точный ключ опережает более короткое со�
 test('распознаваемые секреты не попадают в память и индекс', () => {
   for (const [key,value] of [
     ['API key','synthetic'],
+    ['JSON','{"password":"fixture"}'],
+    ['адрес','postgresql://demo:fixture@localhost/db'],
     ['доступ','password: test-only'],
     ['проект','ghp_'+'a'.repeat(36)],
     ['подключение','Bearer test-fixture-not-a-real-key'],

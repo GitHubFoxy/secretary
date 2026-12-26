@@ -30,13 +30,13 @@ for (const suffix of ['', '.', '…', ' !']) test('forget fences owner hint '+JS
   try {
     decide('enable');
     await send('Подготовь письмо о дате');
-    await send('Сохрани как навык: Сначала уточни освещение');
+    await send('Сохрани как навык: Сначала проверь отчёт');
     decide('approve');
     await send('Подготовь письмо о плане');
-    expect(hints.at(-1)).toContain('Сначала уточни освещение');
-    a.save({...target,key:'Тема',value:'Сначала уточни освещение'+suffix,version:0},undefined!);
+    expect(hints.at(-1)).toContain('Сначала проверь отчёт');
+    a.save({...target,key:'Тема',value:'Сначала проверь отчет'+suffix,version:0},undefined!);
     a.forget({...target,key:'Тема',version:a.view(1).facts[0].version});
-    expect(a.search(1,'освещение')).toEqual([]);
+    expect(a.search(1,'отчёт')).toEqual([]);
     await send('Подготовь письмо о встрече');
     expect(hints.at(-1)).toBeUndefined();
     expect(()=>a.procedure({...target,kind:'подготовь письмо',action:'restore',version:1,
@@ -75,6 +75,7 @@ test('ошибки и сообщения повторов не сохраняю�
   const marker='PRIVATE "VALUE"';
   events.retrieved([{value:marker}]);
   for (const event of [
+    {type:'result',is_error:true,result:'PRIVATE'},
     {method:'error',params:{error:{message:marker}}},
     {method:'turn/completed',params:{turn:{status:'failed',error:{message:marker}}}},
     {type:'error',message:JSON.stringify({error:marker})},

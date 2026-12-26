@@ -91,7 +91,7 @@ function empty(): Skill {
 }
 // Sentence boundaries and typography may differ between the fact and the rule.
 function memoryText(text: string) {
-  const plain = normalized(text);
+  const plain = normalized(text).replaceAll('ё','е').replaceAll(/\p{Cf}/gu,'');
   return plain.replace(/[\p{P}\s]+/gu, ' ').trim() || plain;
 }
 

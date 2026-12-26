@@ -172,17 +172,14 @@ export class FactAccess {
     return this.facts.search(scope, query, 5);
   }
 
-  context(row: SessionRow, query: string, included?: (key:string, value:string)=>void) {
+  context(row: SessionRow, query: string) {
     if (!this.eligible(row) || !query.trim() || query.trimStart().startsWith('/')) return '';
     const results = this.facts.search(this.binding(row).scope, query, 5);
     let block = '';
     for (const {key, value} of results) {
       const line = JSON.stringify([key, value]).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e');
       const next = block + line + '\n';
-      if (Buffer.byteLength(next) <= 460) {
-        block = next;
-        included?.(key, value);
-      }
+      if (Buffer.byteLength(next) <= 460) block = next;
     }
     return block ? '<memory-data>\n' + block + '</memory-data>\n\n' : '';
   }

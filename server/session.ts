@@ -928,8 +928,7 @@ export class Session {
       const isolated = run.isolatedSummary;
       turn.directOwner = !!item && this.direct.delete(item);
       const pilot = substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
-      const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '),
-        (key,value) => memoryEvents.include(key,value));
+      const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       memoryEvents.input = memory;
       let history = '';
       if (!pilot && !compact && !target.harness_session_id) history = chatTranscript(this.db, this.id, this.facts.afterEvent(this.id));

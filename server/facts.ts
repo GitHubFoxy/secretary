@@ -62,7 +62,7 @@ export class Facts {
     validate(source, 150, false);
     // Catch common pasted credentials. Ordinary preferences may mention password managers.
     const normalized = (key + ': ' + value).normalize('NFKC').replaceAll(/\p{Cf}/gu, '');
-    if (/(?:^|\s)(?:password|пароль|api[ _-]?key|токен доступа|client[ _-]?secret)\s*[:=]|\bbearer\s+\S{8,}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/iu.test(normalized))
+    if (/(?:^|[^\p{L}\p{N}])(?:password|пароль|api[ _-]?key|токен доступа|client[ _-]?secret)["']?\s*[:=]|[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@|\bbearer\s+\S{8,}|(?:gh[pousr]_|github_pat_|sk-)[\w-]{16,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----/iu.test(normalized))
       throw Error('Похоже на секрет. Уберите его перед сохранением факта.');
     if (!Number.isSafeInteger(version) || version < 0) throw new Error('Invalid fact version');
 
