@@ -354,3 +354,24 @@ test('Чтение Gemini связывает PCM и продолжение ра�
   wire.receive({...prelude,responseId:'4',delta:'Парк Горького'});
   expect(received.at(-1)).toEqual({type:'session.output_transcript.delta',delta:'Парк Горького'});
 });
+
+test('Повтор функции до начала чтения не меняет поручение и не теряет начало ответа',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  wire.receive({...toolCall,callId:'again',responseId:'4'});
+  expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
+  expect(wire.sent.at(-1).item.callId).toBe('again');
+  expect(wire.sent.at(-1).item.output).not.toContain('Парк Победы');
+  const count=received.length;
+  wire.receive({...prelude,delta:'Парк'});
+  wire.receive({...audio,responseId:'4'});
+  wire.receive({...prelude,responseId:'4',delta:'Парк Победы и '});
+  expect(received).toHaveLength(count);
+  wire.receive({...audio,responseId:'5'});
+  wire.receive({...prelude,responseId:'6',delta:'чужой ответ'});
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького'});
+  expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького']);
+});
