@@ -136,6 +136,7 @@ export class Session {
 
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
+  private controls = new WeakMap<Message,string>();
   private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -550,12 +551,17 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
+    // Bind the receipt to the entire request, but never queue or replay a reference answer.
+    const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
+    if(control && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
+        delegated || independentVoice || resetContext || voice || callId || images.length || files.length || this.row.node_id !== null))
+      throw Error('Отправьте задачу с контрольным ответом отдельным текстом после завершения хода');
     const correction = this.id === SECRETARY_ID && !!ownerInput && this.facts.evolution.reservesCorrection(text);
     if (correction && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
         delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте поправку отдельным текстом после завершения задачи');
     let cleared: ReturnType<typeof acceptDraft>;
-    const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
+    const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
@@ -571,6 +577,7 @@ export class Session {
         receipt.commit(pendingId);
       },
     });
+    if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) this.direct.add(message);
@@ -941,7 +948,7 @@ export class Session {
       if (turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
         try {
           turn.learning = this.facts.prepare(this.info,item.text,
-            previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length);
+            previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length, this.controls.get(item));
         } catch { console.warn('Не удалось проверить обученные процедуры'); }
       }
       const review=!!turn.learning && 'review' in turn.learning;

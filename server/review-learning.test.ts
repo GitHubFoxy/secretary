@@ -69,3 +69,61 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  await ask(question,'ok',b);expect(prompt).not.toContain(second);
  } finally{db.close();rmSync(root,{recursive:true})}
 });
+
+test('blind controls require different verified inputs, preserve approval and isolate unrelated threads',async()=>{
+ const root=mkdtempSync(tmpdir()+'/checked-'),db=openDatabase(':memory:');
+ try {
+  let answer='',prompt='',tool=false;
+  const sessions=new Sessions(db,{textRoot:root,turns:{claude:async(o,text)=>{
+    prompt=text;o.onModel?.('opus');o.onDispatching();o.onAccepted();
+    if(tool)o.onEvent({type:'assistant',message:{content:[{type:'tool_use',name:'Read'}]}});
+    o.onEvent({type:'result',result:answer});return true;
+  }},onChange(){},onEvent(){},checkModel:async()=>{}});
+  sessions.load('/nonexistent');
+  const create=()=>sessions.create({folder:'/test',harness:'claude',model:'opus',reasoning:null});
+  const a=await create(),b=await create(),f=sessions.facts;
+  const state=()=>f.reviewSkills(a.id);
+  const title='Разбор ленты: ';
+  const steps='Пропусти серый цвет.\nОставь каждый цвет один раз.';
+  async function ask(input:string,output:string,s=a,owner=true) {
+   answer=output;prompt='';
+   s.send(input,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,owner);
+   await Bun.sleep(16);expect(s.busy).toBeFalse();
+  }
+  async function sample(data:string,expected:string,actual=expected,body=steps){
+   await ask(title+data+'\nКонтрольный ответ: '+expected,actual+'\nСпособ:\n'+body);
+   expect(prompt).not.toContain('Контрольный ответ');
+  }
+  await sample('серый синий','синий');
+  await sample('серый синий!','синий');
+  await sample('синий серый','синий');
+  await sample('серый красный','красный','серый');
+  await sample('серый красный','красный','красный','Открой сайт.\nОставь каждый цвет один раз.');
+  await sample('серый красный, не сохраняй','красный');
+  await sample('серый красный','красный','красный\nНо проверка не прошла.');
+  tool=true;await sample('серый красный','красный');tool=false;
+  await ask(title+'серый красный\nКонтрольный ответ: красный','красный\nСпособ:\n'+steps,a,false);
+  await ask(title+'серый красный\nКонтрольный ответ: красный','красный\nСпособ:\n'+steps,b);
+  expect(state().items).toHaveLength(0);
+  await sample('белый серый','белый');
+  const {scope,epoch,items:[item]}=state();
+  expect(item.active).toBeNull();
+  expect(item.draft!.content).not.toContain('белый');
+  const question=title+'серый красный';
+  await ask(question,'нет');expect(prompt).not.toContain(steps.split('\n')[0]);
+  const decision={id:a.id,scope,epoch,name:item.name,revision:item.revision,decision:'approve' as const,digest:item.draft!.digest,version:item.draft!.version};
+  f.reviewDecision(decision);
+  await ask(question,'красный');expect(prompt).toContain(item.draft!.content);
+  await ask(question,'нет',b);expect(prompt).not.toContain(item.draft!.content);
+  await ask(question,'нет',a,false);expect(prompt).not.toContain(item.draft!.content);
+  const review=(text:string)=>ask('Для задачи «Полосы»: '+text,'зелёный\nСпособ:\n'+steps);
+  await review('серый зелёный');
+  await ask('Проверил, ответ верный','Спасибо');
+  await review('серый зелёный серый');
+  await ask('Всё работает','Спасибо');
+  expect(state().items).toHaveLength(1);
+  await review('серый зелёный серый');
+  await ask('Проверил, всё работает','Спасибо');
+  expect(state().items.find(i=>i.name==='полосы')?.draft?.version).toBe(1);
+ } finally{db.close();rmSync(root,{recursive:true})}
+});
