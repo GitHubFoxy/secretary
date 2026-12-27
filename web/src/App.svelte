@@ -200,7 +200,6 @@
 
   function openPowerCall() {
     if (voiceMode) {
-      if (activeApp) minimized = true;
       workingSheet?.close();
       return setCallView('full');
     }
