@@ -99,6 +99,7 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
   if (engine === 'piper') {
     const model = join(piperFolder, voice + '.onnx');
     if (!await available(engine)) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
+    if (signal.aborted) return;
     const child = Bun.spawn([join(piperFolder, 'piper/piper'), '--model', model, '--output_raw'], {stdin:'pipe', stdout:'pipe', stderr:'pipe'});
     const abort = () => child.kill();
     signal.addEventListener('abort', abort, {once:true});
@@ -193,4 +194,28 @@ export class Speech {
     const signal = this.controller?.signal;
     this.queue.then(() => { if (signal && !signal.aborted) this.publish({type:'speech_done'}); });
   }
+}
+
+// A verified report can be read locally if the remote model paraphrases it.
+// This path never selects another cloud service or reads the default TTS setting.
+export async function piperReport(text:string, signal:AbortSignal) {
+  const chunks:Buffer[]=[];
+  let bytes=0;
+  const limit=60*22050*2;
+  await synthesize(text,signal,base64=>{
+    const pcm=Buffer.from(base64,'base64');
+    bytes+=pcm.length;
+    if (bytes<=limit) chunks.push(pcm);
+  },{engine:'piper',voice:voices.piper[0].id});
+  if (signal.aborted || !bytes || bytes>limit || bytes%2) throw Error('Нет локальной озвучки');
+  const input=Buffer.concat(chunks);
+  const output=Buffer.alloc(Math.floor(bytes/2*24000/22050)*2);
+  for (let i=0;i<output.length/2;i++) {
+    const pos=i*22050/24000;
+    const j=Math.floor(pos);
+    const a=input.readInt16LE(2*j);
+    const b=input.readInt16LE(Math.min(2*j+2,bytes-2));
+    output.writeInt16LE(Math.round(a+(b-a)*(pos-j)),2*i);
+  }
+  return output;
 }

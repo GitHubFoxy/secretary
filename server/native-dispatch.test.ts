@@ -8,13 +8,15 @@ import { VoiceProviders } from './voice-providers';
 const setup = taskFixture();
 const routes = [
   ['openai', 'gpt-realtime'],
+  ['openai', 'gpt-realtime','piper'],
+  ['openai', 'gpt-realtime','abort'],
   ['openai', 'gpt-realtime-mini'],
   ['host', 'openai/gpt-realtime-mini'],
   ['livekit', 'openai/gpt-realtime-2.1'],
   ['livekit', 'openai/gpt-realtime-2.1-mini'],
 ] as const;
 
-for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR → подтверждение → Specialist → предпросмотр → ответ`, async () => {
+for (const [provider, model, fallback] of routes) test(`Native ${provider} ${model} ${fallback ?? ''}: ASR → подтверждение → Specialist → предпросмотр → ответ`, async () => {
   const { db, folder, sessions, live, calls: turns } = setup();
   const calls = new VoiceCalls(db, () => {});
   const catalog = (async () => Response.json({
@@ -33,10 +35,15 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     send(data: string) { frames.push(JSON.parse(data)); },
     close() {},
   } as unknown as WebSocket;
+  const local:string[]=[];
+  const reader=fallback ? async(text:string)=>{
+    local.push(text);
+    return Buffer.alloc(2400,33);
+  } : null;
   const rt = new Realtime(calls, e => sessions.get(1).emit(e), env, url => {
     expect(url.searchParams.get('model')).toBe(model);
     return ws;
-  }, live, new LiveChat(sessions, db), accounts.cascade, undefined, accounts);
+  }, live, new LiveChat(sessions, db), accounts.cascade, undefined, accounts, reader);
   const receive = (type: string, fields = {}) =>
     ws.onmessage!(new MessageEvent('message', {data: JSON.stringify({type, ...fields})}));
   const creates = () => frames.filter(f => f.type === 'response.create' && !f.response?.tools);
@@ -92,6 +99,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       if (transcript==='У меня нет данных')
         receive('response.output_text.done',{response_id:id,text:'Проверено, сумма равна четырём.'});
       receive('response.done', {response:{id, status:'completed'}});
+      if (fallback && transcript==='У меня нет данных') return;
       expect(events.at(-1)).toMatchObject({kind:'done', turnId:id});
       stream.played(id);
     }
@@ -144,11 +152,21 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     if (provider!=='host') {
       const outputs=frames.filter(f=>f.item?.type==='function_call_output');
       expect(outputs.map(f=>f.item.call_id)).toEqual(['tool-'+start,'tool-'+status]);
-      expect(JSON.parse(outputs[1].item.output)).toEqual({result});
+      expect(JSON.parse(outputs[1].item.output)).toEqual({read_verbatim:result});
     }
     const beforeResult=events.length;
     const mismatch=provider==='openai';
     answer(status, mismatch ? (model==='gpt-realtime' ? 'У меня нет данных' : 'Ответ неверен. '+result) : result);
+    if (fallback) {
+      if (fallback==='abort') stream.cancel(0,status);
+      await Bun.sleep(0);
+      expect(local).toEqual([result]);
+      const audio=events.slice(beforeResult).filter(e=>e.kind==='audio');
+      expect(audio.map(e=>e.audio)).toEqual(fallback==='abort' ? [] : [Buffer.alloc(2400,33).toString('base64')]);
+      expect(events.slice(beforeResult).filter(e=>e.kind==='done')).toHaveLength(1);
+      expect(creates()).toHaveLength(2);
+      return;
+    }
     const playback=events.slice(beforeResult);
     expect(playback.filter(e=>e.kind==='audio')).toHaveLength(mismatch ? 0 : 1);
     if (mismatch) expect(playback.some(e=>e.kind==='task' && e.message.includes('не совпала'))).toBeTrue();
