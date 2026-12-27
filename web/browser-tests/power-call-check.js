@@ -54,10 +54,15 @@ try {
         },
       };
     },{cold,model});
+    let push;
+    const decisions=[];
+    const decided=Promise.withResolvers();
     await page.routeWebSocket('**/*',ws=>{
       const send = value=>ws.send(JSON.stringify(value));
+      push=send;
       ws.onMessage(data=>{
         const cmd = JSON.parse(data);
+        if(cmd.type==='realtimeDecision') { decisions.push(cmd); decided.resolve(); }
         if (['callStart','callEnd','realtimeStart'].includes(cmd.type)) commands.push(cmd);
         if (cmd.requestId) send({type:'reply',requestId:cmd.requestId,text:'',messages:[],queue:[],apps:[],notes:[],draft:'',
           models:[{id:'test-native',voices:['other','chosen']}],asr:[{id:'test-asr'}],llm:[{id:'test-llm'}],
@@ -122,6 +127,17 @@ try {
     assert.deepEqual(commands[1].model,model);
     assert.equal(commands[1].voice,'chosen');
     assert.equal(commands[1].callId,commands[0].callId);
+    const {callId,streamId}=commands[1];
+    const request={type:'realtime',kind:'proposal',callId,streamId,token:'one',action:'start',task:0,
+      text:'Поручи проверить сумму два плюс два',handsFree:true,tasks:[]};
+    push({...request,streamId:'old',token:'old'});
+    push(request);
+    push(request);
+    await Promise.race([decided.promise,page.waitForTimeout(3000)]);
+    push({...request,handsFree:false,token:'sensitive',text:'Отправить письмо'});
+    await page.getByRole('dialog',{name:'Подтверждение действия'}).waitFor();
+    assert.deepEqual(decisions.map(d=>[d.token,d.action,d.text]),[['one','start',request.text]]);
+    await button('Отклонить').click();
     await button('Завершить звонок').click();
     await button('Позвонить').waitFor();
     assert.equal(commands.filter(c=>c.type==='callEnd').length,1);

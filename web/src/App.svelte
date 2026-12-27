@@ -83,7 +83,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay && !overlayBridge?.openApp ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -95,6 +95,24 @@
   }
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
+
+  let checkingStart = null;
+  async function receiveProposal(item) {
+    if (!item.handsFree || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
+      checkingStart = null;
+      proposal = item;
+      return;
+    }
+    checkingStart = item;
+    const valid = () => connected && voiceMode && !document.hidden && realtime.matches(item);
+    const allowed = Capacitor.getPlatform() === 'android'
+      ? await powerMicrophoneAllowed(() => host.powerCallState(), valid)
+      : valid() && document.hasFocus();
+    if (checkingStart !== item || !realtime.matches(item)) return;
+    checkingStart = null;
+    proposal = item;
+    if (allowed && valid()) decideProposal(item, {action:'start', task:0, text:item.text});
+  }
 
   async function decideProposal(item, decision) {
     if (proposal !== item) return;
@@ -108,7 +126,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { checkingStart = proposal = toolResult = null; });
 
   function startCall() {
     if (activeCall || !connected || !callSession) return;
@@ -181,6 +199,11 @@
   $: if (power && powerReady) power.check();
 
   function openPowerCall() {
+    if (voiceMode) {
+      if (activeApp) minimized = true;
+      workingSheet?.close();
+      return setCallView('full');
+    }
     // Child editors (including SwitchSettings) own drafts unknown to App.
     if (profileOpen || settingsOpen || machineOpen || notesOpen || todoOpen || limitsOpen ||
         recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
@@ -189,7 +212,6 @@
       return;
     }
     workingSheet?.close();
-    if (voiceMode) return setCallView('full');
     downloadsOpen = false;
     openVoiceMode();
     powerOpening = voiceMode;
@@ -606,15 +628,16 @@
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
-          proposal = msg;
+          void receiveProposal(msg);
         }
         return;
       }
       if (msg.kind === 'dismiss') {
+        if (checkingStart?.token === msg.token && realtime.matches(msg)) checkingStart = null;
         if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
         return;
       }
-      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      if (msg.kind === 'error' && realtime.matches(msg)) checkingStart = proposal = null;
       return realtime.event(msg);
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];

@@ -4,7 +4,7 @@ import {assignment, declined} from './voice-command';
 const model = 'google/gemini-live-1';
 const tool = {
   type:'function', name:'delegate_to_secretary',
-  description:'Передать запрос владельца в Secretary для подтверждения. Не выполняет действие самостоятельно.',
+  description:'Передать запрос владельца в Secretary для проверки и запуска. Не выполняет действие самостоятельно.',
   parameters:{type:'object', properties:{}},
 };
 // A spoken promise is not a receipt. Suppress the preamble of action requests
