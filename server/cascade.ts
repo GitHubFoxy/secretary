@@ -1,3 +1,4 @@
+import { ordinaryAssignment } from './voice-command';
 import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
 import { LiveBridge, spokenReport, taskLabel, type Decision } from './live-bridge';
@@ -207,7 +208,7 @@ export class Cascade {
     if (!user) return this.done(r);
     if (user.length > 4000) throw new Error();
     this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
-    if (this.bridge.isDictation(user)) {
+    if (this.bridge.isDictation(user) || ordinaryAssignment(user)) {
       this.done(r);
       return this.bridge.offerRequest(r.id,user);
     }

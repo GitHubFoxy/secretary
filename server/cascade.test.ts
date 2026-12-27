@@ -304,3 +304,14 @@ for (const split of [false,true]) test('Cascade диктует без LLM, дв�
     expect(target.sent).toEqual(['Привет!']);
   } finally { f.close(); target.close(); }
 });
+
+test('явное информационное поручение не зависит от решения облачной LLM',async()=>{
+  const f=setup({openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>'Поручи проверить статус проекта Lampa'})});
+  try {
+    const s=f.start();
+    s.audio(packet); s.commit(crypto.randomUUID());
+    await tick();
+    expect(f.requests).toHaveLength(0);
+    expect(f.events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,action:'start'}]);
+  } finally {f.close();}
+});

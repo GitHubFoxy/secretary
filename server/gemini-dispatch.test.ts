@@ -108,8 +108,8 @@ async function withGemini(run: (context: ReturnType<typeof setup> & {
 test('Gemini V4: подтверждение, одно поручение и выдача результата только после предпросмотра', () =>
   withGemini(async ({wire, events, stream, calls:turns, live, db}) => {
     const proposals = () => events.filter(e => e.kind === 'proposal');
-    const request = 'Поручи проверить сумму два плюс два';
-    wire.input('u1','Поручи проверить');
+    const request = 'Поручи найти в истории обсуждение приложения Lampa';
+    wire.input('u1','Поручи найти');
     wire.input('u1',request);
     wire.delegate('start');
     wire.delegate('start');
@@ -117,7 +117,7 @@ test('Gemini V4: подтверждение, одно поручение и вы
     await Bun.sleep(2100);
     expect(proposals()).toHaveLength(1);
     const [offer] = proposals();
-    expect(offer).toMatchObject({action:'start', text:request});
+    expect(offer).toMatchObject({action:'start', handsFree:true, text:request});
     expect(turns).toHaveLength(0);
     expect(live.list()).toHaveLength(0);
     expect(wire.outputs('start')).toEqual([]);
@@ -129,11 +129,11 @@ test('Gemini V4: подтверждение, одно поручение и вы
     expect(wire.outputs('start')).toEqual([expect.objectContaining({task})]);
     expect(turns).toHaveLength(1);
     expect(turns[0].options.mcpRole).toBe('specialist');
-    expect(turns[0].text).toContain('два плюс два');
+    expect(turns[0].text).toContain(request);
     wire.receive({type:'audio-transcript-delta',responseId:'ack',delta:'Поручение принято.'});
     wire.receive({type:'response-done',responseId:'ack'});
 
-    const result = 'Проверено, сумма равна четырём.';
+    const result = 'Обсуждение не найдено.';
     turns[0].options.onEvent({type:'result',result});
     turns[0].finish(true);
     await Bun.sleep(0);
