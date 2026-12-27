@@ -1,3 +1,4 @@
+import {vercelRealtime} from './vercel-realtime';
 import {nativeTranscription, type VoiceAccount} from './voice-account';
 import type { VoiceTools } from './voice-tools';
 import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
@@ -24,7 +25,10 @@ function configuration(env: Record<string, string | undefined>) {
   const url = new URL(endpoint);
   if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
   const live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
-  if (!live) url.searchParams.set('model', model);
+  if (url.hostname==='ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model') {
+    if (model!=='openai/gpt-realtime-mini') return;
+    url.searchParams.set('ai-model-id',model);
+  } else if (!live) url.searchParams.set('model', model);
   return {url, key, model, live};
 }
 
@@ -50,7 +54,8 @@ type Dispatch = {tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools};
 
 // Realtime gateways differ in tool support. Use only a final input transcript,
 // never the model's output, and require the existing owner's decision dialog.
-const assignment = /^(?:(?:секретарь|secretary|пожалуйста)[,\s:—-]+)*(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)? (?:секретарю|в чат|поручение)|дай поручение|поставь задачу|отправь (?:в чат|секретарю)|создай (?:задачу|поручение)|(?:уточни|дополни|отмени|останови) (?:задач[уи]|поручение)|(?:какой |проверь |покажи |сообщи |скажи )?(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач[ие]|поручени[яю])|как там (?:задача|поручение))(?:[\s,.:;!?—-]|$)/iu;
+const salutation = /^(?:(?:секретарь|secretary|пожалуйста)[,\s:—-]+)+/iu;
+const assignment = /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)? (?:секретарю|в чат|поручение)|дай поручение|поставь задачу|отправь (?:в чат|секретарю)|создай (?:задачу|поручение)|(?:уточни|дополни|отмени|останови) (?:задач[уи]|поручение)|(?:какой |проверь |покажи |сообщи |скажи )?(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач[ие]|поручени[яю])|как там (?:задача|поручение))(?:[\s,.:;!?—-]|$)/iu;
 const delegationPrompt = ' Поручения передаёт только Secretary после подтверждения на экране. Если просят действие без квитанции, предложи начать со слова «Поручи». Для проверки скажи «Статус поручения номер …». Не выдумывай результат. Принятие не означает выполнение.';
 
 function sessionUpdate(voice: string, dispatch:boolean) {
@@ -125,7 +130,10 @@ export class Realtime {
   private previews?:Preview;
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
-    private connect = (url: URL, key: string) => new WebSocket(url.href, {followRedirects:false,headers:{Authorization:'Bearer ' + key}}),
+    private connect = (url: URL, key: string) =>
+      url.origin==='wss://ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model'
+        ? vercelRealtime(url.searchParams.get('ai-model-id')!,key)
+        : new WebSocket(url.href, {followRedirects:false,headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
     private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools,
     private account?:Pick<VoiceAccount,'options'|'resolve'>) {
@@ -254,6 +262,7 @@ class Stream {
     if (!this.dispatch || turn!==this.current || turn.cancelled || !this.waitingInput) return;
     clearTimeout(this.transcriptTimer);
     this.waitingInput=false;
+    text=text.replace(salutation, "");
     if (!assignment.test(text)) return this.requestResponse();
     const {tasks,chat,tools}=this.dispatch;
     const review=this.review=new LiveBridge(tasks,event=>{
@@ -464,6 +473,8 @@ class Stream {
       this.transcriptTimer=setTimeout(()=>{
         if(this.current!==turn || !this.waitingInput) return;
         this.event('task',{message:'Нет расшифровки. Поручение не отправлено.'});
+        turn.user=missingTranscript;
+        this.flush();
         this.classify(turn,'');
       },5000);
     }
@@ -496,6 +507,7 @@ class Stream {
     const turn = this.current;
     if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.cancelled = true;
+    if(this.waitingInput) turn.user ??= missingTranscript;
     this.clearReview();
     if (turn !== this.responding && !turn.done) {
       turn.done = true;

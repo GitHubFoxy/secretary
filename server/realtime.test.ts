@@ -424,3 +424,34 @@ test('GA и Cascade используют одни идентификаторы �
     expect(sent.filter(m=>m.type==='response.create')).toHaveLength(1);
   } finally {rt.close(send);db.close();}
 });
+
+import {liveTestClock} from './test-fixtures/live-test-clock';
+test('потерянная расшифровка и прерывание до ASR не блокируют историю и дальнейшие ходы',async()=>{
+  const {rt,cmd,send,ws,db,receive,sent,events}=fixture(env,{} as any);
+  const clock=liveTestClock();
+  try {
+    const ready=rt.start(cmd,send);
+    ws.onopen!(new Event('open'));
+    receive('session.updated');
+    await ready;
+    const stream=rt.stream(cmd,send);
+    for(let i=0;i<12;i++){
+      const id=crypto.randomUUID();
+      stream.audio(audio,id);
+      stream.commit(id);
+      receive('input_audio_buffer.committed',{item_id:id});
+      if(i===1){stream.cancel(0,id);continue;}
+      if(i===0) clock.advance(5001);
+      else receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:'Привет'});
+      expect(sent.at(-1).type).toBe('response.create');
+      receive('response.created',{response:{id}});
+      receive('response.done',{response:{id,status:'completed'}});
+    }
+    const last=crypto.randomUUID();
+    stream.audio(audio,last);
+    stream.commit(last);
+    receive('input_audio_buffer.committed',{item_id:last});
+    receive('conversation.item.input_audio_transcription.completed',{item_id:last,transcript:'Секретарь, пожалуйста, отмени задачу номер 2'});
+    expect(events.at(-1).action).toBe('cancel');
+  } finally {rt.close(send);clock.restore();db.close();}
+});
