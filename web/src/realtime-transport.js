@@ -32,6 +32,7 @@ export function realtimeTransport(request, current, onstop) {
 
   return {
     matches,
+    voiceAccount: (action = 'status', key, revision) => request({type:'voiceAccount', id:1, action, key, revision}, 15000),
     catalog: () => request({type:'cascadeCatalog', id:1}, 8000),
     preview: (tts, voice) => request({type:'cascadePreview', id:1, tts, voice}, 15000),
     async models() {

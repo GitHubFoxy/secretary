@@ -88,3 +88,18 @@ test('отклонённый answer не меняет адресата квит�
   await rt.played('current');
   expect(commands.at(-1)).toMatchObject({type:'realtimePlayed',turnId:'current'});
 });
+
+test('voiceAccount sends the revision only with explicit actions and never starts audio', async () => {
+  const calls = [];
+  const rt = realtimeTransport((command, timeout) => calls.push([JSON.parse(JSON.stringify(command)), timeout]));
+  rt.voiceAccount();
+  rt.voiceAccount('connect', 'synthetic', 'a');
+  rt.voiceAccount('refresh', undefined, 'b');
+  rt.voiceAccount('disconnect', undefined, 'c');
+  expect(calls).toEqual([
+    [{type:'voiceAccount', id:1, action:'status'}, 15000],
+    [{type:'voiceAccount', id:1, action:'connect', key:'synthetic', revision:'a'}, 15000],
+    [{type:'voiceAccount', id:1, action:'refresh', revision:'b'}, 15000],
+    [{type:'voiceAccount', id:1, action:'disconnect', revision:'c'}, 15000],
+  ]);
+});
