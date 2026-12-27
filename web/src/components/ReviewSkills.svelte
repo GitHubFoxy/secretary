@@ -49,7 +49,7 @@
       question = decision === 'approve' ? `Одобрить и включить версию ${draft.version}?` : `Отклонить черновик версии ${draft.version}?`;
     } else if (decision === 'restore') {
       command.version = version;
-      question = `Создать черновик из версии ${version}?${draft ? ' Он заменит текущий черновик.' : ''} Потребуется новое одобрение.`;
+      question = `Создать черновик из версии ${version}? Потребуется новое одобрение.`;
     } else {
       question = `Отключить навык${draft ? ' и удалить черновик' : ''}?`;
     }
@@ -125,7 +125,7 @@
                 {#each item.versions as version}
                   <div class="flex flex-wrap items-center justify-between gap-1 py-1">
                     Версия {version}
-                    <button class="btn-ghost" disabled={busy} onclick={() => decide(item, 'restore', version)}>В черновик</button>
+                    <button class="btn-ghost" disabled={busy || !!draft} onclick={() => decide(item, 'restore', version)}>В черновик</button>
                   </div>
                 {/each}
               </details>

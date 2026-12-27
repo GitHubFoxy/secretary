@@ -9,7 +9,7 @@ import { AutoSkills } from './auto-skills';
 import { Facts } from './facts';
 import type { Memory } from './memory';
 import { TextVault } from './text-vault';
-import { prepareText, type Example } from './text-learning';
+import { named, prepareText, type Example } from './text-learning';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
 import type { Sessions } from './sessions';
 
@@ -61,8 +61,8 @@ export class FactAccess {
     if(scope!==cmd.scope || epoch!==cmd.epoch) throw Error('Обновите список навыков');
     this.change(scope,()=>{
       this.reviews!.decide(scope,epoch,cmd);
-      return cmd.decision==='approve'||cmd.decision==='revoke';
-    });
+      return cmd.decision!=='restore';
+    },undefined,true);
     return this.reviewSkills(cmd.id);
   }
 
@@ -86,9 +86,11 @@ export class FactAccess {
         (row.id!==SECRETARY_ID && isInternal(row))) return;
     const {vault,scope,epoch} = this.textTarget(row.id);
     const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
+    const format=named(input);
+    if(format && this.reviews?.list(scope,epoch).some(x=>x.name===format.name) && (format.text||!plain)) return;
     const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous);
     const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) ||
-      (review && !vault.list(scope,epoch).some(x=>x.name===/^для задачи «([^»]+)»/iu.exec(input)?.[1].trim().toLowerCase()) ? review :
+      (review && !vault.list(scope,epoch).some(x=>x.name===format?.name) ? review :
       prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous?.solution?undefined:previous));
     if (!plan) return;
     const valid = () => {
@@ -198,7 +200,7 @@ export class FactAccess {
     }, cmd.version);
   }
 
-  private change(scope: string, write: () => boolean, version?: number) {
+  private change(scope: string, write: () => boolean, version?: number, keepSteps=false) {
     const members = this.members(scope);
     if (members.some(s => s.busy || s.info.status === 'running' || s.queue.length))
       throw new Error('Дождитесь завершения работы и очереди связанных тредов');
@@ -213,7 +215,7 @@ export class FactAccess {
       if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate(previous?.value);
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
-        this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
+        if(!keepSteps)this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
         this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
         this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
           (SELECT MAX(rowid) FROM events WHERE session_id=?),0) WHERE session_id=?`, [id,id]);

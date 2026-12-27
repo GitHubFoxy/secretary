@@ -6,7 +6,7 @@ export type Example = {solution?:import('./review-learning').Solution;text:strin
 const summary = 'Сводка работ';
 
 // The model's answer is evidence of completion, never the source of free-form instructions.
-function named(input:string) {
+export function named(input:string) {
   const match = /^для задачи [«„"]([\p{L}][\p{L} -]{0,47})[»“"](?: (всегда|впредь))?:[ ]*(.+)$/iu.exec(input);
   if (!match) return;
   const name = match[1].trim().toLowerCase();

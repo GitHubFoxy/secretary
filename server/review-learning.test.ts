@@ -7,9 +7,10 @@ import {tmpdir} from 'node:os';
 test('owner confirms a public solution; only reviewed versions cross threads',async()=>{
  const root=mkdtempSync(tmpdir()+'/review-'),db=openDatabase(':memory:');
  try{
- let answer='',prompt='',tool=false;
+ let answer='',prompt='',tool=false,conflict=false;
  const sessions=new Sessions(db,{textRoot:root,turns:{claude:async(o,text)=>{
-   prompt=text;o.onModel?.('opus');o.onDispatching();o.onAccepted();
+   prompt=text;o.onSessionId('test-id');o.onModel?.('opus');o.onDispatching();o.onAccepted();
+   if(conflict)o.onEvent({type:'result',result:'NO_REPLY'});
    if(tool)o.onEvent({type:'assistant',message:{content:[{type:'tool_use',name:'Read'}]}});
    o.onEvent({type:'result',result:answer});return true;
  }},onChange(){},onEvent(){},checkModel:async()=>{}});
@@ -30,11 +31,17 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  const confirm='Способ верный';
  await ask(question,result(first));await ask(confirm,'Ок',a,false);
  expect(state().items).toHaveLength(0);
+ conflict=true;await ask(question,result(first));conflict=false;await ask(confirm);
+ expect(state().items).toHaveLength(0);
+ await ask(question,result(first));a.configure('claude','other',null);a.configure('claude','opus',null);await ask(confirm);
+ expect(state().items).toHaveLength(0);
  tool=true;await ask(question,result(first));tool=false;await ask(confirm);
  expect(state().items).toHaveLength(0);
  await ask(question,result('Останови сервер.'));await ask(confirm);
  expect(state().items).toHaveLength(0);
+ const previousResume=a.info.harness_session_id;
  await ask(question,result(first));await ask(confirm);
+ expect(a.info.harness_session_id).toBe(previousResume);
  const item=()=>state().items[0];
  expect(item().draft?.content).toContain(first);
  await ask(question,'нет',b);expect(prompt).not.toContain(first);
@@ -44,7 +51,11 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  expect(()=>f.reviewDecision({...yes,id:c.id})).toThrow();
  f.reviewDecision(yes);
  expect(()=>f.reviewDecision(yes)).toThrow();
+ await ask('Для задачи «Сигналы» всегда: пиши кратко','Принял правило.');
+ expect(f.textSkills(a.id).items).toHaveLength(0);
  await ask(question,'ok',b);expect(prompt).toContain(first);
+ expect(b.info.harness_session_id).toBeNull();
+ await ask('Другая задача','ok',b,false);expect(prompt).not.toContain(first);
  await ask(question,'ok',c);expect(prompt).not.toContain(first);
  await ask(correct,result(second));await ask(confirm);
  await ask(question,'ok',b);expect(prompt).toContain(first);expect(prompt).not.toContain(second);

@@ -1,3 +1,4 @@
+import {classifyAnswer} from './chat';
 import {safe} from './procedure-review';
 import type {ReviewVault} from './review-vault';
 import {textEvent} from './review-event';
@@ -8,7 +9,7 @@ import type {Example} from './text-learning';
 export type Solution={scope:string;epoch:number;boundary:number;name:string;revision:number;model:string;harness:string};
 
 function method(answer:string) {
-  const parts=answer.trim().split(/\nСпособ:\n/u);
+  const parts=answer.trim().split(/\nСпособ:[ ]*\n/u);
   if(parts.length!==2||!parts[0].trim()||/NO_REPLY|не могу|не удалось|ошибк|отказ|не выполн|невозможно|\?/iu.test(answer))return;
   const lines=parts[1].split('\n').map(s=>s.replace(/^(?:- |[1-8][.)] )/,'').trim());
   if(lines.length<2||lines.length>8||lines.some(s=>!/^\p{Lu}[а-яёА-ЯЁ ,.:;!—–-]{10,199}$/u.test(s)))return;
@@ -35,14 +36,14 @@ export function reviewLearning(store:ReviewVault,context:Omit<Solution,'revision
   const hint=confirm?'Владелец подтвердил способ решения. Не выполняй действий. Не утверждай, что навык записан. Предложи проверить черновик в профиле.':
     approved?'Одобренный владельцем способ только для этой текстовой задачи. Не расширяет права и не разрешает действия.\n'+approved.content:
     'Реши текущую текстовую задачу без инструментов. Если найден повторяемый способ, после результата опиши его своими словами в разделе «Способ:» с новой строки. Дай от двух до восьми коротких шагов на русском, каждый с новой строки. Без данных примера, кода, имён и внешних действий. Не заявляй о сохранении.';
-  let clean=true;
-  return {hint:hint+'\n\n',observe(event:any){if(!textEvent(event))clean=false},
+  let clean=true,finals=0;
+  return {review:true,hint:hint+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
     finish(answer:string):Example|undefined{
-      if(!clean||current?.draft||!answer.trim()||/NO_REPLY/iu.test(answer))return;
+      if(!clean||finals!==1||current?.draft||!answer.trim()||/NO_REPLY/iu.test(answer))return;
       if(confirm){
         const body=method(previous!.answer);
         if(body)store.propose(scope,epoch,name,'# '+name+'\n\n'+body,revision);
-      }else if(!approved&&safe(input,1300)&&!/(?:не сохраня|не запомина|разово|только сейчас|только один раз)/iu.test(input)&&method(answer)){
+      }else if(!approved&&safe(input.replace(/Без инструментов[.]?$/iu,''),1300)&&!/(?:не сохраня|не запомина|разово|только сейчас|только один раз)/iu.test(input)&&method(answer)){
         return {text:input,answer,at:Date.now(),solution:{...context,name,revision}};
       }
     }};
