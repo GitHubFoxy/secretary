@@ -639,7 +639,6 @@ class Stream {
       return;
     }
     if (this.bridge) {
-      if (this.live?.model==='google/gemini-live-1' && e.type==='session.output_audio.interrupted') return this.event('interrupted');
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт', e);
       if (!this.started) return;
       const pcm = e.type === 'session.output_audio.delta' ? pcmBytes(e.delta) : undefined;

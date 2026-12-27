@@ -215,6 +215,10 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
+    if (e.type==='session.output_audio.interrupted') {
+      this.report?.stop();
+      return this.send({kind:'interrupted'});
+    }
     if (e.type==='session.delegation.cancelled') {
       const id = e.delegation_id;
       if (typeof id !== 'string' || !id) return;
@@ -525,14 +529,15 @@ export class LiveBridge {
           return;
         }
         this.sharedPrivateData = true;
-        if (action === 'report') {
-          const {data} = JSON.parse(payload);
+        const reading = action==='status' && this.requiredReply===p.id ? JSON.parse(payload).result : undefined;
+        if (action === 'report' || reading) {
+          const data = reading ?? JSON.parse(payload).data;
           this.flush();
           this.report?.stop();
-          this.report = new ReportPlayback(data,this.send);
+          this.report = new ReportPlayback(data,this.send,!!reading);
           this.emit({type:'result',liveTranscript:true,result:data});
         }
-        this.reply(p.id,payload);
+        this.reply(p.id,reading ? JSON.stringify({read_verbatim:reading}) : payload);
         this.send({kind:'task',message:'Данные переданы по вашему запросу'});
         return;
       }
@@ -590,7 +595,7 @@ class ReportPlayback {
   private transcript = '';
   private settled = false;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private source:string, private send:Send) {}
+  constructor(private source:string, private send:Send, private verbatim=false) {}
 
   stop() {
     clearTimeout(this.timer);
@@ -619,7 +624,7 @@ class ReportPlayback {
   private wait() {
     clearTimeout(this.timer);
     this.timer = setTimeout(()=> {
-      const expected = spokenReport(this.source);
+      const expected = this.verbatim ? this.source : spokenReport(this.source);
       const normalize = (s:string)=>s.trim().replace(/\s+/gu,' ').normalize('NFC');
       const text = normalize(expected);
       const spoken = normalize(this.transcript);
