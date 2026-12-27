@@ -1,0 +1,156 @@
+import { expect, test } from 'bun:test';
+import { VoiceCalls } from './calls';
+import { LiveChat } from './live-chat';
+import { Realtime } from './realtime';
+import { taskFixture } from './test-fixtures/task-fixture';
+import { VoiceProviders } from './voice-providers';
+
+const setup = taskFixture();
+const routes = [
+  ['openai', 'gpt-realtime'],
+  ['openai', 'gpt-realtime-mini'],
+  ['vercel', 'google/gemini-live-1'],
+  ['vercel', 'openai/gpt-realtime-mini'],
+  ['livekit', 'openai/gpt-realtime-2.1'],
+  ['livekit', 'openai/gpt-realtime-2.1-mini'],
+] as const;
+
+for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR → подтверждение → Specialist → предпросмотр → ответ`, async () => {
+  const { db, folder, sessions, live, calls: turns } = setup();
+  const calls = new VoiceCalls(db, () => {});
+  const catalog = (async () => Response.json({
+    data: [model, 'gpt-4o-mini-transcribe'].map(id => ({id})),
+  })) as typeof fetch;
+  const accounts = new VoiceProviders(folder, () => calls.busy, catalog);
+  const env = provider === 'vercel' ? {
+    SECRETARY_REALTIME_MODEL: model,
+    SECRETARY_REALTIME_ENDPOINT: 'wss://gateway.invalid/v1/realtime',
+    SECRETARY_REALTIME_KEY: 'synthetic',
+  } : {};
+  const frames: any[] = [], events: any[] = [];
+  const owner = (event: object) => { events.push(event); };
+  const ws = {
+    readyState: 1, bufferedAmount: 0,
+    send(data: string) { frames.push(JSON.parse(data)); },
+    close() {},
+  } as unknown as WebSocket;
+  const rt = new Realtime(calls, e => sessions.get(1).emit(e), env, url => {
+    expect(url.searchParams.get('model')).toBe(model);
+    return ws;
+  }, live, new LiveChat(sessions, db), accounts.cascade, undefined, accounts);
+  const receive = (type: string, fields = {}) =>
+    ws.onmessage!(new MessageEvent('message', {data: JSON.stringify({type, ...fields})}));
+  const creates = () => frames.filter(f => f.type === 'response.create');
+  const proposals = () => events.filter(e => e.kind === 'proposal');
+  const pcm = Buffer.alloc(4800, 12).toString('base64');
+  try {
+    if (provider !== 'vercel') {
+      const account = {id: 1, provider};
+      const {revision} = await accounts.command({...account, action:'status'});
+      const credentials = provider === 'livekit'
+        ? {key:'API'+'x'.repeat(16), secret:'y'.repeat(40)}
+        : {key:'sk-'+'x'.repeat(32)};
+      await accounts.command({...account, action:'connect', revision, ...credentials});
+    }
+    const selected = (await rt.models({id:1})).models.find(m => m.name === model);
+    expect(selected).toBeDefined();
+    const cmd = {id:1, model:selected!.id, voice:'marin', callId:crypto.randomUUID(), streamId:crypto.randomUUID()};
+    calls.start(cmd, owner);
+    const pending = rt.start(cmd, owner);
+    ws.onopen!(new Event('open'));
+    receive('session.updated', {session:{model, audio:{output:{voice:cmd.voice}}}});
+    await pending;
+    const stream = rt.stream(cmd, owner);
+
+    function speak(transcript: string) {
+      const id = crypto.randomUUID();
+      const before = frames.length;
+      stream.audio(pcm, id);
+      stream.commit(id);
+      expect(frames.slice(before, before + 2).map(f => f.type)).toEqual([
+        'input_audio_buffer.append', 'input_audio_buffer.commit',
+      ]);
+      receive('input_audio_buffer.committed', {item_id:id});
+      receive('conversation.item.input_audio_transcription.completed', {item_id:id, transcript});
+      return id;
+    }
+
+    function answer(id: string, transcript: string) {
+      receive('response.created', {response:{id}});
+      receive('response.output_audio.delta', {response_id:id, item_id:'out-'+id, delta:pcm});
+      receive('response.output_audio_transcript.done', {response_id:id, transcript});
+      receive('response.done', {response:{id, status:'completed'}});
+      expect(events.at(-1)).toMatchObject({kind:'done', turnId:id});
+      stream.played(id);
+    }
+
+    const request = 'Поручи проверить сумму два плюс два';
+    const start = speak(request);
+    expect(creates()).toHaveLength(0);
+    expect(proposals()).toHaveLength(1);
+    const offer = proposals()[0];
+    expect(offer).toMatchObject({action:'start', text:request});
+    expect(live.list()).toHaveLength(0);
+    expect(turns).toHaveLength(0);
+    await stream.decision(offer);
+    await expect(stream.decision(offer)).rejects.toThrow();
+    expect(live.list()).toHaveLength(1);
+    const [{id:task}] = live.list();
+    expect(turns).toHaveLength(1);
+    expect(turns[0].options.mcpRole).toBe('specialist');
+    expect(turns[0].text).toContain('два плюс два');
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0].response.instructions).toMatch(new RegExp(`(?:"task"\\s*:\\s*|№\\s*)${task}\\b`));
+    answer(start, 'Поручение принято.');
+
+    const result = 'Проверено, сумма равна четырём.';
+    turns[0].options.onEvent({type:'result', result});
+    turns[0].finish(true);
+    await Bun.sleep(0);
+    expect(turns[1].options.mcpRole).toBe('secretary');
+    turns[1].finish(true);
+    await Bun.sleep(0);
+
+    const status = speak('Статус поручения номер '+task);
+    expect(proposals()).toHaveLength(2);
+    const check = proposals()[1];
+    expect(check).toMatchObject({action:'status', task});
+    expect(creates()).toHaveLength(1);
+    await stream.decision(check);
+    expect(proposals()).toHaveLength(3);
+    const preview = proposals()[2];
+    expect(preview).toMatchObject({action:'status', task});
+    expect(preview.token).not.toBe(check.token);
+    expect(preview.preview).toContain(result);
+    await expect(stream.decision(check)).rejects.toThrow();
+    expect(creates()).toHaveLength(1);
+    expect(JSON.stringify(frames)).not.toContain(result);
+    await stream.decision(preview);
+    await expect(stream.decision(preview)).rejects.toThrow();
+    expect(creates()).toHaveLength(2);
+    expect(creates()[1].response.instructions).toContain(result);
+    answer(status, result);
+
+    const chat = speak('Привет, как настроение?');
+    expect(creates()).toHaveLength(3);
+    expect(JSON.stringify(creates()[2])).not.toContain(result);
+    answer(chat, 'Всё хорошо.');
+
+    const interrupted = speak('Расскажи шутку');
+    expect(creates()).toHaveLength(4);
+    receive('response.created', {response:{id:interrupted}});
+    stream.cancel(0, interrupted);
+    expect(frames.at(-1)).toMatchObject({type:'response.cancel', response_id:interrupted});
+    const before = events.length;
+    receive('response.output_audio.delta', {response_id:interrupted, item_id:'late', delta:pcm});
+    receive('response.done', {response:{id:interrupted, status:'cancelled'}});
+    expect(events.slice(before).some(e => e.kind === 'audio')).toBeFalse();
+    expect(proposals()).toHaveLength(3);
+    expect(turns.filter(t => t.options.mcpRole === 'specialist')).toHaveLength(1);
+    expect(live.list()).toHaveLength(1);
+  } finally {
+    rt.close(owner);
+    calls.close(owner);
+    db.close();
+  }
+});
