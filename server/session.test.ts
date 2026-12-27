@@ -315,7 +315,9 @@ for (const restart of [false, true]) {
       }
       await tick();
       expect(prompts).toHaveLength(1);
-      expect(prompts[0]).toContain('Контроль Host ' + JSON.stringify({ids:['C'], count:1, separate:[]}));
+      const midnight = (day:number) => new Date(2026, 4, day).toISOString();
+      expect(prompts[0]).toContain(`Период [${midnight(11)}, ${midnight(12)}).`);
+      expect(prompts[0]).not.toContain('Контроль Host');
     } finally {
       clock.mockRestore();
       before.db.close();

@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite';
-import { expect, test } from 'bun:test';
+import { expect, test, setSystemTime } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,7 +39,8 @@ test('exact UTF-8 bytes, explicit draft identity, no draft exposure or pending r
   vault.decide(scope,0,{name,decision:'reject',revision:3,version:2,digest:draft.digest});
   expect(vault.list(scope,0)).toEqual([{name,revision:4,active:1,content,versions:[1],draft:null}]);
   expect(()=>vault.decide(scope,0,{name,decision:'restore',version:2,revision:4})).toThrow();
-  vault.propose(scope,0,name,content,4);
+  expect(()=>vault.propose(scope,0,name,content,4)).toThrow();
+  vault.propose(scope,0,name,'different',4);
   expect(vault.list(scope,0)[0].draft?.version).toBe(3);
   expect(()=>vault.decide(scope,0,{...approve,revision:5})).toThrow();
 });
@@ -163,4 +164,142 @@ test('restoring an older approval keeps the current one live until a new decisio
   expect(f.vault.approved(scope,0)).toEqual([{name,content:'second',version:2}]);
   f.vault.decide(scope,0,{...approve,revision:5,version:3});
   expect(f.vault.approved(scope,0)).toEqual([{name,content,version:3}]);
+});
+
+const a = 'a'.repeat(64), b = 'b'.repeat(64), c = 'c'.repeat(64);
+
+test('first signal stores no text or journal entry, survives restart and promotes exactly once',()=>{
+  const dir = mkdtempSync(tmpdir()+'/review-signals-');
+  const path = dir+'/db';
+  try {
+    const db = new Database(path);
+    try {
+      const vault = new ReviewVault(db);
+      expect(vault.observe(scope,0,name,content,0,a)).toBe(false);
+      expect(vault.list(scope,0)).toEqual([]);
+      expect(vault.approved(scope,0)).toEqual([]);
+      expect(db.query('SELECT * FROM review_vault_log').all()).toEqual([]);
+      expect(db.query('SELECT digest,evidence FROM review_vault_signals').values()).toEqual([[digest,a]]);
+      expect(Buffer.from(db.serialize()).includes(Buffer.from(content))).toBe(false);
+    } finally { db.close(); }
+    const first = new Database(path), peer = new Database(path);
+    try {
+      const vault = new ReviewVault(first), second = new ReviewVault(peer);
+      expect(vault.observe(scope,0,name,content,0,a)).toBe(false);
+      expect(second.observe(scope,0,name,content,0,b)).toBe(true);
+      expect(()=>vault.observe(scope,0,name,content,0,c)).toThrow();
+      expect(vault.observe(scope,0,name,content,1,c)).toBe(false);
+      expect(vault.list(scope,0)).toEqual([{name,revision:1,active:null,content:null,versions:[],
+        draft:{content,digest,version:1}}]);
+      expect(vault.approved(scope,0)).toEqual([]);
+      expect(first.query('SELECT * FROM review_vault_signals').all()).toEqual([]);
+      vault.decide(scope,0,approve);
+      expect(second.approved(scope,0)).toEqual([{name,content,version:1}]);
+    } finally { first.close(); peer.close(); }
+  } finally { rmSync(dir,{recursive:true}); }
+});
+
+test('different method replaces the candidate and duplicate evidence never extends 30 days',()=>{
+  using f = fixture();
+  const day = 86_400_000, start = Date.UTC(2026,0,1);
+  const observe = (text:string,id:string)=>f.vault.observe(scope,0,'candidate',text,0,id);
+  try {
+    setSystemTime(start);
+    expect(observe(content,a)).toBe(false);
+    expect(observe(content+'!',b)).toBe(false);
+    expect(observe(content,c)).toBe(false);
+    setSystemTime(start+29*day);
+    expect(observe(content,c)).toBe(false);
+    setSystemTime(start+30*day);
+    expect(observe(content,b)).toBe(false);
+    setSystemTime(start+60*day-1);
+    expect(observe(content,a)).toBe(true);
+  } finally { setSystemTime(); }
+});
+
+test('evidence and pending signals are isolated by scope, epoch, name and revision',()=>{
+  using f = fixture();
+  const vault = f.vault;
+  for (const bad of ['',a.toUpperCase(),a+'0',a.slice(1),'z'.repeat(64),a+'\n'])
+    expect(()=>vault.observe(scope,0,'candidate',content,0,bad)).toThrow();
+  expect(vault.observe(scope,0,'candidate',content,0,a)).toBe(false);
+  expect(vault.observe('other',0,'candidate',content,0,b)).toBe(false);
+  expect(vault.observe(scope,0,'another',content,0,b)).toBe(false);
+  expect(vault.observe(scope,1,'candidate',content,0,b)).toBe(false);
+  expect(()=>vault.observe(scope,0,'candidate',content,0,c)).toThrow();
+  expect(f.db.query('SELECT name FROM review_vault_signals WHERE scope=? AND epoch=0').all(scope)).toEqual([]);
+  expect(vault.observe('other',0,'candidate',content,0,c)).toBe(true);
+  expect(vault.observe(scope,1,'candidate',content,0,c)).toBe(true);
+});
+
+test('both proposal paths block active, rejected and revoked hashes, including revoked pending',()=>{
+  using f = fixture();
+  const vault = f.vault;
+  const blocked = (text:string,revision:number)=>{
+    const reopened = new ReviewVault(f.db);
+    expect(()=>reopened.propose(scope,0,name,text,revision)).toThrow();
+    expect(reopened.observe(scope,0,name,text,revision,a)).toBe(false);
+    expect(reopened.observe(scope,0,name,text,revision,b)).toBe(false);
+  };
+  vault.decide(scope,0,approve);
+  blocked(content,2);
+  expect(vault.observe(scope,0,name,'change',2,a)).toBe(false);
+  expect(vault.observe(scope,0,name,'change',2,b)).toBe(true);
+  const draft = vault.list(scope,0)[0].draft!;
+  vault.decide(scope,0,{name,decision:'reject',revision:3,digest:draft.digest,version:2});
+  blocked('change',4);
+  vault.propose(scope,0,name,'discard',4);
+  vault.decide(scope,0,{name,revision:5,decision:'revoke'});
+  blocked('change',6);
+  blocked('discard',6);
+  blocked(content,6);
+  vault.decide(scope,0,{name,revision:6,decision:'restore',version:1});
+  expect(vault.list(scope,0)[0].draft).toEqual({content,digest,version:4});
+  expect(vault.approved(scope,0)).toEqual([]);
+});
+
+test('revoke and direct proposal invalidate earlier evidence, failed promotion keeps it',()=>{
+  using f = fixture();
+  const {vault,db} = f;
+  vault.decide(scope,0,approve);
+  expect(vault.observe(scope,0,name,'new',2,a)).toBe(false);
+  vault.decide(scope,0,{name,revision:2,decision:'revoke'});
+  expect(vault.observe(scope,0,name,'new',3,b)).toBe(false);
+  vault.propose(scope,0,name,'explicit',3);
+  const draft = vault.list(scope,0)[0].draft!;
+  vault.decide(scope,0,{name,revision:4,decision:'reject',version:2,digest:draft.digest});
+  expect(vault.observe(scope,0,name,'new',5,c)).toBe(false);
+  db.exec(`CREATE TRIGGER fail_log BEFORE INSERT ON review_vault_log
+    BEGIN SELECT RAISE(ABORT,'synthetic failure'); END`);
+  expect(()=>vault.observe(scope,0,name,'new',5,b)).toThrow();
+  expect(vault.list(scope,0)[0].draft).toBeNull();
+  db.exec('DROP TRIGGER fail_log');
+  expect(vault.observe(scope,0,name,'new',5,b)).toBe(true);
+});
+
+test('modified evidence cannot forge an independent signal',()=>{
+  using f = fixture();
+  f.vault.observe(scope,0,'candidate',content,0,a);
+  f.db.run('UPDATE review_vault_signals SET evidence=?',[b]);
+  expect(()=>f.vault.observe(scope,0,'candidate',content,0,a)).toThrow();
+  expect(f.vault.list(scope,0)).toHaveLength(1);
+});
+
+test('orphan signal cannot be revived after loss of its scope record',()=>{
+  const db = new Database(':memory:');
+  try {
+    const vault = new ReviewVault(db);
+    expect(vault.observe(scope,1,name,content,0,a)).toBe(false);
+    db.run('DELETE FROM review_vault_scopes');
+    expect(()=>vault.observe(scope,1,name,content,0,b)).toThrow();
+  } finally { db.close(); }
+});
+
+test('returning to the active method breaks a chain of proposed corrections',()=>{
+  using f = fixture();
+  f.vault.decide(scope,0,approve);
+  expect(f.vault.observe(scope,0,name,'change',2,a)).toBe(false);
+  expect(f.vault.observe(scope,0,name,content,2,b)).toBe(false);
+  expect(f.vault.observe(scope,0,name,'change',2,c)).toBe(false);
+  expect(f.vault.approved(scope,0)).toEqual([{name,content,version:1}]);
 });

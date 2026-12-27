@@ -224,7 +224,9 @@ test('#578 auto_skill требует текст до регистрации ID �
     facts.decide({...target,action:'approve',revision:2,version:1});
     send(summary('CHAT'));
     expect(parent.inPilot).toBe(true);
-    expect(prompts.at(-1)).toContain('"ask":["CHAT"]');
+    expect(prompts.at(-1)).toContain('уточни даты по ID');
+    expect(prompts.at(-1)).not.toContain('CHAT');
+    expect(prompts.at(-1)).not.toContain('Контроль Host');
 
     const voice = new VoiceTools(f.db,new LiveChat(f.sessions,f.db),createDispatcher(f.sessions),t=>f.display.push(t));
     const key = crypto.randomUUID();

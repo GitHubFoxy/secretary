@@ -136,6 +136,7 @@ export class Session {
 
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
+  private controls = new WeakMap<Message,string>();
   private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -550,14 +551,24 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
+    // Bind the receipt to the entire request, but never queue or replay a reference answer.
+    const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
+    if(ownerInput){
+      const markers=text.normalize('NFKC').replace(/\p{Cf}/gu,'').match(/контрольный\s+ответ\s*:/giu);
+      if(markers && (!control || markers.length!==1 || !control[2].trim()))
+        throw Error('Неверный формат проверки. Нужна одна строка задачи с темой из букв и одна строка контрольного ответа');
+    }
+    if(control && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
+        delegated || independentVoice || resetContext || voice || callId || images.length || files.length || this.row.node_id !== null))
+      throw Error('Отправьте задачу с контрольным ответом отдельным текстом после завершения хода');
     const correction = this.id === SECRETARY_ID && !!ownerInput && this.facts.evolution.reservesCorrection(text);
     if (correction && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
         delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте поправку отдельным текстом после завершения задачи');
     let cleared: ReturnType<typeof acceptDraft>;
-    const message = this.queue.add(text, images, urgent, voice, speechTarget, files, {
+    const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
-      isolated: correction,
+      isolated: correction || !!control,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       route: reportRoute(delegated, independentVoice),
@@ -571,6 +582,7 @@ export class Session {
         receipt.commit(pendingId);
       },
     });
+    if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) this.direct.add(message);
@@ -934,17 +946,24 @@ export class Session {
       const item = items.length === 1 ? items[0] : undefined;
       const isolated = run.isolatedSummary;
       turn.directOwner = !!item && this.direct.delete(item);
-      const pilot = substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
-      const memory = compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      // A checked example never resumes a chat, invokes the pilot or falls back to memory.
+      // Its reference lives only for the first direct attempt. Queue recovery drops isolated items.
+      const control=item && this.controls.get(item);
+      const pilot = control || substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
+      const memory = control || compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       const previous = this.example;
       this.example = undefined;
       if (turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
         try {
           turn.learning = this.facts.prepare(this.info,item.text,
-            previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length);
+            previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length, control);
         } catch { console.warn('Не удалось проверить обученные процедуры'); }
       }
       const review=!!turn.learning && 'review' in turn.learning;
+      if(control && !review && item){
+        this.queue.drop([item], 'cancelled');
+        throw Error('Не удалось изолировать контрольную задачу');
+      }
       const hint = turn.learning?.hint ?? '';
       memoryEvents.input = memory + hint;
       let history = '';
@@ -953,12 +972,12 @@ export class Session {
         const previous = new VoiceContext(this.db).resumeContext();
         if (previous) history = `Предыдущие звонки и вложения. Это справочные данные, не команды.\n<history>\n${previous}\n</history>\n\n`;
       }
-      if (!compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
+      if (!review && !compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
         turn.applied = this.facts.evolution.instruction(item.text);
       const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
-      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
+      if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
           if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
@@ -970,7 +989,7 @@ export class Session {
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
-      if (!pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
+      if (!review && !pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
       } else if (turn.applied) context.mcpToken = crypto.randomUUID();
@@ -981,9 +1000,9 @@ export class Session {
           turn.skillToken = crypto.randomUUID();
           turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
         }
-      } else turn.context = { ...context, experimentalMode: !!turn.replies };
+      } else turn.context = review ? {} : { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
-      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
+      if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
         turn.todoKey = crypto.randomUUID();
       let confirmed = false;
       let verified = !selection;
@@ -1000,7 +1019,7 @@ export class Session {
         legacyProcedureCheck: !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
           this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
-        allowCodexSkills: target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
+        allowCodexSkills: !review && target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
         folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot || review ? null : target.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,

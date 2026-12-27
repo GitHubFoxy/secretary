@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { afterAll, expect, test } from 'bun:test';
 import { AutoSkills } from './auto-skills';
@@ -234,4 +237,86 @@ test('после сводки несвязанная просьба не пол�
     expect(skills.begin({requestId:crypto.randomUUID(), text})).toBeUndefined();
   }
   db.close();
+});
+
+test('повтор того же списка с другой декларацией не становится первым примером новой пары', () => {
+  const db = new Database(':memory:');
+  const skills = new AutoSkills(db);
+  skills.decide('enable',0,0);
+  complete(skills, request);
+  complete(skills, correction);
+  for (const id of ['A','B','C']) {
+    complete(skills,request.replace('A |',id+' |'));
+    complete(skills,correction.replace('отдельно','уточняй'),Date.now(),{...auto,missing:'ask'});
+    expect(skills.view().versions).toHaveLength(id==='C'?1:0);
+  }
+  db.close();
+});
+
+test('выключение сбрасывает черновик без запрета нового обучения', () => {
+  const db = new Database(':memory:');
+  const skills = new AutoSkills(db);
+  for (const revision of [0,3]) {
+    skills.decide('enable',0,revision);
+    expect(skills.view().versions).toHaveLength(0);
+    for (const id of ['A','B']) {
+      complete(skills,request.replace('A |',id+' |'));
+      complete(skills,correction);
+    }
+    const reopened = new AutoSkills(db);
+    expect(reopened.view().versions.map(v=>v.state)).toEqual(['pending']);
+    expect(reopened.run(request)).toBeNull();
+    reopened.decide('disable',0,revision+2);
+  }
+  db.close();
+});
+
+test('цитата и вопрос не создают сигналов', () => {
+  const db = new Database(':memory:');
+  const skills = new AutoSkills(db);
+  skills.decide('enable',0,0);
+  for (const title of ['«Сводка выполненных за вчера»','"Сводка выполненных за вчера"','“Сводка выполненных за вчера”'])
+    expect(skills.begin({text:title+request.slice(request.indexOf('\n')),requestId:crypto.randomUUID()})).toBeUndefined();
+  complete(skills,request);
+  expect(skills.begin({text:correction+'?',requestId:crypto.randomUUID()})).toBeUndefined();
+  db.close();
+});
+
+test('для сотни длинных ID модель получает границы периода без эталонного ответа', () => {
+  const {db,skills} = approved();
+  const rows = Array.from({length:100},(_,i) => String(100-i).padStart(32,'0')+' | готово | 2026-05-10T09:00Z | –');
+  const text = ['Сводка выполненных за вчера',...rows].join('\n');
+  const pilot = skills.begin({requestId:crypto.randomUUID(),text})!;
+  expect(pilot.text).toBe(text);
+  expect(pilot.prompt.length).toBeLessThanOrEqual(1200);
+  expect(pilot.prompt).toContain('Период [');
+  expect(pilot.prompt).not.toContain('0000000000');
+  expect(pilot.prompt).not.toContain('Контроль Host');
+  db.close();
+});
+
+test('после закрытия БД сохраняются первый сигнал и карточка, окно поправки не переносится', () => {
+  const dir = mkdtempSync(join(tmpdir(),'summary-'));
+  function restart(check:(skills:AutoSkills)=>void) {
+    const db = new Database(join(dir,'test.sqlite'));
+    try { check(new AutoSkills(db)); } finally { db.close(); }
+  }
+  try {
+    restart(skills => {
+      skills.decide('enable',0,0);
+      complete(skills,request);
+      complete(skills,correction);
+      complete(skills,request.replace('A |','B |'));
+    });
+    restart(skills => {
+      complete(skills,correction);
+      expect(skills.view().versions).toHaveLength(0);
+      complete(skills,request.replace('A |','B |'));
+      complete(skills,correction);
+    });
+    restart(skills => {
+      expect(skills.view().versions.map(v=>v.state)).toEqual(['pending']);
+      expect(skills.run(request)).toBeNull();
+    });
+  } finally { rmSync(dir,{recursive:true}); }
 });

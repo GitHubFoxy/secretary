@@ -85,14 +85,14 @@ export class FactAccess {
     return this.textSkills(cmd.id);
   }
 
-  prepare(row:SessionRow,input:string,previous?:Example,plain=true) {
+  prepare(row:SessionRow,input:string,previous?:Example,plain=true,control?:string) {
     if (!this.vault || !this.eligible(row) || row.harness==='agy' || row.hidden ||
         (row.id!==SECRETARY_ID && isInternal(row))) return;
     const {vault,scope,epoch} = this.textTarget(row.id);
     const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
     const format=named(input);
     if(format && this.reviews?.list(scope,epoch).some(x=>x.name===format.name) && (format.text||!plain)) return;
-    const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous);
+    const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous,control);
     const occupied=()=>review && vault.list(scope,epoch).some(x=>x.name===review.name);
     const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) ||
       (review && !occupied() ? review :
