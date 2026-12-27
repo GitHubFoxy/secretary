@@ -46,7 +46,7 @@
     }
 
     node.addEventListener('pointerdown', event => {
-      if (event.target.closest('select, .full .details')) return;
+      if (event.target.closest('select, summary, .full .details, .details section')) return;
       if (!event.isPrimary || drag) return cancel();
       if (event.button !== 0) return;
       suppress = false;
@@ -210,6 +210,9 @@
     inset-inline: 6px; bottom: calc(15px + (var(--exit-height) + var(--exit-bottom)) * var(--p));
     display: flex; flex-direction: column; align-items: center; gap: 14px;
   }
+  .panel .details:has(:global(section)) {max-height:calc(100dvh - 310px);overflow:auto;touch-action:pan-y}
+  .surface:has(.details :global(section)) {touch-action:pan-y}
+  .ball .surface:has(.details :global(section)) {box-shadow:0 0 0 3px #ffdc93}
   .full .details {max-height:calc(100dvh - var(--t) - var(--exit-bottom) - 250px);overflow-y:auto;touch-action:pan-y}
   .details { text-align: center; font-size: 14px; color: #ccc; overflow-wrap: anywhere; max-width: 100%; }
   .exit {

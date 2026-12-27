@@ -211,3 +211,13 @@ test('Уточнение ASR до паузы отзывает неподтвер
     expect(replies).toHaveLength(1);
     expect(JSON.parse(replies[0].item.output).result).toContain('не выполнялось');
   }));
+
+test('Gemini продолжает незавершённое поручение по тому же itemId один раз',()=>withGemini(async({wire,events,live})=>{
+  wire.input('u1','Поручи.');
+  wire.delegate('partial');
+  wire.input('u1','Поручи. Проверить статус проекта Lampa');
+  wire.delegate('partial');
+  await Bun.sleep(4200);
+  expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,text:'Поручи Проверить статус проекта Lampa'}]);
+  expect(live.list()).toHaveLength(0);
+}));

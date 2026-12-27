@@ -12,7 +12,7 @@
   import Icon from './Icon.svelte';
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
-    routeHost, delegated, realtime, view, onview, onprofile,
+    children, hasAction, resultNotice, routeHost, delegated, realtime, view, onview, onprofile,
     connected = false, openedAt = performance.now(), onstart, powerCheck, onlistening, onphoto, oncamera, onclose,
   } = $props();
 
@@ -270,9 +270,20 @@
       {#if delegated}
         <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
       {/if}
-      {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
+      {#if taskNotice && taskNotice !== resultNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
+      {@render children?.()}
       {#if !nativeOnly && checked}
-        <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
+        {#snippet settings()}
+          <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
+        {/snippet}
+        {#if hasAction}
+          <details>
+            <summary class="cursor-pointer leading-[44px]">Модель звонка</summary>
+            {@render settings()}
+          </details>
+        {:else}
+          {@render settings()}
+        {/if}
       {/if}
       {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
       {#if connected && model && unavailable && checked}

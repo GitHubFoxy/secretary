@@ -480,3 +480,30 @@ test('запоздалое подтверждение аудио после пр
     expect(sent.at(-1).type).toBe('response.create');
   } finally {rt.close(send);db.close();}
 });
+
+test('после вопроса и Поручи. нет инструмента или формы, только голосовое уточнение',async()=>{
+  const {rt,cmd,send,ws,db,receive,sent,events}=fixture(env,{} as any);
+  try {
+    const ready=rt.start(cmd,send);
+    ws.onopen!(new Event('open'));
+    receive('session.updated');
+    await ready;
+    const stream=rt.stream(cmd,send);
+    const speak=(transcript:string)=>{
+      const id=crypto.randomUUID();
+      stream.audio(audio,id);
+      stream.commit(id);
+      receive('input_audio_buffer.committed',{item_id:id});
+      receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript});
+      return id;
+    };
+    const first=speak('Ты можешь посмотреть, какая у меня завтра встреча?');
+    receive('response.created',{response:{id:first}});
+    receive('response.done',{response:{id:first,status:'completed'}});
+    const id=speak('Поручи.');
+    receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:'Поручи проверить Lampa'});
+    expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+    expect(sent.at(-1).response.instructions).toContain('Что именно проверить по предыдущему вопросу?');
+    expect(sent.some(e=>e.response?.tools)).toBeFalse();
+  } finally {rt.close(send);db.close();}
+});

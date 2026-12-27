@@ -134,8 +134,17 @@ try {
     push(request);
     push(request);
     await Promise.race([decided.promise,page.waitForTimeout(3000)]);
-    push({...request,handsFree:false,token:'sensitive',text:'Отправить письмо'});
-    await page.getByRole('dialog',{name:'Подтверждение действия'}).waitFor();
+    assert.equal(await page.getByRole('region',{name:'Запрос согласия'}).count(),0);
+    push({...request,kind:'task',message:'Поручение принято'});
+    await page.getByText('Поручение принято',{exact:true}).waitFor();
+    const notice = page.getByText('Поручение принято',{exact:true});
+    await notice.evaluate(el=>Promise.allSettled(el.closest('section').getAnimations({subtree:true})
+      .filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
+    const face = await page.locator('.face').boundingBox();
+    assert((await notice.boundingBox()).y > face.y + face.height);
+    if (process.env.CALL_SHOTS) await page.screenshot({path:process.env.CALL_SHOTS+'/hands-free-'+(cold?'cascade':'native')+'-390.png'});
+    push({...request,handsFree:false,token:'sensitive',action:'secretary',threads:[{id:1}],text:'Сохрани отчёт'});
+    await page.getByRole('region',{name:'Запрос согласия'}).waitFor();
     assert.deepEqual(decisions.map(d=>[d.token,d.action,d.text]),[['one','start',request.text]]);
     await button('Отклонить').click();
     await button('Завершить звонок').click();

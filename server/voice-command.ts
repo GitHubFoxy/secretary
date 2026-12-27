@@ -9,7 +9,7 @@ export function declined(text:string) {
 // infer consent from a model's choice of tool or the default "start" action.
 export function ordinaryAssignment(text:string) {
   const command=text.trim().normalize('NFKC').replace(salutation,'');
-  if (sensitive(command) || declined(command) || /[\r\n]/u.test(command)) return false;
+  if (incomplete(command) || sensitive(command) || declined(command) || /[\r\n]/u.test(command)) return false;
   const match=command.match(/^(?:поручи(?:те)?(?: специалисту)?|попроси специалиста|делегируй(?:те)?|запусти в фоне|создай (?:задачу|поручение)|поставь задачу|дай поручение)[ ,:—-]+(?:проверить|проверку|посчитать|рассчитать|вычислить|сравнить|сравнение|найти|найди|поиск|поискать|подобрать|объяснить|узнать|уточнить|изучить|исследовать|рассказать|разобраться|посмотреть|выяснить|проанализировать) +([а-яёa-z0-9 +*-]{2,160})[.!]?$/iu);
   if (!match) return false;
   const topic=match[1].trim();
@@ -40,4 +40,55 @@ function familiarQuery(topic:string) {
   const words=topic.split(/ +/);
   if (words.every(word=>arithmetic.test(word))) return true;
   return words.every(word=>publicInfo.test(word)) && /новост|прогноз|погод|температур|курс|парк|музе|мест|тариф|модел/iu.test(topic);
+}
+
+export const handoffPrompt = ' Не учи командным словам. Если нет содержания задания, спроси «Что именно поручить?» и дождись продолжения. Не считай предыдущий вопрос разрешением. Скажи только «Передал» при подтверждённом старте со статусом running. Для queued скажи «В очереди», для delivery_uncertain — «Приём не подтверждён».';
+
+const lead=/^(?:поручи(?:те)?(?: специалисту)?|делегируй(?:те)?|попроси(?: специалиста)?|поставь задачу|дай поручение|создай (?:задачу|поручение)|запусти в фоне)(?=$|[\s,.:;!?…—-])/iu;
+const cleanup=(s:string)=>s.trim().replace(salutation,'').replace(/[\s,.:;!?…—-]+$/u,'');
+
+export function incomplete(text:string) {
+  const clean=cleanup(text);
+  if (/^(?:пору(?:ч)?|делегиру|передай|поставь|создай|запусти|попроси|секретарь)$/iu.test(clean)) return true;
+  if (!lead.test(clean)) return false;
+  const body=clean.replace(lead,'').replace(/^[\s,.:;!?…—-]+/u,'');
+  if (/^(?:задачу|поручение|специалист|специалисту|задание|вот|ну|пожалуйста|да|ладно|давай|а|э+|м+|это дело)$/iu.test(body)) return true;
+  if (['проверить','посмотреть','узнать','найти','выяснить','рассказать','сравнить','специалисту'].some(word=>word.startsWith(body.toLowerCase()))) return true;
+  return !body || /^(?:(?:проверить|найти|посмотреть|узнать|сравнить|выяснить|посчитать|уточнить|сделать|проверку|поиск|изучить|рассказать|объяснить|отправить|написать|открыть|показать|проанализировать) ?)?(?:(?:текущий )?(?:статус|состояние|прогресс|версию|поддержку|совместимость|информацию)(?: проекта| приложения)?|проект|приложение|в истории(?: обсуждение(?: приложения| проекта)?)?|по проекту|это|то|что|мне|там|его|ему|ей)?$/iu.test(body)
+    || /(?:^| )(?:и|в|на|для|по|о|про|чтобы|как|с|из|к|от|или|плюс|минус|[+*])$/iu.test(body)
+    || /(?:…|\.\.\.|-)$/u.test(text.trim());
+}
+
+// Per stream, one follow-up only. Previous speech can shape a question, never authorize a task.
+export class VoiceRequest {
+  private until=0;
+  private prefix='';
+  private hint='';
+  reset(){ this.until=0; this.prefix=this.hint=''; }
+
+  remember(raw:string) {
+    this.reset();
+    if (sensitive(raw) || assignment.test(cleanup(raw)) || declined(raw)) return;
+    const topic=cleanup(raw).replace(/^(?:ты )?можешь /iu,'');
+    if (ordinaryAssignment('Поручи '+topic)) this.hint='Уточните задание. Нужно '+topic+'?';
+    else if (/^(?:посмотреть|узнать|проверить)[, ]+/iu.test(topic))
+      this.hint='Что именно проверить по предыдущему вопросу?';
+    if(this.hint) this.until=performance.now()+30000;
+  }
+
+  resolve(raw:string) {
+    const valid=performance.now()<this.until;
+    const hint=valid && this.hint;
+    const prefix=valid && this.prefix;
+    this.reset();
+    let text=raw.trim().replace(/^(поручи(?:те)?|делегируй(?:те)?)[.,:!]\s*/iu,'$1 ').trim();
+    if (prefix && /^(?:проекта|приложения|найти|проверить|узнать|сравнить|изучить|посчитать|выяснить|посмотреть) /iu.test(text) && ordinaryAssignment(prefix+' '+text)) text=prefix+' '+text;
+    if (!incomplete(text)) return {text};
+    const clean=cleanup(text);
+    if (lead.test(clean)) {
+      this.prefix=clean;
+      this.until=performance.now()+12000;
+    }
+    return {text,question:hint || 'Что именно поручить?'};
+  }
 }

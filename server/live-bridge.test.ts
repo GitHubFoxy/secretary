@@ -873,7 +873,7 @@ test('Русское поручение: блокируем обещание д�
   say('Не запускай поиск.');
   delegate('refused');
   expect(events.some(e=>e.kind==='proposal')).toBeFalse();
-  say('Секретарь, запусти в фоне проверку.');
+  say('Секретарь, запусти в фоне проверку готовности сервиса.');
   bridge.receive({type:'session.output_audio.delta',delta:'AAAA'});
   expect(events.some(e=>e.kind==='liveAudio')).toBeFalse();
   delegate('new');
@@ -955,4 +955,91 @@ test('речь без поручения, частные данные и сме�
     expect(runs).toHaveLength(0);
     bridge.close();
   }
+});
+
+test('Поручи. не открывает предложение, ожидает окончание и уточняет голосом',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const text of ['Поручи.', 'Поручи специалисту', 'Поручи проверить', 'Секретарь, поручи узнать статус проекта…','Делегируй.',
+      'Поручи проверить статус','Поручи проверить проект','Поручи проверить версию','Поручи найти в истории обсуждение приложения']){
+      const {bridge,say,delegate,events,runs,sent}=fixture();
+      say(text); delegate('one'); delegate('one');
+      expect(events.some(e=>e.kind==='proposal'),text).toBeFalse();
+      expect(sent).toHaveLength(0);
+      clock.advance(2100);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].content).toContain('?');
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});
+
+test('позднее продолжение одной команды даёт только одно полное предложение',async()=>{
+  const clock=liveTestClock();
+  try {
+    const {bridge,say,delegate,events,runs}=fixture();
+    say('Поручи.'); delegate('one');
+    clock.advance(1300);
+    say(' Проверить статус проекта Lampa.');
+    delegate('one');
+    clock.advance(4300);
+    const offers=events.filter(e=>e.kind==='proposal');
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({handsFree:true,text:'Поручи Проверить статус проекта Lampa.'});
+    await bridge.decide(offers[0]);
+    expect(runs).toHaveLength(1);
+    bridge.close();
+  } finally {clock.restore();}
+});
+
+test('очередь и неопределённый приём не разрешают озвучивать Передал',async()=>{
+  for (const status of ['queued','delivery_uncertain','running']) {
+    const clock=liveTestClock();
+    const events:any[]=[],sent:any[]=[];
+    const bridge=new LiveBridge({list:()=>[],run:()=>({task:3,status})} as any,e=>sent.push(e),e=>events.push(e),()=>{});
+    try {
+      bridge.offerRequest('one','Поручи проверить статус проекта Север');
+      await bridge.decide(events[0]);
+      const accepted=status==='running';
+      expect(JSON.parse(sent[0].content).read_verbatim==='Передал.').toBe(accepted);
+      bridge.receive({type:'session.output_transcript.delta',delta:'Передал.'});
+      bridge.receive({type:'session.output_audio.delta',delta:Buffer.alloc(1200,12).toString('base64')});
+      clock.advance(850);
+      expect(events.some(e=>e.kind==='liveAudio')).toBe(accepted);
+    } finally { bridge.close();clock.restore(); }
+  }
+});
+
+test('перебивание и отзыв снимают отложенное поручение даже после полной ASR',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const type of ['session.output_audio.interrupted','session.delegation.cancelled']){
+      const {bridge,say,delegate,events,runs}=fixture();
+      say('Поручи.'); delegate('one');
+      say(' Проверить статус проекта Lampa');
+      bridge.receive({type,delegation_id:'one'});
+      delegate('one'); delegate('repeat');
+      clock.advance(5000);
+      expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+      bridge.offerRequest('second','Поручи.');
+      bridge.receive({type,delegation_id:'second'});
+      bridge.offerRequest('late','Проверить статус проекта Lampa');
+      expect(events.some(e=>e.handsFree)).toBeFalse();
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});
+
+test('неясный адресат закрывает предложение с голосовым вопросом без отказа за владельца',async()=>{
+  const {bridge,events,runs,sent,turns}=fixture();
+  bridge.offerRequest('address','Отмени задачу');
+  const offer=events[0];
+  await bridge.decide({...offer,action:'clarify'});
+  expect(JSON.parse(sent[0].content).read_verbatim).toContain('?');
+  expect(turns).toEqual([]);
+  expect(runs).toEqual([]);
+  await expect(bridge.decide({...offer,action:'cancel',task:43})).rejects.toThrow();
+  bridge.close();
 });

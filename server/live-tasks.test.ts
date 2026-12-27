@@ -473,3 +473,15 @@ test('Отправка адаптеру не равна принятию гол�
   expect((await live.run('status',initial.task,'','')).status).toBe('running');
   calls[0].finish(true);
 });
+
+test('обрывок не доходит до исполнителя и не создаёт квитанцию даже через прямой вызов',async()=>{
+  const {live,db,calls}=setup();
+  try {
+    for (const text of ['Поручи.', 'Секретарь, поручи проверить статус', 'Поручи найти в истории']){
+      await expect(live.run('start',0,text,'confirmed:partial')).rejects.toThrow();
+    }
+    expect(calls).toHaveLength(0);
+    expect(live.list()).toHaveLength(0);
+    expect(db.query('SELECT count(*) AS n FROM live_task_requests').get()).toEqual({n:0});
+  } finally {db.close();}
+});

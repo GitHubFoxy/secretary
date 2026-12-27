@@ -1,4 +1,4 @@
-import {assignment, declined} from './voice-command';
+import {incomplete,assignment, declined} from './voice-command';
 // @ai-sdk/google 4.0.149: both Google realtime codecs share these V4 events.
 // Never treat model-supplied arguments as the owner's request.
 const model = 'google/gemini-live-1';
@@ -24,6 +24,7 @@ export class GeminiSession {
   // Keep only recent transcript bodies, but never recycle an ASR id within a session.
   private retiredInputs = new Set<string>();
   private request?: {itemId:string; at:number; guarded:boolean; responseId?:string};
+  private fragment?:string;
   private pendingInput?:string;
   private pendingResponse?:string;
   private reading?:{id?:string;expected:string;text:string;responseId?:string};
@@ -132,6 +133,7 @@ export class GeminiSession {
       return this.result(id,'Действие не принято. Дождись подтверждения или попроси повторить запрос.');
     }
     this.pendingResponse = e.responseId ?? request.responseId;
+    this.fragment = incomplete(this.inputs.get(request.itemId) ?? '') ? request.itemId : undefined;
     this.pendingInput = request.itemId;
     this.pending = id;
     this.emit({type:'session.delegation.created',requiresResult:true,delegation:{id,target:'client'}});
@@ -178,6 +180,9 @@ export class GeminiSession {
         const delta = transcript.slice(prior.length);
         // A late extension of an already consumed ASR item cannot authorize
         // a second call or take the place of a newer utterance.
+        if (this.pending && this.fragment===itemId && !this.request) {
+          return this.emit({type:'session.input_transcript.delta',delta});
+        }
         if (prior && this.request?.itemId !== itemId) {
           if (this.pending && this.pendingInput===itemId && delta.trim())
             this.emit({type:'session.output_audio.interrupted'});

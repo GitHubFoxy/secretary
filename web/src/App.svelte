@@ -35,6 +35,7 @@
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
+  import {reviewProposal} from './live-tools.js';
   import { powerCall, powerMicrophoneAllowed } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
@@ -98,7 +99,14 @@
 
   let checkingStart = null;
   async function receiveProposal(item) {
-    if (!item.handsFree || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
+    item.review = reviewProposal(item);
+    if (!item.review) {
+      checkingStart = null;
+      proposal = item;
+      realtime.event({...item, kind:'task', message:'Уточните действие и детали голосом. Ничего не выполнено.'});
+      return decideProposal(item, {action:'clarify', task:0, text:''});
+    }
+    if (item.handsFree !== true || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
       checkingStart = null;
       proposal = item;
       return;
@@ -1196,24 +1204,28 @@
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if toolResult}
-    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
-      <h2>Ответ инструмента</h2>
-      {#if toolResult.notice}<p role="status">{toolResult.notice}</p>{/if}
-      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult.value}</pre>
-      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
-    </section>
-  {:else if chatAction}
-    {#key chatAction.key}
-      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
-    {/key}
-  {:else if proposal}
-    {#key proposal.token}
-      <LiveProposal {proposal} ondecide={decideProposal} />
-    {/key}
-  {/if}
   {#key routeHost}
-    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode}
+      resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal)}>
+      {#if toolResult}
+        <section aria-label="Ответ инструмента" class="grid w-[min(86vw,350px)] min-w-0 gap-1 rounded-2xl bg-neutral-800 p-3 text-left text-sm text-white">
+          <div class="flex items-center justify-between">
+            <h2 class="font-medium">Ответ инструмента</h2>
+            <button class="min-h-11 px-2 text-amber-200" onclick={() => toolResult = null}>Закрыть</button>
+          </div>
+          {#if toolResult.notice}<p role="status" class="text-amber-200">{toolResult.notice}</p>{/if}
+          <pre class="max-h-[16dvh] touch-pan-y overflow-auto overscroll-contain select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-xs">{toolResult.value}</pre>
+        </section>
+      {:else if chatAction}
+        {#key chatAction.key}
+          <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+        {/key}
+      {:else if proposal}
+        {#key proposal.token}
+          <LiveProposal {proposal} ondecide={decideProposal} />
+        {/key}
+      {/if}
+    </VoiceMode>
   {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
