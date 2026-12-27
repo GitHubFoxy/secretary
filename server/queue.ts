@@ -305,7 +305,7 @@ export class MessageQueue {
   }
 
   accept(batch: Message[], commit: () => void, turnId = batch[0]?.id, review=false) {
-    this.resolve(batch, item => ({ ...(review && {summaryPilot:true}), savedAt:item.receivedAt, type: item.jobUntil ? 'job_completed' : item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit, turnId });
+    this.resolve(batch, item => ({ ...(review && {summaryPilot:true}), savedAt:item.receivedAt, type: item.jobUntil ? 'job_completed' : item.system ? 'system' : 'user', callId: item.callId, cascade: item.callId ? true : undefined, message: { role: 'user', content: item.text }, images: item.images, files: item.files }), { commit, turnId, review });
   }
 
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
@@ -334,7 +334,7 @@ export class MessageQueue {
     this.items = [];
   }
 
-  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit, turnId }: { turnId?:number; commit?: () => void; afterCommit?: (() => void)[] } = {}) {
+  private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit, turnId, review }: { review?:boolean; turnId?:number; commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
     const events = live.map(item => ({ ...eventOf(item), ...(item.isolated && {summaryPilot:true}), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
@@ -347,7 +347,7 @@ export class MessageQueue {
           resolveVoice(this.db, this.sessionId, item.clientMessageId, type);
         }
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
-        if (item.isolated) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);
+        if (item.isolated && !review) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);
         else {
           if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) attest(this.db,item.text,cursors[i],item.id);
           const type = (events[i] as {type:string}).type;

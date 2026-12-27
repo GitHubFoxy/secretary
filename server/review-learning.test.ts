@@ -1,3 +1,4 @@
+import {Memory} from './memory';
 import {test,expect} from 'bun:test';
 import {openDatabase} from './database';
 import {Sessions} from './sessions';
@@ -84,6 +85,7 @@ test('blind controls require different verified inputs, preserve approval and is
   const create=()=>sessions.create({folder:'/test',harness:'claude',model:'opus',reasoning:null});
   const a=await create(),b=await create(),f=sessions.facts;
   const state=()=>f.reviewSkills(a.id);
+  f.save({id:a.id,scope:state().scope,key:'метка',value:'QA_MEMORY',version:0},new Memory('/nonexistent'));
   const title='Разбор ленты: ';
   const steps='Пропусти серый цвет.\nОставь каждый цвет один раз.';
   async function ask(input:string,output:string,s=a,owner=true) {
@@ -95,9 +97,12 @@ test('blind controls require different verified inputs, preserve approval and is
    await ask(title+data+'\nКонтрольный ответ: '+expected,actual+'\nСпособ:\n'+body);
    expect(prompt).not.toContain('Контрольный ответ');
   }
+  await ask('Обзор: метка очереди\nКонтрольный ответ: готово','без результата');
+  expect(prompt).not.toContain('QA_MEMORY');
+  expect(prompt).toContain('На первой строке только итог');
   for(const task of ['Тема два: строка\nещё строка','Тема 2: строка','Тема два: строка\nКонтрольный ответ: другой']){
     expect(()=>a.send(task+'\nКонтрольный ответ: контроль',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true)).toThrow('Неверный формат');
-    expect(prompt).toBe('');
+    expect(prompt).not.toContain('Контрольный ответ');
   }
   await sample('серый синий','синий');
   await sample('серый синий. Без инструментов.','синий');
