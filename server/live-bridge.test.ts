@@ -1010,3 +1010,24 @@ test('очередь и неопределённый приём не разре�
     } finally { bridge.close();clock.restore(); }
   }
 });
+
+test('перебивание и отзыв снимают отложенное поручение даже после полной ASR',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const type of ['session.output_audio.interrupted','session.delegation.cancelled']){
+      const {bridge,say,delegate,events,runs}=fixture();
+      say('Поручи.'); delegate('one');
+      say(' Проверить статус проекта Lampa');
+      bridge.receive({type,delegation_id:'one'});
+      delegate('one'); delegate('repeat');
+      clock.advance(5000);
+      expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+      bridge.offerRequest('second','Поручи.');
+      bridge.receive({type,delegation_id:'second'});
+      bridge.offerRequest('late','Проверить статус проекта Lampa');
+      expect(events.some(e=>e.handsFree)).toBeFalse();
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});

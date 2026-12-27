@@ -231,7 +231,8 @@ export class LiveBridge {
       if (pending && e.type!=='session.delegation.cancelled') this.declineFunction(pending.id);
     }
     if (e.type==='session.output_audio.interrupted') {
-      if (this.earlyDelegation && incomplete(this.input)) {
+      this.request.reset();
+      if (this.earlyDelegation) {
         clearTimeout(this.quiet);
         this.finishPartial('discard');
       }
@@ -241,6 +242,7 @@ export class LiveBridge {
     if (e.type==='session.delegation.cancelled') {
       const id = e.delegation_id;
       if (typeof id !== 'string' || !id) return;
+      this.request.reset();
       if (this.requiredReply === id) this.requiredReply = undefined;
       if (this.earlyDelegation === id) {
         clearTimeout(this.quiet);

@@ -1,3 +1,4 @@
+import { incomplete } from './voice-command';
 import { taskOutcome, type TaskOutcome } from './task-outcome';
 import { chatMessage } from './chat';
 import type { Database } from 'bun:sqlite';
@@ -142,6 +143,7 @@ export class LiveTasks {
     if (!Number.isSafeInteger(task) || (action === 'start' ? task !== 0 : task <= 0)) throw new Error('Некорректный номер поручения');
     if (typeof text !== 'string' || (action === 'start' || action === 'followup' ? !text.trim() : text !== ''))
       throw new Error('Текст нужен только для start и followup');
+    if (action === 'start' && incomplete(text)) throw new LiveStartRejected('Уточните задание');
     if (action === 'status') return this.status(this.owned(task));
     if (typeof key !== 'string' || !key.trim() || key.includes('\0')) throw new Error('Нужен ключ запроса');
 
