@@ -20,9 +20,10 @@ export class WorkoutDialogue {
   intent(text:string) {
     const clean=text.toLowerCase().trim().replace(/[,\s]+/gu,' ')
       .replace(/^(?:(?:секретарь|подскажи|скажи|а) )+/u,'').replace(/[?!.…]+$/u,'').trim();
+    const recent=Date.now()<this.until;
+    if(recent && ['а','секретарь','подскажи','скажи'].some(word=>word.startsWith(clean))) return 'partial';
     if(!clean) return;
     if(questions.includes(clean) || corrections.includes(clean)) return 'plan';
-    const recent=Date.now()<this.until;
     if(recent && sources.includes(clean)) return 'source';
     if([questions,corrections,...(recent?[sources]:[])].some(group=>group.some(q=>q.startsWith(clean)))) return 'partial';
   }
