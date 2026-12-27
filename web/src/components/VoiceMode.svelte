@@ -13,7 +13,7 @@
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
     routeHost, delegated, realtime, view, onview, onprofile,
-    connected = false, openedAt = performance.now(), onstart, onphoto, oncamera, onclose,
+    connected = false, openedAt = performance.now(), onstart, powerCheck, onlistening, onphoto, oncamera, onclose,
   } = $props();
 
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
@@ -108,6 +108,7 @@
       });
       starting = false;
       listening = true;
+      onlistening?.();
     } catch { fail('Не удалось подключить потоковое аудио'); }
   }
 
@@ -117,7 +118,10 @@
       untrack(() => { finish(); stopCamera(); });
     } else if (!autostarted && checked) {
       autostarted = true;
-      untrack(() => { onstart?.(model); if (!unavailable) listen(); });
+      untrack(() => {
+        if (!powerCheck) onstart?.(model);
+        if (!unavailable) listen();
+      });
     }
   });
   // Don't leave a camera capturing out of sight, even while permission is pending.
@@ -158,6 +162,7 @@
   async function listen() {
     if (disposed || listening || starting || !connected || unavailable) return;
     const {signal} = captureController;
+    const check = powerCheck;
 
     starting = true;
     hint = '';
@@ -180,6 +185,14 @@
       return;
     }
     if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
+    if (check) {
+      // finish() must also stop the stream while the Android check is pending.
+      microphone = media;
+      const allowed = await check();
+      if (disposed || signal.aborted) return;
+      if (!allowed || document.hidden) return close();
+      onstart?.(model);
+    }
     return startPcm(media, signal);
   }
 
@@ -210,10 +223,11 @@
   }
   function close() { shutdown(); onclose?.(); }
 
+  let diagnostics;
   const issue = $derived(!connected ? (autostarted ? 'Микрофон выключен. После подключения включите микрофон.' : '') : hint);
   const micStatus = $derived(listening ? 'Слушаю' : 'Микрофон выключен');
-  const status = $derived(!connected && autostarted ? 'Нет связи' :
-    !checked || starting ? 'Подключаюсь…' : phase || micStatus);
+  const status = $derived(!connected ? 'Нет связи' :
+    !checked || starting ? 'Подключаюсь…' : !model ? 'Микрофон выключен' : phase || micStatus);
   const micLabel = $derived(starting ? 'Отменить включение микрофона' : listening ? 'Выключить микрофон' : 'Включить микрофон');
 
   const mood = $derived(talking ? 'speak' : !connected || starting || issue ? 'idle'
@@ -228,7 +242,7 @@
 </script>
 
 <svelte:window onpagehide={() => { finish(); stopCamera(); }}
-  onkeydown={e => { if (e.key === 'Escape' && view !== 'ball') onview('ball'); }} />
+  onkeydown={e => { if (e.key === 'Escape' && !diagnostics.open && view !== 'ball') onview('ball'); }} />
 
 <CallSurface camera={cameraPreview} {view} {onview} {onprofile} {openedAt} onclose={close}>
   {#snippet face()}
@@ -242,14 +256,17 @@
         aria-pressed={listening} disabled={!connected || unavailable || !hasMedia} onclick={toggleMic}>
         <Icon name={listening || starting ? 'microphone' : 'microphone-off'} class="size-6" />
       </button>
-      <button class="control" disabled aria-label="Видео недоступно" title="Видео недоступно">
-        <Icon name="video" />
+      <button class="control" aria-label="Диагностика звонка" title="Диагностика звонка" aria-haspopup="dialog" onclick={() => diagnostics.showModal()}>
+        <Icon name="gauge" />
       </button>
     </div>
   {/snippet}
   {#snippet details()}
-    <div class="text-center text-xs text-neutral-300">
-      <span role="status">{status}</span>
+    <div class="info text-center text-xs text-neutral-300">
+      <div class="state" role="status" class:live={listening && connected} class:thinking={mood === 'think'} class:talking>
+        <span class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+        {status}
+      </div>
       {#if delegated}
         <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
       {/if}
@@ -265,11 +282,24 @@
         {/if}
       {/if}
       {#if storageWarning}<p role="alert">Выбор действует только в этом звонке.</p>{/if}
-      {#if latency}<p>До звука ≈ {latency[0]} мс от конца речи · {latency[1]} мс от отправки</p>{/if}
       {#if cameraStatus}<p role="status">{cameraStatus}</p>{/if}
     </div>
   {/snippet}
 </CallSurface>
+
+<dialog bind:this={diagnostics} aria-label="Диагностика звонка" class="m-auto w-[min(90vw,360px)] rounded-3xl border border-white/10 bg-neutral-900 p-5 text-sm text-neutral-200 backdrop:bg-black/70">
+  <h2 class="text-base font-medium text-white">Диагностика звонка</h2>
+  {#if latency}
+    <p class="mt-4 text-neutral-400">До звука · последний ответ</p>
+    <dl class="my-3 space-y-2 tabular-nums">
+      <div class="flex flex-wrap justify-between"><dt>От конца речи</dt><dd>≈ {latency[0]} мс</dd></div>
+      <div class="flex flex-wrap justify-between"><dt>От отправки</dt><dd>≈ {latency[1]} мс</dd></div>
+    </dl>
+  {:else}
+    <p class="mt-3 text-neutral-400">Пока нет замера времени до первого звука ответа.</p>
+  {/if}
+  <button class="btn mt-4 w-full" onclick={() => diagnostics.close()}>Закрыть</button>
+</dialog>
 
 {#snippet cameraPreview()}
     {#if camera}
@@ -282,10 +312,23 @@
 {/snippet}
 
 <style>
-  .control { display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#ffffff14;color:white }
+  .info {display:grid; justify-items:center; gap:6px; max-width: min(390px, 90vw)}
+  .state {display:flex; align-items:center; justify-content:center; gap:10px; font-size:17px; line-height:26px; font-weight:500; color:#fafafa; margin-bottom:5px}
+  .meter {display:flex; align-items:center; gap:3px; height:22px; color:#aaa}
+  .meter i {width:3px; height:4px; background:currentColor; border-radius:6px}
+  .live .meter {color:#81ecc6}
+  .thinking .meter {color:#bcb0ff}
+  .talking .meter {color:#ffd572}
+  :is(.live,.talking) i {animation:pulse 1.15s ease-in-out infinite alternate; height:8px}
+  .meter i:nth-child(even) {animation-delay:-.65s}
+  .meter i:nth-child(3) {animation-delay:-1s}
+  @keyframes pulse {to {height:20px}}
+  @media (prefers-reduced-motion:reduce) {.meter i {animation:none} .meter i:nth-child(even) {height:14px}}
+  .control { display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#ffffff10;color:white;border:1px solid #ffffff0f;cursor:pointer }
   .control[aria-pressed=true] { background:#fafafa;color:#151515 }
-  .control.mic {width:60px;height:60px}
+  .control.mic {width:58px;height:58px}
   .mic[aria-pressed=false] {background:#383838;color:white;box-shadow:inset 0 0 0 2px #bbb}
+  .control:enabled:hover {filter:brightness(1.2);box-shadow:0 0 0 3px #ffffff20}
   button:focus-visible {outline:2px solid white;outline-offset:3px}
   .camera button:focus-visible {outline-offset:-3px}
   .control:disabled,.camera button:disabled {background:#ffffff08;color:#aaa;cursor:not-allowed}

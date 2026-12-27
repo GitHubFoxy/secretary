@@ -310,3 +310,19 @@ test('Cascade отбрасывает длинную реплику целико�
   expect(errors).toEqual([]);
   call.stop();
 });
+
+test('Gemini Live передаёт PCM без commit и отключает звук при локальном и удалённом перебивании',()=>{
+  const m=mock('google/gemini-live-1');
+  m.feed(speech,1);
+  const reply=()=>m.receive({kind:'liveAudio',audio:btoa(m.sent[0])});
+  reply();
+  m.receive({kind:'interrupted'});
+  expect(m.sources[0].stopped).toBe(true);
+  m.context.currentTime+=1;
+  reply();
+  m.feed(speech,30);
+  expect(m.sources[1].stopped).toBe(true);
+  expect(m.cancelled).toEqual([0]);
+  expect(m.commits).toBe(0);
+  m.call.stop();
+});
