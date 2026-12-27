@@ -148,6 +148,25 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     expect(proposals()).toHaveLength(3);
     expect(turns.filter(t => t.options.mcpRole === 'specialist')).toHaveLength(1);
     expect(live.list()).toHaveLength(1);
+    const aborted=speak(request);
+    const unconfirmed=proposals().at(-1);
+    stream.cancel(0,aborted);
+    await expect(stream.decision(unconfirmed)).rejects.toThrow();
+    const rejected=speak(request);
+    const dismissed=proposals().at(-1);
+    await stream.decision({...dismissed,action:'reject'});
+    await expect(stream.decision(dismissed)).rejects.toThrow();
+    answer(rejected,'Не отправлено.');
+    const late=crypto.randomUUID();
+    stream.audio(pcm,late);
+    stream.commit(late);
+    receive('input_audio_buffer.committed',{item_id:start});
+    receive('conversation.item.input_audio_transcription.completed',{item_id:start,transcript:request});
+    receive('input_audio_buffer.committed',{item_id:late});
+    stream.cancel(0,late);
+    receive('conversation.item.input_audio_transcription.completed',{item_id:late,transcript:request});
+    expect(proposals()).toHaveLength(5);
+    expect(live.list()).toHaveLength(1);
   } finally {
     rt.close(owner);
     calls.close(owner);

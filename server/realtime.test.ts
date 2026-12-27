@@ -416,6 +416,8 @@ test('GA и Cascade используют одни идентификаторы �
     stream.commit(prior);
     expect(sent.filter(m=>m.type==='input_audio_buffer.append')).toHaveLength(1);
     stream.commit(next);
+    receive('input_audio_buffer.committed',{item_id:'current'});
+    receive('conversation.item.input_audio_transcription.completed',{item_id:'current', transcript:'Привет'});
     rt.close(send);
     await cascade(next);
     expect(recognized).toBe(1);
