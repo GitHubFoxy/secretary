@@ -256,6 +256,8 @@ class Stream {
   private transcriptTimer?: ReturnType<typeof setTimeout>;
   private waitingInput = false;
   private inputItems = new Set<string>();
+  // A cancelled turn may leave history before its ordered commit acknowledgement.
+  private unacknowledged:Turn[]=[];
   private receipt?:string;
 
   private classify(turn:Turn,text:string) {
@@ -467,6 +469,7 @@ class Stream {
     this.buffered = 0;
     this.current = {turnId, outputBytes:0, cancelled:false, done:false};
     this.turns.push(this.current);
+    this.unacknowledged.push(this.current);
     if (this.dispatch) {
       this.waitingInput=true;
       const turn=this.current;
@@ -586,8 +589,8 @@ class Stream {
       return;
     }
     if (e.type === 'input_audio_buffer.committed') {
-      const input = this.turns.find(t => !t.inputId);
       if(typeof e.item_id!=='string' || !e.item_id || this.inputItems.has(e.item_id)) return;
+      const input = this.unacknowledged.shift();
       if(input) {
         this.inputItems.add(e.item_id);
         input.inputId=e.item_id;

@@ -455,3 +455,28 @@ test('потерянная расшифровка и прерывание до A
     expect(events.at(-1).action).toBe('cancel');
   } finally {rt.close(send);clock.restore();db.close();}
 });
+
+test('запоздалое подтверждение аудио после прерывания не переносит команду в новую реплику',async()=>{
+  const {rt,cmd,send,ws,db,receive,sent,events}=fixture(env,{} as any);
+  try {
+    const ready=rt.start(cmd,send);
+    ws.onopen!(new Event('open'));
+    receive('session.updated');
+    await ready;
+    const stream=rt.stream(cmd,send);
+    const speak=()=>{
+      const id=crypto.randomUUID();
+      stream.audio(audio,id);
+      stream.commit(id);
+      return id;
+    };
+    stream.cancel(0,speak());
+    speak();
+    for(const [item_id,transcript] of [['old','Поручи проверить сумму'],['new','Привет']]){
+      receive('input_audio_buffer.committed',{item_id});
+      receive('conversation.item.input_audio_transcription.completed',{item_id,transcript});
+    }
+    expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+    expect(sent.at(-1).type).toBe('response.create');
+  } finally {rt.close(send);db.close();}
+});
