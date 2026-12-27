@@ -1,4 +1,4 @@
-import {workoutIntent, type Workout} from './workout';
+import {WorkoutDialogue, type Workout} from './workout';
 import { VoiceRequest, handoffPrompt, ordinaryAssignment } from './voice-command';
 import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
@@ -76,6 +76,8 @@ const prompt = DIALOGUE_PROMPT + handoffPrompt + ' Используй delegate �
 type Response = {id:string; control:AbortController; timer:ReturnType<typeof setTimeout>; user?:string; text?:string};
 
 export class Cascade {
+  private dialogue=new WorkoutDialogue();
+  private localPlayback?:string;
   private request = new VoiceRequest();
   private bridge:LiveBridge;
   private closed = false;
@@ -210,19 +212,22 @@ export class Cascade {
     if (!user) return this.done(r);
     if (user.length > 4000) throw new Error();
     this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
-    if(workoutIntent(user)==='full' && this.workout) {
+    const localAnswer=this.workout && this.dialogue.answer(user,this.workout);
+    if(localAnswer && this.workout) {
       this.request.reset();
-      const text=this.workout.lookup();
       try {
-        const pcm=await this.workout.read?.(text,r.control.signal);
+        const pcm=await this.workout.read?.(localAnswer,r.control.signal);
         if(this.response!==r) return;
         if(!pcm?.length) throw Error();
+        this.localPlayback=r.id;
+        console.info('Voice local Cascade PCM');
         this.event({kind:'answer',turnId:r.id});
         for(let i=0;i<pcm.length;i+=24000)
           this.event({kind:'audio',turnId:r.id,audio:pcm.subarray(i,i+24000).toString('base64')});
       } catch {
         if(this.response!==r) return;
-        this.event({kind:'task',message:text});
+        console.info('Voice local Cascade text only');
+        this.event({kind:'task',message:localAnswer});
       }
       return this.done(r);
     }
@@ -297,6 +302,11 @@ export class Cascade {
   }
 
   played(id:string) {
+    if(id && this.localPlayback===id) {
+      this.localPlayback=undefined;
+      console.info('Voice local Cascade playback acknowledged');
+      return;
+    }
     const r = this.response;
     if (!r?.text || id !== r.id) return;
     this.response = undefined;
@@ -306,6 +316,7 @@ export class Cascade {
   }
 
   private cancelResponse() {
+    this.localPlayback=undefined;
     const r = this.response;
     this.response = undefined;
     if (!r) return;
@@ -314,6 +325,7 @@ export class Cascade {
   }
 
   cancel(_ms:number,id?:string) {
+    if(this.localPlayback===id) this.localPlayback=undefined;
     if (this.response && id === this.response.id) {
       this.cancelResponse();
       this.resetInput();

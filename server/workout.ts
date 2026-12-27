@@ -8,11 +8,39 @@ const missing='В плане нет записи о тренировке на з
 const questions=['какая у меня завтра тренировка','какая завтра у меня тренировка',
   'какая у меня тренировка завтра','что у меня завтра за тренировка','какая завтра тренировка'];
 
-export function workoutIntent(text:string) {
-  const clean=text.toLowerCase().trim().replace(/\s+/gu,' ')
-    .replace(/^(?:(?:секретарь|подскажи|скажи)[, ]+)+/u,'').replace(/[?!.…]+$/u,'');
-  if(questions.includes(clean)) return 'full';
-  if(clean && questions.some(q=>q.startsWith(clean))) return 'partial';
+const corrections=questions.map(question=>'нет '+question);
+const sources=['откуда ты это знаешь','откуда ты знаешь','откуда эта информация','откуда данные',
+  'откуда ты это взял','где ты это посмотрел','откуда ты знаешь это'];
+
+// One stream, one short-lived reference. Never put the plan in provider history.
+export class WorkoutDialogue {
+  private until=0;
+  private explanation='';
+
+  intent(text:string) {
+    const clean=text.toLowerCase().trim().replace(/[,\s]+/gu,' ')
+      .replace(/^(?:(?:секретарь|подскажи|скажи|а) )+/u,'').replace(/[?!.…]+$/u,'').trim();
+    if(!clean) return;
+    if(questions.includes(clean) || corrections.includes(clean)) return 'plan';
+    const recent=Date.now()<this.until;
+    if(recent && sources.includes(clean)) return 'source';
+    if([questions,corrections,...(recent?[sources]:[])].some(group=>group.some(q=>q.startsWith(clean)))) return 'partial';
+  }
+
+  reset() { this.until=0; }
+
+  answer(text:string,workout:Workout) {
+    const intent=this.intent(text);
+    this.reset();
+    if(intent==='source') return this.explanation;
+    if(intent!=='plan') return;
+    const answer=workout.lookup();
+    this.explanation=answer===unavailable ? unavailable : answer===missing
+      ? 'В недельном плане у Ментора нет записи на завтра.'
+      : 'Из недельного плана тренировок у Ментора. Разовые изменения я не проверял.';
+    this.until=Date.now()+60000;
+    return answer;
+  }
 }
 
 function file(path:string,config=false) {

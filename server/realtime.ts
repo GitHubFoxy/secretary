@@ -1,4 +1,4 @@
-import {workoutIntent, unavailable, type Workout} from './workout';
+import {WorkoutDialogue, unavailable, type Workout} from './workout';
 import {existsSync} from 'node:fs';
 import {secretaryFolder} from './config';
 import {piperReport} from './speech';
@@ -238,7 +238,7 @@ export class Realtime {
   }
 }
 
-type Turn = {turnId?:string; played?:boolean; completed?:boolean;
+type Turn = {local?:boolean; turnId?:string; played?:boolean; completed?:boolean;
   playback?:{expected:string;frames:string[];transcript?:string;invalid?:boolean}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; done:boolean};
 
@@ -278,6 +278,7 @@ class Stream {
   }
 
   private bridge?: LiveBridge;
+  private dialogue=new WorkoutDialogue();
   private request = new VoiceRequest();
   private review?: LiveBridge;
   private transcriptTimer?: ReturnType<typeof setTimeout>;
@@ -293,12 +294,14 @@ class Stream {
     if (!this.dispatch || turn!==this.current || turn.cancelled || !this.waitingInput) return;
     clearTimeout(this.transcriptTimer);
     this.waitingInput=false;
-    if (workoutIntent(text)==='full' && this.workout) {
+    const result=this.workout && this.dialogue.answer(text,this.workout);
+    if(result && this.workout) {
       this.request.reset();
       turn.completed=true;
-      const result=this.workout.lookup();
+      turn.local=true;
       if(this.workout.read) return void this.readReport(turn,result,this.workout.read,true);
       turn.done=true;
+      console.info('Voice local Native text only');
       this.event('task',{message:result});
       this.event('done',{turnId:turn.turnId});
       return;
@@ -352,14 +355,17 @@ class Stream {
       if (this.closed || turn.cancelled || this.current!==turn) return;
       if (controller.signal.aborted || !pcm.length) throw Error();
       turn.outputBytes=pcm.length;
-      if(!privateAnswer) turn.assistant=text;
+      if(privateAnswer) console.info('Voice local Native PCM');
+      else turn.assistant=text;
       for (let i=0;i<pcm.length;i+=24000) {
         if (this.closed || turn.cancelled) break;
         this.event('audio',{turnId:turn.turnId,audio:pcm.subarray(i,i+24000).toString('base64')});
       }
     } catch {
-      if (!this.closed && !turn.cancelled)
+      if (!this.closed && !turn.cancelled) {
+        if(privateAnswer) console.info('Voice local Native text only');
         this.event('task',{message:privateAnswer ? text : 'Не получилось озвучить ответ.'});
+      }
     } finally {
       clearTimeout(timeout);
       if (this.reading===controller) this.reading=undefined;
@@ -636,6 +642,7 @@ class Stream {
     const turn = this.current;
     if (!turnId || !turn?.done || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.played = true;
+    if(turn.local) console.info('Voice local Native playback acknowledged');
     this.flush();
   }
 
