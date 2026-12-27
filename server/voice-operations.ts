@@ -42,7 +42,7 @@ export function voiceDelivery(db: Database, callId: string, target?:number,key?:
   const row = db.query<Receipt,[string,number|null,number|null,string|null,string|null]>(
     'SELECT key,target,status FROM voice_operations WHERE call_id=? AND target IS NOT NULL AND (? IS NULL OR target=?) AND (? IS NULL OR key=?) ORDER BY rowid DESC LIMIT 1'
   ).get(callId,target??null,target??null,key??null,key??null);
-  if (!row) return 'Нет квитанции об отправке.';
+  if (!row) return 'Пока не вижу подтверждения отправки.';
   return (key ? 'Адресат №' : 'Последняя отправка в этом звонке, адресат №')+row.target+'. '+labels[row.status];
 }
 

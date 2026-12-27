@@ -7,7 +7,7 @@ export const toolLabels = {
   schedule_remove: 'Удалить расписание', note_list: 'Показать заметки',
   note_get: 'Прочитать заметку', note_save: 'Сохранить заметку',
   send_file: 'Отправить файл', camera_frame: 'Запросить кадр камеры',
-  delivery: 'Запросить квитанцию по последней отправке',
+  delivery: 'Проверить последнюю отправку',
 };
 
 const labels = {
