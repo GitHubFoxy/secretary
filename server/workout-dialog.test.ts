@@ -10,7 +10,7 @@ const question='Какая у меня завтра тренировка?';
 const source='Откуда ты это знаешь?';
 const correction='Нет, какая у меня завтра тренировка?';
 const plan='Завтра по плану — плавание.';
-const explanation='Из недельного плана тренировок у Ментора. Разовые изменения я не проверял.';
+const explanation='Я посмотрел план тренировок на неделю. Разовые изменения там могут быть не указаны.';
 
 for(const mode of ['Native','Cascade']) test(mode+': вопрос, источник и поправка через голосовой клиент',async()=>{
   const db=openDatabase(':memory:'), calls=new VoiceCalls(db,()=>{});

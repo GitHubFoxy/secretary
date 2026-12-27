@@ -36,8 +36,8 @@ export class WorkoutDialogue {
     if(intent!=='plan') return;
     const answer=workout.lookup();
     this.explanation=answer===unavailable ? unavailable : answer===missing
-      ? 'В недельном плане у Ментора нет записи на завтра.'
-      : 'Из недельного плана тренировок у Ментора. Разовые изменения я не проверял.';
+      ? 'В плане тренировок на неделю нет записи на завтра.'
+      : 'Я посмотрел план тренировок на неделю. Разовые изменения там могут быть не указаны.';
     this.until=Date.now()+60000;
     return answer;
   }
