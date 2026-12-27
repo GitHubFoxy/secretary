@@ -157,3 +157,71 @@ for (const event of [
   expect(ws.readyState).toBe(3);
   expect(received).toEqual([]);
 });
+
+import {Realtime} from './realtime';
+import {VoiceCalls} from './calls';
+import {LiveChat} from './live-chat';
+import {taskFixture} from './test-fixtures/task-fixture';
+
+const setup = taskFixture();
+test('Vercel V4 → подтверждённое поручение → результат → продолжение и прерывание',async()=>{
+  const {db,sessions,live,calls:turns}=setup();
+  const calls=new VoiceCalls(db,()=>{});
+  const events:any[]=[];
+  const owner=(e:object)=>events.push(e);
+  const rt=new Realtime(calls,()=>{},{
+    SECRETARY_REALTIME_ENDPOINT:'wss://ai-gateway.vercel.sh/v4/ai/realtime-model',
+    SECRETARY_REALTIME_KEY:'fixture',SECRETARY_REALTIME_MODEL:model,
+  },undefined,live,new LiveChat(sessions,db));
+  const cmd={id:1,model,voice:'marin',callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  try {
+    calls.start(cmd,owner);
+    const ready=rt.start(cmd,owner);
+    await Bun.sleep(0);
+    const w=connections[0];
+    w.readyState=1;
+    w.onopen!();
+    expect(w.sent[0].type).toBe('session-update');
+    w.receive({type:'session-updated'});
+    await ready;
+    const stream=rt.stream(cmd,owner);
+    const say=(transcript:string)=>{
+      const itemId=crypto.randomUUID();
+      stream.audio(Buffer.alloc(4800).toString('base64'),itemId);
+      stream.commit(itemId);
+      w.receive({type:'audio-committed',itemId});
+      w.receive({type:'input-transcription-completed',itemId,transcript});
+      return itemId;
+    };
+    const done=(responseId:string)=>{
+      w.receive({type:'response-created',responseId});
+      w.receive({type:'response-done',responseId,status:'completed'});
+    };
+    const id=say('Поручи проверить сумму два плюс два');
+    const offer=events.at(-1);
+    expect(offer.kind).toBe('proposal');
+    expect(turns).toHaveLength(0);
+    await stream.decision(offer);
+    await expect(stream.decision(offer)).rejects.toThrow();
+    expect(turns).toHaveLength(1);
+    expect(w.sent.at(-1).type).toBe('response-create');
+    done(id);
+    turns[0].options.onEvent({type:'result',result:'Ответ четыре'});
+    turns[0].finish(true);
+    await Bun.sleep(0);
+    turns[1].finish(true);
+    await Bun.sleep(0);
+    const check=say('Статус поручения номер '+live.list()[0].id);
+    await stream.decision(events.at(-1));
+    expect(events.at(-1).preview).toContain('Ответ четыре');
+    expect(JSON.stringify(w.sent)).not.toContain('Ответ четыре');
+    await stream.decision(events.at(-1));
+    expect(w.sent.at(-1).options.instructions).toContain('Ответ четыре');
+    done(check);
+    const responseId=say('Расскажи о море');
+    w.receive({type:'response-created',responseId});
+    stream.cancel(0,responseId);
+    expect(w.sent.at(-1).type).toBe('response-cancel');
+    expect(live.list()).toHaveLength(1);
+  } finally {rt.close(owner); calls.close(owner); db.close();}
+});
