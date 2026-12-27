@@ -54,7 +54,7 @@
         {/each}
       </div>
     {/if}
-    {#if provider === 'pag'}<p class="text-xs text-neutral-400">PAG на Host сохраняет запросы и ответы.</p>{/if}
+    {#if !voice && results.some(item => billingSource(item.id) === 'pag')}<p class="text-xs text-neutral-400">PAG на Host сохраняет запросы и ответы.</p>{/if}
     <div class="min-h-0 divide-y divide-neutral-800 overflow-y-auto rounded-xl bg-neutral-900">
       {#each results as item (item.id)}
         <button aria-pressed={value === item.id} class="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left hover:bg-neutral-800"

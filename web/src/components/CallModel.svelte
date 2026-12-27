@@ -33,6 +33,7 @@
       const details = typeof id === 'string'
         ? ['Native · ' + label(direct, id)]
         : ['ASR · ' + label(cloud.asr, id.asr), 'LLM · ' + label(cloud.llm, id.llm), 'TTS · ' + label(cloud.tts, id.tts)];
+      if (id?.llm?.startsWith('voice-pag/')) details.push('PAG на Host сохраняет запросы и ответы.');
       if (!confirm([...details, 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
     }
     const previous = model && typeof id !== typeof model ? {id:model, voice} : other;

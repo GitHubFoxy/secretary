@@ -109,6 +109,7 @@ try {
   await pick('Распознавание (ASR)', 'second');
   await button('Модель (LLM)').click();
   const pag = page.getByRole('dialog',{name:'Модель (LLM)'});
+  await pag.getByText('PAG на Host сохраняет запросы и ответы.').waitFor();
   await pag.getByRole('button',{name:'PAG 1',exact:true}).click();
   await pag.getByRole('searchbox').fill('QWEN');
   await pag.getByRole('button',{name:'PAG qwen3.8-flash',exact:true}).click();
