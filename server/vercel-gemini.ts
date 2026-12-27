@@ -8,7 +8,7 @@ const tool = {
 };
 const pcm = {type:'audio/pcm', rate:24000};
 
-class GeminiSession {
+export class GeminiSession {
   private phase: 'new'|'starting'|'ready'|'closing' = 'new';
   private interactions = false;
   private inputs = new Map<string,string>();
@@ -148,91 +148,4 @@ class GeminiSession {
         return;
     }
   }
-}
-
-const origin = 'ai-gateway.vercel.sh';
-// The synchronous WebSocket returned to Realtime includes the asynchronous
-// one-use token exchange in CONNECTING. Closing it must also abort that exchange.
-class GatewaySocket extends EventTarget {
-  private socket?: WebSocket;
-  private auth = new AbortController();
-  private ended = false;
-  private session = new GeminiSession(
-    event => this.socket!.send(JSON.stringify(event)),
-    event => this.dispatchEvent(new MessageEvent('message', {data:JSON.stringify(event)})),
-    () => this.close(),
-  );
-  onopen: WebSocket['onopen'] = null;
-  onmessage: WebSocket['onmessage'] = null;
-  onerror: WebSocket['onerror'] = null;
-  onclose: WebSocket['onclose'] = null;
-  readonly url: string;
-  get readyState() { return this.ended ? 3 : this.socket?.readyState ?? 0; }
-  get bufferedAmount() { return this.socket?.bufferedAmount ?? 0; }
-  get protocol() { return this.socket?.protocol ?? ''; }
-
-  constructor(key: string) {
-    super();
-    this.url = 'wss://' + origin + '/v4/ai/realtime-model?ai-model-id=' + encodeURIComponent(model);
-    for (const type of ['open','message','error','close'] as const) {
-      this.addEventListener(type, event => {
-        const handler = this[`on${type}`] as EventListener | null;
-        handler?.call(this, event);
-      });
-    }
-    this.connect(key).catch(() => this.fail());
-  }
-
-  private async connect(key: string) {
-    const response = await fetch('https://' + origin + '/v1/realtime/client-secrets', {
-      method:'POST', redirect:'error', headers:{Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
-      body:JSON.stringify({model}), signal:AbortSignal.any([this.auth.signal, AbortSignal.timeout(10000)]),
-    });
-    if (!response.ok) throw new Error('Авторизация Realtime отклонена');
-    const {token} = await response.json() as {token?:string};
-    if (this.ended) return;
-    if (typeof token !== 'string' || !token) throw new Error('Нет токена Realtime');
-    const ws = this.socket = new WebSocket(this.url, ['ai-gateway-realtime.v1','ai-gateway-auth.' + token]);
-    ws.onopen = () => {
-      if (ws.readyState === 1 && !this.ended) this.dispatchEvent(new Event('open'));
-    };
-    ws.onerror = () => this.fail();
-    ws.onclose = e => this.finish(e.code, e.wasClean);
-    ws.onmessage = ({data}) => {
-      if (this.readyState !== 1) return;
-      try {
-        if (typeof data !== 'string' || data.length > 2_000_000) throw new Error();
-        this.session.receive(JSON.parse(data));
-      } catch { this.fail(); }
-    };
-  }
-
-  send(data: string) {
-    if (!this.socket || this.readyState !== 1) throw new Error('Realtime не подключён');
-    this.session.send(JSON.parse(data));
-  }
-
-  close(code?: number, reason?: string) {
-    if (this.ended) return;
-    if (this.socket) this.socket.close(code, reason);
-    else this.finish(1006, false);
-  }
-
-  private fail() {
-    if (this.ended) return;
-    this.dispatchEvent(new Event('error'));
-    this.close();
-  }
-
-  private finish(code: number, wasClean: boolean) {
-    if (this.ended) return;
-    this.ended = true;
-    this.auth.abort();
-    this.dispatchEvent(new CloseEvent('close', {code, wasClean}));
-  }
-}
-
-export function vercelGemini(key:string): WebSocket {
-  if (!key.trim()) throw new Error('Нет ключа Vercel');
-  return new GatewaySocket(key) as unknown as WebSocket;
 }

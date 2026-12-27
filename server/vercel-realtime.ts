@@ -1,3 +1,4 @@
+import {GeminiSession} from './vercel-gemini';
 // @ai-sdk/gateway 4.0.181 and @ai-sdk/openai 4.0.145 realtime event mapper.
 const origin = 'ai-gateway.vercel.sh';
 
@@ -68,6 +69,7 @@ class GatewaySocket extends EventTarget {
   private auth = new AbortController();
   private ended = false;
   private active?: string;
+  private session?:GeminiSession;
   onopen: WebSocket['onopen'] = null;
   onmessage: WebSocket['onmessage'] = null;
   onerror: WebSocket['onerror'] = null;
@@ -79,6 +81,11 @@ class GatewaySocket extends EventTarget {
 
   constructor(model: string, key: string) {
     super();
+    if(model==='google/gemini-live-1') this.session=new GeminiSession(
+      event=>this.socket!.send(JSON.stringify(event)),
+      event=>this.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(event)})),
+      ()=>this.close(),
+    );
     this.url = 'wss://' + origin + '/v4/ai/realtime-model?ai-model-id=' + encodeURIComponent(model);
     for (const type of ['open','message','error','close'] as const) {
       this.addEventListener(type, event => {
@@ -108,6 +115,7 @@ class GatewaySocket extends EventTarget {
       if (this.readyState !== 1) return;
       try {
         if (typeof data !== 'string' || data.length > 2_000_000) throw new Error();
+        if(this.session) return this.session.receive(JSON.parse(data));
         const event = incoming(JSON.parse(data));
         if (!event) return;
         if (event.type === 'response.created') this.active = event.response.id;
@@ -119,6 +127,7 @@ class GatewaySocket extends EventTarget {
 
   send(data: string) {
     if (!this.socket || this.readyState !== 1) throw new Error('Realtime не подключён');
+    if(this.session) return this.session.send(JSON.parse(data));
     const event = JSON.parse(data);
     // V4 cancel has no response ID. Never cancel a newer response by mistake.
     if (event.type === 'response.cancel' && event.response_id && event.response_id !== this.active) return;
@@ -146,8 +155,6 @@ class GatewaySocket extends EventTarget {
 }
 
 export function vercelRealtime(model:string, key:string): WebSocket {
-  // Both Google V4 codecs discard response-create, response-cancel and truncate.
-  if (model === 'google/gemini-live-1') throw new Error('Gemini Live не поддерживает отложенный response.create после распознавания в Vercel V4');
-  if (model !== 'openai/gpt-realtime-mini' || !key.trim()) throw new Error('Недоступная конфигурация Vercel Realtime');
+  if (!['openai/gpt-realtime-mini','google/gemini-live-1'].includes(model) || !key.trim()) throw new Error('Недоступная конфигурация Vercel Realtime');
   return new GatewaySocket(model, key) as unknown as WebSocket;
 }

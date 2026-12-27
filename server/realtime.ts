@@ -24,11 +24,13 @@ function configuration(env: Record<string, string | undefined>) {
   if (!endpoint || !key || !model || !URL.canParse(endpoint)) return;
   const url = new URL(endpoint);
   if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
-  const live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
-  if (url.hostname==='ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model') {
-    if (model!=='openai/gpt-realtime-mini') return;
+  const gemini=model==='google/gemini-live-1';
+  const live = gemini || ['openai/gpt-live-1','gpt-live-1'].includes(model);
+  if (url.origin==='wss://ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model') {
+    if (!gemini && model!=='openai/gpt-realtime-mini') return;
     url.searchParams.set('ai-model-id',model);
-  } else if (!live) url.searchParams.set('model', model);
+  } else if (gemini) return;
+  else if (!live) url.searchParams.set('model', model);
   return {url, key, model, live};
 }
 
@@ -506,6 +508,7 @@ class Stream {
   }
 
   cancel(playedMs: number, turnId?: string) {
+    if(this.live?.model==='google/gemini-live-1' && this.started) return this.write({type:'session.interrupt'});
     if (!Number.isSafeInteger(playedMs) || playedMs < 0) throw new Error('Некорректная длительность');
     const turn = this.current;
     if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
@@ -579,6 +582,7 @@ class Stream {
       return;
     }
     if (this.bridge) {
+      if (this.live?.model==='google/gemini-live-1' && e.type==='session.output_audio.interrupted') return this.event('interrupted');
       if (e.type === 'session.closed') return this.close('Сеанс GPT-Live закрыт', e);
       if (!this.started) return;
       const pcm = e.type === 'session.output_audio.delta' ? pcmBytes(e.delta) : undefined;

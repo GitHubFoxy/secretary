@@ -205,6 +205,16 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
+    if (e.type==='session.delegation.cancelled') {
+      if (this.earlyDelegation===e.delegation_id) this.earlyDelegation=undefined;
+      const p=this.proposal;
+      if(p && p.id===e.delegation_id) {
+        clearTimeout(this.expiry);
+        this.proposal=undefined;
+        this.send({kind:'dismiss',token:p.token});
+      }
+      return;
+    }
     // A provider reply can start in the middle of a dictated word.
     if (e.type === 'session.output_transcript.delta' && typeof e.delta === 'string' && this.suppression === 'dictation' &&
         !this.input.trim().replace(chatPrefix,'')) this.finishDictation();

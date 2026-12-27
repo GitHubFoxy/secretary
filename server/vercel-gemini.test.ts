@@ -1,5 +1,5 @@
 import {afterEach, beforeEach, expect, test} from 'bun:test';
-import {vercelGemini} from './vercel-gemini';
+import {vercelRealtime} from './vercel-realtime';
 
 const model = 'google/gemini-live-1';
 const original = {WebSocket, fetch};
@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => { Object.assign(globalThis, original); });
 
 async function connect() {
-  const ws = vercelGemini('synthetic-key');
+  const ws = vercelRealtime(model,'synthetic-key');
   const received:any[] = [];
   let opened = false;
   ws.onopen = () => { opened = true; };
@@ -174,7 +174,7 @@ test('Interactions завершает сессию штатным событие
 });
 
 test('отмена подключения не открывает сокет после получения токена',async()=>{
-  const ws = vercelGemini('synthetic-key');
+  const ws = vercelRealtime(model,'synthetic-key');
   ws.close();
   await Bun.sleep(0);
   expect(connections).toEqual([]);

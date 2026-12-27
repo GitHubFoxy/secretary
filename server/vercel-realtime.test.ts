@@ -136,8 +136,7 @@ test('ошибка авторизации закрывает соединени�
   expect(connections).toEqual([]);
 });
 
-test('Gemini и неизвестная модель отклоняются до авторизации', () => {
-  expect(() => vercelRealtime('google/gemini-live-1','synthetic-key')).toThrow('response.create');
+test('Неизвестная модель отклоняется до авторизации', () => {
   expect(() => vercelRealtime('other','synthetic-key')).toThrow();
   expect(requests).toEqual([]);
 });

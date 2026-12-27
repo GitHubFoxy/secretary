@@ -13,7 +13,7 @@ export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
   let turnId, finished;
   let cascade = false, repeatRequested = false;
-  let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
+  let gemini = false, live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
   const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
   const output = playback(context, () => {
@@ -76,6 +76,11 @@ export function realtimeCall(api, context, update, fail) {
       repeatRequested = false;
       return update({task:message});
     }
+    if (gemini && kind === 'interrupted') {
+      output.stop();
+      state();
+      return;
+    }
     if (live && kind === 'liveAudio') {
       try { play(audio); } catch { fail('Не удалось воспроизвести ответ'); }
       return;
@@ -134,7 +139,8 @@ export function realtimeCall(api, context, update, fail) {
     focus:output.focus,
     start(model, voice) {
       cascade = model?.mode === 'cascade';
-      live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
+      gemini = model === 'google/gemini-live-1';
+      live = gemini || ['openai/gpt-live-1','gpt-live-1'].includes(model);
       return api.start(model, voice, event);
     },
     frame(samples) {
@@ -145,6 +151,7 @@ export function realtimeCall(api, context, update, fail) {
       if (vad.interrupt) {
         vad = initialVoiceActivity();
         output.stop();
+        if (gemini) api.cancel(0);
         interrupted = true;
         state();
       }
