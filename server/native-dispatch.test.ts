@@ -144,7 +144,12 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       expect(outputs.map(f=>f.item.call_id)).toEqual(['tool-'+start,'tool-'+status]);
       expect(outputs[1].item.output).toContain(result);
     }
-    answer(status, result);
+    const beforeResult=events.length;
+    const mismatch=provider==='openai' && model==='gpt-realtime';
+    answer(status, mismatch ? 'У меня нет данных' : result);
+    const playback=events.slice(beforeResult);
+    expect(playback.filter(e=>e.kind==='audio')).toHaveLength(mismatch ? 0 : 1);
+    if (mismatch) expect(playback.some(e=>e.kind==='task' && e.message.includes('не совпала'))).toBeTrue();
 
     const chat = speak('Привет, как настроение?');
     expect(creates()).toHaveLength(3);
