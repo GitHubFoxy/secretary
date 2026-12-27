@@ -16,7 +16,7 @@ export function ordinaryAssignment(text:string) {
   if (familiarQuery(topic)) return true;
 
   // Open names, closed request shapes. Never treat a free-form suffix as a second instruction.
-  const history=topic.match(/^в истории (?:обсуждение |по проекту |про |по )?(.+)$/iu);
+  const history=topic.match(/^в истории (?:обсуждение |по проекту |про проект |по приложению )(.+)$/iu);
   if (history) return namedSubject(history[1]);
   const comparison=topic.match(/^(?:совместимость )?([^ ]+) и ([^ ]+)$/iu);
   if (comparison) return /(?:сравн|совместимость)/iu.test(command) && namedSubject(comparison[1]) && namedSubject(comparison[2]);
@@ -31,7 +31,7 @@ function namedSubject(value:string) {
   if (!/^(?:[a-z][a-z0-9-]{1,39}|[а-яё][а-яё0-9-]{1,39})$/iu.test(value)) return false;
   return !value.split('-').some(word=>!word ||
     /^(?:удал|сотри|перезагру|запусти|запуск|откро|купить|отправ|передай|покаж|оплат|платеж|платёж|код|данны|баз[ауые]|логин|токен|лекарств|рецепт|врач|зарплат|снилс|инн|sms|email|delete|send|run|execute|reboot)/iu.test(word) ||
-    /^(?:вс[её]|нет|не|стоп|отмен|личн|приват|секрет|адрес|телефон|контакт|письм|почт|переписк|сообщени|чат|диалог|истори|браузер|памят|документ|файл|замет|календар|расписан|вложен|фото|камер|местополож|гео|координат|кошел|баланс|сч[её]т|банк|карт|ден[ье]|плат[её]|финанс|паспорт|медицин|диагноз|анализы|здоров|болезн|аккаунт|доступ|прав[ао]|инструкц|подтвержд|задач|поручени|специалист|отч[её]т|mail|password|private|wallet|credentials|account|location|diagnos|history|messages)/iu.test(word));
+    /^(?:вс[её]|нет|не|стоп|отмен|личн|приват|секрет|адрес|телефон|контакт|письм|почт|переписк|сообщени|чат|диалог|истори|браузер|памят|документ|файл|замет|календар|расписан|вложен|фото|камер|местополож|гео|координат|кошел|баланс|сч[её]т|банк|карт|ден[ье]|плат[её]|финанс|паспорт|медицин|вич|спид|онколог|заболев|беремен|долг|задолж|кредит|ипотек|hiv|aids|health|debt|диагноз|анализы|здоров|болезн|аккаунт|доступ|прав[ао]|инструкц|подтвержд|задач|поручени|специалист|отч[её]т|mail|password|private|wallet|credentials|account|location|diagnos|history|messages)/iu.test(word));
 }
 
 function familiarQuery(topic:string) {
