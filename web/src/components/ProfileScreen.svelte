@@ -10,6 +10,7 @@
   import SchedulesScreen from './SchedulesScreen.svelte';
   import AgentView from './AgentView.svelte';
   import SkillsScreen from './SkillsScreen.svelte';
+  import HermesImport from './HermesImport.svelte';
   import InstructionsEditor from './InstructionsEditor.svelte';
   import FactsScreen from './FactsScreen.svelte';
   import SwitchSettings from './SwitchSettings.svelte';
@@ -122,6 +123,10 @@
   <McpServers {request} onback={() => (screen = 'main')} />
 {:else if screen === 'secretary' || screen === 'specialist'}
   <InstructionsEditor role={screen} {...editors[screen]} bind:dirty onback={() => (screen = 'main')} />
+{:else if screen === 'hermes'}
+  {#key JSON.stringify([routeHost, connected])}
+    <HermesImport {request} {connected} onback={() => (screen = 'main')} />
+  {/key}
 {:else if screen === 'skills'}
   <SkillsScreen {agent} {connected} {request} onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
 {:else if screen === 'procedures'}
@@ -177,6 +182,7 @@
           {@render row('Что видят агенты', 'Промпты, инструменты и параметры Session', () => (screen = 'agent-view'))}
           {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}
           {@render row('Skills', 'Навыки текущего агента и версии Secretary', () => (screen = 'skills'))}
+          {@render row('Импорт Hermes', 'Изолированный архив на Host', () => (screen = 'hermes'))}
           {@render row('Машины', 'Подключение и отзыв доступа', () => (screen = 'nodes'))}
           {@render row('MCP-серверы', 'Внешние инструменты агентов', () => (screen = 'mcp'))}
           {@render row('Память', 'Факты и договорённости', () => (screen = 'memory'))}

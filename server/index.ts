@@ -16,6 +16,7 @@ import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
+import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
@@ -150,6 +151,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
     return {seenAt:seenTime(db,cmd.cursor)};
   },
+  hermesImport: cmd => hermesImport(db, cmd),
   reviewSkills: cmd => sessions.facts.reviewSkills(cmd.id),
   reviewSkillDecision: cmd => sessions.facts.reviewDecision(cmd),
   textSkills: cmd => sessions.facts.textSkills(cmd.id),
