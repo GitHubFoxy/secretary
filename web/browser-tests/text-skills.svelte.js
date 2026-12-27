@@ -6,8 +6,8 @@ import '../src/app.css';
 export async function checkTextSkills() {
   const agent = {id:7, name:'Проект', harness:'codex'};
   const pending = [];
-  const request = cmd => cmd.type === 'agentSkills'
-    ? Promise.resolve({...cmd, harness:'codex', items:[]})
+  const request = cmd => ['agentSkills','reviewSkills'].includes(cmd.type)
+    ? Promise.resolve({...cmd, scope:'fixture', epoch:1, harness:'codex', items:[]})
     : new Promise((resolve, reject) => pending.push({cmd, resolve, reject}));
   const props = $state({agent, connected:true, request});
   const screen = mount(SkillsScreen, {target:document.body, props});

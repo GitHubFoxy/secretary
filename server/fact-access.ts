@@ -1,3 +1,5 @@
+import {ReviewVault} from './review-vault';
+import {reviewLearning} from './review-learning';
 import {artifactLearning} from './artifact-learning';
 import { writeEvent } from './database';
 import { preferences } from './commitments';
@@ -7,7 +9,7 @@ import { AutoSkills } from './auto-skills';
 import { Facts } from './facts';
 import type { Memory } from './memory';
 import { TextVault } from './text-vault';
-import { prepareText, type Example } from './text-learning';
+import { named, prepareText, type Example } from './text-learning';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
 import type { Sessions } from './sessions';
 
@@ -22,10 +24,11 @@ export class FactAccess {
   readonly skills: AutoSkills;
 
   private vault?:TextVault;
+  private reviews?:ReviewVault;
 
   constructor(private db: Database, private sessions: Sessions, textRoot?:string) {
     if (textRoot) {
-      try { this.vault = new TextVault(db,textRoot); }
+      try { this.vault = new TextVault(db,textRoot); this.reviews=new ReviewVault(db); }
       catch { console.error('Хранилище процедур недоступно. Текстовое обучение отключено.'); }
     }
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
@@ -48,6 +51,25 @@ export class FactAccess {
     return {vault:this.vault,scope,epoch:this.epoch(scope)};
   }
 
+  reviewSkills(id:number) {
+    const {scope,epoch}=this.textTarget(id);
+    return {scope,epoch,items:this.reviews!.list(scope,epoch)};
+  }
+
+  reviewDecision(cmd:Target & {epoch:number} & Parameters<ReviewVault['decide']>[2]) {
+    const {scope,epoch}=this.textTarget(cmd.id);
+    if(scope!==cmd.scope || epoch!==cmd.epoch) throw Error('Обновите список навыков');
+    if((cmd.decision==='approve'||cmd.decision==='restore') &&
+        this.vault!.list(scope,epoch).some(x=>x.name===cmd.name))throw Error('Это имя занято правилом оформления');
+    // Reviewed turns are never resumed or included in transcripts. Keep the ordinary
+    // thread and its request history intact, including on rejection and revocation.
+    this.change(scope,()=>{
+      this.reviews!.decide(scope,epoch,cmd);
+      return false;
+    });
+    return this.reviewSkills(cmd.id);
+  }
+
   textSkills(id:number) {
     const {vault,scope,epoch} = this.textTarget(id);
     return {scope,epoch,items:vault.list(scope,epoch)};
@@ -63,17 +85,26 @@ export class FactAccess {
     return this.textSkills(cmd.id);
   }
 
-  prepare(row:SessionRow,input:string,previous?:Example) {
+  prepare(row:SessionRow,input:string,previous?:Example,plain=true) {
     if (!this.vault || !this.eligible(row) || row.harness==='agy' || row.hidden ||
         (row.id!==SECRETARY_ID && isInternal(row))) return;
     const {vault,scope,epoch} = this.textTarget(row.id);
-    const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) || prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous);
-    if (!plan) return;
     const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
+    const format=named(input);
+    if(format && this.reviews?.list(scope,epoch).some(x=>x.name===format.name) && (format.text||!plain)) return;
+    const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous);
+    const occupied=()=>review && vault.list(scope,epoch).some(x=>x.name===review.name);
+    const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) ||
+      (review && !occupied() ? review :
+      prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous?.solution?undefined:previous));
+    if (!plan) return;
     const valid = () => {
       const current=this.textTarget(row.id);
       const info=this.sessions.get(row.id).info;
-      return current.scope===scope && current.epoch===epoch && info.model===model &&
+      if(current.scope!==scope || current.epoch!==epoch)return false;
+      if(plan===review && occupied())return false;
+      if(format?.text && this.reviews?.list(scope,epoch).some(x=>x.name===format.name))return false;
+      return info.model===model &&
         info.harness===harness && boundary===this.afterEvent(row.id);
     };
     return {...plan,valid};
