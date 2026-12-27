@@ -180,7 +180,7 @@ test('Gemini V4: отзыв функции до принятия блокиру�
     wire.input('u1','Поручи проверить расписание');
     wire.delegate('withdrawn');
     const offer = events.at(-1);
-    expect(offer).toMatchObject({kind:'proposal',action:'start'});
+    expect(offer).toMatchObject({kind:'proposal',action:'secretary'});
     wire.receive({type:'custom',rawType:'toolCallCancellation',raw:{toolCallCancellation:{ids:['withdrawn']}}});
     expect(events.at(-1)).toMatchObject({kind:'dismiss',token:offer.token});
     await expect(stream.decision(offer)).rejects.toThrow();
