@@ -48,7 +48,7 @@ test('#543: голосовой запрос напрямую тестовому 
   try {
     const target = await f.sessions.create({harness:'claude',folder:'/tmp',name:'Тестовый наставник',model:'opus',reasoning:null,parentId:1});
     const receipt = ()=>f.tools.execute(crypto.randomUUID(),'delivery',{});
-    expect(await receipt()).toContain('Нет квитанции');
+    expect(await receipt()).toContain('Пока не вижу подтверждения отправки');
     const req = f.tools.suggest('Отправь тестовое сообщение специалисту №'+target.id)!;
     expect(req.name).toBe('send');
     for (const phrase of ['Ты отправил?', 'А ты уже отправила сообщение?', 'Письмо дошло?', 'Проверь, доставлено ли сообщение'])
@@ -72,8 +72,8 @@ test('#543: голосовой запрос напрямую тестовому 
     const other = fixture(Database.deserialize(f.db.serialize()), 'other');
     try {
       for (const args of [{},{id:target.id}])
-        expect(await other.tools.execute(crypto.randomUUID(),'delivery',args)).toContain('Нет квитанции');
-      expect(await other.tools.execute(key,req.name,req.args)).toContain('Нет квитанции');
+        expect(await other.tools.execute(crypto.randomUUID(),'delivery',args)).toContain('Пока не вижу подтверждения отправки');
+      expect(await other.tools.execute(key,req.name,req.args)).toContain('Пока не вижу подтверждения отправки');
       expect(other.turns).toHaveLength(0);
     } finally { await other.close(); }
     const previous = fixture(Database.deserialize(f.db.serialize()));

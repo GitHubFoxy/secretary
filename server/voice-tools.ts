@@ -134,7 +134,7 @@ export class VoiceTools {
       if (name==='auto_skill' && !result) return 'Нет подходящего одобренного навыка.';
       if (valid()) this.display((JSON.stringify(result??{},null,2)).slice(0,16000));
       if (name==='stop') return 'Команда остановки принята. Фактическое завершение надо проверить.';
-      return 'Получен ответ инструмента. Подробности на экране.';
+      return 'Ответ на экране.';
     } catch {
       mark('uncertain');
       return target ? voiceDelivery(this.db, this.callId, target,key) : 'Нет подтверждения действия. Проверьте в чате.';
