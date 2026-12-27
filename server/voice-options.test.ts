@@ -143,3 +143,26 @@ test('Vercel читает только закрытый файл владель�
     await check(path);
   } finally { fs.rmSync(dir,{recursive:true}); }
 });
+
+test('Отмена чтения останавливает Piper, даже если процесс игнорирует SIGTERM', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'voice-piper-'));
+  try {
+    const child = Bun.spawn([process.execPath, '-e', String.raw`
+      import {piperReport} from './speech';
+      import {chmodSync,existsSync} from 'node:fs';
+      const root=process.env.HOME+'/.secretary/tts/';
+      const bin=root+'piper/piper';
+      await Bun.write(bin, '#!/bin/sh\ntrap "" TERM\n: > "$HOME/ready"\nexec /bin/sleep 3\n');
+      chmodSync(bin,0o700);
+      for(const suffix of ['', '.json']) await Bun.write(root+'ru_RU-dmitri-medium.onnx'+suffix,'fixture');
+      const controller=new AbortController();
+      const result=piperReport('Проверка',controller.signal).then(()=>false,()=>true);
+      const start=Date.now();
+      while(!existsSync(process.env.HOME+'/ready') && Date.now()-start<1000) await Bun.sleep(10);
+      if(!existsSync(process.env.HOME+'/ready')) process.exit(1);
+      controller.abort();
+      if(!await result || Date.now()-start>2000) process.exit(1);
+    `],{cwd:import.meta.dir,env:{HOME:home},stderr:'inherit'});
+    expect(await child.exited).toBe(0);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});

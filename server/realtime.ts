@@ -324,7 +324,11 @@ class Stream {
     const controller=this.reading=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),12000);
     try {
-      const pcm=await reader(text,controller.signal);
+      // End the turn on timeout even if the reader never settles.
+      const aborted=new Promise<never>((_,reject)=>{
+        controller.signal.addEventListener('abort',()=>reject(controller.signal.reason),{once:true});
+      });
+      const pcm=await Promise.race([reader(text,controller.signal),aborted]);
       if (this.closed || turn.cancelled || this.current!==turn) return;
       if (controller.signal.aborted || !pcm.length) throw Error();
       turn.outputBytes=pcm.length;

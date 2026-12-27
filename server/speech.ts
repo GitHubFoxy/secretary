@@ -101,7 +101,7 @@ async function synthesize(text: string, signal: AbortSignal, send: (data: string
     if (!await available(engine)) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
     if (signal.aborted) return;
     const child = Bun.spawn([join(piperFolder, 'piper/piper'), '--model', model, '--output_raw'], {stdin:'pipe', stdout:'pipe', stderr:'pipe'});
-    const abort = () => child.kill();
+    const abort = () => child.kill('SIGKILL');
     signal.addEventListener('abort', abort, {once:true});
     try {
       child.stdin.write(text + '\n'); child.stdin.end();
