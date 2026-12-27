@@ -91,6 +91,7 @@ export class LiveBridge {
 
   private lastInput = 0;
   private closed = false;
+  private stabilizing?:ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private pulse?: ReturnType<typeof setTimeout>;
   private lastPcm = 0;
@@ -119,8 +120,10 @@ export class LiveBridge {
     this.generation++;
     this.busy = false;
     // Ordinary assignments remain confirmable during the same call's idle shutdown.
-    if (this.closed || this.proposal?.tool || this.proposal?.preview) {
+    if (this.stabilizing || this.closed || this.proposal?.tool || this.proposal?.preview) {
       clearTimeout(this.expiry);
+      clearTimeout(this.stabilizing);
+      this.stabilizing=undefined;
       const pending = this.proposal;
       this.proposal = undefined;
       if (pending) this.send({kind:'dismiss',token:pending.token});
@@ -215,6 +218,16 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
+    if (this.stabilizing && (e.type==='session.output_audio.interrupted' ||
+        (e.type==='session.input_transcript.delta' && e.delta?.trim()) ||
+        (e.type==='session.delegation.cancelled' && e.delegation_id===this.proposal?.id))) {
+      clearTimeout(this.stabilizing);
+      this.stabilizing=undefined;
+      clearTimeout(this.expiry);
+      const pending=this.proposal;
+      this.proposal=undefined;
+      if (pending && e.type!=='session.delegation.cancelled') this.declineFunction(pending.id);
+    }
     if (e.type==='session.output_audio.interrupted') {
       this.report?.stop();
       return this.send({kind:'interrupted'});
@@ -428,10 +441,10 @@ export class LiveBridge {
       : detailRequest.test(text) ? 'context' : 'start';
     const numbers = [...text.matchAll(/\d+/g)];
     const task = numbers.length === 1 && tasks.some(t=>t.id===Number(numbers[0][0])) ? Number(numbers[0][0]) : 0;
-    this.offer(id,text,action,task,tasks);
+    this.offer(id,text,action,task,tasks,undefined,false,asr===undefined);
   }
 
-  private offer(id:string,text:string,action:string,task:number,tasks:ReturnType<LiveTasks['list']>,preview?:Preview,dictation=false) {
+  private offer(id:string,text:string,action:string,task:number,tasks:ReturnType<LiveTasks['list']>,preview?:Preview,dictation=false,streaming=false) {
     const token = crypto.randomUUID();
     const threads = this.chat?.threads(tasks) ?? [];
     const tool = preview || dictation ? undefined : this.tools?.suggest(text);
@@ -445,7 +458,13 @@ export class LiveBridge {
       this.reply(id,'Время подтверждения истекло. Действие не выполнялось.');
     },60000);
     const handsFree = !preview && !dictation && !tool && action==='start' && !task && !sensitive(text.replace(salutation,'')) && ordinaryAssignment(text);
-    this.send({kind:'proposal',token,text,...(handsFree ? {handsFree:true} : {}),action:tool ? 'tool' : action,task,tasks,threads,tools,tool,preview:preview?.payload});
+    const publish=()=>this.send({kind:'proposal',token,text,...(handsFree ? {handsFree:true} : {}),action:tool ? 'tool' : action,task,tasks,threads,tools,tool,preview:preview?.payload});
+    if (!handsFree || !streaming) return publish();
+    // Live providers may delegate before the last words of a running transcript.
+    this.stabilizing=setTimeout(()=>{
+      this.stabilizing=undefined;
+      if (!this.closed && this.proposal?.token===token) publish();
+    },inputGap);
   }
 
   private async payload(action:Preview['action'],task:number,details:boolean) {
