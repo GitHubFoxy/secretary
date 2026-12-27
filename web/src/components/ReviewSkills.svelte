@@ -9,6 +9,7 @@
   let error = $state('');
   let expanded = $state(null);
   let disposed = false;
+  const contextNotice = 'Одобрение и отзыв очищают контекст модели в связанных чатах. История в интерфейсе сохраняется.';
 
   // SkillsScreen destroys the section on disconnect or agent change.
   onMount(() => {
@@ -52,6 +53,7 @@
     } else {
       question = `Отключить навык${draft ? ' и удалить черновик' : ''}?`;
     }
+    if (decision === 'approve' || decision === 'revoke') question += '\n\n' + contextNotice + '\n';
     if (confirm(`${question}\nНавык: ${name}\nОбласть: ${scope}`)) load(command);
   }
 </script>
@@ -62,6 +64,12 @@
     <button class="icon-btn disabled:opacity-50" aria-label="Обновить навыки на проверке" disabled={busy} onclick={() => load()}>
       <Icon name="refresh" class="size-4" />
     </button>
+  </div>
+  <div class="mb-3 space-y-1.5 text-xs leading-5 text-neutral-400">
+    <p>Новая задача в чате (текстом)<br /><span class="text-neutral-100">Для задачи «Сигналы»: …</span></p>
+    <p>Если шаги в разделе «Способ:» верны, сразу отправьте отдельным сообщением <span class="text-neutral-100">«Способ верный»</span>. Затем обновите этот список в профиле.</p>
+    <p>Изменение<br /><span class="text-neutral-100">Поправка для задачи «Сигналы»: …</span><br />Так же подтвердите способ и обновите список.</p>
+    <p class="text-amber-200">{contextNotice}</p>
   </div>
   {#if error}
     <p role="alert" class="py-1 text-red-400">{error}</p>

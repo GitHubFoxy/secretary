@@ -32,7 +32,10 @@ export async function checkReview() {
   const original = window.confirm;
   const refresh = () => document.querySelector('[aria-label="Обновить навыки на проверке"]').click();
   async function decision(label, action, fields, result) {
+    let prompt;
+    window.confirm = message => { prompt = message; return true; };
     click(label);
+    check(prompt.includes('контекст модели') === ['approve', 'revoke'].includes(action), 'Предупреждение о контексте');
     check(pending.length === 1, action);
     const {cmd, resolve} = pending.shift();
     const expected = {type:'reviewSkillDecision', id:7, scope:data.scope, epoch:12, name:item.name,
@@ -59,7 +62,6 @@ export async function checkReview() {
     };
     click('Одобрить');
     check(!pending.length, 'Отмена');
-    window.confirm = () => true;
     const active = {...item, draft:null};
     await decision('Отклонить', 'reject', {digest:draft.digest, version:3}, active);
     document.querySelectorAll('details')[1].open = true;
@@ -81,6 +83,7 @@ export async function checkReview() {
     await frame();
     pending.shift().resolve({...data, items:[]});
     await frame();
+    check(['Для задачи «Сигналы»: …', 'Поправка для задачи «Сигналы»: …', '«Способ верный»'].every(visible), 'Подсказка при пустом списке');
     old.resolve(data);
     next.reject(Error('Устарело'));
     await frame();
