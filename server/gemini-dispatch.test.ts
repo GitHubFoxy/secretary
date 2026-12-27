@@ -108,7 +108,7 @@ async function withGemini(run: (context: ReturnType<typeof setup> & {
 test('Gemini V4: подтверждение, одно поручение и выдача результата только после предпросмотра', () =>
   withGemini(async ({wire, events, stream, calls:turns, live, db}) => {
     const proposals = () => events.filter(e => e.kind === 'proposal');
-    const request = 'Поручи найти в истории обсуждение Lampa';
+    const request = 'Поручи найти в истории обсуждение приложения Lampa';
     wire.input('u1','Поручи найти');
     wire.input('u1',request);
     wire.delegate('start');

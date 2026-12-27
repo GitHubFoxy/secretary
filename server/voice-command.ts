@@ -16,7 +16,7 @@ export function ordinaryAssignment(text:string) {
   if (familiarQuery(topic)) return true;
 
   // Open names, closed request shapes. Never treat a free-form suffix as a second instruction.
-  const history=topic.match(/^в истории (?:обсуждение проекта |по проекту |про проект |по приложению |обсуждение (?=[a-z]))(.+)$/iu);
+  const history=topic.match(/^в истории (?:обсуждение (?:проекта|приложения) |по проекту |про проект |по приложению )(.+)$/iu);
   if (history) return namedSubject(history[1]);
   const comparison=topic.match(/^(?:совместимость )?([^ ]+) и ([^ ]+)$/iu);
   if (comparison) return /(?:сравн|совместимость)/iu.test(command) && namedSubject(comparison[1]) && namedSubject(comparison[2]);

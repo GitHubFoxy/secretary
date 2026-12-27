@@ -129,7 +129,7 @@ try {
     assert.equal(commands[1].callId,commands[0].callId);
     const {callId,streamId}=commands[1];
     const request={type:'realtime',kind:'proposal',callId,streamId,token:'one',action:'start',task:0,
-      text:cold?'Поручи проверить статус проекта Lampa':'Поручи найти в истории обсуждение Lampa',handsFree:true,tasks:[]};
+      text:cold?'Поручи проверить статус проекта Lampa':'Поручи найти в истории обсуждение приложения Lampa',handsFree:true,tasks:[]};
     push({...request,streamId:'old',token:'old'});
     push(request);
     push(request);
