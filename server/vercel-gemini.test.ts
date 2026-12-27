@@ -375,3 +375,23 @@ test('Повтор функции до начала чтения не меняе
   wire.receive({...prelude,responseId:'5',delta:'Парк Горького'});
   expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького']);
 });
+
+test('Повтор функции после префикса сохраняет его без склейки со старым или промежуточным ответом',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  const count=received.length;
+  wire.receive({...prelude,delta:'Парк Победы и '});
+  wire.receive({...toolCall,callId:'again',responseId:'4'});
+  wire.receive({...prelude,delta:'Пар'});
+  wire.receive({...prelude,responseId:'4',delta:'Парк'});
+  wire.receive({...audio,responseId:'4'});
+  expect(received).toHaveLength(count);
+  wire.receive({...audio,responseId:'5'});
+  wire.receive({...prelude,responseId:'6',delta:'чужой ответ'});
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького.'});
+  expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького.']);
+  expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
+});

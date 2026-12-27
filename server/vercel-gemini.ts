@@ -122,8 +122,8 @@ export class GeminiSession {
     if (!request && !this.pending && empty && this.reading && !this.reading.responseId &&
         typeof e.responseId==='string' && e.responseId && e.responseId.length<=200) {
       this.suppress(e.responseId);
-      this.reading.id=e.responseId;
-      this.reading.text='';
+      // Freeze an existing prefix. Only an empty prefix may change its source.
+      this.reading.id=this.reading.text ? undefined : e.responseId;
       return this.result(id,'Повтор не выполнен. Прочитай только предыдущий read_verbatim без нового вызова.');
     }
     if (!fresh || this.pending || !empty) {
