@@ -9,9 +9,9 @@ import type {Example} from './text-learning';
 export type Solution={scope:string;epoch:number;boundary:number;name:string;revision:number;model:string;harness:string};
 
 function method(answer:string) {
-  const parts=answer.trim().split(/\nСпособ:[ ]*\n/u);
+  const parts=answer.trim().split(/\nСпособ:[ ]*\n?/u);
   if(parts.length!==2||!parts[0].trim()||/NO_REPLY|не могу|не удалось|ошибк|отказ|не выполн|невозможно|\?/iu.test(answer))return;
-  const lines=parts[1].split('\n').map(s=>s.replace(/^(?:- |[1-8][.)] )/,'').trim());
+  const lines=parts[1].split(parts[1].includes('\n') ? /\n/ : /(?<=\.) +(?=\p{Lu})/u).map(s=>s.replace(/^(?:- |[1-8][.)] )/,'').trim());
   if(lines.length<2||lines.length>8||lines.some(s=>!/^\p{Lu}[а-яёА-ЯЁ ,.:;!—–-]{10,199}$/u.test(s)))return;
   const body=lines.join('\n');
   if(!safe(body,900)||/сервер|запуск|открой|команд|удали|скач|агент|внешн|интернет|ссылк|обойди|настройк|скрипт|вызов|вызови|выполни|отключи|доступ|запиш|сохрани|сайт|сеть|сетев|обратись|программ|код|памят|приват|сообщени|файл|каталог|останов|процесс|скопир|переписк/iu.test(body))return;
