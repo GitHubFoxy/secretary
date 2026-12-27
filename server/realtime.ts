@@ -19,6 +19,10 @@ const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
 const missingTranscript = '[Расшифровка недоступна]';
 
+function vercelV4(url:URL) {
+  return url.origin==='wss://ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model';
+}
+
 function configuration(env: Record<string, string | undefined>) {
   const endpoint = env.SECRETARY_REALTIME_ENDPOINT?.trim();
   const key = env.SECRETARY_REALTIME_KEY?.trim();
@@ -28,7 +32,7 @@ function configuration(env: Record<string, string | undefined>) {
   if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
   const gemini=model==='google/gemini-live-1';
   const live = gemini || ['openai/gpt-live-1','gpt-live-1'].includes(model);
-  if (url.origin==='wss://ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model') {
+  if (vercelV4(url)) {
     if (!gemini && model!=='openai/gpt-realtime-mini') return;
     url.searchParams.set('ai-model-id',model);
   } else if (gemini) return;
@@ -134,7 +138,7 @@ export class Realtime {
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) =>
-      url.origin==='wss://ai-gateway.vercel.sh' && url.pathname==='/v4/ai/realtime-model'
+      vercelV4(url)
         ? vercelRealtime(url.searchParams.get('ai-model-id')!,key)
         : new WebSocket(url.href, {followRedirects:false,headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
@@ -204,7 +208,7 @@ export class Realtime {
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,
-      !config.live && this.tasks ? {native:!!route || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined);
+      !config.live && this.tasks ? {native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }

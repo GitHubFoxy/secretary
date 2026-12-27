@@ -196,7 +196,17 @@ test('Vercel V4 → подтверждённое поручение → резу
       w.receive({type:'response-created',responseId});
       w.receive({type:'response-done',responseId,status:'completed'});
     };
+    const delegate=(id:string)=>{
+      expect(w.sent.at(-2).config.providerOptions.tool_choice).toBe('required');
+      const count=events.length;
+      w.receive({...created,responseId:'fn-'+id});
+      w.receive({...argsDone,responseId:'fn-'+id,callId:'call-'+id});
+      expect(events.slice(count).some(e=>e.kind==='proposal')).toBeFalse();
+      done('fn-'+id);
+      expect(w.sent.at(-1).config.providerOptions.tools).toEqual([]);
+    };
     const id=say('Поручи проверить сумму два плюс два');
+    delegate(id);
     const offer=events.at(-1);
     expect(offer.kind).toBe('proposal');
     expect(turns).toHaveLength(0);
@@ -211,11 +221,14 @@ test('Vercel V4 → подтверждённое поручение → резу
     turns[1].finish(true);
     await Bun.sleep(0);
     const check=say('Статус поручения номер '+live.list()[0].id);
+    delegate(check);
     await stream.decision(events.at(-1));
     expect(events.at(-1).preview).toContain('Ответ четыре');
     expect(JSON.stringify(w.sent)).not.toContain('Ответ четыре');
     await stream.decision(events.at(-1));
     expect(w.sent.at(-1).options.instructions).toContain('Ответ четыре');
+    expect(w.sent.filter(e=>e.item?.type==='function-call-output').map(e=>e.item.callId))
+      .toEqual(['call-'+id,'call-'+check]);
     done(check);
     const responseId=say('Расскажи о море');
     w.receive({type:'response-created',responseId});
