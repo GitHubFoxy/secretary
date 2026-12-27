@@ -11,7 +11,7 @@ export const supported = {
 export type Kind = keyof typeof supported;
 export type Provider = 'openai'|'groq'|'livekit';
 type Models = Record<Kind,string[]>;
-type State = {key:string; secret?:string; revision:string; account:string; models:string[]};
+type State = {link?:string; key:string; secret?:string; revision:string; account:string; models:string[]};
 export type Command = {id:number; provider?:Provider; secret?:string; action:string; revision?:string; key?:string};
 function validKey(provider:Provider,key:unknown,secret?:unknown): key is string {
   if(typeof key !== 'string') return false;
@@ -22,25 +22,63 @@ function validKey(provider:Provider,key:unknown,secret?:unknown): key is string 
 const empty = ():State => ({key:'',revision:crypto.randomUUID(),account:'',models:[]});
 
 export class VoiceAccount {
-  private state = empty();
+  private state:State = empty();
+  private observed?:string;
+  private unreadable=false;
+  private settingsStamp?:string;
+
+  private stamp() {
+    const st=lstatSync(this.file,{throwIfNoEntry:false});
+    return st && [st.ino,st.size,st.mtimeMs,st.ctimeMs].join('/');
+  }
 
   constructor(private file:string, private busy:()=>boolean,
     private request:(url:string, options:RequestInit)=>Promise<Response> = fetch,
     readonly provider:Provider = 'openai', private catalog:Models = supported,
-    private sign?:(key:string,secret:string,kind:Kind)=>string) {
+    private sign?:(key:string,secret:string,kind:Kind)=>string,
+    private saved?:()=>{key:string;secret:string;version:string}|undefined) {
     try {
       const stat = lstatSync(file,{throwIfNoEntry:false});
       if (!stat) return;
       if (!stat.isFile() || stat.uid !== process.getuid!() || (stat.mode & 0o077)) throw Error();
+      this.settingsStamp=this.stamp();
       const saved = JSON.parse(readFileSync(file,'utf8'));
-      if (!validKey(provider,saved.key,saved.secret) || !/^[a-f0-9-]{36}$/.test(saved.account) || !Array.isArray(saved.models)) return;
+      if (saved.key==="" && saved.account==="" && !saved.link && Array.isArray(saved.models) && !saved.models.length) return;
+      if (!/^[a-f0-9-]{36}$/.test(saved.account) || !Array.isArray(saved.models)) throw Error();
+      if(provider==='livekit' && typeof saved.link==='string' && /^[a-f0-9]{64}$/.test(saved.link)) {
+        this.state={...empty(),account:saved.account,link:saved.link,models:this.allowed()};
+        return;
+      }
+      if (!validKey(provider,saved.key,saved.secret)) throw Error();
       this.state = {...empty(), key:saved.key, secret:saved.secret, account:saved.account, models:this.allowed().filter(id=>provider==='livekit'||saved.models.includes(id))};
-    } catch { console.warn('Не удалось загрузить подключение голосового API'); }
+    } catch { this.unreadable=true; console.warn('Не удалось загрузить подключение голосового API'); }
   }
 
   private allowed() { return Object.values(this.catalog).flat(); }
 
+  private source() {
+    if(this.provider!=='livekit'||this.state.key||this.unreadable) return;
+    const current=this.saved?.();
+    const source=current && validKey('livekit',current.key,current.secret) ? current : undefined;
+    if(this.observed!==source?.version) {
+      this.state.revision=crypto.randomUUID();
+      this.observed=source?.version;
+    }
+    return source;
+  }
+
+  private models() {
+    if(this.state.link && this.source()?.version!==this.state.link) return [];
+    return this.state.models;
+  }
+
   status() {
+    if(this.saved) {
+      const source=this.source();
+      const {link,key,revision}=this.state;
+      return {configured:!!(key||link), linked:!!link, savedAvailable:!!source&&!link,
+        connected:false,catalog:'static',revision,models:link && source?.version!==link ? [] : [...this.state.models]};
+    }
     const {key,revision,models}=this.state;
     const local = this.provider==='livekit';
     return {configured:!!key, connected:!!key && !local, catalog:local?'static':'provider', revision, models:[...models]};
@@ -51,7 +89,8 @@ export class VoiceAccount {
 
   options(kind:keyof typeof supported) {
     if (this.provider==='openai' && kind === 'native' && !this.state.models.includes(nativeTranscription)) return [];
-    return this.catalog[kind].filter(name=>this.state.models.includes(name)).map(name=>({id:this.route(name),name}));
+    const models=this.models();
+    return this.catalog[kind].filter(name=>models.includes(name)).map(name=>({id:this.route(name),name}));
   }
 
   resolve(id:string) {
@@ -59,7 +98,9 @@ export class VoiceAccount {
     if (!model) return;
     if (this.provider!=='livekit') return {model,key:this.state.key};
     const kind = (Object.keys(this.catalog) as Kind[]).find(k=>this.catalog[k].includes(model));
-    if (kind && this.sign && this.state.secret) return {model,key:this.sign(this.state.key,this.state.secret,kind)};
+    const auth=this.state.link ? this.source() : this.state;
+    if(this.state.link && (!auth || !('version' in auth) || auth.version!==this.state.link)) return;
+    if (kind && this.sign && auth?.secret) return {model,key:this.sign(auth.key,auth.secret,kind)};
   }
 
   private async discover(key:string) {
@@ -86,12 +127,23 @@ export class VoiceAccount {
     if (id !== 1) throw Error('Только для Secretary');
     if (action === 'status') return this.status();
     const check = () => {
+      if(this.saved) {
+        this.source();
+        if(this.unreadable || this.settingsStamp!==this.stamp()) throw Error('Настройки подключения изменились или недоступны');
+        if(this.state.link && action!=='disconnect') throw Error('Сначала отключите привязку');
+      }
       if (this.busy()) throw Error('Сначала завершите звонок');
       if (revision !== this.state.revision) throw Error('Подключение изменилось. Обновите настройки.');
     };
     check();
-    const next = empty();
-    if (action === 'connect' || action === 'refresh') {
+    const next:State = empty();
+    if(action==='link') {
+      const source=this.source();
+      if(!source || key!==undefined || secret!==undefined) throw Error('Сохранённое подключение недоступно');
+      next.link=source.version;
+      next.account=crypto.randomUUID();
+      next.models=this.allowed();
+    } else if (action === 'connect' || action === 'refresh') {
       const token = action === 'refresh' ? this.state.key : key;
       if (this.provider==='livekit') next.secret=action==='refresh' ? this.state.secret : secret;
       if (!validKey(this.provider,token,next.secret)) throw Error('Проверьте данные подключения');
@@ -109,6 +161,7 @@ export class VoiceAccount {
       try { rmSync(tmp,{force:true}); } catch {}
       throw Error('Не удалось сохранить подключение на Host');
     }
+    this.settingsStamp=this.stamp();
     this.state = next;
     return this.status();
   }

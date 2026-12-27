@@ -1,3 +1,4 @@
+import {savedLiveKit} from './saved-livekit';
 import {join} from 'node:path';
 import type {Providers} from './cascade';
 import {VoiceAccount, type Command, type Kind} from './voice-account';
@@ -9,7 +10,7 @@ import {lkMedia, lkAsr, lkSpeak} from './lk-media';
 
 export class VoiceProviders {
   private accounts;
-  constructor(dir:string, busy:()=>boolean, request=fetch) {
+  constructor(dir:string, busy:()=>boolean, request=fetch, secretsRoot?:string) {
     const media=lkMedia();
     this.accounts={
       openai:new VoiceAccount(join(dir,'voice-openai.json'),busy,request),
@@ -20,7 +21,7 @@ export class VoiceProviders {
         native:['openai/gpt-realtime-2.1','openai/gpt-realtime-2.1-mini'],
         llm:['openai/gpt-5.4-mini','openai/gpt-5.4'],
         asr:media.asr.map(x=>x.id),tts:media.tts.map(x=>x.id),
-      },lkToken),
+      },lkToken,secretsRoot ? ()=>savedLiveKit(secretsRoot) : undefined),
     };
   }
 
