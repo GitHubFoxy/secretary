@@ -285,7 +285,7 @@ test('готовый raw.output без промежуточного событи
   for (const id of ['r','other']) {
     send(ask);
     wire.receive({...created,responseId:id});
-    wire.receive({...done,responseId:id,raw:{response:{id,status:'completed',output:[{...call,status:'completed'}]}}});
+    wire.receive({...done,responseId:id,raw:{response:{id,status:'completed',output:[{type:'reasoning'},{...call,status:'completed'},{type:'message'}]}}});
     if (id === 'r') send(answer);
   }
   expect(received.filter(e=>e.type==='response.done')).toEqual([
@@ -298,6 +298,9 @@ for (const [reason,bad] of Object.entries({
   name:{...argsDone,name:'unexpected'}, arguments:{...argsDone,arguments:'{'}, id:{...argsDone,callId:'different'},
   response:{...done,raw:{response:{id:'other',output:[call]}}},
   status:{...done,raw:{response:{status:'incomplete',output:[call]}}},
+  mixed:{...done,raw:{response:{output:[call,{type:'custom_tool_call'}]}}},
+  disguised:{...done,raw:{response:{output:[{...call,type:'custom_tool_call'}]}}},
+  malformed:{...done,raw:{response:{output:[null,call]}}},
   multiple:{...done,raw:{response:{output:[call,call]}}},
   conflict:{...done,raw:{response:{output:[{...call,arguments:'{"x":1}'}]}}},
 })) test('неоднозначный вызов не выдаётся клиенту — '+reason,async()=>{

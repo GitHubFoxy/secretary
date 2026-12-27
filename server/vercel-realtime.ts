@@ -181,7 +181,7 @@ class GatewaySocket extends EventTarget {
     }
     if (event.type !== 'response.done') return event;
     const response = event.response;
-    const calls = Array.isArray(response.output) ? response.output.filter((item:any)=>item?.type === 'function_call') : [];
+    const calls = Array.isArray(response.output) ? response.output.filter((item:any)=>item?.type !== 'message' && item?.type !== 'reasoning') : [];
     if (!turn || !turn.id || turn.id !== response.id) {
       if (turn) return;
       if (calls.length) {
@@ -202,7 +202,7 @@ class GatewaySocket extends EventTarget {
     }
     const raw = wire.raw?.response;
     if ((raw?.id != null && raw.id !== turn.id) || (raw?.status != null && raw.status !== 'completed') ||
-        (response.output !== undefined && calls.length !== 1)) throw new Error('Неоднозначный вызов');
+        (response.output !== undefined && (calls.length !== 1 || calls[0]?.type !== 'function_call'))) throw new Error('Неоднозначный вызов');
     const call = calls.length ? readCall(calls[0],turn.call) : turn.call;
     if (!call || this.seenCalls.has(call.call_id)) throw new Error('Нет уникального вызова');
     this.seenCalls.add(call.call_id);
