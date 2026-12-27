@@ -54,4 +54,68 @@ class PowerCallTest {
         assertTrue(request.accept(request.issue(host, 1), host, 2))
         assertFalse(request.take(request.pendingId, host, 15001))
     }
+
+    @Test fun assistantLaunchForwardsOnceAndCoalescesUntilWebTakesIt() {
+        val action = request.begin(host, 0)!!
+        assertNull(request.begin(host, 1))
+        assertFalse(request.forward("forged", host, 2, true))
+        assertTrue(request.forward(action, host, 3, true))
+        assertFalse(request.forward(action, host, 4, true))
+        assertNull(request.begin(host, 5))
+        assertTrue(request.accept(action, host, 6))
+        assertFalse(request.expireUndelivered(action))
+        assertNull(request.begin(host, 7))
+        assertTrue(request.take(action, host, 8))
+        assertFalse(request.forward(action, host, 9, true))
+        val next = request.begin(host, 10)!!
+        assertNotEquals(action, next)
+        assertFalse(request.expireUndelivered(action))
+        assertTrue(request.accept(next, host, 11))
+        assertTrue(request.take(next, host, 12))
+    }
+
+    @Test fun lockOrHostChangeDuringLaunchCannotBeReplayed() {
+        for ((target, unlocked) in listOf(host to false, "https://other.invalid" to true)) {
+            val action = request.begin(host, 0)!!
+            assertFalse(request.forward(action, target, 1, unlocked))
+            assertFalse(request.forward(action, host, 2, true))
+            assertFalse(request.accept(action, host, 3))
+        }
+        val action = request.begin(host, 4)!!
+        assertTrue(request.forward(action, host, 5, true))
+        assertFalse(request.accept(action, null, 6))
+        assertFalse(request.take(action, host, 7))
+    }
+
+    @Test fun timeoutAndProcessDeathInvalidateTheAssistantIntent() {
+        val action = request.begin(host, 0)!!
+        assertFalse(PowerCall().forward(action, host, 1, true))
+        assertTrue(request.expireUndelivered(action))
+        assertFalse(request.expireUndelivered(action))
+        assertFalse(request.forward(action, host, 5001, true))
+        val late = request.begin(host, 6000)!!
+        assertFalse(request.forward(late, host, 21000, true))
+        assertFalse(request.accept(late, host, 21001))
+    }
+
+    @Test fun coldStartRecognizesInitialIntentDeliveredByCapacitorOnlyOnce() {
+        assertFalse(request.alreadyAccepted(null))
+        val action = request.begin(host, 0)!!
+        assertFalse(request.alreadyAccepted(action))
+        assertTrue(request.accept(action, host, 1))
+        assertTrue(request.alreadyAccepted(action))
+        assertFalse(request.alreadyAccepted("other"))
+        assertFalse(request.accept(action, host, 2))
+        assertTrue(request.take(action, host, 3))
+        assertFalse(request.alreadyAccepted(action))
+        assertFalse(request.take(action, host, 4))
+    }
+
+    @Test fun setupLaunchCannotAuthorizeAMicrophone() {
+        val action = request.begin(null, 0)!!
+        assertTrue(request.forward(action, null, 1, true))
+        assertFalse(request.accept(action, null, 2))
+        assertFalse(request.accept(action, host, 3))
+        assertNull(request.pendingId)
+    }
 }

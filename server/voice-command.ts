@@ -3,3 +3,18 @@ export const assignment = /^(?:запусти (?:в фоне|фоновую за
 export function declined(text:string) {
   return /(?:^|[,!.]\s*|\s+)не (?:надо (?:запускать|поручать)|запускай|передавай|поручай|создавай|делегируй|отправляй)(?:\s|[,.!]|$)/iu.test(text);
 }
+
+// An explicit, single information request can start a new Specialist. Never
+// infer consent from a model's choice of tool or the default "start" action.
+export function ordinaryAssignment(text:string) {
+  const command=text.trim().normalize('NFKC').replace(salutation,'');
+  const match=command.match(/^(?:поручи(?:те)?(?: специалисту)?|попроси специалиста|делегируй(?:те)?|запусти в фоне|создай (?:задачу|поручение)|поставь задачу|дай поручение)[ ,:—-]+(?:проверить|проверку|посчитать|рассчитать|вычислить|сравнить|сравнение|найти|найди|поиск|подобрать|объяснить|узнать|изучить|исследовать|рассказать) +([а-яё0-9 +*-]{2,160})[.!]?$/iu);
+  if (!match) return false;
+  const topic=match[1].trim();
+  // Positive vocabulary only. Unrecognised subjects still use the normal review.
+  const arithmetic=/^(?:сумм[ауые]|пример|разност[ьи]|произведение|квадрат|корень|чис(?:ел|ла|ло)|плюс|минус|умножить|разделить|на|из|ноль|один|одна|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|сто|[+*-]|[0-9]{1,3})$/iu;
+  const publicInfo=/^(?:в|во|на|по|о|для|с|из|за|и|два|две|три|пять|[0-9]{1,2}|лучших|ближайших|популярных|главных|интересных|новости|новостей|прогноз|погод[ауы]|температур[ауы]|воздуха|сегодня|завтра|неделю|выходные|курс|валют|рубля|евро|доллара|парк(?:а|и|ов)?|музе(?:й|я|и|ев)|мест[а]?|город[ае]?|москв[аыеу]|красноярск[ае]?|петербург[ае]?|росси[ия]|мире|тариф(?:а|ы|ов)?|модел[ьи]|искусственного|интеллекта)$/iu;
+  const words=topic.split(/ +/);
+  if (words.every(word=>arithmetic.test(word))) return true;
+  return words.every(word=>publicInfo.test(word)) && /новост|прогноз|погод|температур|курс|парк|музе|мест|тариф|модел/iu.test(topic);
+}

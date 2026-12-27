@@ -113,6 +113,8 @@ test('Gemini V4: подтверждение, одно поручение и вы
     wire.input('u1',request);
     wire.delegate('start');
     wire.delegate('start');
+    expect(proposals()).toHaveLength(0);
+    await Bun.sleep(2100);
     expect(proposals()).toHaveLength(1);
     const [offer] = proposals();
     expect(offer).toMatchObject({action:'start', text:request});
@@ -195,4 +197,17 @@ test('Gemini V4: отзыв функции до принятия блокиру�
     expect(wire.outputs('withdrawn')).toEqual([]);
     expect(turns).toHaveLength(0);
     expect(live.list()).toHaveLength(0);
+  }));
+
+test('Уточнение ASR до паузы отзывает неподтверждённое поручение Gemini', () =>
+  withGemini(async ({wire,events,live}) => {
+    wire.input('u1','Поручи проверить сумму');
+    wire.delegate('start');
+    wire.input('u1','Поручи проверить сумму нет не поручай');
+    await Bun.sleep(2100);
+    expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+    expect(live.list()).toHaveLength(0);
+    const replies=wire.sent.filter(e=>e.type==='conversation-item-create' && e.item.callId==='start');
+    expect(replies).toHaveLength(1);
+    expect(JSON.parse(replies[0].item.output).result).toContain('не выполнялось');
   }));

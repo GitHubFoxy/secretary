@@ -35,7 +35,7 @@ class MainActivity : BridgeActivity() {
 
     public override fun onResume() { super.onResume(); resumed = this; openReply(); signalPower() }
     public override fun onPause() {
-        resumed = null
+        if (resumed === this) resumed = null
         if (!canStartPowerCall()) cancelPowerLaunch()
         super.onPause()
     }
@@ -84,7 +84,9 @@ class MainActivity : BridgeActivity() {
                 else super.onPermissionRequest(request)
             }
         }
-        val powerLaunch = receivePower(intent?.action)
+        // Capacitor can dispatch the initial intent to onNewIntent inside super.onCreate.
+        val action = intent?.action
+        val powerLaunch = power.alreadyAccepted(action) || receivePower(action)
         if (host != null) {
             ContextCompat.startForegroundService(this, Intent(this, ReplyService::class.java))
             if (!powerLaunch && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -120,8 +122,10 @@ class MainActivity : BridgeActivity() {
         return true
     }
 
+    internal fun powerForeground() = resumed === this && !isFinishing && !isDestroyed && hasWindowFocus()
+
     private fun signalPower() {
-        if (!power.pending || resumed !== this || !hasWindowFocus()) return
+        if (!power.pending || !powerForeground()) return
         if (!canStartPowerCall()) cancelPowerLaunch()
         else bridge.triggerWindowJSEvent("secretary-power")
     }
@@ -132,7 +136,7 @@ class MainActivity : BridgeActivity() {
     }
 
     internal fun powerHost(): String? {
-        if (resumed !== this || !hasWindowFocus()) return null
+        if (!powerForeground()) return null
         val host = HostAddress.get(this)
         val page = bridge.webView.url.orEmpty().substringBefore('#').substringBefore('?')
         val trusted = host != null && (page == host.trimEnd('/') || page == host.trimEnd('/') + "/")
@@ -140,7 +144,7 @@ class MainActivity : BridgeActivity() {
     }
 
     internal fun takePowerCall(id: String?): Boolean {
-        if (resumed !== this || !hasWindowFocus()) return false
+        if (!powerForeground()) return false
         return power.take(id, powerHost(), SystemClock.elapsedRealtime())
     }
 
