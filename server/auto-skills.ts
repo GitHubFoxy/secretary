@@ -7,6 +7,16 @@ type Rule = { order: 'by_id' | 'by_completion'; missing: 'ask' | 'separate'; ver
 type Version = Rule & { id: number; state: 'pending' | 'approved' | 'rejected' };
 const host: Access = { capabilities: ['summary.text'], permissions: [] };
 
+// A successful tool call confirms extraction, not the outcome of either turn.
+function failedAnswer(answer: string) {
+  const text = answer.normalize('NFKC').toLowerCase().replaceAll('ё','е')
+    .replace(/\p{Cf}/gu,'').replace(/[^\p{L}]+/gu,' ').trim();
+  if (!answer.trim() || /[?？]/u.test(answer)) return true;
+  if (/(?:^| )не (?:могу|смог|удалось|получилось|буду|понял|прин|сохран|запом|примен|выполн|состав)/u.test(text)) return true;
+  if (/(?:^| )(?:отклон|отказ|отверг|невозможно|запрещено|нет доступа|ошибка)/u.test(text)) return true;
+  return text === 'нет' || /(?:^| )(?:no reply|cannot|can t|unable|refus|reject)/u.test(text);
+}
+
 function timestamp(value: string) {
   const match = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
   if (!match) return;
@@ -117,6 +127,12 @@ export class AutoSkills {
       AFTER INSERT ON events WHEN NEW.session_id = ${sessionId} AND json_extract(NEW.json, '$.type') = 'context_reset'
       BEGIN
         UPDATE summary_settings SET sample=NULL, revision=revision+1 WHERE enabled=1;
+      END;
+      -- A separate trigger also upgrades databases with the original reset trigger.
+      CREATE TRIGGER IF NOT EXISTS summary_revoke_pending
+      AFTER INSERT ON events WHEN NEW.session_id = ${sessionId} AND json_extract(NEW.json, '$.type') = 'context_reset'
+      BEGIN
+        DELETE FROM summary_versions WHERE state='pending';
       END`);
   }
 
@@ -195,7 +211,7 @@ export class AutoSkills {
     }
     const previous = pilot.source;
     const auto = pilot.proposal?.result();
-    if (!previous || !auto) return;
+    if (!previous || !auto || failedAnswer(previous.answer) || failedAnswer(answer)) return;
     const {order,missing,check:verify} = auto;
     const key = ['mcp-v1',order,missing,verify].join('/');
     if (this.db.query("SELECT 1 FROM summary_versions WHERE state='rejected' AND direction=? AND missing=? AND verify=?")
