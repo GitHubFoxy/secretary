@@ -1,3 +1,5 @@
+import {ReviewVault} from './review-vault';
+import {reviewLearning} from './review-learning';
 import {artifactLearning} from './artifact-learning';
 import { writeEvent } from './database';
 import { preferences } from './commitments';
@@ -22,10 +24,11 @@ export class FactAccess {
   readonly skills: AutoSkills;
 
   private vault?:TextVault;
+  private reviews?:ReviewVault;
 
   constructor(private db: Database, private sessions: Sessions, textRoot?:string) {
     if (textRoot) {
-      try { this.vault = new TextVault(db,textRoot); }
+      try { this.vault = new TextVault(db,textRoot); this.reviews=new ReviewVault(db); }
       catch { console.error('Хранилище процедур недоступно. Текстовое обучение отключено.'); }
     }
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
@@ -48,6 +51,21 @@ export class FactAccess {
     return {vault:this.vault,scope,epoch:this.epoch(scope)};
   }
 
+  reviewSkills(id:number) {
+    const {scope,epoch}=this.textTarget(id);
+    return {scope,epoch,items:this.reviews!.list(scope,epoch)};
+  }
+
+  reviewDecision(cmd:Target & {epoch:number} & Parameters<ReviewVault['decide']>[2]) {
+    const {scope,epoch}=this.textTarget(cmd.id);
+    if(scope!==cmd.scope || epoch!==cmd.epoch) throw Error('Обновите список навыков');
+    this.change(scope,()=>{
+      this.reviews!.decide(scope,epoch,cmd);
+      return cmd.decision==='approve'||cmd.decision==='revoke';
+    });
+    return this.reviewSkills(cmd.id);
+  }
+
   textSkills(id:number) {
     const {vault,scope,epoch} = this.textTarget(id);
     return {scope,epoch,items:vault.list(scope,epoch)};
@@ -63,13 +81,16 @@ export class FactAccess {
     return this.textSkills(cmd.id);
   }
 
-  prepare(row:SessionRow,input:string,previous?:Example) {
+  prepare(row:SessionRow,input:string,previous?:Example,plain=true) {
     if (!this.vault || !this.eligible(row) || row.harness==='agy' || row.hidden ||
         (row.id!==SECRETARY_ID && isInternal(row))) return;
     const {vault,scope,epoch} = this.textTarget(row.id);
-    const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) || prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous);
-    if (!plan) return;
     const model=row.model, harness=row.harness, boundary=this.afterEvent(row.id);
+    const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous);
+    const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) ||
+      (review && !vault.list(scope,epoch).some(x=>x.name===/^для задачи «([^»]+)»/iu.exec(input)?.[1].trim().toLowerCase()) ? review :
+      prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous?.solution?undefined:previous));
+    if (!plan) return;
     const valid = () => {
       const current=this.textTarget(row.id);
       const info=this.sessions.get(row.id).info;

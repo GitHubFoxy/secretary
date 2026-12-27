@@ -940,7 +940,7 @@ export class Session {
       if (turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
         try {
           turn.learning = this.facts.prepare(this.info,item.text,
-            previous && Date.now()-previous.at<1800000 ? previous : undefined);
+            previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length);
         } catch { console.warn('Не удалось проверить обученные процедуры'); }
       }
       const hint = turn.learning?.hint ?? '';

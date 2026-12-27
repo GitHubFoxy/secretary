@@ -150,6 +150,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
     return {seenAt:seenTime(db,cmd.cursor)};
   },
+  reviewSkills: cmd => sessions.facts.reviewSkills(cmd.id),
+  reviewSkillDecision: cmd => sessions.facts.reviewDecision(cmd),
   textSkills: cmd => sessions.facts.textSkills(cmd.id),
   textSkillRollback: cmd => sessions.facts.rollbackText(cmd),
   facts: cmd => sessions.facts.view(cmd.id),
