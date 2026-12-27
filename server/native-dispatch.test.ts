@@ -9,8 +9,7 @@ const setup = taskFixture();
 const routes = [
   ['openai', 'gpt-realtime'],
   ['openai', 'gpt-realtime-mini'],
-  ['vercel', 'google/gemini-live-1'],
-  ['vercel', 'openai/gpt-realtime-mini'],
+  ['host', 'openai/gpt-realtime-mini'],
   ['livekit', 'openai/gpt-realtime-2.1'],
   ['livekit', 'openai/gpt-realtime-2.1-mini'],
 ] as const;
@@ -22,7 +21,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     data: [model, 'gpt-4o-mini-transcribe'].map(id => ({id})),
   })) as typeof fetch;
   const accounts = new VoiceProviders(folder, () => calls.busy, catalog);
-  const env = provider === 'vercel' ? {
+  const env = provider === 'host' ? {
     SECRETARY_REALTIME_MODEL: model,
     SECRETARY_REALTIME_ENDPOINT: 'wss://gateway.invalid/v1/realtime',
     SECRETARY_REALTIME_KEY: 'synthetic',
@@ -44,7 +43,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
   const proposals = () => events.filter(e => e.kind === 'proposal');
   const pcm = Buffer.alloc(4800, 12).toString('base64');
   try {
-    if (provider !== 'vercel') {
+    if (provider !== 'host') {
       const account = {id: 1, provider};
       const {revision} = await accounts.command({...account, action:'status'});
       const credentials = provider === 'livekit'
@@ -172,4 +171,14 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     calls.close(owner);
     db.close();
   }
+});
+
+test('Gemini не предлагается на обычном шлюзе протокола OpenAI Realtime', async () => {
+  const {db} = setup();
+  const rt = new Realtime(new VoiceCalls(db, () => {}), () => {}, {
+    SECRETARY_REALTIME_MODEL:'google/gemini-live-1',
+    SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',
+    SECRETARY_REALTIME_KEY:'synthetic',
+  });
+  expect((await rt.models({id:1})).models).toHaveLength(0);
 });
