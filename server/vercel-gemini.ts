@@ -12,6 +12,8 @@ export class GeminiSession {
   private phase: 'new'|'starting'|'ready'|'closing' = 'new';
   private interactions = false;
   private inputs = new Map<string,string>();
+  // Keep only recent transcript bodies, but never recycle an ASR id within a session.
+  private retiredInputs = new Set<string>();
   private inputAt = -Infinity;
   private seen = new Set<string>();
   private pending?: string;
@@ -83,7 +85,7 @@ export class GeminiSession {
     if (!fresh || this.pending || !args || Array.isArray(args) || typeof args !== 'object' || Object.keys(args).length)
       return this.result(id,'Действие не принято. Дождись подтверждения или попроси повторить запрос.');
     this.pending = id;
-    this.emit({type:'session.delegation.created',delegation:{id,target:'client'}});
+    this.emit({type:'session.delegation.created',requiresResult:true,delegation:{id,target:'client'}});
   }
 
   receive(e:any) {
@@ -109,12 +111,21 @@ export class GeminiSession {
       case 'input-transcription-completed': {
         // Both mappers emit running snapshots, including duplicate final snapshots.
         const {itemId,transcript} = e;
-        if (typeof itemId !== 'string' || !itemId || typeof transcript !== 'string' || transcript.length > 16000) throw new Error('Ошибка ASR');
+        if (typeof itemId !== 'string' || !itemId || itemId.length > 200 || typeof transcript !== 'string' || transcript.length > 16000) throw new Error('Ошибка ASR');
+        if (this.retiredInputs.has(itemId)) {
+          this.inputAt = -Infinity;
+          return;
+        }
         const prior = this.inputs.get(itemId) ?? '';
         if (prior.startsWith(transcript)) return;
         if (!transcript.startsWith(prior)) throw new Error('Изменилась ранее переданная расшифровка');
         this.inputs.set(itemId,transcript);
-        if (this.inputs.size > 16) this.inputs.delete(this.inputs.keys().next().value!);
+        if (this.inputs.size > 16) {
+          if (this.retiredInputs.size >= 4096) throw new Error('Слишком много реплик Gemini');
+          const oldest = this.inputs.keys().next().value!;
+          this.retiredInputs.add(oldest);
+          this.inputs.delete(oldest);
+        }
         const delta = transcript.slice(prior.length);
         if (delta.trim()) this.inputAt = performance.now();
         return this.emit({type:'session.input_transcript.delta',delta});

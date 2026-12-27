@@ -104,7 +104,7 @@ test('накопительная ASR и один результат заверш
     {type:'session.input_transcript.delta',delta:' места'}]);
   wire.receive(call);
   wire.receive(call);
-  expect(received.slice(3)).toEqual([{type:'session.delegation.created',delegation:{id:'c1',target:'client'}}]);
+  expect(received.slice(3)).toEqual([{type:'session.delegation.created',requiresResult:true,delegation:{id:'c1',target:'client'}}]);
   send({...result,delegation_id:'чужой'});
   expect(wire.sent).toHaveLength(1);
   send(result);
@@ -190,7 +190,7 @@ test('повтор финальной ASR после конца ответа н�
   expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta']);
   wire.receive(input('Проверь места','u2'));
   wire.receive({...call,callId:'c2'});
-  expect(received.at(-1)).toEqual({type:'session.delegation.created',delegation:{id:'c2',target:'client'}});
+  expect(received.at(-1)).toEqual({type:'session.delegation.created',requiresResult:true,delegation:{id:'c2',target:'client'}});
 });
 
 test('чужая модель в подтверждении закрывает сокет до начала передачи звука',async()=>{
@@ -210,4 +210,16 @@ test('повторная функция при занятом подтвержд
   send(result);
   expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
   expect(wire.sent.slice(1).map(e=>e.item.callId)).toEqual(['c2','c1']);
+});
+
+test('при исчерпании лимита ASR сессия закрывается без повторного использования идентификаторов',async()=>{
+  const {wire,ws,received} = await connect();
+  wire.receive(ready);
+  for (let i=0;i<4112;i++) wire.receive(input('а','u'+i));
+  expect(ws.readyState).toBe(1);
+  wire.receive(input('повтор','u0'));
+  expect(received).toHaveLength(4113);
+  wire.receive(input('новая','next'));
+  expect(ws.readyState).toBe(3);
+  expect(received).toHaveLength(4113);
 });

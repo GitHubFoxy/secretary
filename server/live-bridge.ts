@@ -71,6 +71,7 @@ export class LiveBridge {
   private suppression?: 'receipt' | 'dictation' | 'interrupted';
   private partial?: {packets:{type:string;delta:string}[]; size:number; stop:string};
   private earlyDelegation?:string;
+  private requiredReply?:string;
   private proposal?: Proposal;
   private history = '';
   private role = '';
@@ -113,6 +114,7 @@ export class LiveBridge {
     this.localReceipts.clear();
     this.partial = undefined;
     this.earlyDelegation = undefined;
+    this.requiredReply = undefined;
     this.generation++;
     this.busy = false;
     // Ordinary assignments remain confirmable during the same call's idle shutdown.
@@ -191,7 +193,13 @@ export class LiveBridge {
 
   private reply(id:string, content:string, recorded?:string) {
     if (this.closed || this.localReceipts.has(id) || this.seen.get(id) !== this.generation) return;
+    if (this.requiredReply === id) this.requiredReply = undefined;
     this.write({type:'session.commentary.append',delegation_id:id,content}, recorded);
+  }
+
+  // A function call needs a terminal result even when a native Live interruption stays silent.
+  private declineFunction(id:string) {
+    if (this.requiredReply === id) this.reply(id,'Действие не выполнялось. Не озвучивай ответ.');
   }
 
   interruptAndroid() {
@@ -199,6 +207,7 @@ export class LiveBridge {
     if (!pending?.android) return;
     clearTimeout(this.expiry);
     this.proposal = undefined;
+    this.declineFunction(pending.id);
     this.send({kind:'dismiss',token:pending.token});
   }
 
@@ -206,9 +215,18 @@ export class LiveBridge {
   receive(e:any): false | void {
     if (this.closed) return;
     if (e.type==='session.delegation.cancelled') {
-      if (this.earlyDelegation===e.delegation_id) this.earlyDelegation=undefined;
+      const id = e.delegation_id;
+      if (typeof id !== 'string' || !id) return;
+      if (this.requiredReply === id) this.requiredReply = undefined;
+      if (this.earlyDelegation === id) {
+        clearTimeout(this.quiet);
+        this.quiet = undefined;
+        this.stopWaiting();
+        this.finishPartial('discard');
+        this.suppression = undefined;
+      }
       const p=this.proposal;
-      if(p && p.id===e.delegation_id) {
+      if (p && p.id === id) {
         clearTimeout(this.expiry);
         this.proposal=undefined;
         this.send({kind:'dismiss',token:p.token});
@@ -257,7 +275,10 @@ export class LiveBridge {
     }
     if (e.type !== 'session.delegation.created') return;
     const {id,target} = e.delegation ?? {};
-    if (target === 'client') this.delegate(id);
+    if (target === 'client') {
+      if (e.requiresResult === true) this.requiredReply = id;
+      this.delegate(id);
+    }
   }
 
   private inputDelta(delta:string, changed:boolean) {
@@ -308,7 +329,11 @@ export class LiveBridge {
       return;
     }
     this.suppression = 'interrupted';
-    if (this.earlyDelegation) this.seen.set(this.earlyDelegation,null);
+    if (this.earlyDelegation) {
+      const id = this.earlyDelegation;
+      this.seen.set(id,this.requiredReply === id ? this.generation : null);
+      this.declineFunction(id);
+    }
     this.earlyDelegation = undefined;
     this.input = this.question = '';
     this.archive();
@@ -352,20 +377,22 @@ export class LiveBridge {
     this.seen.set(id,local ? null : this.generation);
     const text = (asr ?? this.input).trim();
     if (asr === undefined) {
-      if (this.suppression && !text) return;
+      if (this.suppression && !text) return this.declineFunction(id);
       clearTimeout(this.quiet);
       this.quiet = undefined;
       this.partial = undefined;
       this.earlyDelegation = undefined;
       this.input = this.question = '';
       this.archive();
-      if (this.suppression === 'receipt' && !this.tools)
+      if (this.suppression === 'receipt' && !this.tools) {
+        this.declineFunction(id);
         return this.send({kind:'task',message:'Проверка квитанции недоступна.'});
+      }
     }
     // A playback interruption is neither a task nor permission to cancel one.
     if (interrupt.test(text) || (this.waiting && cancel.test(text))) {
       this.stopWaiting();
-      return;
+      return this.declineFunction(id);
     }
     if (this.busy || this.proposal || !text || (asr === undefined && Date.now()-this.lastInput > 15000))
       return this.reply(id,'Ничего не принято. Дождись подтверждения предыдущего запроса или попроси повторить.');

@@ -1,3 +1,4 @@
+import { GeminiSession } from './vercel-gemini';
 import { liveTestClock } from './test-fixtures/live-test-clock';
 import { openDatabase } from './database';
 import { LiveChat } from './live-chat';
@@ -808,4 +809,61 @@ test('Native: делегирование внутри слова сохраня�
     await bridge.decide({...events[0],action:'reject'});
     expect(sent).toMatchObject([{delegation_id:'early'}]);
   } finally { bridge.close(); clock.restore(); }
+});
+
+function geminiFixture() {
+  const events:any[] = [], wire:any[] = [];
+  const tasks = {list:()=>[]} as unknown as LiveTasks;
+  const bridge:LiveBridge = new LiveBridge(tasks,e=>session.send(e),e=>events.push(e),()=>{});
+  const session:GeminiSession = new GeminiSession(e=>wire.push(e),e=>bridge.receive(e),()=>{});
+  session.send({type:'session.start'});
+  session.receive({type:'session-created'});
+  const say = (itemId:string,transcript:string)=>session.receive({type:'input-transcription-completed',itemId,transcript});
+  const call = (callId:string)=>session.receive({type:'function-call-arguments-done',name:'delegate_to_secretary',callId,arguments:'{}'});
+  const cancel = (id:string)=>session.receive({type:'custom',rawType:'toolCallCancellation',raw:{toolCallCancellation:{ids:[id]}}});
+  return {bridge,events,wire,say,call,cancel};
+}
+
+test('Gemini: после «Стоп» следующий вызов снова предлагает поручение',()=>{
+  const {bridge,events,wire,say,call} = geminiFixture();
+  try {
+    say('u1','Стоп');
+    call('stop');
+    call('stop');
+    expect(events).toEqual([]);
+    say('u2','Проверь места');
+    call('check');
+    expect(events).toMatchObject([{kind:'proposal',text:'Проверь места'}]);
+    expect(wire.slice(1).map(e=>e.item.callId)).toEqual(['stop']);
+  } finally { bridge.close(); }
+});
+
+test('Gemini: отзыв отложенной диктовки не создаёт локальное предложение по таймеру',()=>{
+  const clock = liveTestClock();
+  const {bridge,events,wire,say,call,cancel} = geminiFixture();
+  try {
+    say('u1','В чат проверка');
+    call('draft');
+    clock.advance(1999);
+    cancel('draft');
+    clock.advance(2001);
+    expect(events).toEqual([]);
+    expect(wire).toHaveLength(1);
+    say('u2','Проверь места');
+    call('next');
+    expect(events).toMatchObject([{kind:'proposal',action:'start',text:'Проверь места'}]);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('Gemini: повтор старой ASR с новым callId после вытеснения не открывает предложение',async()=>{
+  const {bridge,events,say,call} = geminiFixture();
+  try {
+    say('first','Проверь места');
+    call('first-call');
+    await bridge.decide({...events[0],action:'reject'});
+    for (let i=0;i<16;i++) say('other-'+i,'ещё ');
+    say('first','Проверь места');
+    call('replay');
+    expect(events.filter(e=>e.kind==='proposal')).toHaveLength(1);
+  } finally { bridge.close(); }
 });
