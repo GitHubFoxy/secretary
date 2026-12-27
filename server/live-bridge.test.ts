@@ -873,7 +873,7 @@ test('Русское поручение: блокируем обещание д�
   say('Не запускай поиск.');
   delegate('refused');
   expect(events.some(e=>e.kind==='proposal')).toBeFalse();
-  say('Секретарь, запусти в фоне проверку.');
+  say('Секретарь, запусти в фоне проверку готовности сервиса.');
   bridge.receive({type:'session.output_audio.delta',delta:'AAAA'});
   expect(events.some(e=>e.kind==='liveAudio')).toBeFalse();
   delegate('new');
@@ -955,4 +955,39 @@ test('речь без поручения, частные данные и сме�
     expect(runs).toHaveLength(0);
     bridge.close();
   }
+});
+
+test('Поручи. не открывает предложение, ожидает окончание и уточняет голосом',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const text of ['Поручи.', 'Поручи специалисту', 'Поручи проверить', 'Секретарь, поручи узнать статус проекта…','Делегируй.']){
+      const {bridge,say,delegate,events,runs,sent}=fixture();
+      say(text); delegate('one'); delegate('one');
+      expect(events.some(e=>e.kind==='proposal'),text).toBeFalse();
+      expect(sent).toHaveLength(0);
+      clock.advance(2100);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].content).toContain('?');
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});
+
+test('позднее продолжение одной команды даёт только одно полное предложение',async()=>{
+  const clock=liveTestClock();
+  try {
+    const {bridge,say,delegate,events,runs}=fixture();
+    say('Поручи.'); delegate('one');
+    clock.advance(1300);
+    say(' Проверить статус проекта Lampa.');
+    delegate('one');
+    clock.advance(4300);
+    const offers=events.filter(e=>e.kind==='proposal');
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({handsFree:true,text:'Поручи Проверить статус проекта Lampa.'});
+    await bridge.decide(offers[0]);
+    expect(runs).toHaveLength(1);
+    bridge.close();
+  } finally {clock.restore();}
 });

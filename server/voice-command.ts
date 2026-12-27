@@ -41,3 +41,54 @@ function familiarQuery(topic:string) {
   if (words.every(word=>arithmetic.test(word))) return true;
   return words.every(word=>publicInfo.test(word)) && /новост|прогноз|погод|температур|курс|парк|музе|мест|тариф|модел/iu.test(topic);
 }
+
+export const handoffPrompt = ' Не учи командным словам. Если нет содержания задания, спроси «Что именно поручить?» и дождись продолжения. Не считай предыдущий вопрос разрешением. Скажи только «Передал» при подтверждённом старте со статусом running. Для queued скажи «В очереди», для delivery_uncertain — «Приём не подтверждён».';
+
+const lead=/^(?:поручи(?:те)?(?: специалисту)?|делегируй(?:те)?|попроси(?: специалиста)?|поставь задачу|дай поручение|создай (?:задачу|поручение)|запусти в фоне)(?=$|[\s,.:;!?…—-])/iu;
+const cleanup=(s:string)=>s.trim().replace(salutation,'').replace(/[\s,.:;!?…—-]+$/u,'');
+
+export function incomplete(text:string) {
+  const clean=cleanup(text);
+  if (/^(?:пору(?:ч)?|делегиру|передай|поставь|создай|запусти|попроси|секретарь)$/iu.test(clean)) return true;
+  if (!lead.test(clean)) return false;
+  const body=clean.replace(lead,'').replace(/^[\s,.:;!?…—-]+/u,'');
+  if (/^(?:задачу|поручение|специалист|специалисту|задание|вот|ну|пожалуйста|да|ладно|давай|а|э+|м+|это дело)$/iu.test(body)) return true;
+  if (['проверить','посмотреть','узнать','найти','выяснить','рассказать','сравнить','специалисту'].some(word=>word.startsWith(body.toLowerCase()))) return true;
+  return !body || /^(?:(?:проверить|найти|посмотреть|узнать|сравнить|выяснить|посчитать|уточнить|сделать|проверку|поиск|изучить|рассказать|объяснить|отправить|написать|открыть|показать|проанализировать) ?)?(?:статус проекта|в истории|по проекту|это|то|что|мне|там|его|ему|ей)?$/iu.test(body)
+    || /(?:^| )(?:и|в|на|для|по|о|про|чтобы|как|с|из|к|от|или)$/iu.test(body)
+    || /(?:…|\.\.\.|-)$/u.test(text.trim());
+}
+
+// Per stream, one follow-up only. Previous speech can shape a question, never authorize a task.
+export class VoiceRequest {
+  private until=0;
+  private prefix='';
+  private hint='';
+  reset(){ this.until=0; this.prefix=this.hint=''; }
+
+  remember(raw:string) {
+    this.reset();
+    if (sensitive(raw) || assignment.test(cleanup(raw)) || declined(raw)) return;
+    const topic=cleanup(raw).replace(/^(?:ты )?можешь /iu,'');
+    if (ordinaryAssignment('Поручи '+topic)) this.hint='Уточните задание. Нужно '+topic+'?';
+    else if (/^(?:посмотреть|узнать|проверить)[, ]+/iu.test(topic))
+      this.hint='Что именно проверить по предыдущему вопросу?';
+    if(this.hint) this.until=performance.now()+30000;
+  }
+
+  resolve(raw:string) {
+    const valid=performance.now()<this.until;
+    const hint=valid && this.hint;
+    const prefix=valid && this.prefix;
+    this.reset();
+    let text=raw.trim().replace(/^(поручи(?:те)?|делегируй(?:те)?)[.,:!]\s*/iu,'$1 ').trim();
+    if (prefix && /^(?:найти|проверить|узнать|сравнить|изучить|посчитать|выяснить|посмотреть) /iu.test(text) && ordinaryAssignment(prefix+' '+text)) text=prefix+' '+text;
+    if (!incomplete(text)) return {text};
+    const clean=cleanup(text);
+    if (lead.test(clean)) {
+      this.prefix=clean;
+      this.until=performance.now()+12000;
+    }
+    return {text,question:hint || 'Что именно поручить?'};
+  }
+}
