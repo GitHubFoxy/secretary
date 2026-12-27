@@ -3,6 +3,7 @@
   import { providers, billingSource, callName } from '../call-route.js';
 
   let { label, options, value, disabled, voice, onchoose } = $props();
+  const description = $props.id();
   let dialog, search;
   let query = $state('');
   let provider = $state('');
@@ -26,9 +27,9 @@
 </script>
 
 <button class="flex min-h-12 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left hover:bg-neutral-800 disabled:opacity-50"
-  aria-haspopup="dialog" aria-label={label} disabled={disabled || !options.length} onclick={open}>
+  aria-haspopup="dialog" aria-label={label} aria-describedby={description} disabled={disabled || !options.length} onclick={open}>
   <span class="max-w-[42%] shrink-0 text-xs text-neutral-400">{label}</span>
-  <span class="min-w-0 flex-1 text-right">
+  <span id={description} class="min-w-0 flex-1 text-right">
     {#if current && !voice}<span class="block truncate text-[11px] text-neutral-400">{providers[billingSource(value)]}</span>{/if}
     <span class="block [overflow-wrap:anywhere] text-sm leading-tight">{current ? callName(current) : 'Недоступно'}</span>
   </span>

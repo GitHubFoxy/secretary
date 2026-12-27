@@ -9,6 +9,13 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(90000);
   page.on('pageerror', console.error);
+  let acceptRoute = false;
+  const confirmations = [];
+  page.on('dialog', async dialog => {
+    confirmations.push(dialog.message());
+    if (acceptRoute) await dialog.accept();
+    else await dialog.dismiss();
+  });
   const writes = [];
   await page.route('**/*', route => {
     const req = route.request();
@@ -73,6 +80,10 @@ try {
   assert(await button('Native').isDisabled());
   assert.deepEqual(await page.evaluate(() => starts), []);
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
+  await button('Cascade').click();
+  assert.deepEqual(await page.evaluate(() => starts), []);
+  assert.match(confirmations[0], /ASR · Host.*LLM · Host.*TTS · Host.*Голос · a/s);
+  acceptRoute = true;
   await button('Cascade').click();
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts), [{model:{mode:'cascade',asr:'first',llm:'one',tts:'cloud'},voice:'a'}]);

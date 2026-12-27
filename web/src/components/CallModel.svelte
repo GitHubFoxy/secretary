@@ -27,6 +27,14 @@
     && !supportsRoute(catalog, other.id, other.voice));
 
   function choose(id, nextVoice) {
+    if (!supportsRoute(catalog, id, nextVoice)) return;
+    if (compact) {
+      const label = (options, value) => callLabel(options.find(item => item.id === value));
+      const details = typeof id === 'string'
+        ? ['Native · ' + label(direct, id)]
+        : ['ASR · ' + label(cloud.asr, id.asr), 'LLM · ' + label(cloud.llm, id.llm), 'TTS · ' + label(cloud.tts, id.tts)];
+      if (!confirm([...details, 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
+    }
     const previous = model && typeof id !== typeof model ? {id:model, voice} : other;
     onchoose({id, voice:nextVoice, other:previous});
   }
