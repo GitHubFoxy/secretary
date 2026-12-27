@@ -50,7 +50,7 @@
       const result = await pending;
       if (disposed) return;
       if (typeof result.connected !== 'boolean' || typeof result.revision !== 'string' || !Array.isArray(result.models)) throw Error();
-      account = {connected:result.connected, revision:result.revision, count:result.models.length};
+      account = {connected:result.connected, revision:result.revision, count:result.models.length, models:result.models};
     } catch {
       if (disposed) return;
       // Provider errors can contain credentials. Re-read before allowing another change.
@@ -73,8 +73,11 @@
     </span>
   </div>
   <div class="space-y-1 text-xs leading-5 text-neutral-400">
-    <p>Ключ хранится на Host. OpenAI API оплачивается отдельно от подписки ChatGPT.</p>
+    <p>Ключ хранится в файле на Host. Его могут читать процессы с правами вашего пользователя. OpenAI API оплачивается отдельно от подписки ChatGPT.</p>
     <p>Другие подключения Host работают независимо.</p>
+    {#if account?.connected && !account.models.includes('gpt-4o-mini-transcribe')}
+      <p>Для Native через OpenAI нужна модель расшифровки gpt-4o-mini-transcribe.</p>
+    {/if}
     {#if account?.connected}<p>Моделей по ключу OpenAI · {account.count}</p>{/if}
   </div>
   {#if error}<p role="alert" class="text-xs text-amber-200">{error}</p>{/if}
@@ -90,7 +93,7 @@
     <div class="flex flex-wrap gap-1">
       {#if account}
         <button class="btn" disabled={changing || callActive} onclick={() => editing = true}>{account.connected ? 'Сменить ключ' : 'Подключить OpenAI'}</button>
-        <button class="btn-ghost disabled:opacity-40" disabled={changing || callActive} onclick={() => run('refresh')}>Обновить модели</button>
+        <button class="btn-ghost disabled:opacity-40" disabled={changing || callActive} onclick={() => account.connected ? run('refresh') : onreload()}>Обновить модели</button>
         {#if account.connected}
           <button class="px-3 py-2 text-red-300 disabled:opacity-40" disabled={changing || callActive} onclick={() => run('disconnect')}>Отключить</button>
         {/if}

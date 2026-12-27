@@ -1,9 +1,10 @@
 import {lstatSync, readFileSync, writeFileSync, renameSync, rmSync, mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 
+export const nativeTranscription = 'gpt-4o-mini-transcribe';
 const supported = {
   native: ['gpt-realtime', 'gpt-realtime-mini'],
-  asr: ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'],
+  asr: ['gpt-4o-transcribe', nativeTranscription],
   llm: ['gpt-4.1-2025-04-14', 'gpt-4.1-mini-2025-04-14', 'gpt-4.1-nano-2025-04-14', 'gpt-4o-mini-2024-07-18'],
   tts: ['gpt-4o-mini-tts', 'tts-1'],
 };
@@ -37,6 +38,7 @@ export class VoiceAccount {
   private route(model:string) { return 'voice-openai/' + this.state.account + '/' + model; }
 
   options(kind:keyof typeof supported) {
+    if (kind === 'native' && !this.state.models.includes(nativeTranscription)) return [];
     return supported[kind].filter(name=>this.state.models.includes(name)).map(name=>({id:this.route(name),name}));
   }
 

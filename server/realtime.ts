@@ -1,4 +1,4 @@
-import type {VoiceAccount} from './voice-account';
+import {nativeTranscription, type VoiceAccount} from './voice-account';
 import type { VoiceTools } from './voice-tools';
 import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
@@ -51,7 +51,7 @@ function sessionUpdate(voice: string) {
     type:'realtime', output_modalities:['audio'], max_output_tokens:1024,
     instructions:DIALOGUE_PROMPT + ' В этом режиме нет доступа к файлам и инструментам. Если нужно выполнить действие, объясни ограничение и предложи перейти в чат. Не утверждай, что передал или выполнил поручение.',
     audio:{
-      input:{format, turn_detection:null, transcription:{model:'gpt-4o-mini-transcribe', language:'ru'}},
+      input:{format, turn_detection:null, transcription:{model:nativeTranscription, language:'ru'}},
       output:{format, voice},
     },
   }};

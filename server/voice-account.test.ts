@@ -86,3 +86,13 @@ test('Native uses only the selected account model on the next call and rejects o
     expect(attempts).toHaveLength(2);
   } finally {db.close();clean()}
 });
+
+test('Native requires the exact input transcription model used in session.update',async()=>{
+  const {file,clean}=setup();
+  try {
+    const account=new VoiceAccount(file,()=>false,async()=>Response.json({data:[{id:'gpt-realtime'},{id:'gpt-4o-transcribe'}]}));
+    await account.command({action:'connect',id:1,key,revision:account.status().revision});
+    expect(account.options('native')).toEqual([]);
+    expect(account.options('asr')).toHaveLength(1);
+  } finally {clean()}
+});
