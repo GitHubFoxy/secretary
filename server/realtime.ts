@@ -172,7 +172,8 @@ export class Realtime {
     } : this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined);
+      this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
+      route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -225,7 +226,8 @@ class Stream {
   private queued = false;
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
-    private emit: Send, private release: () => void, private turnIds:Set<string>, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown}) {
+    private emit: Send, private release: () => void, private turnIds:Set<string>, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown},
+    private expected?:{model:string;voice:string}) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
@@ -484,6 +486,16 @@ class Stream {
       return this.close(serviceError(e.error, 'Ошибка сервиса Realtime'));
     }
     if (this.closed) return;
+    if (this.expected && (e.type === 'session.created' || e.type === 'session.updated')) {
+      const session=e.session;
+      const model=session?.model;
+      const {model:selected, voice}=this.expected;
+      // The initial session can advertise a default voice until session.update takes effect.
+      const wrongModel=model!==undefined && model!==selected && model!==selected.slice('openai/'.length);
+      const wrongVoice=e.type==='session.updated' && [session?.voice,session?.audio?.output?.voice]
+        .some(value=>value!==undefined && value!==voice);
+      if (wrongModel || wrongVoice) return this.close('LiveKit подтвердил другую модель или голос');
+    }
     if (e.type === (this.live ? 'session.started' : 'session.updated') && !this.started) {
       this.started = true;
       clearTimeout(this.timer);

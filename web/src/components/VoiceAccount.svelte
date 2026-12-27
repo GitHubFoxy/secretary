@@ -42,7 +42,7 @@
         error = livekit ? 'Введите API Key и API Secret.' : 'Введите API-ключ.';
         return;
       }
-      const actionLabel = account.connected ? 'Заменить' : 'Сохранить';
+      const actionLabel = account.configured ? 'Заменить' : 'Сохранить';
       if (!confirm(`${actionLabel} данные ${title} на Host? Звонки оплачиваются по тарифу провайдера.`)) return;
     }
     if (action === 'disconnect' && !confirm(`Отключить ${title} для звонков? Другие настройки Host сохранятся.`)) return;
@@ -58,7 +58,7 @@
       const result = await pending;
       if (disposed) return;
       if (typeof result.connected !== 'boolean' || typeof result.revision !== 'string' || !Array.isArray(result.models)) throw Error();
-      account = {connected:result.connected, revision:result.revision, count:result.models.length, models:result.models};
+      account = {configured:result.configured ?? result.connected, revision:result.revision, count:result.models.length, models:result.models};
     } catch {
       if (disposed) return;
       // Provider errors can contain credentials. Re-read before allowing another change.
@@ -77,17 +77,17 @@
   <p role="status" class="text-xs text-neutral-300">
     {#if loading}Загрузка…
     {:else if !account}Статус неизвестен
-    {:else if !account.connected}Ключ не добавлен
+    {:else if !account.configured}Ключ не добавлен
     {:else if livekit}Данные сохранены
     {:else}Ключ подключён · Моделей {account.count}{/if}
   </p>
   <div class="space-y-1 text-xs leading-5 text-neutral-400">
     <p>Данные хранятся в файле на Host. Их могут читать процессы с правами вашего пользователя.</p>
     {#if livekit}
-      <p class="text-amber-200">Проверка только при первом звонке. Бесплатной проверки нет.</p>
+      <p class="text-amber-200">Каталог из SDK. Доступ проверяется при звонке или платном прослушивании.</p>
     {:else if provider === 'openai'}
       <p>API оплачивается отдельно от подписки ChatGPT.</p>
-      {#if account?.connected && !account.models.includes('gpt-4o-mini-transcribe')}
+      {#if account?.configured && !account.models.includes('gpt-4o-mini-transcribe')}
         <p>Для Native нужна расшифровка gpt-4o-mini-transcribe.</p>
       {/if}
     {:else}
@@ -105,15 +105,15 @@
       </label>
     {/if}
     <div class="flex flex-wrap gap-1">
-      <button class="btn" onclick={() => run('connect')}>{account.connected ? 'Заменить ключ' : 'Сохранить'}</button>
+      <button class="btn" onclick={() => run('connect')}>{account.configured ? 'Заменить ключ' : 'Сохранить'}</button>
       <button class="btn-ghost" onclick={() => { closeEditor(); error = ''; }}>Отмена</button>
     </div>
   {:else}
     <div class="flex flex-wrap gap-1">
       {#if account}
-        <button class="btn" disabled={changing || callActive} onclick={() => editing = true}>{account.connected ? 'Сменить ключ' : 'Добавить ключ'}</button>
-        <button class="btn-ghost disabled:opacity-40" disabled={changing || callActive} onclick={() => account.connected ? run('refresh') : onreload()}>Обновить модели</button>
-        {#if account.connected}
+        <button class="btn" disabled={changing || callActive} onclick={() => editing = true}>{account.configured ? 'Сменить ключ' : 'Добавить ключ'}</button>
+        <button class="btn-ghost disabled:opacity-40" disabled={changing || callActive} onclick={() => account.configured ? run('refresh') : onreload()}>Обновить модели</button>
+        {#if account.configured}
           <button class="px-3 py-2 text-red-300 disabled:opacity-40" disabled={changing || callActive} onclick={() => run('disconnect')}>Отключить</button>
         {/if}
       {:else if !loading}

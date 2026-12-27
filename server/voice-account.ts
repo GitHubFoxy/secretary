@@ -42,7 +42,8 @@ export class VoiceAccount {
 
   status() {
     const {key,revision,models}=this.state;
-    return {connected:!!key, revision, models:[...models]};
+    const local = this.provider==='livekit';
+    return {configured:!!key, connected:!!key && !local, catalog:local?'static':'provider', revision, models:[...models]};
   }
 
   // Bind saved selections to one authorization. Never reuse them with another billing account.

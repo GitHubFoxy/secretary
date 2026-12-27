@@ -58,7 +58,7 @@ async function recording() {
 test('STT preserves all finals across finalize, even after session.finalized', async () => {
   const stream = await recording();
   expect(socket.url).toBe('wss://agent-gateway.livekit.cloud/v1/stt?model=deepgram%2Fnova-3');
-  expect(socket.options).toEqual({headers:{Authorization:'Bearer '+token}});
+  expect(socket.options).toEqual({followRedirects:false, headers:{Authorization:'Bearer '+token}});
   socket.frame('session.created');
   socket.frame('start_of_speech');
   socket.frame('interim_transcript',{transcript:'про'});
@@ -130,7 +130,7 @@ test('TTS streams PCM16 in order and requests no fallback', async () => {
   const result = speak(chunks);
   socket.open();
   expect(socket.url).toBe('wss://agent-gateway.livekit.cloud/v1/tts?model=inworld%2Finworld-tts-2');
-  expect(socket.options).toEqual({headers:{Authorization:'Bearer '+token}});
+  expect(socket.options).toEqual({followRedirects:false, headers:{Authorization:'Bearer '+token}});
   expect(socket.sent).toEqual([
     {type:'session.create',model:inworld,voice:'Vadim',...format,
       fallback:{models:[],disable_system_default_fallback:true}},

@@ -20,7 +20,7 @@ function connect(kind:'stt'|'tts', model:string, token:string) {
     throw Error('Нужен JWT LiveKit Inference');
   try {
     return new WebSocket('wss://agent-gateway.livekit.cloud/v1/'+kind+'?'+new URLSearchParams({model}), {
-      headers:{Authorization:'Bearer '+token},
+      followRedirects:false, headers:{Authorization:'Bearer '+token},
     });
   } catch {
     throw Error('Не удалось подключиться к LiveKit Inference');

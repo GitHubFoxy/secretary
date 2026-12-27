@@ -134,7 +134,7 @@ export async function checkVoiceAccount() {
       const req=take('connect','v1',provider);
       check(req.cmd.secret===(pair?'fixture-second':undefined) && fields.every(el=>!el.value),'API Secret');
       await answer(req,true,'v2');
-      if (pair) check(visible('только при первом звонке') && !visible('Ключ подключён'),'LiveKit не проверен');
+      if (pair) check(visible('Каталог из SDK') && !visible('Ключ подключён'),'LiveKit не проверен');
     }
     check(requests.every(t=>['voiceAccount','realtimeModels','cascadeCatalog'].includes(t)), 'Без запуска и прослушивания');
   } finally { window.confirm=original; await unmount(screen); }

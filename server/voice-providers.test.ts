@@ -103,3 +103,37 @@ test('LLM requests are pinned to each gateway and reject a different model',asyn
     await expect(invoke('another')).rejects.toThrow();
   }
 });
+
+test('credentials alone do not prove LiveKit access or successful model discovery',async()=>{
+  const root=dir();
+  try {
+    const p=new VoiceProviders(root,()=>false);
+    const status=await connect(p);
+    expect(status).toMatchObject({configured:true,connected:false,catalog:'static'});
+    expect((await p.command({...account,action:'refresh',revision:status.revision})).connected).toBeFalse();
+    expect(p.options('native').length).toBeGreaterThan(0);
+  } finally {rmSync(root,{recursive:true})}
+});
+
+test('wrong LiveKit model or voice blocks Native before microphone audio',async()=>{
+  for(const session of [{model:'another'},{audio:{output:{voice:'other'}}},{voice:'other'}]){
+    const root=dir(), db=openDatabase(':memory:');
+    const calls=new VoiceCalls(db,()=>{});
+    const p=new VoiceProviders(root,()=>calls.busy);
+    const events:any[]=[];
+    const send=(event:object)=>events.push(event);
+    const ws={readyState:1,bufferedAmount:0,send(){},close(){}} as unknown as WebSocket;
+    const rt=new Realtime(calls,()=>{},{},()=>ws,undefined,undefined,p.cascade,undefined,p);
+    try {
+      await connect(p);
+      const cmd={id:1,model:p.options('native')[0]!.id,voice:'marin',callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+      calls.start(cmd,send);
+      const pending=rt.start(cmd,send);
+      ws.onopen!(new Event('open'));
+      ws.onmessage!(new MessageEvent('message',{data:JSON.stringify({type:'session.updated',session})}));
+      await expect(pending).rejects.toThrow();
+      expect(events.some(e=>e.kind==='ready')).toBeFalse();
+      expect(()=>rt.stream(cmd,send)).toThrow();
+    } finally {rt.close(send);calls.close(send);db.close();rmSync(root,{recursive:true})}
+  }
+});
