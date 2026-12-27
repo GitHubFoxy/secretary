@@ -6,6 +6,13 @@ const tool = {
   description:'Передать запрос владельца в Secretary для подтверждения. Не выполняет действие самостоятельно.',
   parameters:{type:'object', properties:{}},
 };
+// A spoken promise is not a receipt. Suppress the preamble of action requests
+// even when PCM arrives before the model's transcript. Only a tool can delegate.
+function actionRequest(text:string) {
+  const command = text.trim().replace(/^(?:(?:секретарь|secretary|пожалуйста|давай|можешь)[,\s:—-]+)+/iu,'');
+  return /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
+    || /(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач|поручени)/iu.test(command);
+}
 const pcm = {type:'audio/pcm', rate:24000};
 
 export class GeminiSession {
@@ -14,20 +21,30 @@ export class GeminiSession {
   private inputs = new Map<string,string>();
   // Keep only recent transcript bodies, but never recycle an ASR id within a session.
   private retiredInputs = new Set<string>();
-  private inputAt = -Infinity;
+  private request?: {itemId:string; at:number; guarded:boolean; responseId?:string};
+  private pendingResponse?:string;
   private seen = new Set<string>();
   private pending?: string;
   private playing?: string;
-  private interrupted = new Set<string>();
+  private suppressed = new Set<string>();
 
   constructor(private write:(e:object)=>void, private emit:(e:object)=>void, private close:()=>void) {}
 
+  private suppress(id?:string) {
+    if (!id) return;
+    this.suppressed.add(id);
+    if (this.suppressed.size > 64) this.suppressed.delete(this.suppressed.values().next().value!);
+  }
+
+  private discardRequest() {
+    this.suppress(this.request?.responseId);
+    this.request = undefined;
+  }
+
   private interrupt() {
-    if (this.playing) {
-      this.interrupted.add(this.playing);
-      if (this.interrupted.size > 64) this.interrupted.delete(this.interrupted.values().next().value!);
-      this.playing = undefined;
-    }
+    this.discardRequest();
+    this.suppress(this.playing);
+    this.playing = undefined;
     this.emit({type:'session.output_audio.interrupted'});
   }
 
@@ -50,7 +67,7 @@ export class GeminiSession {
       this.phase = 'starting';
       this.write({type:'session-update',config:{
         instructions:(e.session?.instructions ?? '') +
-          '\nДля делегирования вызови delegate_to_secretary без аргументов после полной фразы. Дождись результата функции, не утверждай выполнение заранее.',
+          '\nЕсли владелец просит поручить, передать, уточнить, отменить задачу или узнать её статус, дождись полной фразы и первым действием молча вызови delegate_to_secretary без аргументов. До результата функции не произноси ни слова, даже «передаю» или «сейчас». Только по результату сообщи фактический статус. Принятие поручения ещё не означает выполнение. При отмене не повторяй вызов. На обычные вопросы отвечай сразу без функции.',
         inputAudioFormat:pcm, outputAudioFormat:pcm, outputModalities:['audio'],
         inputAudioTranscription:{}, outputAudioTranscription:{}, tools:[tool],
       }});
@@ -66,7 +83,7 @@ export class GeminiSession {
       case 'session.commentary.append':
         if (!this.pending || this.pending !== e.delegation_id) return;
         if (typeof e.content !== 'string' || !e.content.trim()) throw new Error('Пустой результат');
-        this.pending = undefined;
+        this.pending = this.pendingResponse = undefined;
         return this.result(e.delegation_id,e.content);
       default: throw new Error('Неподдерживаемая команда Gemini');
     }
@@ -79,11 +96,17 @@ export class GeminiSession {
     if (this.seen.has(id)) return;
     if (this.seen.size >= 120) throw new Error('Слишком много делегирований');
     this.seen.add(id);
-    const fresh = performance.now() - this.inputAt <= 15000;
-    this.inputAt = -Infinity;
+    const request = this.request;
+    if (this.suppressed.has(e.responseId) || (request?.responseId && e.responseId && request.responseId !== e.responseId))
+      return this.result(id,'Этот вызов устарел. Действие не выполнялось.');
+    const fresh = request && performance.now() - request.at <= 15000;
+    this.request = undefined;
     const args = JSON.parse(e.arguments);
-    if (!fresh || this.pending || !args || Array.isArray(args) || typeof args !== 'object' || Object.keys(args).length)
+    if (!fresh || this.pending || !args || Array.isArray(args) || typeof args !== 'object' || Object.keys(args).length) {
+      this.suppress(request?.responseId ?? e.responseId);
       return this.result(id,'Действие не принято. Дождись подтверждения или попроси повторить запрос.');
+    }
+    this.pendingResponse = e.responseId ?? request.responseId;
     this.pending = id;
     this.emit({type:'session.delegation.created',requiresResult:true,delegation:{id,target:'client'}});
   }
@@ -113,7 +136,7 @@ export class GeminiSession {
         const {itemId,transcript} = e;
         if (typeof itemId !== 'string' || !itemId || itemId.length > 200 || typeof transcript !== 'string' || transcript.length > 16000) throw new Error('Ошибка ASR');
         if (this.retiredInputs.has(itemId)) {
-          this.inputAt = -Infinity;
+          this.discardRequest();
           return;
         }
         const prior = this.inputs.get(itemId) ?? '';
@@ -127,20 +150,42 @@ export class GeminiSession {
           this.inputs.delete(oldest);
         }
         const delta = transcript.slice(prior.length);
-        if (delta.trim()) this.inputAt = performance.now();
+        // A late extension of an already consumed ASR item cannot authorize
+        // a second call or take the place of a newer utterance.
+        if (prior && this.request?.itemId !== itemId) return;
+        if (delta.trim()) {
+          if (this.request?.itemId !== itemId) this.discardRequest();
+          this.request = {itemId, at:performance.now(), guarded:actionRequest(transcript),
+            responseId:this.request?.responseId};
+        }
         return this.emit({type:'session.input_transcript.delta',delta});
       }
+      case 'response-created':
+        if (this.request && !this.suppressed.has(e.responseId)) this.request.responseId ??= e.responseId;
+        return;
       case 'response-done':
-        this.inputAt = -Infinity;
+        if (this.suppressed.has(e.responseId)) return;
+        if (!this.request?.responseId || this.request.responseId === e.responseId) this.discardRequest();
+        this.suppress(e.responseId);
         return;
       case 'speech-started':
         return this.interrupt();
       case 'audio-delta':
       case 'audio-transcript-delta':
         if (typeof e.responseId !== 'string' || !e.responseId || typeof e.delta !== 'string') throw new Error('Некорректный ответ Gemini');
-        if (this.interrupted.has(e.responseId)) return;
+        if (this.suppressed.has(e.responseId)) return;
+        if (this.pending) {
+          this.pendingResponse ??= e.responseId;
+          this.playing = e.responseId;
+          return;
+        }
+        if (this.request?.responseId && this.request.responseId !== e.responseId) return;
+        if (this.request?.guarded) {
+          this.request.responseId ??= e.responseId;
+          return;
+        }
         this.playing = e.responseId;
-        this.inputAt = -Infinity;
+        this.request = undefined;
         return this.emit({type:e.type === 'audio-delta' ? 'session.output_audio.delta' : 'session.output_transcript.delta',delta:e.delta});
       case 'function-call-arguments-done':
         return this.delegate(e);
@@ -150,9 +195,11 @@ export class GeminiSession {
           if (!Array.isArray(ids)) throw new Error('Не указан отозванный вызов');
           for (const id of ids) {
             if (typeof id !== 'string' || this.seen.size >= 120 && !this.seen.has(id)) throw new Error('Ошибка отзыва');
+            if (!this.seen.has(id) && !this.pending) this.discardRequest();
             this.seen.add(id);
             if (this.pending !== id) continue;
-            this.pending = undefined;
+            this.suppress(this.pendingResponse);
+            this.pending = this.pendingResponse = undefined;
             this.emit({type:'session.delegation.cancelled',delegation_id:id});
           }
         }
