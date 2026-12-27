@@ -121,6 +121,7 @@ for (const [provider, model, fallback] of routes) test(`Native ${provider} ${mod
     expect(turns[0].text).toContain('два плюс два');
     expect(creates()).toHaveLength(1);
     expect(creates()[0].response.instructions).toMatch(new RegExp(`(?:"task"\\s*:\\s*|№\\s*)${task}\\b`));
+    if (frames.some(f=>f.response?.tools)) receive('response.created',{response:{id:'fn-'+start}});
     answer(start, 'Поручение принято.');
 
     const result = 'Проверено, сумма равна четырём.';
@@ -198,9 +199,20 @@ for (const [provider, model, fallback] of routes) test(`Native ${provider} ${mod
     await expect(stream.decision(unconfirmed)).rejects.toThrow();
     const rejected=speak('Запусти в фоне проверку суммы');
     const dismissed=proposals().at(-1);
+    const count=creates().length;
     await stream.decision({...dismissed,action:'reject'});
     await expect(stream.decision(dismissed)).rejects.toThrow();
-    answer(rejected,'Не отправлено.');
+    const mark=events.length;
+    expect(events.at(-1)).toMatchObject({kind:'done',turnId:rejected});
+    receive('response.created',{response:{id:'false'}});
+    receive('response.output_audio.delta',{response_id:'false',item_id:'lie',delta:pcm});
+    receive('response.output_audio_transcript.done',{response_id:'false',transcript:'Поручение выполнено.'});
+    receive('response.done',{response:{id:'false',status:'completed'}});
+    expect(events.slice(mark).some(e=>e.kind==='audio')).toBeFalse();
+    const next=speak('Как дела?');
+    expect(creates()).toHaveLength(count+1);
+    if (frames.some(f=>f.response?.tools)) receive('response.created',{response:{id:'fn-'+rejected}});
+    answer(next,'Хорошо.');
     const late=crypto.randomUUID();
     stream.audio(pcm,late);
     stream.commit(late);

@@ -282,6 +282,7 @@ class Stream {
   // A cancelled turn may leave history before its ordered commit acknowledgement.
   private unacknowledged:Turn[]=[];
   private receipt?:string;
+  private responseIds = new Set<string>();
   private toolIds = new Set<string>();
 
   private classify(turn:Turn,text:string) {
@@ -579,7 +580,21 @@ class Stream {
         const data=JSON.parse(receipt);
         if (typeof data?.result==='string' && data.result.trim())
           this.current.playback={expected:data.result,frames:[]};
-      } catch { /* Rejections and tool notices are plain text. */ }
+      } catch {
+        // Plain notices include refusals and expired decisions. Close the tool
+        // without asking the model to improvise an acknowledgement.
+        const turn=this.current;
+        if (turn.toolId) this.write({type:'conversation.item.create',item:{
+          type:'function_call_output',call_id:turn.toolId,output:receipt,
+        }});
+        this.responding=undefined;
+        turn.done=true;
+        turn.assistant=receipt;
+        this.event('task',{message:receipt});
+        this.event('done',{turnId:turn.turnId});
+        this.flush();
+        return;
+      }
       const playback=this.current.playback;
       const output=playback ? JSON.stringify({read_verbatim:playback.expected}) : receipt;
       if (this.current.toolId) this.write({type:'conversation.item.create',item:{
@@ -711,8 +726,10 @@ class Stream {
     const turn = this.responding;
     if (!turn) return;
     if (e.type === 'response.created') {
-      if (turn.responseId) return;
-      turn.responseId = e.response.id;
+      const id=e.response?.id;
+      if (turn.responseId || typeof id!=='string' || !id || this.responseIds.has(id)) return;
+      this.responseIds.add(id);
+      turn.responseId = id;
       if (turn.cancelled) this.write({type:'response.cancel', response_id:turn.responseId});
       return;
     }
