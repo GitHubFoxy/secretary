@@ -67,8 +67,8 @@
     <CallPicker {label} {options} {value} {disabled} voice={kind === 'voice'} onchoose={id => select(kind, id)} />
   {:else}
     <label>
-      <span>{label}</span>
-      <select disabled={disabled || !options.length} value={value}
+      <span>Модель</span>
+      <select aria-label={label} disabled={disabled || !options.length} value={value}
         onchange={e => {
           const id = e.currentTarget.value;
           e.currentTarget.value = value;
@@ -141,6 +141,12 @@
   button[aria-pressed=true] {background:#fafafa;color:#151515}
   :disabled:not([aria-pressed=true]) {opacity:.55}
   p {font-size:13px;color:#ccc}
-  .compact {padding:0 6px;background:transparent;width:min(78vw,320px)}
-  .compact label {grid-template-columns:minmax(0, 1fr) minmax(0, 1.5fr)}
+  .compact {padding:5px; background:#ffffff08; border:1px solid #ffffff12; width:min(88vw,340px)}
+  .compact label {padding-inline:7px; color:#bbb; font-size:12px}
+  .compact select {background:transparent; color:white; font-size:13px; cursor:pointer}
+  .compact option {background:#222}
+  .compact button {border-radius:10px}
+  .compact button[aria-pressed=true] {background:#ffe5a0; color:#261b0c}
+  .compact p {padding:2px 6px; text-align:center; font-size:12px}
+  .compact label {grid-template-columns:auto minmax(0, 1fr)}
 </style>

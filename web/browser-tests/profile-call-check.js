@@ -141,7 +141,39 @@ try {
   await page.waitForFunction(() => window.turnId);
   assert(await field('Модель Cascade').isDisabled());
   assert(await button('Native').isDisabled());
+  const shot = async name => {
+    const {width} = page.viewportSize();
+    const exit = await button('Завершить звонок').boundingBox();
+    assert(exit.y + exit.height <= page.viewportSize().height - 12);
+    if (process.env.CALL_SHOTS) {
+      await page.mouse.move(0,0);
+      await page.screenshot({path:process.env.CALL_SHOTS+'/'+name+'-'+width+'.png'});
+    }
+  };
+  await page.getByText('Готовлю ответ').waitFor();
+  await shot('thinking');
+  await page.evaluate(() => receive({kind:'audio',turnId,audio:btoa('\0\x10'.repeat(24000))}));
+  await page.getByText('Озвучиваю').waitFor();
+  await shot('speaking');
   await page.evaluate(() => receive({kind:'done', turnId}));
+  await page.getByText('Слушаю').waitFor();
+  const diagnostics = page.getByRole('dialog',{name:'Диагностика звонка'});
+  for (const [width,height] of [[320,568],[1280,800]]) {
+    await page.setViewportSize({width,height});
+    await page.waitForTimeout(650);
+    assert(!/До звука|\d+ мс/.test(await page.locator('body').innerText()));
+    await shot('listening');
+    await button('Диагностика звонка').click();
+    assert.match(await diagnostics.innerText(), /От конца речи.*мс.*От отправки.*мс/s);
+    await shot('diagnostics');
+    await page.keyboard.press('Escape');
+    await diagnostics.waitFor({state:'hidden'});
+    await button('Выключить микрофон').click();
+    await page.getByText('Микрофон выключен').waitFor();
+    await shot('muted');
+    await button('Включить микрофон').click();
+  }
+  await page.setViewportSize({width:320,height:568});
   await field('Модель Cascade').selectOption('one');
   await page.waitForFunction(() => starts.length === 2);
   assert.deepEqual(await page.evaluate(() => starts[1]), {model:{...model,llm:'one'},voice:'b'});

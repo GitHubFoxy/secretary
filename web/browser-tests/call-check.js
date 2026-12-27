@@ -102,6 +102,10 @@ async function check(sheet, width, scenario) {
   const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
+  page.once('dialog', async dialog => {
+    assert.match(dialog.message(), /Использовать в звонке/);
+    await dialog.accept();
+  });
   await call.getByRole('button',{name:'Native',exact:true}).click();
   await mic.waitFor().catch(async error => { console.error(await call.innerText()); throw error; });
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
@@ -302,7 +306,7 @@ async function check(sheet, width, scenario) {
     assert.equal(photo.images[0].type, 'image/jpeg');
     assert.equal(photo.id, 1);
     assert(photo.images[0].data.length > 0);
-    assert(await button('Видео недоступно').isDisabled());
+    assert(await button('Диагностика звонка').isEnabled());
     assert(!/демо|смахните вверх|тап по фону/i.test(await call.innerText()));
     await button('Выключить камеру').click();
 
@@ -310,7 +314,7 @@ async function check(sheet, width, scenario) {
     const profile = page.getByTitle('Настройки', {exact:true});
     await profile.click();
     await page.getByText(/Идёт звонок/).waitFor();
-    const model = page.getByRole('combobox', {name:'Модель Native', exact:true});
+    const model = button('Модель Native');
     assert(await model.isDisabled());
     assert.deepEqual(writes, []);
     await button('Открыть панель Secretary').click();
@@ -322,7 +326,7 @@ async function check(sheet, width, scenario) {
     assert.equal(await picker.inputValue(),'openai/gpt-live-1');
     await exit.click();
     await stopped();
-    await model.selectOption('openai/gpt-live-1');
+    assert(await model.isEnabled());
     await button('Назад').click();
     await page.evaluate(() => window.deny = true);
     await button('Позвонить').click();
