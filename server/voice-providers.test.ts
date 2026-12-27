@@ -137,3 +137,100 @@ test('wrong LiveKit model or voice blocks Native before microphone audio',async(
     } finally {rt.close(send);calls.close(send);db.close();rmSync(root,{recursive:true})}
   }
 });
+
+import {Secrets} from './secrets';
+import {readFileSync,chmodSync,unlinkSync,writeFileSync} from 'node:fs';
+
+test('owner links a pinned project, never copies credentials, revokes independently',async()=>{
+  const root=dir(), store=new Secrets(root);
+  let busy=false;
+  const open=()=>new VoiceProviders(root,()=>busy,fetch,root);
+  let p=open();
+  const status=()=>p.command({...account,action:'status'});
+  const link=(revision:string)=>p.command({...account,revision,action:'link'});
+  try {
+    await store.set('LIVEKIT_API_KEY',key);
+    await store.set('LIVEKIT_API_SECRET',secret);
+    expect((await status()).savedAvailable).toBe(false);
+    await store.set('LIVEKIT_URL','wss://test.livekit.cloud');
+    const before=await status();
+    expect(before.savedAvailable).toBe(true);
+    expect(p.options('native')).toEqual([]);
+    await expect(p.command({...account,id:2,revision:before.revision,action:'link'})).rejects.toThrow();
+    busy=true;
+    await expect(link(before.revision)).rejects.toThrow();
+    busy=false;
+    await store.set('LIVEKIT_URL','wss://next.livekit.cloud');
+    await expect(link(before.revision)).rejects.toThrow();
+    const linked=await link((await status()).revision);
+    expect(linked.linked).toBe(true);
+    const file=root+'/voice-livekit.json';
+    for(const text of [readFileSync(file,'utf8'),JSON.stringify(linked)]) {
+      for(const token of [key,secret,'next.livekit.cloud']) expect(text).not.toContain(token);
+    }
+    await expect(connect(p)).rejects.toThrow();
+    const id=p.options('native')[0].id;
+    await store.set('OTHER','value');
+    p=open();
+    expect(p.resolve(id)?.model).toBe('openai/gpt-realtime-2.1');
+    for(const kind of ['asr','llm','tts'] as const) expect(p.options(kind).length).toBeGreaterThan(0);
+    chmodSync(root+'/secrets.json',0o644);
+    expect(p.resolve(id)).toBeUndefined();
+    chmodSync(root+'/secrets.json',0o600);
+    await store.set('LIVEKIT_API_SECRET',secret+'c');
+    expect(p.resolve(id)).toBeUndefined();
+    expect(p.options('asr')).toEqual([]);
+    const stale=await status();
+    expect(stale.models).toEqual([]);
+    await p.command({...account,action:'disconnect',revision:stale.revision});
+    expect(await store.get('LIVEKIT_API_SECRET')).toBe(secret+'c');
+    p=open();
+    await link((await status()).revision);
+    expect(p.resolve(id)).toBeUndefined();
+    unlinkSync(root+'/secrets.key');
+    expect(p.options('native')).toEqual([]);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('saved credentials never overwrite explicit, damaged or externally changed settings',async()=>{
+  const root=dir(), store=new Secrets(root);
+  try {
+    await store.set('LIVEKIT_URL','wss://test.livekit.cloud');
+    await store.set('LIVEKIT_API_KEY',key);
+    await store.set('LIVEKIT_API_SECRET',secret);
+    const open=()=>new VoiceProviders(root,()=>false,fetch,root);
+    const stale=open(), p=open();
+    const status=(v:VoiceProviders)=>v.command({...account,action:'status'});
+    const revision=(await status(stale)).revision;
+    const explicit=await connect(p);
+    expect(explicit.savedAvailable).toBe(false);
+    await expect(stale.command({...account,action:'link',revision})).rejects.toThrow();
+    await expect(p.command({...account,action:'link',revision:explicit.revision})).rejects.toThrow();
+    const file=root+'/voice-livekit.json';
+    writeFileSync(file,'broken');
+    const broken=open();
+    await expect(broken.command({...account,action:'link',revision:(await status(broken)).revision})).rejects.toThrow();
+    expect(readFileSync(file,'utf8')).toBe('broken');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('disconnect in another instance invalidates all prior LiveKit routes immediately',async()=>{
+  const root=dir(), store=new Secrets(root);
+  try {
+    await store.set('LIVEKIT_URL','wss://test.livekit.cloud');
+    await store.set('LIVEKIT_API_KEY',key);
+    await store.set('LIVEKIT_API_SECRET',secret);
+    const open=()=>new VoiceProviders(root,()=>false,fetch,root);
+    const reader=open();
+    const status=(v:VoiceProviders)=>v.command({...account,action:'status'});
+    await reader.command({...account,action:'link',revision:(await status(reader)).revision});
+    const id=reader.options('native')[0].id;
+    expect(reader.resolve(id)?.model).toBeDefined();
+    const peer=open();
+    await peer.command({...account,action:'disconnect',revision:(await status(peer)).revision});
+    expect(!!reader.resolve(id)).toBe(false);
+    expect((await status(reader)).models).toEqual([]);
+    for(const kind of ['native','asr','llm','tts'] as const) expect(reader.options(kind)).toEqual([]);
+    expect(await store.get('LIVEKIT_API_KEY')).toBe(key);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});

@@ -127,7 +127,7 @@ function stopRecognition(send: Client) {
 }
 const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
-const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy);
+const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy, fetch, secretaryFolder);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount);

@@ -92,6 +92,7 @@ test('отклонённый answer не меняет адресата квит�
 test('voiceAccount sends the revision only with explicit actions and never starts audio', async () => {
   const calls = [];
   const rt = realtimeTransport((command, timeout) => calls.push([JSON.parse(JSON.stringify(command)), timeout]));
+  rt.voiceAccount('link',undefined,'saved','livekit');
   rt.voiceAccount('connect','example','v','livekit','fixture');
   rt.voiceAccount('status',undefined,undefined,'groq');
   rt.voiceAccount();
@@ -99,6 +100,7 @@ test('voiceAccount sends the revision only with explicit actions and never start
   rt.voiceAccount('refresh', undefined, 'b');
   rt.voiceAccount('disconnect', undefined, 'c');
   expect(calls).toEqual([
+    [{type:'voiceAccount', id:1, provider:'livekit', action:'link', revision:'saved'}, 15000],
     [{type:'voiceAccount', id:1, provider:'livekit', action:'connect', key:'example', secret:'fixture', revision:'v'}, 15000],
     [{type:'voiceAccount', id:1, provider:'groq', action:'status'}, 15000],
     [{type:'voiceAccount', id:1, provider:'openai', action:'status'}, 15000],
