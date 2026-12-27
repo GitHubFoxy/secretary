@@ -52,13 +52,13 @@ for(const width of [320,1280]){
  assert.equal((await route()).voice,'Cedar');
  await click('Native');
  await click('Модель Native');
- assert.equal((await route()).id,'openai/gpt-live-1');
+ assert.equal((await route()).id,'voice-vercel/openai/gpt-live-1');
  await dlg.getByRole('searchbox').fill('vercel');
  for(const name of ['GPT-Live','Gemini Live','Realtime Mini'])
-   await dlg.getByRole('button',{name:'Host '+name+' · Vercel',exact:true}).waitFor();
+   await dlg.getByRole('button',{name:'Vercel '+name,exact:true}).waitFor();
  await dlg.getByRole('searchbox').fill('google/gemini-live-1');
  await choose(/Gemini Live/);
- assert.equal((await route()).id,'google/gemini-live-1');
+ assert.equal((await route()).id,'voice-vercel/google/gemini-live-1');
  await click('Модель Native');
  await choose(/OpenAI API Realtime/);
  const paid=await route();

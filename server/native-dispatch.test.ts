@@ -215,7 +215,7 @@ test('Vercel: отдельный каталог, прежняя настройк
     SECRETARY_REALTIME_KEY:'synthetic-old',SECRETARY_VERCEL_VOICE_KEY:'synthetic-new',
   },undefined,live);
   const {models}=await rt.models({id:1});
-  expect(models.map(m=>m.id)).toEqual(['old','openai/gpt-live-1','google/gemini-live-1','openai/gpt-realtime-mini']);
+  expect(models.map(m=>m.id)).toEqual(['old','voice-vercel/openai/gpt-live-1','voice-vercel/google/gemini-live-1','voice-vercel/openai/gpt-realtime-mini']);
   expect(JSON.stringify(models)).not.toContain('synthetic');
   await expect(rt.models({id:2})).rejects.toThrow();
 });

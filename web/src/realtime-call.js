@@ -139,8 +139,8 @@ export function realtimeCall(api, context, update, fail) {
     focus:output.focus,
     start(model, voice) {
       cascade = model?.mode === 'cascade';
-      gemini = model === 'google/gemini-live-1';
-      live = gemini || ['openai/gpt-live-1','gpt-live-1'].includes(model);
+      gemini = model === 'google/gemini-live-1' || model === 'voice-vercel/google/gemini-live-1';
+      live = gemini || ['openai/gpt-live-1','gpt-live-1','voice-vercel/openai/gpt-live-1'].includes(model);
       return api.start(model, voice, event);
     },
     frame(samples) {

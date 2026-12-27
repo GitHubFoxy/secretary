@@ -66,17 +66,18 @@ export function supportsRoute({direct, cascade}, id, voice) {
     supportsVoice(cascade.tts, id.tts, voice);
 }
 
-export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host'};
+export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host', vercel:'Vercel'};
 const accountPrefix = /^voice-(livekit|groq|openai)\/[a-f0-9-]{36}\//i;
 
 export function billingSource(id) {
+  if (vercelNames.has(id)) return 'vercel';
   return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';
 }
 
 const vercelNames = new Map([
-  [nativeRoute.id, 'GPT-Live · Vercel'],
-  ['google/gemini-live-1', 'Gemini Live · Vercel'],
-  ['openai/gpt-realtime-mini', 'Realtime Mini · Vercel'],
+  ['voice-vercel/openai/gpt-live-1', 'GPT-Live'],
+  ['voice-vercel/google/gemini-live-1', 'Gemini Live'],
+  ['voice-vercel/openai/gpt-realtime-mini', 'Realtime Mini'],
 ]);
 
 export function callName({id,name,provider}) {
@@ -90,7 +91,7 @@ export function callLabel(item) {
 
 function byProvider(kind, list) {
   const sources = Object.keys(providers);
-  const rank = item => kind === 'direct' && item.provider === 'vercel' && item.id === nativeRoute.id
+  const rank = item => kind === 'direct' && item.provider === 'vercel' && item.id === 'voice-vercel/openai/gpt-live-1'
     ? -1 : sources.indexOf(billingSource(item.id));
   return ordered(kind, list).sort((a,b) => rank(a) - rank(b));
 }

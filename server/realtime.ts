@@ -13,6 +13,7 @@ import { SECRETARY_ID } from './session';
 type Send = (message: object) => void;
 type Call = {id:number; callId:string; streamId:string};
 const voices = ['marin', 'cedar', 'alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'];
+const vercelId = (model:string) => 'voice-vercel/'+model;
 const format = {type:'audio/pcm', rate:24000};
 const bytesPerSecond = 48000;
 const missingTranscript = '[Расшифровка недоступна]';
@@ -142,7 +143,7 @@ export class Realtime {
     this.config = configuration(env);
     const key = env.SECRETARY_VERCEL_VOICE_KEY?.trim();
     this.vercel = key ? ['openai/gpt-live-1','google/gemini-live-1','openai/gpt-realtime-mini']
-      .filter(model => model !== this.config?.model)
+      .filter(model => vercelId(model) !== this.config?.model)
       .map(model => configuration({
         SECRETARY_REALTIME_KEY:key, SECRETARY_REALTIME_MODEL:model,
         SECRETARY_REALTIME_ENDPOINT:'wss://ai-gateway.vercel.sh/' +
@@ -168,7 +169,7 @@ export class Realtime {
       models.unshift({id:config.model, name:config.model, voices:config.live ? ['default'] : voices});
     for (const route of this.vercel) {
       if (!route.live || this.tasks)
-        models.push({id:route.model,name:route.model,provider:'vercel',voices:route.live ? ['default'] : voices});
+        models.push({id:vercelId(route.model),name:route.model,provider:'vercel',voices:route.live ? ['default'] : voices});
     }
     return {models};
   }
@@ -193,12 +194,13 @@ export class Realtime {
     }
     const route = this.account?.options('native').find(item=>item.id === cmd.model);
     const auth = route && this.account?.resolve(route.id);
+    const vercel=this.vercel.find(r=>vercelId(r.model)===cmd.model);
     const config = route && auth ? {
       url:new URL('/v1/realtime?model=' + encodeURIComponent(auth.model),
         route.id.startsWith('voice-livekit/') ? 'wss://agent-gateway.livekit.cloud' : 'wss://api.openai.com'),
       key:auth.key, model:route.id, live:false,
-    } : this.vercel.find(r=>r.model===cmd.model) ?? this.config;
-    if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
+    } : vercel ?? this.config;
+    if (!config || (!vercel && cmd.model !== config.model) || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,

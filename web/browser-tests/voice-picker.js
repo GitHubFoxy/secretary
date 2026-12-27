@@ -11,7 +11,7 @@ export function showVoicePicker() {
   const realtime = {
     models:async()=>[option('host','Realtime',['Echo']),option('openai','Realtime',['Marin','Cedar']),
       ...['google/gemini-live-1','openai/gpt-realtime-mini','openai/gpt-live-1'].map(id=>({
-        ...option('host',id,['default']),provider:'vercel',
+        ...option('host',id,['default']),id:'voice-vercel/'+id,provider:'vercel',
       }))],
     catalog:async()=>({
       asr:[option('groq','Whisper Large'),option('livekit','Nova 3')],
