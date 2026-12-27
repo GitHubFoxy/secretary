@@ -6,6 +6,12 @@ import { DIALOGUE_PROMPT } from './persona';
 import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
 const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
+export const salutation = /^(?:(?:секретарь|secretary|пожалуйста)[,\s:—-]+)+/iu;
+export const assignment = /^(?:запусти (?:в фоне|фоновую задачу|поиск)|(?:прочитай|покажи) (?:последний )?отч[её]т|попроси специалиста|поручи(?:те)?|делегируй(?:те)?|передай(?:те)? (?:секретарю|в чат|поручение)|дай поручение|поставь задачу|отправь (?:в чат|секретарю)|создай (?:задачу|поручение)|(?:уточни|дополни|отмени|останови) (?:задач[уи]|поручение)|(?:какой |проверь |покажи |сообщи |скажи )?(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач[ие]|поручени[яю])|как там (?:задача|поручение))(?:[\s,.:;!?—-]|$)/iu;
+export function declined(text:string) {
+  return /(?:^|[,!.]\s*|\s+)не (?:надо (?:запускать|поручать)|запускай|передавай|поручай|создавай|делегируй|отправляй)(?:\s|[,.!]|$)/iu.test(text);
+}
+
 const interrupts = ['стоп','погоди','подожди','замолчи','хватит','stop'];
 const interrupt = new RegExp('^('+interrupts.join('|')+')[.!?,…\\s]*$', 'iu');
 const cancel = /^отмена[.!?…\s]*$/iu;
@@ -238,6 +244,8 @@ export class LiveBridge {
         !this.input.trim().replace(chatPrefix,'')) this.finishDictation();
     if (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta') {
       if (this.proposal || this.busy || this.suppression) return false;
+      // Some providers start narrating a handoff before emitting the delegation.
+      if (assignment.test(this.input.trim().replace(salutation,''))) return false;
       if (this.partial) {
         // At most one input gap of 24 kHz PCM16 in base64, plus the transcript.
         if (typeof e.delta === 'string' && e.delta) {
@@ -390,7 +398,7 @@ export class LiveBridge {
       }
     }
     // A playback interruption is neither a task nor permission to cancel one.
-    if (interrupt.test(text) || (this.waiting && cancel.test(text))) {
+    if (declined(text) || interrupt.test(text) || (this.waiting && cancel.test(text))) {
       this.stopWaiting();
       return this.declineFunction(id);
     }
@@ -407,7 +415,9 @@ export class LiveBridge {
       return this.offer(id,body,'secretary',0,this.tasks.list(),undefined,true);
     }
     const tasks = this.tasks.list();
-    const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(text) ? 'cancel'
+    const command=text.replace(salutation,'');
+    const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(command) ? 'cancel'
+      : /^(?:запусти (?:в фоне|фоновую задачу)|попроси специалиста|создай (?:задачу|поручение)|поручи специалисту)(?:\s|[,:])/iu.test(command) ? 'start'
       : asksDelivery(text) ? 'secretary'
       : /памят|помнишь|запомни|вспомни|инструмент/iu.test(text) ? 'secretary'
       : /отч[её]т/iu.test(text) ? 'report'

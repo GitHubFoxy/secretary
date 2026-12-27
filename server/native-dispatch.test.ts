@@ -39,7 +39,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
   }, live, new LiveChat(sessions, db), accounts.cascade, undefined, accounts);
   const receive = (type: string, fields = {}) =>
     ws.onmessage!(new MessageEvent('message', {data: JSON.stringify({type, ...fields})}));
-  const creates = () => frames.filter(f => f.type === 'response.create');
+  const creates = () => frames.filter(f => f.type === 'response.create' && !f.response?.tools);
   const proposals = () => events.filter(e => e.kind === 'proposal');
   const pcm = Buffer.alloc(4800, 12).toString('base64');
   try {
@@ -71,6 +71,13 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       ]);
       receive('input_audio_buffer.committed', {item_id:id});
       receive('conversation.item.input_audio_transcription.completed', {item_id:id, transcript});
+      if (frames.at(-1)?.response?.tools) {
+        expect(frames.at(-1).response.tool_choice).toBe('required');
+        receive('response.created',{response:{id:'fn-'+id}});
+        receive('response.done',{response:{id:'fn-'+id,status:'completed',output:[
+          {type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'tool-'+id},
+        ]}});
+      }
       return id;
     }
 
@@ -128,6 +135,11 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     await expect(stream.decision(preview)).rejects.toThrow();
     expect(creates()).toHaveLength(2);
     expect(creates()[1].response.instructions).toContain(result);
+    if (provider!=='host') {
+      const outputs=frames.filter(f=>f.item?.type==='function_call_output');
+      expect(outputs.map(f=>f.item.call_id)).toEqual(['tool-'+start,'tool-'+status]);
+      expect(outputs[1].item.output).toContain(result);
+    }
     answer(status, result);
 
     const chat = speak('Привет, как настроение?');
@@ -151,7 +163,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     const unconfirmed=proposals().at(-1);
     stream.cancel(0,aborted);
     await expect(stream.decision(unconfirmed)).rejects.toThrow();
-    const rejected=speak(request);
+    const rejected=speak('Запусти в фоне проверку суммы');
     const dismissed=proposals().at(-1);
     await stream.decision({...dismissed,action:'reject'});
     await expect(stream.decision(dismissed)).rejects.toThrow();
