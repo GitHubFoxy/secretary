@@ -104,12 +104,12 @@ for (const [provider, model, fallback] of routes) test(`Native ${provider} ${mod
       stream.played(id);
     }
 
-    const request = 'Поручи проверить сумму два плюс два';
+    const request = provider==='livekit' ? 'Поручи проверить статус проекта Lampa' : 'Поручи проверить сумму два плюс два';
     const start = speak(request);
     expect(creates()).toHaveLength(0);
     expect(proposals()).toHaveLength(1);
     const offer = proposals()[0];
-    expect(offer).toMatchObject({action:'start', text:request});
+    expect(offer).toMatchObject({action:'start', handsFree:true, text:request});
     expect(live.list()).toHaveLength(0);
     expect(turns).toHaveLength(0);
     await stream.decision(offer);
@@ -118,13 +118,13 @@ for (const [provider, model, fallback] of routes) test(`Native ${provider} ${mod
     const [{id:task}] = live.list();
     expect(turns).toHaveLength(1);
     expect(turns[0].options.mcpRole).toBe('specialist');
-    expect(turns[0].text).toContain('два плюс два');
+    expect(turns[0].text).toContain(request);
     expect(creates()).toHaveLength(1);
     expect(creates()[0].response.instructions).toMatch(new RegExp(`(?:"task"\\s*:\\s*|№\\s*)${task}\\b`));
     if (frames.some(f=>f.response?.tools)) receive('response.created',{response:{id:'fn-'+start}});
     answer(start, 'Поручение принято.');
 
-    const result = 'Проверено, сумма равна четырём.';
+    const result = provider==='livekit' ? 'Проект на этапе проверки.' : 'Проверено, сумма равна четырём.';
     turns[0].options.onEvent({type:'result', result});
     turns[0].finish(true);
     await Bun.sleep(0);
