@@ -1,4 +1,4 @@
-import {asksWorkout, type Workout} from './workout';
+import {workoutIntent, type Workout} from './workout';
 import { VoiceRequest, handoffPrompt, ordinaryAssignment } from './voice-command';
 import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
@@ -210,7 +210,7 @@ export class Cascade {
     if (!user) return this.done(r);
     if (user.length > 4000) throw new Error();
     this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
-    if(asksWorkout(user) && this.workout) {
+    if(workoutIntent(user)==='full' && this.workout) {
       this.request.reset();
       const text=this.workout.lookup();
       try {

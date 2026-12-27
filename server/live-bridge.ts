@@ -1,4 +1,4 @@
-import {asksWorkout, type Workout} from './workout';
+import {workoutIntent, type Workout} from './workout';
 import {handoffPrompt,incomplete,VoiceRequest,assignment, declined, salutation, ordinaryAssignment} from './voice-command';
 import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
@@ -358,7 +358,8 @@ export class LiveBridge {
         (interrupt.test(stop) || cancel.test(stop)))) return this.finishPartial('discard');
 
     // Live has no response end marker. A new utterance releases the previous tail.
-    if(this.workout && asksWorkout(this.input)) {
+    const workout=this.workout && workoutIntent(this.input);
+    if(workout==='full') {
       this.suppression='workout';
       this.partial=undefined;
       const id=this.earlyDelegation;
@@ -373,7 +374,7 @@ export class LiveBridge {
     if (delivery === 'fragment' && ended) return this.finishPartial('discard');
     const stopping = this.partial && stopWords.some(word=>word.startsWith(stop));
     if (this.suppression) this.partial = undefined;
-    else if ((delivery && !ended) || stopping) {
+    else if (workout==='partial' || (delivery && !ended) || stopping) {
       this.partial ??= {packets:[],size:0,stop:''};
       this.partial.stop = stopping ? stop : '';
     } else if (this.partial) {
@@ -384,7 +385,7 @@ export class LiveBridge {
       this.quiet = setTimeout(()=>{
         this.quiet = undefined;
         // Silence ends a short phrase («А ты»), but cannot complete a cut word («Ты отпра»).
-        if (this.partial) return this.finishPartial(delivery === 'complete' && !this.earlyDelegation ? 'play' : 'discard');
+        if (this.partial) return this.finishPartial((workout==='partial' || delivery === 'complete') && !this.earlyDelegation ? 'play' : 'discard');
         this.finishDelegation(this.earlyDelegation);
       },inputGap);
   }

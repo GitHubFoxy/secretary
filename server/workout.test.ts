@@ -75,7 +75,12 @@ test('Live — один ответ, даже при повторном деле�
   const f=fixture();
   const b=new LiveBridge(f.tasks,e=>f.sent.push(e),f.owner,()=>{},f.chat,undefined,{lookup:f.source,read:f.reader});
   try {
-    b.receive({type:'session.input_transcript.delta',delta:phrase});
+    const split=phrase.indexOf(' тренировка');
+    b.receive({type:'session.input_transcript.delta',delta:phrase.slice(0,split)});
+    b.receive({type:'session.output_audio.delta',delta:'wrong'});
+    b.receive({type:'session.output_transcript.delta',delta:'Выходной'});
+    expect(f.events).toEqual([]);
+    b.receive({type:'session.input_transcript.delta',delta:phrase.slice(split)});
     for(let i=0;i<2;i++) b.receive({type:'session.delegation.created',requiresResult:true,delegation:{id:'d',target:'client'}});
     b.receive({type:'session.output_audio.delta',delta:'wrong'});
     await Bun.sleep(2050);

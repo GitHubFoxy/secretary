@@ -1,4 +1,4 @@
-import {asksWorkout, unavailable, type Workout} from './workout';
+import {workoutIntent, unavailable, type Workout} from './workout';
 import {existsSync} from 'node:fs';
 import {secretaryFolder} from './config';
 import {piperReport} from './speech';
@@ -293,7 +293,7 @@ class Stream {
     if (!this.dispatch || turn!==this.current || turn.cancelled || !this.waitingInput) return;
     clearTimeout(this.transcriptTimer);
     this.waitingInput=false;
-    if (asksWorkout(text) && this.workout) {
+    if (workoutIntent(text)==='full' && this.workout) {
       this.request.reset();
       turn.completed=true;
       const result=this.workout.lookup();

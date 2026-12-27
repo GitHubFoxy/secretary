@@ -5,8 +5,14 @@ import type {LiveChat} from './live-chat';
 export type Workout = { lookup:()=>string; read?:(text:string,signal:AbortSignal)=>Promise<Buffer> };
 export const unavailable='Сейчас не могу проверить план тренировок.';
 const missing='В плане нет записи о тренировке на завтра.';
-export function asksWorkout(text:string) {
-  return /^(?:(?:секретарь|подскажи|скажи)[, ]+)*(?:какая у меня завтра тренировка|какая завтра у меня тренировка|какая у меня тренировка завтра|что у меня завтра за тренировка|какая завтра тренировка)[?!.…]*$/iu.test(text.trim().replace(/\s+/gu,' '));
+const questions=['какая у меня завтра тренировка','какая завтра у меня тренировка',
+  'какая у меня тренировка завтра','что у меня завтра за тренировка','какая завтра тренировка'];
+
+export function workoutIntent(text:string) {
+  const clean=text.toLowerCase().trim().replace(/\s+/gu,' ')
+    .replace(/^(?:(?:секретарь|подскажи|скажи)[, ]+)+/u,'').replace(/[?!.…]+$/u,'');
+  if(questions.includes(clean)) return 'full';
+  if(clean && questions.some(q=>q.startsWith(clean))) return 'partial';
 }
 
 function file(path:string,config=false) {
