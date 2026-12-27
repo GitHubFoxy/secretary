@@ -188,7 +188,6 @@
       error = 'Завершите запись или редактирование перед звонком.';
       return;
     }
-    if (activeApp) minimized = true;
     workingSheet?.close();
     if (voiceMode) return setCallView('full');
     downloadsOpen = false;
