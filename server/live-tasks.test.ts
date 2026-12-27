@@ -463,3 +463,13 @@ test('комментарий Codex виден во время работы, но
   expect(await live.run('status',task,'','')).toEqual({task,status:'idle'});
   db.close();
 });
+
+test('Отправка адаптеру не равна принятию голосового поручения',async()=>{
+  const {live,calls}=setup(undefined,undefined,undefined,false);
+  const initial=await live.run('start',0,'проверить сумму','waiting');
+  expect(initial.status).toBe('queued');
+  expect((await live.run('status',initial.task,'','')).status).toBe('queued');
+  calls[0].options.onAccepted();
+  expect((await live.run('status',initial.task,'','')).status).toBe('running');
+  calls[0].finish(true);
+});

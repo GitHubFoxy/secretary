@@ -119,7 +119,7 @@ export class LiveTasks {
       WHERE task = ? AND action IN ('start','followup') ORDER BY rowid DESC LIMIT 1`).get(task) as {key:string; queue_id:number|null};
     if (key && key !== request.key) return {task, status:'idle'};
     const pending = session.queue.list().find(item => item.id === request.queue_id);
-    if (pending) return {task, status: status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
+    if (pending) return {task, status: pending.uncertain ? 'delivery_uncertain' : status === 'interrupted' ? status : 'queued'};
     const last = this.lastMessage(task, request.queue_id);
     // A discarded followup says nothing about work still running in the tree.
     if (status === 'idle' || last?.kind === 'uncertain' || last?.kind === 'cancelled') {
