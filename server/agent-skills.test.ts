@@ -44,11 +44,25 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-${name}.ts"
     save();
     expect((await agentSkills(sessions,2)).items[0].name).toBe('added');
     expect((await slashCommands('codex',folder)).some(c => c.name === 'added')).toBe(true);
+    // Both adapters consume the same Codex source. Refresh in either profile
+    // must also update the other adapter's already cached slash commands.
+    await slashCommands('opencode',folder,true);
+    const plugin = {...skill('attached','user'),pluginId:'fixture'};
+    skills.push(plugin);
+    save();
+    const attached = (await agentSkills(sessions,2)).items.find(i=>i.name==='attached');
+    expect(attached).toMatchObject({skill:true, description:'Описание attached', sources:['Плагин']});
+    expect((await slashCommands('opencode',folder,true)).some(c=>c.name==='attached')).toBe(true);
+    expect((await slashCommands('codex',folder)).some(c=>c.name==='attached')).toBe(true);
+    plugin.enabled=false;
+    save();
     row.harness = 'opencode';
     sessions.harnesses.push('opencode');
     skills.push(skill('review','user'));
     save();
     const mixed = await agentSkills(sessions,2);
+    expect(mixed.items.some(i=>i.name==='attached')).toBe(false);
+    expect((await slashCommands('codex',folder)).some(c=>c.name==='attached')).toBe(false);
     expect(mixed.items.filter(i => i.name === 'review')).toMatchObject([{skill:false, ambiguous:false}]);
     expect(mixed.items.some(i => i.name === 'added')).toBe(true);
     expect((await agentCommands(sessions,2)).commands.some(c => c.name === 'added')).toBe(true);
@@ -65,6 +79,14 @@ exec "${process.execPath}" "${import.meta.dir}/test-fixtures/fake-${name}.ts"
     row.hidden = 1;
     await expect(agentSkills(sessions,2)).rejects.toThrow('недоступен');
     row.hidden = 0;
+    sessions.harnesses.push('codex');
+    expect((await agentCommands(sessions,2)).commands.some(c=>c.name==='added')).toBe(true);
+    row.harness = 'codex';
+    rmSync(join(folder,'codex'));
+    await expect(agentSkills(sessions,2)).rejects.toThrow('Не удалось получить каталог');
+    row.harness = 'opencode';
+    expect((await agentCommands(sessions,2)).commands.map(c=>c.name)).toEqual(['review']);
+    expect((await agentSkills(sessions,2)).warning).toContain('Codex');
     sessions.harnesses.length = 0;
     await expect(agentSkills(sessions,2)).rejects.toThrow('недоступен');
   } finally {

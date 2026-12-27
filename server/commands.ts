@@ -123,7 +123,15 @@ export function slashCommands(harness: string, cwd: string, codex = false) {
 }
 
 export async function refreshCommands(harness: string, cwd: string, codex: boolean) {
-  const result = await load(harness, cwd, true, codex);
-  for (const allowed of [false, true]) cache.delete(JSON.stringify([harness, cwd, allowed]));
-  return result;
+  try {
+    return await load(harness, cwd, true, codex);
+  } finally {
+    // Drop stale paths even if the source became unavailable. OpenCode with
+    // Codex enabled shares its skill source with Codex in the same folder.
+    for (const allowed of [false, true]) cache.delete(JSON.stringify([harness, cwd, allowed]));
+    if (harness === 'codex') cache.delete(JSON.stringify(['opencode', cwd, true]));
+    if (harness === 'opencode' && codex) {
+      for (const allowed of [false, true]) cache.delete(JSON.stringify(['codex', cwd, allowed]));
+    }
+  }
 }
