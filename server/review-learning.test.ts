@@ -9,7 +9,7 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  try{
  let answer='',prompt='',tool=false,conflict=false;
  const sessions=new Sessions(db,{textRoot:root,turns:{claude:async(o,text)=>{
-   prompt=text;o.onSessionId('test-id');o.onModel?.('opus');o.onDispatching();o.onAccepted();
+   prompt=text;o.onSessionId(crypto.randomUUID());o.onModel?.('opus');o.onDispatching();o.onAccepted();
    if(conflict)o.onEvent({type:'result',result:'NO_REPLY'});
    if(tool)o.onEvent({type:'assistant',message:{content:[{type:'tool_use',name:'Read'}]}});
    o.onEvent({type:'result',result:answer});return true;
@@ -43,7 +43,7 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  await ask('Для задачи «Другое» всегда: пиши кратко','Принял правило.',b);
  await ask(confirm);
  expect(state().items).toHaveLength(0);
- const previousResume=a.info.harness_session_id;
+ const previousB=b.info.harness_session_id;const previousResume=a.info.harness_session_id;
  await ask(question,result(first));await ask(confirm);
  expect(a.info.harness_session_id).toBe(previousResume);
  const item=()=>state().items[0];
@@ -58,7 +58,7 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  await ask('Для задачи «Сигналы» всегда: пиши кратко','Принял правило.');
  expect(f.textSkills(a.id).items.map(x=>x.name)).toEqual(['другое']);
  await ask(question,'ok',b);expect(prompt).toContain(first);
- expect(b.info.harness_session_id).toBeNull();
+ expect(b.info.harness_session_id).toBe(previousB);
  await ask('Другая задача','ok',b,false);expect(prompt).not.toContain(first);
  await ask(question,'ok',c);expect(prompt).not.toContain(first);
  await ask(correct,result(second));await ask(confirm);
