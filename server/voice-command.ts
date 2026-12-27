@@ -9,7 +9,7 @@ export function declined(text:string) {
 // infer consent from a model's choice of tool or the default "start" action.
 export function ordinaryAssignment(text:string) {
   const command=text.trim().normalize('NFKC').replace(salutation,'');
-  if (sensitive(command) || declined(command) || /[\r\n]/u.test(command)) return false;
+  if (incomplete(command) || sensitive(command) || declined(command) || /[\r\n]/u.test(command)) return false;
   const match=command.match(/^(?:поручи(?:те)?(?: специалисту)?|попроси специалиста|делегируй(?:те)?|запусти в фоне|создай (?:задачу|поручение)|поставь задачу|дай поручение)[ ,:—-]+(?:проверить|проверку|посчитать|рассчитать|вычислить|сравнить|сравнение|найти|найди|поиск|поискать|подобрать|объяснить|узнать|уточнить|изучить|исследовать|рассказать|разобраться|посмотреть|выяснить|проанализировать) +([а-яёa-z0-9 +*-]{2,160})[.!]?$/iu);
   if (!match) return false;
   const topic=match[1].trim();
@@ -54,8 +54,8 @@ export function incomplete(text:string) {
   const body=clean.replace(lead,'').replace(/^[\s,.:;!?…—-]+/u,'');
   if (/^(?:задачу|поручение|специалист|специалисту|задание|вот|ну|пожалуйста|да|ладно|давай|а|э+|м+|это дело)$/iu.test(body)) return true;
   if (['проверить','посмотреть','узнать','найти','выяснить','рассказать','сравнить','специалисту'].some(word=>word.startsWith(body.toLowerCase()))) return true;
-  return !body || /^(?:(?:проверить|найти|посмотреть|узнать|сравнить|выяснить|посчитать|уточнить|сделать|проверку|поиск|изучить|рассказать|объяснить|отправить|написать|открыть|показать|проанализировать) ?)?(?:статус проекта|в истории|по проекту|это|то|что|мне|там|его|ему|ей)?$/iu.test(body)
-    || /(?:^| )(?:и|в|на|для|по|о|про|чтобы|как|с|из|к|от|или)$/iu.test(body)
+  return !body || /^(?:(?:проверить|найти|посмотреть|узнать|сравнить|выяснить|посчитать|уточнить|сделать|проверку|поиск|изучить|рассказать|объяснить|отправить|написать|открыть|показать|проанализировать) ?)?(?:(?:текущий )?(?:статус|состояние|прогресс|версию|поддержку|совместимость|информацию)(?: проекта| приложения)?|проект|приложение|в истории(?: обсуждение(?: приложения| проекта)?)?|по проекту|это|то|что|мне|там|его|ему|ей)?$/iu.test(body)
+    || /(?:^| )(?:и|в|на|для|по|о|про|чтобы|как|с|из|к|от|или|плюс|минус|[+*])$/iu.test(body)
     || /(?:…|\.\.\.|-)$/u.test(text.trim());
 }
 
@@ -82,7 +82,7 @@ export class VoiceRequest {
     const prefix=valid && this.prefix;
     this.reset();
     let text=raw.trim().replace(/^(поручи(?:те)?|делегируй(?:те)?)[.,:!]\s*/iu,'$1 ').trim();
-    if (prefix && /^(?:найти|проверить|узнать|сравнить|изучить|посчитать|выяснить|посмотреть) /iu.test(text) && ordinaryAssignment(prefix+' '+text)) text=prefix+' '+text;
+    if (prefix && /^(?:проекта|приложения|найти|проверить|узнать|сравнить|изучить|посчитать|выяснить|посмотреть) /iu.test(text) && ordinaryAssignment(prefix+' '+text)) text=prefix+' '+text;
     if (!incomplete(text)) return {text};
     const clean=cleanup(text);
     if (lead.test(clean)) {

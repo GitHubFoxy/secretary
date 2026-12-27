@@ -120,9 +120,10 @@ for (const [provider, model, fallback] of routes) test(`Native ${provider} ${mod
     expect(turns[0].options.mcpRole).toBe('specialist');
     expect(turns[0].text).toContain(request);
     expect(creates()).toHaveLength(1);
-    expect(creates()[0].response.instructions).toMatch(new RegExp(`(?:"task"\\s*:\\s*|№\\s*)${task}\\b`));
+    expect(creates()[0].response.instructions).toContain('Передал.');
+    expect(events.some(e=>e.kind==='task' && e.message.includes('№'+task))).toBeTrue();
     if (frames.some(f=>f.response?.tools)) receive('response.created',{response:{id:'fn-'+start}});
-    answer(start, 'Поручение принято.');
+    answer(start, 'Передал.');
 
     const result = provider==='livekit' ? 'Проект на этапе проверки.' : 'Проверено, сумма равна четырём.';
     turns[0].options.onEvent({type:'result', result});

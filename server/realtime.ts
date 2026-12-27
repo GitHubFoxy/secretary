@@ -589,8 +589,9 @@ class Stream {
       // provider's denial as if it were the confirmed answer from Secretary.
       try {
         const data=JSON.parse(receipt);
-        if (typeof data?.result==='string' && data.result.trim())
-          this.current.playback={expected:data.result,frames:[]};
+        const expected=data?.result ?? data?.read_verbatim;
+        if (typeof expected==='string' && expected.trim())
+          this.current.playback={expected,frames:[]};
       } catch {
         // Plain notices include refusals and expired decisions. Close the tool
         // without asking the model to improvise an acknowledgement.
@@ -607,7 +608,7 @@ class Stream {
         return;
       }
       const playback=this.current.playback;
-      const output=playback ? JSON.stringify({read_verbatim:playback.expected}) : receipt;
+      const output=playback && !receipt.startsWith('{"read_verbatim":') ? JSON.stringify({read_verbatim:playback.expected}) : receipt;
       if (this.current.toolId) this.write({type:'conversation.item.create',item:{
         type:'function_call_output',call_id:this.current.toolId,output,
       }});
@@ -808,7 +809,7 @@ class Stream {
             void this.readReport(turn,expected,this.dispatch.reader);
             return;
           }
-          this.event('task',{message:'Озвучка не совпала с результатом. Проверьте отчёт в чате.'});
+          this.event('task',{message:'Озвучка не совпала с ответом. Проверьте статус в чате.'});
         }
         turn.playback=undefined;
       }

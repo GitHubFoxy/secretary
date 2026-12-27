@@ -960,7 +960,8 @@ test('речь без поручения, частные данные и сме�
 test('Поручи. не открывает предложение, ожидает окончание и уточняет голосом',()=>{
   const clock=liveTestClock();
   try {
-    for(const text of ['Поручи.', 'Поручи специалисту', 'Поручи проверить', 'Секретарь, поручи узнать статус проекта…','Делегируй.']){
+    for(const text of ['Поручи.', 'Поручи специалисту', 'Поручи проверить', 'Секретарь, поручи узнать статус проекта…','Делегируй.',
+      'Поручи проверить статус','Поручи проверить проект','Поручи проверить версию','Поручи найти в истории обсуждение приложения']){
       const {bridge,say,delegate,events,runs,sent}=fixture();
       say(text); delegate('one'); delegate('one');
       expect(events.some(e=>e.kind==='proposal'),text).toBeFalse();
@@ -990,4 +991,22 @@ test('позднее продолжение одной команды даёт �
     expect(runs).toHaveLength(1);
     bridge.close();
   } finally {clock.restore();}
+});
+
+test('очередь и неопределённый приём не разрешают озвучивать Передал',async()=>{
+  for (const status of ['queued','delivery_uncertain','running']) {
+    const clock=liveTestClock();
+    const events:any[]=[],sent:any[]=[];
+    const bridge=new LiveBridge({list:()=>[],run:()=>({task:3,status})} as any,e=>sent.push(e),e=>events.push(e),()=>{});
+    try {
+      bridge.offerRequest('one','Поручи проверить статус проекта Север');
+      await bridge.decide(events[0]);
+      const accepted=status==='running';
+      expect(JSON.parse(sent[0].content).read_verbatim==='Передал.').toBe(accepted);
+      bridge.receive({type:'session.output_transcript.delta',delta:'Передал.'});
+      bridge.receive({type:'session.output_audio.delta',delta:Buffer.alloc(1200,12).toString('base64')});
+      clock.advance(850);
+      expect(events.some(e=>e.kind==='liveAudio')).toBe(accepted);
+    } finally { bridge.close();clock.restore(); }
+  }
 });

@@ -621,7 +621,12 @@ export class LiveBridge {
     const message = taskLabel(result);
     this.send({kind:'task',message});
     this.emit({type:'result',result:message,liveTranscript:true});
-    this.reply(id,JSON.stringify(publicStatus(result)),started && result.status==='running' ? 'Передал.' : message);
+    if (!started) return this.reply(id,JSON.stringify(publicStatus(result)),message);
+    const spoken = result.status==='running' ? 'Передал.' : result.status==='queued' ? 'В очереди.' :
+      result.status==='delivery_uncertain' ? 'Приём не подтверждён.' : message;
+    this.report?.stop();
+    this.report=new ReportPlayback(spoken,this.send,true);
+    this.reply(id,JSON.stringify({read_verbatim:spoken,...publicStatus(result)}),spoken);
   }
 
   close() {
