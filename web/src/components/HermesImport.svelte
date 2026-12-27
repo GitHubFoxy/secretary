@@ -49,7 +49,7 @@
         const next = result.preview;
         if (!next?.digest || !Array.isArray(next.items)) throw Error('Не удалось проверить файл.');
         if (selected.some(i => !next.items[i] || next.items[i].duplicate ||
-          next.items[i].key !== preview.items[i].key || next.items[i].text !== preview.items[i].text)) {
+          next.items[i].role !== preview.items[i].role || next.items[i].key !== preview.items[i].key || next.items[i].text !== preview.items[i].text)) {
           selected = [];
           error = 'Записи изменились. Проверьте список и выберите их заново.';
         }
@@ -86,7 +86,8 @@
 </script>
 
 {#snippet record(item)}
-  <span class="block text-xs font-medium text-neutral-400"><bdi>{item.key}</bdi></span>
+  <span class="block text-xs font-medium text-neutral-400"><bdi>{item.key}</bdi>
+    {#if item.role} · {item.role === 'user' ? 'Пользователь' : 'Ассистент'}{/if}</span>
   <span class="mt-1 block whitespace-pre-wrap text-sm leading-5" dir="auto">{item.text}</span>
 {/snippet}
 
@@ -99,8 +100,8 @@
     <div class="mx-auto max-w-2xl space-y-5 [overflow-wrap:anywhere]" aria-busy={busy}>
       <section class="space-y-2 rounded-xl border border-neutral-800 bg-neutral-900/50 p-3.5">
         <h2 class="font-medium">Изолированный архив</h2>
-        <p class="text-neutral-400">Агенты не видят записи. Они не попадают в поиск или память. Навыки остаются текстом.</p>
-        <p class="text-xs leading-5 text-amber-200">Для проверки весь JSON передаётся на локальный Host. В архив попадут только записи, которые вы выберете и подтвердите.</p>
+        <p class="text-neutral-400">Архив не участвует в поиске, памяти и выдаче через MCP. Навыки остаются текстом. Процессы с доступом к базе Host могут прочитать архив.</p>
+        <p class="text-xs leading-5 text-amber-200">Для проверки весь JSON передаётся на локальный Host. В архив попадут только выбранные и подтверждённые записи. Уберите секреты до отправки.</p>
       </section>
       {#if !connected}
         <p role="status">Нет связи с Host. После подключения выберите файл заново.</p>

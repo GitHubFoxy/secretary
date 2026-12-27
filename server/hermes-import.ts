@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 const maxItems = 128;
 export const maxBytes = 512 * 1024;
 
-function check(condition: unknown, message = 'Некорректная синтетическая фикстура'): asserts condition {
+function check(condition: unknown, message = 'Некорректный формат пакета Hermes'): asserts condition {
   if (!condition) throw new Error(message);
 }
 
@@ -46,13 +46,13 @@ function parseItem(item: unknown) {
   }
 }
 
-export function parseHermesFixture(raw: unknown) {
+export function parseHermesPackage(raw: unknown) {
   check(typeof raw === 'string' && Buffer.byteLength(raw) <= maxBytes, 'Превышен размер пакета');
   let data: unknown;
   try { data = JSON.parse(raw); }
   catch { throw new Error('Некорректный JSON пакета Hermes'); }
   fields(data, ['format','items']);
-  check(data.format === 'hermes-synthetic-v1' && Array.isArray(data.items));
+  check((data.format === 'hermes-synthetic-v1' || data.format === 'hermes-archive-v1') && Array.isArray(data.items));
   check(data.items.length > 0 && data.items.length <= maxItems);
   const records = data.items.map(parseItem);
   check(new Set(records.map(r => r.key)).size === records.length, 'Повтор ключа в пакете');
@@ -61,7 +61,7 @@ export function parseHermesFixture(raw: unknown) {
 
 type Item = ReturnType<typeof parseItem>;
 type Batch = {id:string; created:number; digest:string; payload:string};
-type Entry = {key:string; text:string};
+type Entry = Item;
 type Preview = {items:(Entry & {duplicate:boolean})[]; digest:string};
 type Response = {batches:{id:string; digest:string; created:number; count:number; items:Entry[]}[]; preview?:Preview};
 
@@ -74,8 +74,8 @@ const full = 'Превышен размер архива Hermes';
 
 function screen(item: Item) {
   const value = (item.key + '\n' + item.text).normalize('NFKC').replaceAll(/\p{Cf}/gu, '');
-  const assignment = /(?:password|passwd|пароль|секрет|токен(?: доступа)?|api[ _-]?key|ключ api|ключ доступа|token|secret|authorization|cookie|credentials?|private[ _-]?key|access[ _-]?key(?:[ _-]?id)?)["']?\s*[:=]/iu;
-  const credential = /\bbearer\s+\S+|(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[\w-]{8,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|:\/\/[^\s/@:]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+/iu;
+  const assignment = /(?:password|passwd|pwd|пароль(?:\s+(?:от|для|к|на)\s+[^\n:=]{1,80})?|секрет|токен(?: доступа)?|api[ _-]?key|ключ api|ключ доступа|token|secret|authorization|cookie|credentials?|private[ _-]?key|access[ _-]?key(?:[ _-]?id)?)["']?\s*[:=]/iu;
+  const credential = /\bbearer\s+\S+|(?:glpat-|gloas-|glrt-|gh[pousr]_|github_pat_|sk-|xox[baprs]-|AKIA|AIza)[\w-]{8,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|:\/\/[^\s/@:]*:[^\s/@]+@|\beyJ[\w-]+\.[\w-]+\.[\w-]+/iu;
   check(!assignment.test(value) && !credential.test(value), 'В пакете Hermes обнаружен возможный секрет');
 }
 
@@ -114,7 +114,7 @@ function readArchive(db: Database) {
       check(!byKey.has(record.key), conflict);
       screen(record);
       byKey.set(record.key, record);
-      return {key:record.key, text:record.text};
+      return record;
     });
     return {id, created, digest, count:items.length, items};
   });
@@ -139,7 +139,7 @@ export function hermesImport(db: Database, request: unknown): Response {
   let records: Item[] = [];
   if (action === 'preview' || action === 'apply') {
     check(typeof source === 'string');
-    records = parseHermesFixture(source);
+    records = parseHermesPackage(source);
     records.forEach(screen);
     // JSON.parse оставляет только последнее значение повторного поля.
     const repeated = db.query(`SELECT 1 FROM json_tree(?) WHERE typeof(key)='text'
@@ -171,7 +171,7 @@ export function hermesImport(db: Database, request: unknown): Response {
         check(!current || duplicate, 'Конфликт с записью архива Hermes');
         if (!duplicate) fresh.push(records[index]);
       }
-      return {key, text, duplicate};
+      return {key, text, role, duplicate};
     });
     const approval = hash([revision, source, [...indices].sort((a,b) => a-b)]);
     if (action === 'preview') return {batches, preview:{items, digest:approval}};

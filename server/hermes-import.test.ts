@@ -21,7 +21,7 @@ function apply(selected: number[], raw = source, digest = preview(selected,raw).
 test('Превью, точный контракт WS и выбор с нуля. Данные не выходят из архива', () => {
   const keys = ['USER.md','MEMORY.md','message:demo:1','message:demo:2','skill:demo-review'];
   const first = preview();
-  expect(first.items).toEqual(keys.map((key,i) => ({key,text:items[i].text,duplicate:false})));
+  expect(first.items).toEqual(keys.map((key,i) => ({key,text:items[i].text,role:items[i].role??null,duplicate:false})));
   expect(first.digest).toBe(preview([]).digest);
   expect(list()).toEqual([]);
   expect(() => hermesImport(db,{action:'apply',source,digest:first.digest})).toThrow();
@@ -30,11 +30,18 @@ test('Превью, точный контракт WS и выбор с нуля. 
   const [batch] = apply([0,4],source,approved.digest);
   expect(batch).toEqual({
     id:expect.any(String), created:expect.any(Number), digest:expect.any(String), count:2,
-    items:[{key:keys[0],text:items[0].text},{key:keys[4],text:items[4].text}],
+    items:[{key:keys[0],text:items[0].text,role:null},{key:keys[4],text:items[4].text,role:null}],
   });
   expect(list()).toEqual([batch]);
   expect(db.query("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").values())
     .toEqual([['hermes_batches'],['hermes_state']]);
+});
+
+test('Роль автора видна до подтверждения и в архиве', () => {
+  const raw = source.replace('hermes-synthetic-v1','hermes-archive-v1');
+  const roles = ['user','assistant'];
+  expect(preview([],raw).items.slice(2,4).map(i=>i.role)).toEqual(roles);
+  expect(apply([2,3],raw)[0].items.map(i=>i.role)).toEqual(roles);
 });
 
 test('Согласование привязано к источнику, выбору и конкретной БД', () => {
@@ -115,7 +122,7 @@ test('Сбой публикации ревизии отменяет и вста�
 });
 
 test('Секреты блокируются даже вне выбора, ошибки не отражают ввод', () => {
-  for (const secret of ['пароль:','Authorization: Bearer','api_key=', 'sk-', 'github_pat_', 'токен доступа:', '-----BEGIN PRIVATE KEY-----', 'ｐａｓｓｗｏｒｄ=', 'secret=', 'coo\u200bkie:']) {
+  for (const secret of ['glpat-', 'pwd=', 'пароль от сайта: ', 'пароль:','Authorization: Bearer','api_key=', 'sk-', 'github_pat_', 'токен доступа:', '-----BEGIN PRIVATE KEY-----', 'ｐａｓｓｗｏｒｄ=', 'secret=', 'coo\u200bkie:']) {
     const marker = 'syntheticmarker123456789';
     const raw = pack(items[0], {...items[1],text:secret+marker});
     for (const value of [raw, 'invalid'+marker]) {

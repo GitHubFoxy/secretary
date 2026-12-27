@@ -1,4 +1,4 @@
-import { parseHermesFixture as parse } from '../../server/hermes-import';
+import { parseHermesPackage as parse } from '../../server/hermes-import';
 export { maxBytes } from '../../server/hermes-import';
 import { Database } from 'bun:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
