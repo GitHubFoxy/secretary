@@ -9,6 +9,13 @@ try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15000); page.setDefaultNavigationTimeout(90000);
   page.on('pageerror', console.error);
+  let acceptRoute = false;
+  const confirmations = [];
+  page.on('dialog', async dialog => {
+    confirmations.push(dialog.message());
+    if (acceptRoute) await dialog.accept();
+    else await dialog.dismiss();
+  });
   const writes = [];
   await page.route('**/*', route => {
     const req = route.request();
@@ -26,7 +33,12 @@ try {
   const url = server.resolvedUrls.local[0];
   const button = name => page.getByRole('button', {name, exact:true});
   const field = name => page.getByRole('combobox', {name, exact:true});
-  const voice = field('Голос');
+  const voice = button('Голос');
+  async function pick(label, value) {
+    await button(label).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', {name:new RegExp(value+'$')}).click();
+  }
   async function checkMutedPlayback(id, legacy = false) {
     const before = await page.evaluate(() => ({events:volumeEvents, count:pcmStarts}));
     if (!legacy) await page.evaluate(() => SecretaryCallAudio.onmessage({data:'interrupted'}));
@@ -69,36 +81,40 @@ try {
   assert.deepEqual(await page.evaluate(() => starts), []);
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
+  assert.deepEqual(await page.evaluate(() => starts), []);
+  assert.match(confirmations[0], /ASR · Host.*LLM · Host.*TTS · Host.*Голос · a/s);
+  acceptRoute = true;
+  await button('Cascade').click();
   await page.getByText('Слушаю').waitFor();
   assert.deepEqual(await page.evaluate(() => starts), [{model:{mode:'cascade',asr:'first',llm:'one',tts:'cloud'},voice:'a'}]);
   await page.evaluate(() => localStorage.clear());
   await page.goto(url);
   await button('Native').click();
   await page.getByText(/предпрослушивание недоступно/).waitFor();
-  await voice.selectOption('cedar');
+  await pick('Голос', 'cedar');
   await page.goto(url + '?active');
   await page.getByText(/Идёт звонок/).waitFor();
   assert(await button('Cascade').isDisabled());
-  assert.equal(await voice.inputValue(), 'cedar');
-  assert.equal(await page.locator('select:enabled').count(), 0);
+  assert.match(await voice.textContent(), /cedar\s*$/);
+  assert(await voice.isDisabled());
   await page.goto(url);
   await page.evaluate(() => { Storage.prototype.setItem = () => { throw Error(); }; });
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await page.getByText(/Не удалось сохранить режим/).waitFor();
-  assert.equal(await voice.inputValue(), 'cedar');
+  assert.match(await voice.textContent(), /cedar\s*$/);
   await page.goto(url);
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
-  await field('Распознавание (ASR)').selectOption('second');
-  await field('Модель (LLM)').selectOption('two');
-  await field('Озвучка (TTS)').selectOption('other');
-  await voice.selectOption('c');
+  await pick('Распознавание (ASR)', 'second');
+  await pick('Модель (LLM)', 'two');
+  await pick('Озвучка (TTS)', 'other');
+  await pick('Голос', 'c');
   const model = {mode:'cascade',asr:'second',llm:'two',tts:'other'};
   assert.deepEqual(await page.evaluate(() => savedRoute()), {id:model,voice:'c'});
   await page.reload();
   await button('Native').click();
-  assert.equal(await voice.inputValue(), 'cedar');
+  assert.match(await voice.textContent(), /cedar\s*$/);
   await button('Cascade').click();
   assert.deepEqual(await page.evaluate(() => savedRoute()), {id:model,voice:'c'});
   assert.deepEqual(await page.evaluate(() => previews), []);
@@ -106,7 +122,7 @@ try {
   await button('Прослушать голос').click();
   await button('Прослушать голос').waitFor();
   assert.equal(await page.getByText(/Образец недоступен/).count(),0);
-  await voice.selectOption('b');
+  await pick('Голос', 'b');
   await button('Прослушать голос').click();
   await page.getByText(/Образец недоступен/).waitFor();
   assert.deepEqual(await page.evaluate(() => previews), [['other','c'],['other','b']]);

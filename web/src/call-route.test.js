@@ -85,3 +85,16 @@ test('same model on Host and a separate OpenAI account shows the billing source 
     expect(callLabel({id:'voice-openai/'+crypto.randomUUID()+'/'+name,name})).toBe('OpenAI API · '+name);
   }
 });
+
+test('voice providers keep distinct routes, hide account IDs and prefer LiveKit', async () => {
+  const {callLabel,directModels,cascadeModels} = await import('./call-route.js');
+  const account = crypto.randomUUID();
+  const ids = ['shared', ...['openai','groq','livekit'].map(p => 'voice-'+p+'/'+account+'/shared')];
+  const options = ids.map(id=>({id,voices:['a']}));
+  const labels = ['LiveKit Inference · shared','Groq · shared','OpenAI API · shared','Host · shared'];
+  expect(directModels(options).map(callLabel)).toEqual(labels);
+  for (const list of Object.values(cascadeModels({asr:options,llm:options,tts:options}))) {
+    expect(list.map(callLabel)).toEqual(labels);
+    expect(list.map(m=>m.id)).toEqual([...ids].reverse());
+  }
+});
