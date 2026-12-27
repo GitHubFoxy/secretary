@@ -2,6 +2,33 @@ import {GeminiSession} from './vercel-gemini';
 // @ai-sdk/gateway 4.0.181 and @ai-sdk/openai 4.0.145 realtime event mapper.
 const origin = 'ai-gateway.vercel.sh';
 
+const delegate = 'delegate_to_secretary';
+type Call = {type:'function_call',name:string,call_id:string,arguments:string};
+type ToolTurn = {id?:string, call?:Call, cancelled?:boolean};
+
+function toolConfig(response:any) {
+  const tool = response.tools?.[0];
+  if (!Array.isArray(response.tools) || response.tools.length !== 1 || response.tool_choice !== 'required' ||
+      tool?.type !== 'function' || tool.name !== delegate || typeof tool.description !== 'string' ||
+      tool.parameters?.type !== 'object') throw new Error('Недопустимый инструмент Realtime');
+  const {type,name,description,parameters} = tool;
+  // V4 response-create drops tools. The OpenAI mapper applies providerOptions
+  // after setting tool_choice to auto, and omits empty config.tools entirely.
+  return {type:'session-update',config:{tools:[{type,name,description,parameters}],
+    providerOptions:{tool_choice:'required'}}};
+}
+
+function readCall(item:any, previous?:Call):Call {
+  const {name,call_id,arguments:args} = item;
+  if (name !== delegate || typeof call_id !== 'string' || !call_id.trim() || call_id.length > 200 ||
+      call_id.includes('\0') || typeof args !== 'string' || (item.status != null && item.status !== 'completed') ||
+      (previous && (previous.call_id !== call_id || previous.arguments !== args)))
+    throw new Error('Некорректный вызов Realtime');
+  const parsed = JSON.parse(args);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Некорректные аргументы');
+  return {type:'function_call',name,call_id,arguments:args};
+}
+
 function outgoing(e: any) {
   switch (e.type) {
     case 'session.update': {
@@ -69,6 +96,11 @@ class GatewaySocket extends EventTarget {
   private auth = new AbortController();
   private ended = false;
   private active?: string;
+  private creating = false;
+  private tool?: ToolTurn;
+  private pendingCall?: string;
+  private finishedTools = new Set<string>();
+  private seenCalls = new Set<string>();
   private session?:GeminiSession;
   onopen: WebSocket['onopen'] = null;
   onmessage: WebSocket['onmessage'] = null;
@@ -116,13 +148,66 @@ class GatewaySocket extends EventTarget {
       try {
         if (typeof data !== 'string' || data.length > 2_000_000) throw new Error();
         if(this.session) return this.session.receive(JSON.parse(data));
-        const event = incoming(JSON.parse(data));
+        const wire = JSON.parse(data);
+        const event = this.receive(wire);
         if (!event) return;
-        if (event.type === 'response.created') this.active = event.response.id;
-        if (event.type === 'response.done' && this.active === event.response.id) this.active = undefined;
         this.dispatchEvent(new MessageEvent('message', {data:JSON.stringify(event)}));
       } catch { this.fail(); }
     };
+  }
+
+  private receive(wire:any) {
+    const turn = this.tool;
+    if (this.finishedTools.has(wire.responseId)) return;
+    if (wire.type === 'function-call-arguments-done') {
+      if (!turn || turn.cancelled || !turn.id || wire.responseId !== turn.id) return;
+      turn.call = readCall({...wire,call_id:wire.callId},turn.call);
+      return; // Arguments alone never authorize a call, even on a clean close.
+    }
+    const event = incoming(wire);
+    if (!event) return;
+    if (event.type === 'error') {
+      this.creating = false;
+      if (turn || this.pendingCall) throw new Error('Ошибка вызова Realtime');
+    }
+    if (event.type === 'response.created') {
+      if (turn) {
+        if (turn.id === event.response.id) return;
+        if (turn.id || typeof event.response.id !== 'string') throw new Error('Неожиданный ответ');
+        turn.id = event.response.id;
+      }
+      this.creating = false;
+      this.active = event.response.id;
+    }
+    if (event.type !== 'response.done') return event;
+    const response = event.response;
+    const calls = Array.isArray(response.output) ? response.output.filter((item:any)=>item?.type === 'function_call') : [];
+    if (!turn || !turn.id || turn.id !== response.id) {
+      if (turn) return;
+      if (calls.length) {
+        if (response.id !== this.active) return;
+        throw new Error('Вызов инструмента не запрошен');
+      }
+      if (this.active === response.id) this.active = undefined;
+      return event;
+    }
+    this.finishedTools.add(turn.id);
+    this.active = undefined;
+    this.tool = undefined;
+    // Restore ordinary dialogue before a synchronous response.done listener
+    // can submit the result or request another response.
+    this.socket!.send(JSON.stringify({type:'session-update', config:{providerOptions:{tools:[],tool_choice:'auto'}}}));
+    if (turn.cancelled || response.status !== 'completed') {
+      return {type:'response.done',response:{...response,status:turn.cancelled?'cancelled':response.status,output:[]}};
+    }
+    const raw = wire.raw?.response;
+    if ((raw?.id != null && raw.id !== turn.id) || (raw?.status != null && raw.status !== 'completed') ||
+        (response.output !== undefined && calls.length !== 1)) throw new Error('Неоднозначный вызов');
+    const call = calls.length ? readCall(calls[0],turn.call) : turn.call;
+    if (!call || this.seenCalls.has(call.call_id)) throw new Error('Нет уникального вызова');
+    this.seenCalls.add(call.call_id);
+    this.pendingCall = call.call_id;
+    return {type:'response.done',response:{...response,output:[call]}};
   }
 
   send(data: string) {
@@ -131,7 +216,33 @@ class GatewaySocket extends EventTarget {
     const event = JSON.parse(data);
     // V4 cancel has no response ID. Never cancel a newer response by mistake.
     if (event.type === 'response.cancel' && event.response_id && event.response_id !== this.active) return;
-    this.socket.send(JSON.stringify(outgoing(event)));
+    if (event.type === 'conversation.item.create') {
+      const item = event.item;
+      if (item?.type !== 'function_call_output' || typeof item.output !== 'string' || !item.output.trim())
+        throw new Error('Некорректный результат Realtime');
+      if (!this.pendingCall || this.pendingCall !== item.call_id) return;
+      this.pendingCall = undefined; // A failed send is not proof of non-delivery.
+      this.write({type:'conversation-item-create',item:{type:'function-call-output',callId:item.call_id,output:item.output}});
+      return;
+    }
+    if (event.type === 'response.create') {
+      if (this.tool || this.pendingCall) throw new Error('Вызов Realtime ещё не завершён');
+      const response = event.response;
+      if (response?.tools != null || response?.tool_choice != null) {
+        if (this.active || this.creating) throw new Error('Ответ Realtime ещё не завершён');
+        const update = toolConfig(response);
+        this.tool = {};
+        this.write(update);
+      }
+      this.creating = true;
+    }
+    if (event.type === 'response.cancel' && this.tool) this.tool.cancelled = true;
+    this.write(outgoing(event));
+  }
+
+  private write(event:object) {
+    try { this.socket!.send(JSON.stringify(event)); }
+    catch (error) { this.close(); throw error; }
   }
 
   close(code?: number, reason?: string) {
@@ -142,6 +253,7 @@ class GatewaySocket extends EventTarget {
 
   private fail() {
     if (this.ended) return;
+    this.pendingCall = undefined;
     this.dispatchEvent(new Event('error'));
     this.close();
   }
@@ -149,6 +261,8 @@ class GatewaySocket extends EventTarget {
   private finish(code: number, wasClean: boolean) {
     if (this.ended) return;
     this.ended = true;
+    this.tool = undefined;
+    this.pendingCall = undefined;
     this.auth.abort();
     this.dispatchEvent(new CloseEvent('close', {code, wasClean}));
   }
