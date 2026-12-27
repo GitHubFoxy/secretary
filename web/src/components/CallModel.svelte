@@ -14,10 +14,15 @@
   const engine = $derived((cascade ? cloud.tts : direct).find(m => m.id === (cascade ? model.tts : model)));
   const disabled = $derived(!connected || locked || nativeOnly);
   const canCascade = $derived(cloud.asr.length && cloud.llm.length && cloud.tts.length);
+  const missingParts = $derived([
+    !cloud.asr.length && 'распознавание (ASR)',
+    !cloud.llm.length && 'языковая модель (LLM)',
+    !cloud.tts.length && 'озвучка с голосом (TTS)',
+  ].filter(Boolean).join(', '));
   const modelLabel = $derived(cascade ? (compact ? 'Модель Cascade' : 'Модель (LLM)') : 'Модель Native');
   const voices = item => ordered('voice', item.voices.map(id => ({id})));
 
-  const missing = $derived(other && (cascade ? catalog.directReady : catalog.cascadeReady)
+  const missing = $derived(connected && other && (cascade ? catalog.directReady : catalog.cascadeReady)
     && !supportsRoute(catalog, other.id, other.voice));
 
   function choose(id, nextVoice) {
@@ -73,19 +78,23 @@
       <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
         onclick={() => enableMode(true)}>Cascade</button>
     </div>
-    {#if missing}
+    {#if missing && (compact || (cascade ? direct.length : canCascade))}
       <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Проверьте их в профиле.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
     {/if}
     {#if !connected}<p>Нет подключения</p>
     {:else}
-      {#if catalog.directReady && !direct.length}<p>{catalog.directError ? 'Не удалось загрузить модели Native.' : 'Native недоступен.'}</p>{/if}
+      {#if catalog.directReady && !direct.length}<p>{catalog.directError ? 'Не удалось загрузить модели Native.' : 'Native — нет доступной модели с голосом.'}</p>{/if}
       {#if catalog.cascadeReady && !canCascade}
-        <p>{catalog.cascadeError ? 'Не удалось загрузить каталог Cascade.' : 'Для Cascade не хватает облачных моделей.'}</p>
+        <p>{catalog.cascadeError ? 'Не удалось загрузить каталог Cascade.' : 'Для Cascade не хватает компонентов — ' + missingParts + '.'}</p>
       {/if}
     {/if}
   {/if}
   {#if !model}
-    <p>{compact ? 'Выберите режим, чтобы включить микрофон.' : 'Выберите режим звонка.'}</p>
+    {#if connected && !locked && (direct.length || canCascade)}
+      <p>{compact ? 'Выберите режим, чтобы включить микрофон.' : 'Выберите режим для следующего звонка.'}</p>
+    {:else if connected && !catalog.directReady}
+      <p>Загружаю модели…</p>
+    {/if}
   {:else if ready}
     {#if !compact && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
@@ -100,7 +109,7 @@
         {@render selector('Голос', 'voice', voices(engine), voice)}
       {/if}
       {#if !available}
-        <p role="alert">Сохранённый выбор недоступен. Выберите режим заново.</p>
+        <p role="alert">Сохранённый выбор недоступен.{connected && !locked && (direct.length || canCascade) ? ' Выберите доступный режим.' : ''}</p>
       {:else if !disabled}
         {#key JSON.stringify([model, voice])}
           <VoicePreview {realtime} tts={model.tts} {voice} />
