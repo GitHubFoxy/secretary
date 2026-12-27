@@ -119,6 +119,13 @@ test('Live — один ответ, даже при повторном деле�
     expect(f.spoken).toEqual([answer]);
     expect(f.events).toEqual([{kind:'liveAudio',audio:f.pcm.toString('base64')}]);
     expect(JSON.stringify(f.sent)).not.toContain('растяжка');
+    b.receive({type:'session.input_transcript.delta',delta:'А'});
+    b.receive({type:'session.output_audio.delta',delta:'wrong'});
+    b.receive({type:'session.input_transcript.delta',delta:' откуда ты это знаешь?'});
+    await Bun.sleep(2050);
+    expect(f.spoken).toEqual([answer,'Я посмотрел план тренировок на неделю. Разовые изменения там могут быть не указаны.']);
+    expect(f.events.map(e=>e.audio)).toEqual(Array(2).fill(f.pcm.toString('base64')));
+    expect(JSON.stringify(f.sent)).not.toContain('растяжка');
   } finally {b.close();f.cleanup();}
 });
 

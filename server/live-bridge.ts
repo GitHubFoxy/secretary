@@ -1,4 +1,4 @@
-import {workoutIntent, type Workout} from './workout';
+import {WorkoutDialogue, type Workout} from './workout';
 import {handoffPrompt,incomplete,VoiceRequest,assignment, declined, salutation, ordinaryAssignment} from './voice-command';
 import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
@@ -67,6 +67,7 @@ export function liveStart(model:string, context = '') {
 // Live supplies a delegation id, not trusted arguments. Only the authenticated
 // call owner can choose the operation, review the transcript and authorize it.
 export class LiveBridge {
+  private dialogue=new WorkoutDialogue();
   private request = new VoiceRequest();
   private report?: ReportPlayback;
   private seen = new Map<string,number|null>();
@@ -322,17 +323,22 @@ export class LiveBridge {
 
   private async speakWorkout() {
     if(this.closed || !this.workout || this.suppression!=='workout') return;
+    const text=this.dialogue.answer(this.input,this.workout);
     this.input=this.question='';
     this.archive();
+    if(!text) return;
     const ctrl=this.workoutAudio=new AbortController();
-    const text=this.workout.lookup();
     try {
       const pcm=await this.workout.read?.(text,ctrl.signal);
       if(!pcm?.length) throw Error();
+      if(!ctrl.signal.aborted) console.info('Voice local Live PCM');
       for(let i=0;i<pcm.length && !ctrl.signal.aborted;i+=24000)
         this.send({kind:'liveAudio',audio:pcm.subarray(i,i+24000).toString('base64')});
     } catch {
-      if(!ctrl.signal.aborted) this.send({kind:'task',message:text});
+      if(!ctrl.signal.aborted) {
+        console.info('Voice local Live text only');
+        this.send({kind:'task',message:text});
+      }
     }
   }
 
@@ -358,8 +364,8 @@ export class LiveBridge {
         (interrupt.test(stop) || cancel.test(stop)))) return this.finishPartial('discard');
 
     // Live has no response end marker. A new utterance releases the previous tail.
-    const workout=this.workout && workoutIntent(this.input);
-    if(workout==='full') {
+    const workout=this.workout && this.dialogue.intent(this.input);
+    if(workout==='plan' || workout==='source') {
       this.suppression='workout';
       this.partial=undefined;
       const id=this.earlyDelegation;
@@ -368,6 +374,7 @@ export class LiveBridge {
       this.quiet=setTimeout(()=>void this.speakWorkout(),inputGap);
       return;
     }
+    if(!workout) this.dialogue.reset();
     this.suppression = asksDelivery(this.input) ? 'receipt' : undefined;
     const delivery = this.suppression ? undefined : possibleDelivery(this.input);
     const ended = /[.!?…]\s*$/u.test(this.input);
