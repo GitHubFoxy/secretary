@@ -84,7 +84,9 @@ class MainActivity : BridgeActivity() {
                 else super.onPermissionRequest(request)
             }
         }
-        val powerLaunch = receivePower(intent?.action)
+        // Capacitor can dispatch the initial intent to onNewIntent inside super.onCreate.
+        val action = intent?.action
+        val powerLaunch = power.alreadyAccepted(action) || receivePower(action)
         if (host != null) {
             ContextCompat.startForegroundService(this, Intent(this, ReplyService::class.java))
             if (!powerLaunch && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)

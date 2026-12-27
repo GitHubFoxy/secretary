@@ -49,6 +49,8 @@ internal class PowerCall {
 
     val pendingId get() = if (accepted) request?.action else null
 
+    fun alreadyAccepted(action: String?) = action != null && pendingId == action
+
     fun take(id: String?, host: String?, now: Long): Boolean {
         if (!accepted) return false
         val current = request ?: return false

@@ -98,6 +98,19 @@ class PowerCallTest {
         assertFalse(request.accept(late, host, 21001))
     }
 
+    @Test fun coldStartRecognizesInitialIntentDeliveredByCapacitorOnlyOnce() {
+        assertFalse(request.alreadyAccepted(null))
+        val action = request.begin(host, 0)!!
+        assertFalse(request.alreadyAccepted(action))
+        assertTrue(request.accept(action, host, 1))
+        assertTrue(request.alreadyAccepted(action))
+        assertFalse(request.alreadyAccepted("other"))
+        assertFalse(request.accept(action, host, 2))
+        assertTrue(request.take(action, host, 3))
+        assertFalse(request.alreadyAccepted(action))
+        assertFalse(request.take(action, host, 4))
+    }
+
     @Test fun setupLaunchCannotAuthorizeAMicrophone() {
         val action = request.begin(null, 0)!!
         assertTrue(request.forward(action, null, 1, true))
