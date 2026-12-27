@@ -18,7 +18,7 @@ const options = (...ids) => ids.map(id => ({id, name:id}));
 const realtime = {
   models:async () => location.search.includes('cascadeOnly') ? [] : [{id:'gpt-realtime-mini', voices:['marin','cedar']}],
   catalog:async () => ({
-    asr:location.search.includes('missingAsr') ? options('first') : options('first','second'), llm:options('one','two'),
+    asr:location.search.includes('missingAsr') ? options('first') : options('first','second'), llm:[...options('one','two'), {id:'voice-pag/qwen3.8-flash',name:'qwen3.8-flash'}],
     tts:[{id:'cloud', voices:['a']}, {id:'other', voices:['b','c']}],
   }),
   preview:async (tts, voice) => {

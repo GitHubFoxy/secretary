@@ -107,6 +107,15 @@ try {
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
   await pick('Распознавание (ASR)', 'second');
+  await button('Модель (LLM)').click();
+  const pag = page.getByRole('dialog',{name:'Модель (LLM)'});
+  await pag.getByRole('button',{name:'PAG 1',exact:true}).click();
+  await pag.getByRole('searchbox').fill('QWEN');
+  await pag.getByRole('button',{name:'PAG qwen3.8-flash',exact:true}).click();
+  await page.reload();
+  await button('Модель (LLM)').waitFor();
+  assert.match(await button('Модель (LLM)').textContent(), /PAG.*qwen3/);
+  assert.deepEqual(await page.evaluate(() => savedRoute()), {id:{mode:'cascade',asr:'second',llm:'voice-pag/qwen3.8-flash',tts:'cloud'},voice:'a'});
   await pick('Модель (LLM)', 'two');
   await pick('Озвучка (TTS)', 'other');
   await pick('Голос', 'c');

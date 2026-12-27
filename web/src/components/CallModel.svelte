@@ -42,6 +42,8 @@
   function enableMode(useCascade) {
     if (other && useCascade !== cascade && !missing) return choose(other.id, other.voice);
     if (!useCascade) return select('direct', direct[0].id);
+    if (!compact && cloud.llm[0].id.startsWith('voice-pag/') &&
+        !confirm('Использовать PAG · ' + cloud.llm[0].name + '? PAG сохраняет запросы и ответы. Возможна оплата.')) return;
     const tts = cloud.tts[0];
     choose({mode:'cascade', asr:cloud.asr[0].id, llm:cloud.llm[0].id, tts:tts.id}, voices(tts)[0].id);
   }

@@ -30,7 +30,7 @@ function configuration(env: Record<string, string | undefined>) {
   const endpoint = env.SECRETARY_REALTIME_ENDPOINT?.trim();
   const key = env.SECRETARY_REALTIME_KEY?.trim();
   const model = env.SECRETARY_REALTIME_MODEL?.trim();
-  if (!endpoint || !key || !model || model.startsWith('voice-vercel/') || !URL.canParse(endpoint)) return;
+  if (!endpoint || !key || !model || model.startsWith('voice-vercel/') || model.startsWith('voice-pag/') || !URL.canParse(endpoint)) return;
   const url = new URL(endpoint);
   if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
   const gemini=model==='google/gemini-live-1';

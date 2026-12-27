@@ -221,7 +221,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     return stream.asr.handle(cmd);
   },
   voiceAccount: cmd => voiceAccount.command(cmd),
-  cascadeCatalog: cmd => realtime.catalog(cmd),
+  cascadeCatalog: async cmd => {
+    if (cmd.id !== SECRETARY_ID) throw Error('Облачный звонок недоступен');
+    await voiceAccount.pag.refresh();
+    return realtime.catalog(cmd);
+  },
   cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),

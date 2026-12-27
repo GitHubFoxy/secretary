@@ -37,7 +37,7 @@ function configuration() {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
       !url.pathname.endsWith('/chat/completions')) return;
-  const ids = voiceEnv.SECRETARY_CALL_MODELS?.split(',').map(id => id.trim()).filter(Boolean);
+  const ids = voiceEnv.SECRETARY_CALL_MODELS?.split(',').map(id => id.trim()).filter(id => id && !id.startsWith('voice-pag/'));
   return {key, url, models: new Set(ids)};
 }
 
@@ -171,7 +171,7 @@ export function gatewayAnswer(auth:{provider:'groq'|'livekit';model:string;key:s
   return complete(request,{...auth,url},messages,signal,onText);
 }
 
-async function complete(request:CloudRequest,config:{url:URL;model:string;key:string;provider?:string},
+export async function complete(request:CloudRequest,config:{url:URL;model:string;key:string;provider?:string},
   messages:Messages,signal:AbortSignal,onText:(delta:string)=>void):Promise<'answer'|'delegate'> {
     signal.throwIfAborted();
     const livekit=config.provider==='livekit';
