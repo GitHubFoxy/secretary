@@ -301,3 +301,15 @@ test('Gemini: поздний хвост расшифровки после отм
     'session.delegation.created','session.delegation.cancelled']);
   expect(wire.sent.slice(1).map(e=>e.item.callId)).toEqual(['late']);
 });
+
+test('Отказ от запуска не озвучивает преждевременное «отменяю»',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Не запускай поиск, ничего не отправляй.'));
+  wire.receive(audio);
+  wire.receive({...prelude,delta:'Отменяю'});
+  wire.receive(toolCall);
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta']);
+  expect(wire.sent.at(-1).item.callId).toBe(call.callId);
+  expect(wire.sent.at(-1).item.output).toContain('не выполнялось');
+});

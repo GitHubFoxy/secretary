@@ -1,4 +1,4 @@
-import {assignment} from './voice-command';
+import {assignment, declined} from './voice-command';
 // @ai-sdk/google 4.0.149: both Google realtime codecs share these V4 events.
 // Never treat model-supplied arguments as the owner's request.
 const model = 'google/gemini-live-1';
@@ -11,7 +11,7 @@ const tool = {
 // even when PCM arrives before the model's transcript. Only a tool can delegate.
 function actionRequest(text:string) {
   const command = text.trim().replace(/^(?:(?:секретарь|secretary|пожалуйста|давай|можешь)[,\s:—-]+)+/iu,'');
-  return assignment.test(command) || /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
+  return declined(command) || assignment.test(command) || /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
     || /(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач|поручени)/iu.test(command);
 }
 const pcm = {type:'audio/pcm', rate:24000};
@@ -102,6 +102,10 @@ export class GeminiSession {
       return this.result(id,'Этот вызов устарел. Действие не выполнялось.');
     const fresh = request && performance.now() - request.at <= 15000;
     this.request = undefined;
+    if (fresh && declined(this.inputs.get(request.itemId) ?? '')) {
+      this.suppress(request.responseId ?? e.responseId);
+      return this.result(id,'Действие не выполнялось. Владелец отказался от запуска. Не говори, что отменил задание.');
+    }
     const args = JSON.parse(e.arguments);
     if (!fresh || this.pending || !args || Array.isArray(args) || typeof args !== 'object' || Object.keys(args).length) {
       this.suppress(request?.responseId ?? e.responseId);
