@@ -2,6 +2,7 @@ package ru.scrtrbot.app
 
 import android.app.KeyguardManager
 import android.os.PowerManager
+import android.os.SystemClock
 import android.os.Bundle
 import android.Manifest
 import android.content.Intent
@@ -25,16 +26,26 @@ import com.getcapacitor.CapConfig
 import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
-    companion object { var resumed: MainActivity? = null }
+    companion object {
+        var resumed: MainActivity? = null
+        internal val power = PowerCall()
+    }
 
     private val replyClick = ReplyClick()
 
-    public override fun onResume() { super.onResume(); resumed = this; openReply() }
-    public override fun onPause() { resumed = null; super.onPause() }
+    public override fun onResume() { super.onResume(); resumed = this; openReply(); signalPower() }
+    public override fun onPause() {
+        resumed = null
+        if (!canStartPowerCall()) power.cancel()
+        super.onPause()
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) openReply()
+        if (hasFocus) {
+            openReply()
+            signalPower()
+        }
     }
 
     override fun load() {
@@ -73,9 +84,10 @@ class MainActivity : BridgeActivity() {
                 else super.onPermissionRequest(request)
             }
         }
+        val powerLaunch = receivePower(intent?.action)
         if (host != null) {
             ContextCompat.startForegroundService(this, Intent(this, ReplyService::class.java))
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            if (!powerLaunch && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
         }
         // WebView does not download files by itself: the system downloader saves them to Downloads with the login cookie.
@@ -100,9 +112,32 @@ class MainActivity : BridgeActivity() {
         share(intent)
     }
 
+    internal fun receivePower(action: String?): Boolean {
+        val host = if (canStartPowerCall()) HostAddress.get(this) else null
+        if (!power.accept(action, host, SystemClock.elapsedRealtime())) return false
+        replyClick.action = null
+        signalPower()
+        return true
+    }
+
+    private fun signalPower() {
+        if (!power.pending || resumed !== this || !hasWindowFocus()) return
+        if (!canStartPowerCall()) power.cancel()
+        else bridge.triggerWindowJSEvent("secretary-power")
+    }
+
+    internal fun takePowerCall(): Boolean {
+        if (!power.pending || resumed !== this || !hasWindowFocus()) return false
+        val host = HostAddress.get(this)
+        val page = bridge.webView.url.orEmpty().substringBefore('#').substringBefore('?')
+        val trusted = host != null && (page == host.trimEnd('/') || page == host.trimEnd('/') + "/")
+        return power.take(if (trusted && canStartPowerCall()) host else null, SystemClock.elapsedRealtime())
+    }
+
     private fun receiveReply(intent: Intent?) {
         val action = intent?.action ?: return
         if (!action.startsWith("reply.")) return
+        power.cancel()
         intent.action = null
         replyClick.action = action
         openReply()
@@ -122,8 +157,15 @@ class MainActivity : BridgeActivity() {
         (bridge.getPlugin("Share")?.instance as? SharePlugin)?.receive(intent)
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receiveReply(intent); share(intent) }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!receivePower(intent.action)) {
+            receiveReply(intent)
+            share(intent)
+        }
+    }
     public override fun onStop() {
+        if (power.pending) power.cancel()
         CookieManager.getInstance().flush()
         super.onStop()
     }

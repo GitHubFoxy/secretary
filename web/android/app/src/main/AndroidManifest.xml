@@ -55,7 +55,6 @@
             <intent-filter><action android:name="android.speech.RecognitionService" /></intent-filter>
         </service>
         <service android:name=".AssistantSessionService" android:permission="android.permission.BIND_VOICE_INTERACTION" android:exported="true" />
-        <activity android:name=".AudioPermissionActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

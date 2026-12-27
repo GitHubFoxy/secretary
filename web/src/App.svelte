@@ -35,6 +35,7 @@
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
+  import { powerCall } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import { applySwitchReply, decisionLocks } from './model-switch.js';
@@ -61,7 +62,7 @@
       if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = {...snapshot, history:cacheHistory(snapshot.history)};
     }
   } catch {}
-  // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
+  // Legacy overlay documents are independent of the Android assistant launch.
   const launchParams = new URLSearchParams(location.search);
   const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
@@ -148,7 +149,9 @@
     if (overlay) openProfile();
     else drawerOpen = true;
   }
+  let powerOpening = false;
   function finishForExit() {
+    powerOpening = false;
     voiceMode = false;
     finishCall();
     return !overlay || !(pendingInput || composer?.recordingMedia());
@@ -172,6 +175,29 @@
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true;
+  }
+  let power;
+  $: powerReady = connected && sessionsReceived && !!callSession;
+  $: if (power && powerReady) power.check();
+
+  function openPowerCall() {
+    if (activeApp) minimized = true;
+    workingSheet?.close();
+    if (voiceMode) return setCallView('full');
+    if (recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
+        (profileOpen && instructionsDirty) || notesBusy || shareBusy || switching) {
+      error = 'Завершите запись или редактирование перед звонком.';
+      return;
+    }
+    downloadsOpen = notesOpen = todoOpen = false;
+    if (limitsOpen) closeLimits();
+    openVoiceMode();
+    powerOpening = voiceMode;
+  }
+
+  function cancelPowerLaunch() {
+    power?.invalidate();
+    if (powerOpening) endVoiceMode();
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
     if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
@@ -384,6 +410,7 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      cancelPowerLaunch();
       connectionEpoch++;
       pendingNodes = undefined;
       android.reset();
@@ -1068,7 +1095,7 @@
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:() => { startCall(); micPress(); },
+    onstart:() => { powerOpening = false; startCall(); micPress(); },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
   $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
@@ -1083,6 +1110,14 @@
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
     for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
+    if (Capacitor.getPlatform() === 'android' && !overlay) {
+      power = powerCall({
+        take: () => host.takePowerCall(),
+        ready: () => powerReady && !document.hidden,
+        open: openPowerCall,
+      });
+      window.addEventListener('secretary-power', power.check);
+    }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
@@ -1090,7 +1125,12 @@
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
+    const reconnect = () => {
+      if (document.hidden) return cancelPowerLaunch();
+      connection.connect();
+      power?.check();
+      updates.check();
+    };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
@@ -1112,7 +1152,12 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => {
+      if (power) {
+        power.invalidate();
+        window.removeEventListener('secretary-power', power.check);
+      }
+      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 

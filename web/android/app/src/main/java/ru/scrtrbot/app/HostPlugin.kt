@@ -50,6 +50,11 @@ class HostPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun takePowerCall(call: PluginCall) = activity.runOnUiThread {
+        call.resolve(JSObject().put("start", (activity as? MainActivity)?.takePowerCall() == true))
+    }
+
+    @PluginMethod
     fun requestAssistantRole(call: PluginCall) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             call.resolve(JSObject().put("held", false))
