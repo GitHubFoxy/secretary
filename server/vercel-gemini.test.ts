@@ -313,3 +313,28 @@ test('Отказ от запуска не озвучивает преждевр�
   expect(wire.sent.at(-1).item.callId).toBe(call.callId);
   expect(wire.sent.at(-1).item.output).toContain('не выполнялось');
 });
+
+test('Промежуточное обращение к Secretary сохраняет продолжение ASR и не пропускает PCM',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Секретарь,'));
+  wire.receive(audio);
+  wire.receive(input('Секретарь, поручи проверить сумму'));
+  wire.receive(toolCall);
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta',
+    'session.input_transcript.delta','session.delegation.created']);
+  expect(received[2].delta).toBe(' поручи проверить сумму');
+});
+
+test('Отказ владельца отсекает позднее аудио того же вызова',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Поручи проверить сумму'));
+  wire.receive(toolCall);
+  send({...result,content:'Владелец отказался. Действие не выполнялось.'});
+  wire.receive(audio);
+  wire.receive(prelude);
+  expect(received.at(-1).type).toBe('session.delegation.created');
+  wire.receive({...audio,responseId:'next'});
+  expect(received.at(-1).type).toBe('session.output_audio.delta');
+});

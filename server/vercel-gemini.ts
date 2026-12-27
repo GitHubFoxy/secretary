@@ -11,6 +11,7 @@ const tool = {
 // even when PCM arrives before the model's transcript. Only a tool can delegate.
 function actionRequest(text:string) {
   const command = text.trim().replace(/^(?:(?:секретарь|secretary|пожалуйста|давай|можешь)[,\s:—-]+)+/iu,'');
+  if (!command || /^(?:секретарь|secretary|пожалуйста|давай|можешь)[,.!?]*$/iu.test(command)) return true;
   return declined(command) || assignment.test(command) || /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
     || /(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач|поручени)/iu.test(command);
 }
@@ -84,6 +85,7 @@ export class GeminiSession {
       case 'session.commentary.append':
         if (!this.pending || this.pending !== e.delegation_id) return;
         if (typeof e.content !== 'string' || !e.content.trim()) throw new Error('Пустой результат');
+        this.suppress(this.pendingResponse);
         this.pending = this.pendingResponse = undefined;
         return this.result(e.delegation_id,e.content);
       default: throw new Error('Неподдерживаемая команда Gemini');
