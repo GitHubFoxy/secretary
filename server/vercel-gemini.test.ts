@@ -228,10 +228,10 @@ const prelude={type:'audio-transcript-delta',responseId:'a',delta:'Переда�
 const toolCall={...call,responseId:'a'};
 const done={type:'response-done',responseId:'a',status:'completed'};
 
-test('Gemini: «Передаю» и PCM до функции не попадают в звонок, ответ после подтверждения слышен',async()=>{
+for(const phrase of ['Секретарь, поручи проверить места','Прочитай последний отчёт.']) test(phrase+' Gemini: «Передаю» и PCM до функции не попадают в звонок, ответ после подтверждения слышен',async()=>{
   const {wire,received,send}=await connect();
   wire.receive(ready);
-  wire.receive(input('Секретарь, поручи проверить места'));
+  wire.receive(input(phrase));
   wire.receive(audio);
   wire.receive(prelude);
   wire.receive({type:'audio-done',responseId:'a'});

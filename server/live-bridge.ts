@@ -1,3 +1,4 @@
+import {assignment, declined, salutation} from './voice-command';
 import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
 import type { LiveChat } from './live-chat';
@@ -6,12 +7,6 @@ import { DIALOGUE_PROMPT } from './persona';
 import { LiveStartRejected, type LiveTasks, type LiveTaskStatus } from './live-tasks';
 
 const chatPrefix = /^(?:передай\s+)?в\s+чат(?:[\s,:;.!?—–-]+|$)/iu;
-export const salutation = /^(?:(?:секретарь|secretary|пожалуйста)[,\s:—-]+)+/iu;
-export const assignment = /^(?:запусти (?:в фоне|фоновую задачу|поиск)|(?:прочитай|покажи) (?:последний )?отч[её]т|попроси специалиста|поручи(?:те)?|делегируй(?:те)?|передай(?:те)? (?:секретарю|в чат|поручение)|дай поручение|поставь задачу|отправь (?:в чат|секретарю)|создай (?:задачу|поручение)|(?:уточни|дополни|отмени|останови) (?:задач[уи]|поручение)|(?:какой |проверь |покажи |сообщи |скажи )?(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач[ие]|поручени[яю])|как там (?:задача|поручение))(?:[\s,.:;!?—-]|$)/iu;
-export function declined(text:string) {
-  return /(?:^|[,!.]\s*|\s+)не (?:надо (?:запускать|поручать)|запускай|передавай|поручай|создавай|делегируй|отправляй)(?:\s|[,.!]|$)/iu.test(text);
-}
-
 const interrupts = ['стоп','погоди','подожди','замолчи','хватит','stop'];
 const interrupt = new RegExp('^('+interrupts.join('|')+')[.!?,…\\s]*$', 'iu');
 const cancel = /^отмена[.!?…\s]*$/iu;

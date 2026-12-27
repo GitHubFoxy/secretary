@@ -1,3 +1,4 @@
+import {assignment} from './voice-command';
 // @ai-sdk/google 4.0.149: both Google realtime codecs share these V4 events.
 // Never treat model-supplied arguments as the owner's request.
 const model = 'google/gemini-live-1';
@@ -10,7 +11,7 @@ const tool = {
 // even when PCM arrives before the model's transcript. Only a tool can delegate.
 function actionRequest(text:string) {
   const command = text.trim().replace(/^(?:(?:секретарь|secretary|пожалуйста|давай|можешь)[,\s:—-]+)+/iu,'');
-  return /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
+  return assignment.test(command) || /^(?:поручи(?:те)?|делегируй(?:те)?|передай(?:те)?|попроси|поставь задачу|дай поручение|создай|отправь|проверь|запусти|открой|уточни|дополни|отмени|останови|напомни|запомни|в чат)(?!\p{L})/iu.test(command)
     || /(?:статус|результат|прогресс|отч[её]т)(?: по)? (?:задач|поручени)/iu.test(command);
 }
 const pcm = {type:'audio/pcm', rate:24000};

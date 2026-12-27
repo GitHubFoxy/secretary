@@ -89,6 +89,8 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       receive('response.created', {response:{id}});
       receive('response.output_audio.delta', {response_id:id, item_id:'out-'+id, delta:pcm});
       receive('response.output_audio_transcript.done', {response_id:id, transcript});
+      if (transcript==='У меня нет данных')
+        receive('response.output_text.done',{response_id:id,text:'Проверено, сумма равна четырём.'});
       receive('response.done', {response:{id, status:'completed'}});
       expect(events.at(-1)).toMatchObject({kind:'done', turnId:id});
       stream.played(id);
@@ -145,8 +147,8 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       expect(outputs[1].item.output).toContain(result);
     }
     const beforeResult=events.length;
-    const mismatch=provider==='openai' && model==='gpt-realtime';
-    answer(status, mismatch ? 'У меня нет данных' : result);
+    const mismatch=provider==='openai';
+    answer(status, mismatch ? (model==='gpt-realtime' ? 'У меня нет данных' : 'Ответ неверен. '+result) : result);
     const playback=events.slice(beforeResult);
     expect(playback.filter(e=>e.kind==='audio')).toHaveLength(mismatch ? 0 : 1);
     if (mismatch) expect(playback.some(e=>e.kind==='task' && e.message.includes('не совпала'))).toBeTrue();
@@ -218,4 +220,14 @@ test('Vercel: отдельный каталог, прежняя настройк
   expect(models.map(m=>m.id)).toEqual(['old','voice-vercel/openai/gpt-live-1','voice-vercel/google/gemini-live-1','voice-vercel/openai/gpt-realtime-mini']);
   expect(JSON.stringify(models)).not.toContain('synthetic');
   await expect(rt.models({id:2})).rejects.toThrow();
+});
+
+test('Сохранённый Vercel-маршрут нельзя подменить настройкой Host',async()=>{
+  const {db,live}=setup();
+  const rt=new Realtime(new VoiceCalls(db,()=>{}),()=>{},{
+    SECRETARY_REALTIME_MODEL:'voice-vercel/openai/gpt-realtime-mini',
+    SECRETARY_REALTIME_ENDPOINT:'wss://example.invalid/realtime',
+    SECRETARY_REALTIME_KEY:'synthetic',
+  },undefined,live);
+  expect((await rt.models({id:1})).models).toHaveLength(0);
 });

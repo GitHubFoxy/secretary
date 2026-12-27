@@ -4,7 +4,8 @@ import type { VoiceTools } from './voice-tools';
 import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
 import type { LiveChat } from './live-chat';
-import { assignment, declined, salutation, audible, LiveBridge, liveStart, type Decision } from './live-bridge';
+import {assignment, declined, salutation} from './voice-command';
+import { audible, LiveBridge, liveStart, type Decision } from './live-bridge';
 import type { LiveTasks } from './live-tasks';
 import { DIALOGUE_PROMPT } from './persona';
 import type { VoiceCalls } from './calls';
@@ -22,7 +23,7 @@ function configuration(env: Record<string, string | undefined>) {
   const endpoint = env.SECRETARY_REALTIME_ENDPOINT?.trim();
   const key = env.SECRETARY_REALTIME_KEY?.trim();
   const model = env.SECRETARY_REALTIME_MODEL?.trim();
-  if (!endpoint || !key || !model || !URL.canParse(endpoint)) return;
+  if (!endpoint || !key || !model || model.startsWith('voice-vercel/') || !URL.canParse(endpoint)) return;
   const url = new URL(endpoint);
   if (url.protocol !== 'wss:' || url.username || url.password || url.hash) return;
   const gemini=model==='google/gemini-live-1';
@@ -143,7 +144,6 @@ export class Realtime {
     this.config = configuration(env);
     const key = env.SECRETARY_VERCEL_VOICE_KEY?.trim();
     this.vercel = key ? ['openai/gpt-live-1','google/gemini-live-1','openai/gpt-realtime-mini']
-      .filter(model => vercelId(model) !== this.config?.model)
       .map(model => configuration({
         SECRETARY_REALTIME_KEY:key, SECRETARY_REALTIME_MODEL:model,
         SECRETARY_REALTIME_ENDPOINT:'wss://ai-gateway.vercel.sh/' +
@@ -228,7 +228,7 @@ export class Realtime {
 }
 
 type Turn = {turnId?:string; played?:boolean; completed?:boolean;
-  playback?:{expected:string;frames:string[]}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
+  playback?:{expected:string;frames:string[];transcript?:string;invalid?:boolean}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; done:boolean};
 
 function awaitingPlayback(turn: Turn) {
@@ -701,13 +701,19 @@ class Stream {
       turn.outputBytes += pcmBytes(e.delta).length;
       if (turn.cancelled) return;
       if (turn.playback) {
+        if (!e.item_id || e.item_id!==turn.itemId) turn.playback.invalid=true;
         if (turn.outputBytes<=48000*60) turn.playback.frames.push(e.delta);
         return;
       }
       this.event('audio', {turnId:turn.turnId, audio:e.delta});
     } else if (e.type === 'response.output_text.done') {
-      turn.assistant = e.text.trim();
+      if (!turn.playback) turn.assistant = e.text.trim();
     } else if (e.type === 'response.output_audio_transcript.done') {
+      if (turn.playback) {
+        if (turn.playback.transcript!==undefined || (e.item_id && e.item_id!==turn.itemId))
+          turn.playback.invalid=true;
+        turn.playback.transcript=e.transcript;
+      }
       turn.assistant = e.transcript.trim();
     } else if (e.type === 'response.done') {
       turn.done = true;
@@ -715,11 +721,11 @@ class Stream {
       turn.completed = e.response.status === 'completed';
       if (turn.playback && !turn.cancelled) {
         const {expected,frames}=turn.playback;
-        const normalize=(text:string)=>text.normalize('NFC').toLowerCase().replace(/ё/g,'е').replace(/\s+/gu,' ').trim().replace(/[.!?]+$/u,'');
-        const spoken=normalize(turn.assistant ?? '');
+        const normalize=(text:string)=>text.normalize('NFC').replace(/\s+/gu,' ').trim();
+        const spoken=normalize(turn.playback.transcript ?? '');
         const result=normalize(expected);
         if (turn.completed && frames.length && turn.outputBytes<=48000*60 && result &&
-            (spoken===result || spoken.endsWith(': '+result) || spoken.endsWith('. '+result))) {
+            !turn.playback.invalid && (spoken===result || (/\p{L}$/u.test(result) && spoken===result+'.'))) {
           for (const audio of frames) this.event('audio',{turnId:turn.turnId,audio});
         } else {
           turn.outputBytes=0;
