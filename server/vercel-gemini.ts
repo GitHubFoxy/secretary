@@ -25,7 +25,7 @@ export class GeminiSession {
   private retiredInputs = new Set<string>();
   private request?: {itemId:string; at:number; guarded:boolean; responseId?:string};
   private pendingResponse?:string;
-  private prefix?:{id:string;expected:string;text:string};
+  private reading?:{id?:string;expected:string;text:string;responseId?:string};
   private seen = new Set<string>();
   private pending?: string;
   private playing?: string;
@@ -45,7 +45,7 @@ export class GeminiSession {
   }
 
   private interrupt() {
-    this.prefix=undefined;
+    this.reading=undefined;
     this.discardRequest();
     this.suppress(this.playing);
     this.playing = undefined;
@@ -87,10 +87,10 @@ export class GeminiSession {
       case 'session.commentary.append':
         if (!this.pending || this.pending !== e.delegation_id) return;
         if (typeof e.content !== 'string' || !e.content.trim()) throw new Error('Пустой результат');
-        this.prefix=undefined;
-        if (this.pendingResponse && e.content.startsWith('{"read_verbatim":')) {
+        this.reading=undefined;
+        if (e.content.startsWith('{"read_verbatim":')) {
           const expected=JSON.parse(e.content).read_verbatim;
-          if (typeof expected==='string') this.prefix={id:this.pendingResponse,expected,text:''};
+          if (typeof expected==='string') this.reading={id:this.pendingResponse,expected,text:''};
         }
         this.suppress(this.pendingResponse);
         this.pending = this.pendingResponse = undefined;
@@ -168,7 +168,7 @@ export class GeminiSession {
         // a second call or take the place of a newer utterance.
         if (prior && this.request?.itemId !== itemId) return;
         if (delta.trim()) {
-          this.prefix=undefined;
+          this.reading=undefined;
           if (this.request?.itemId !== itemId) this.discardRequest();
           this.request = {itemId, at:performance.now(), guarded:actionRequest(transcript),
             responseId:this.request?.responseId};
@@ -192,10 +192,10 @@ export class GeminiSession {
         // the old ID. Carry only an exact prefix into the verified new audio.
         // Never forward audio from that ID or use the prefix without new PCM.
         if (this.suppressed.has(e.responseId)) {
-          if (this.prefix?.id===e.responseId && e.type==='audio-transcript-delta') {
-            const text=this.prefix.text+e.delta;
-            if (this.prefix.expected.startsWith(text) && text.length<this.prefix.expected.length)
-              this.prefix.text=text;
+          if (this.reading && !this.reading.responseId && this.reading.id===e.responseId && e.type==='audio-transcript-delta') {
+            const text=this.reading.text+e.delta;
+            if (this.reading.expected.startsWith(text) && text.length<this.reading.expected.length)
+              this.reading.text=text;
           }
           return;
         }
@@ -209,10 +209,14 @@ export class GeminiSession {
           this.request.responseId ??= e.responseId;
           return;
         }
-        if (this.prefix) {
-          const {text}=this.prefix;
-          this.prefix=undefined;
-          if (text && e.type==='audio-delta') this.emit({type:'session.output_transcript.delta',delta:text});
+        if (this.reading) {
+          const reading=this.reading;
+          if (reading.responseId && reading.responseId!==e.responseId) return;
+          if (!reading.responseId) {
+            reading.responseId=e.responseId;
+            if (reading.text && e.type==='audio-delta')
+              this.emit({type:'session.output_transcript.delta',delta:reading.text});
+          }
         }
         this.playing = e.responseId;
         this.request = undefined;

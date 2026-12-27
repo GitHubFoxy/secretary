@@ -338,3 +338,19 @@ test('Отказ владельца отсекает позднее аудио �
   wire.receive({...audio,responseId:'next'});
   expect(received.at(-1).type).toBe('session.output_audio.delta');
 });
+
+test('Чтение Gemini связывает PCM и продолжение расшифровки с одним ответом',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  wire.receive({...prelude,delta:'Парк Победы и '});
+  wire.receive({...audio,responseId:'4'});
+  const count=received.length;
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького'});
+  wire.receive({...audio,responseId:'5'});
+  expect(received).toHaveLength(count);
+  wire.receive({...prelude,responseId:'4',delta:'Парк Горького'});
+  expect(received.at(-1)).toEqual({type:'session.output_transcript.delta',delta:'Парк Горького'});
+});
