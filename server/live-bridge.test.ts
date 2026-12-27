@@ -1031,3 +1031,15 @@ test('перебивание и отзыв снимают отложенное �
     }
   } finally {clock.restore();}
 });
+
+test('неясный адресат закрывает предложение с голосовым вопросом без отказа за владельца',async()=>{
+  const {bridge,events,runs,sent,turns}=fixture();
+  bridge.offerRequest('address','Отмени задачу');
+  const offer=events[0];
+  await bridge.decide({...offer,action:'clarify'});
+  expect(JSON.parse(sent[0].content).read_verbatim).toContain('?');
+  expect(turns).toEqual([]);
+  expect(runs).toEqual([]);
+  await expect(bridge.decide({...offer,action:'cancel',task:43})).rejects.toThrow();
+  bridge.close();
+});

@@ -503,6 +503,14 @@ export class LiveBridge {
   async decide({token,action,task=0,text='',thread,name,args}:Decision) {
     const p = this.proposal;
     if (this.closed || !p || p.token !== token) throw new Error('Запрос уже закрыт');
+    // An incomplete target is not an owner refusal or consent. Consume only this offer.
+    if (action==='clarify') {
+      clearTimeout(this.expiry);
+      this.proposal=undefined;
+      this.send({kind:'dismiss',token});
+      const question='Что именно сделать и для кого?';
+      return this.reply(p.id,JSON.stringify({read_verbatim:question}),question);
+    }
     if (p.preview && action !== 'reject' && (action !== p.preview.action || task !== p.preview.task))
       throw new Error('Запрос предпросмотра изменился');
     if (action === 'tool' && (!this.tools || this.seen.get(p.id) !== this.generation ||

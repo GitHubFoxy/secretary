@@ -104,7 +104,7 @@
       checkingStart = null;
       proposal = item;
       realtime.event({...item, kind:'task', message:'Уточните действие и детали голосом. Ничего не выполнено.'});
-      return decideProposal(item, {action:'reject', task:0, text:''});
+      return decideProposal(item, {action:'clarify', task:0, text:''});
     }
     if (item.handsFree !== true || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
       checkingStart = null;

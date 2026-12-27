@@ -260,7 +260,7 @@ async function check(sheet, width, scenario) {
       await Promise.race([decided.promise,page.waitForTimeout(3000)]);
       assert.equal(messages.length,1);
       const {requestId,...decision} = messages[0];
-      assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'abc',action:reject?'reject':action,task:0,
+      assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'abc',action:scenario==='unclear'?'clarify':reject?'reject':action,task:0,
         text:reject?'':scenario === 'send'?'Изменено':text,...(action === 'secretary' ? {thread:2} : {})});
     }
     assert.deepEqual(errors, []);
