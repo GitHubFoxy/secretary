@@ -12,7 +12,7 @@ try {
     const page = await browser.newPage({serviceWorkers:'block',viewport:{width:390,height:800}});
     page.setDefaultTimeout(10000);
     const errors = [], commands = [];
-    page.on('pageerror',error=>{errors.push(error); console.error(error.message);});
+    page.on('pageerror',error=>{errors.push(error); console.error(error.stack);});
     await page.route('**/*',async route=>{
       const url = new URL(route.request().url());
       if (url.origin!=='https://host.invalid') return route.abort();
@@ -26,20 +26,30 @@ try {
         const result = await vite.transformRequest(url.pathname+url.search);
         if (result) return route.fulfill({contentType:'text/javascript',body:result.code});
       }
+      if (url.pathname.startsWith('/settings/agents/')) return route.fulfill({json:{text:'',system:''}});
+      if (url.pathname==='/settings/specialist-model') return route.fulfill({body:'null'});
       return route.fulfill({json:{}});
     });
     const model = cold ? {mode:'cascade',asr:'test-asr',llm:'test-llm',tts:'test-tts'} : 'test-native';
     await page.addInitScript(({cold,model})=>{
       localStorage.setItem('secretary.call.route.v1',JSON.stringify({id:model,voice:'chosen'}));
-      window.pendingCall = cold;
-      navigator.mediaDevices.getUserMedia = async () => new AudioContext({sampleRate:24000}).createMediaStreamDestination().stream;
+      window.pendingCall = cold ? crypto.randomUUID() : null;
+      navigator.mediaDevices.getUserMedia = async () => {
+        const stream = new AudioContext({sampleRate:24000}).createMediaStreamDestination().stream;
+        if (window.delayMic) {
+          window.track = stream.getTracks()[0];
+          await new Promise(resolve => window.releaseMic = resolve);
+        }
+        return stream;
+      };
       window.androidBridge = {};
       window.Capacitor = {
-        PluginHeaders:[{name:'Host',methods:[{name:'takePowerCall',rtype:'promise'}]}],
-        async nativePromise(plugin,method) {
+        PluginHeaders:[{name:'Host',methods:['powerCallState','takePowerCall'].map(name=>({name,rtype:'promise'}))}],
+        async nativePromise(plugin,method,args) {
+          if (method==='powerCallState') return {id:window.pendingCall,allowed:!window.locked};
           if (method!=='takePowerCall') return {};
-          const start = window.pendingCall;
-          window.pendingCall = false;
+          const start = !!args.id && args.id === window.pendingCall;
+          if (start) window.pendingCall = null;
           return {start};
         },
       };
@@ -49,26 +59,59 @@ try {
       ws.onMessage(data=>{
         const cmd = JSON.parse(data);
         if (['callStart','callEnd','realtimeStart'].includes(cmd.type)) commands.push(cmd);
-        if (cmd.requestId) send({type:'reply',requestId:cmd.requestId,messages:[],queue:[],apps:[],notes:[],draft:'',
+        if (cmd.requestId) send({type:'reply',requestId:cmd.requestId,text:'',messages:[],queue:[],apps:[],notes:[],draft:'',
           models:[{id:'test-native',voices:['other','chosen']}],asr:[{id:'test-asr'}],llm:[{id:'test-llm'}],
           tts:[{id:'test-tts',voices:['other','chosen']}]});
       });
       send({type:'hello'});
-      send({type:'sessions',sessions:[{id:1,secretary:true,status:'idle',harness:'codex'}]});
+      send({type:'sessions',sessions:[{id:1,secretary:true,status:'idle',harness:'codex',folder:'/synthetic',model:'test'}]});
     });
     const power = () => page.evaluate(()=>{
-      window.pendingCall = true;
+      window.pendingCall = crypto.randomUUID();
       window.dispatchEvent(new Event('secretary-power'));
       window.dispatchEvent(new Event('secretary-power'));
     });
     await page.goto('https://host.invalid/',{timeout:90000});
-    if (!cold) {
-      await page.getByRole('button',{name:'Позвонить',exact:true}).waitFor();
-      assert.equal(commands.length,0);
-      await power();
-    }
     const button = name=>page.getByRole('button',{name,exact:true});
     const full = button('Secretary · Вернуться к панели');
+    if (!cold) {
+      await button('Позвонить').waitFor();
+      for (const hidden of [true,false]) {
+        await page.evaluate(()=>{ window.delayMic = true; window.releaseMic = null; });
+        await power();
+        await page.waitForFunction(()=>!!window.releaseMic);
+        await page.evaluate(hidden=>{
+          if (hidden) {
+            Object.defineProperty(document,'hidden',{value:true,configurable:true});
+            document.dispatchEvent(new Event('visibilitychange'));
+          } else window.locked = true;
+          window.releaseMic();
+        },hidden);
+        await page.waitForFunction(()=>window.track.readyState==='ended');
+        await button('Позвонить').waitFor();
+        await page.evaluate(()=>{
+          delete document.hidden;
+          window.locked = window.delayMic = false;
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+        assert.deepEqual(commands,[]);
+      }
+      await button('Настройки сессии').click();
+      await power();
+      await page.waitForFunction(()=>!window.pendingCall);
+      await page.getByRole('dialog',{name:'Secretary Agent'}).waitFor();
+      await page.keyboard.press('Escape');
+      await button('Список сессий').click();
+      await page.locator('button[title="Настройки"]').click();
+      const draft = page.locator('#owner-name');
+      await draft.fill('synthetic draft');
+      await power();
+      await page.waitForFunction(()=>!window.pendingCall);
+      assert.equal(await draft.inputValue(),'synthetic draft');
+      await button('Назад').click();
+      assert.deepEqual(commands,[]);
+      await power();
+    }
     await full.waitFor();
     await button('Выключить микрофон').waitFor().catch(async e=>{console.error(await page.locator('body').innerText(),commands); throw e;});
     await button('Свернуть в шар').click();

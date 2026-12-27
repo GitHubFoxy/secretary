@@ -26,9 +26,12 @@ internal class PowerCall {
         return true
     }
 
-    fun take(host: String?, now: Long): Boolean {
+    val pendingId get() = if (accepted) request?.action else null
+
+    fun take(id: String?, host: String?, now: Long): Boolean {
         if (!accepted) return false
         val current = request ?: return false
+        if (id != current.action) return false
         cancel()
         return host == current.host && now - current.started in 0L until 15_000L
     }
@@ -39,5 +42,6 @@ internal class PowerCall {
     }
 
     fun undelivered(action: String) = !accepted && request?.action == action
+    val awaitingActivity get() = request != null && !accepted
     val pending get() = accepted
 }

@@ -36,7 +36,7 @@ class MainActivity : BridgeActivity() {
     public override fun onResume() { super.onResume(); resumed = this; openReply(); signalPower() }
     public override fun onPause() {
         resumed = null
-        if (!canStartPowerCall()) power.cancel()
+        if (!canStartPowerCall()) cancelPowerLaunch()
         super.onPause()
     }
 
@@ -122,16 +122,26 @@ class MainActivity : BridgeActivity() {
 
     private fun signalPower() {
         if (!power.pending || resumed !== this || !hasWindowFocus()) return
-        if (!canStartPowerCall()) power.cancel()
+        if (!canStartPowerCall()) cancelPowerLaunch()
         else bridge.triggerWindowJSEvent("secretary-power")
     }
 
-    internal fun takePowerCall(): Boolean {
-        if (!power.pending || resumed !== this || !hasWindowFocus()) return false
+    private fun cancelPowerLaunch() {
+        power.cancel()
+        bridge.triggerWindowJSEvent("secretary-power-cancel")
+    }
+
+    internal fun powerHost(): String? {
+        if (resumed !== this || !hasWindowFocus()) return null
         val host = HostAddress.get(this)
         val page = bridge.webView.url.orEmpty().substringBefore('#').substringBefore('?')
         val trusted = host != null && (page == host.trimEnd('/') || page == host.trimEnd('/') + "/")
-        return power.take(if (trusted && canStartPowerCall()) host else null, SystemClock.elapsedRealtime())
+        return if (trusted && canStartPowerCall()) host else null
+    }
+
+    internal fun takePowerCall(id: String?): Boolean {
+        if (resumed !== this || !hasWindowFocus()) return false
+        return power.take(id, powerHost(), SystemClock.elapsedRealtime())
     }
 
     private fun receiveReply(intent: Intent?) {
@@ -165,7 +175,7 @@ class MainActivity : BridgeActivity() {
         }
     }
     public override fun onStop() {
-        if (power.pending) power.cancel()
+        if (!power.awaitingActivity) cancelPowerLaunch()
         CookieManager.getInstance().flush()
         super.onStop()
     }

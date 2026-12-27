@@ -1,19 +1,22 @@
 import {test, expect} from 'bun:test';
-import {powerCall} from './power-call.js';
+import {powerCall, powerMicrophoneAllowed} from './power-call.js';
 
 test('Power waits for a connected visible Secretary and consumes native permission once', async()=>{
-  let ready = false, pending = true, checks = 0, calls = 0;
+  let ready = false, pending = 'one', checks = 0, calls = 0;
   const launch = powerCall({
     ready:()=>ready,
-    take:async()=>{ checks++; const start = pending; pending = false; return {start}; },
+    state:async()=>{ checks++; return {id:pending}; },
+    take:async id=>{
+      const start = pending === id;
+      if (start) pending = null;
+      return {start};
+    },
     open:()=>calls++,
   });
   await launch.check();
   expect(checks).toBe(0);
   ready = true;
   await Promise.all([launch.check(),launch.check(),launch.check()]);
-  expect(calls).toBe(1);
-  expect(checks).toBe(2);
   await launch.check();
   expect(calls).toBe(1);
 });
@@ -21,33 +24,71 @@ test('Power waits for a connected visible Secretary and consumes native permissi
 test('hidden page, disconnect, late result and missing Android method cannot launch a call', async()=>{
   let calls = 0, visible = true;
   const reply = Promise.withResolvers();
-  const launch = powerCall({ready:()=>visible,take:()=>reply.promise,open:()=>calls++});
+  const launch = powerCall({ready:()=>visible,state:async()=>({id:'one'}),take:()=>reply.promise,open:()=>calls++});
   const old = launch.check();
+  await Promise.resolve();
   launch.invalidate();
   reply.resolve({start:true});
   await old;
   const hidden = launch.check();
   visible = false;
   await hidden;
-  const older = powerCall({ready:()=>true,take:async()=>{ throw Error('unavailable'); },open:()=>calls++});
+  const older = powerCall({ready:()=>true,state:async()=>{ throw Error('unavailable'); },open:()=>calls++});
   await older.check();
   expect(calls).toBe(0);
 });
 
-test('a later Power invocation survives cancellation of an earlier bridge reply', async()=>{
-  const first = Promise.withResolvers(), opened = Promise.withResolvers();
-  let requests = 0, calls = 0;
+test('delayed old take cannot drain a newer ticket before its own take', async()=>{
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  let pending = 'A', calls = 0;
+  const ids = [];
   const launch = powerCall({
     ready:()=>true,
-    take:async()=>++requests === 1 ? first.promise : {start:true},
-    open:()=>{ calls++; opened.resolve(); },
+    state:async()=>({id:pending}),
+    take:async id=>{
+      ids.push(id);
+      await (id === 'A' ? first : second).promise;
+      const start = id === pending;
+      if (start) pending = null;
+      return {start};
+    },
+    open:()=>calls++,
   });
   const old = launch.check();
+  await Promise.resolve();
   launch.invalidate();
-  await launch.check();
-  first.resolve({start:true});
+  pending = 'B';
+  const next = launch.check();
+  first.resolve();
   await old;
-  await opened.promise;
-  expect(requests).toBe(2);
+  expect(pending).toBe('B');
+  expect(calls).toBe(0);
+  second.resolve();
+  await next;
+  expect(ids).toEqual(['A','B']);
   expect(calls).toBe(1);
+});
+
+test('a stale state lookup cannot claim even if it observes the new ticket', async()=>{
+  const reply = Promise.withResolvers();
+  let takes = 0;
+  const launch = powerCall({ready:()=>true,state:()=>reply.promise,take:()=>takes++});
+  const old = launch.check();
+  launch.invalidate();
+  reply.resolve({id:'new'});
+  await old;
+  expect(takes).toBe(0);
+});
+
+test('microphone requires an unlocked foreground Activity and a still-visible launch', async()=>{
+  let visible = true;
+  const valid = ()=>visible;
+  const reply = Promise.withResolvers();
+  expect(await powerMicrophoneAllowed(async()=>({allowed:true}),valid)).toBe(true);
+  expect(await powerMicrophoneAllowed(async()=>({allowed:false}),valid)).toBe(false);
+  expect(await powerMicrophoneAllowed(async()=>{ throw Error(); },valid)).toBe(false);
+  const old = powerMicrophoneAllowed(()=>reply.promise,valid);
+  visible = false;
+  reply.resolve({allowed:true});
+  expect(await old).toBe(false);
 });

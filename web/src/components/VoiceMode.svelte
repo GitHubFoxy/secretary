@@ -13,7 +13,7 @@
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
     routeHost, delegated, realtime, view, onview, onprofile,
-    connected = false, openedAt = performance.now(), onstart, onphoto, oncamera, onclose,
+    connected = false, openedAt = performance.now(), onstart, powerCheck, onlistening, onphoto, oncamera, onclose,
   } = $props();
 
   let listening = $state(false), starting = $state(false), hint = $state(''), level = $state(0);
@@ -108,6 +108,7 @@
       });
       starting = false;
       listening = true;
+      onlistening?.();
     } catch { fail('Не удалось подключить потоковое аудио'); }
   }
 
@@ -117,7 +118,10 @@
       untrack(() => { finish(); stopCamera(); });
     } else if (!autostarted && checked) {
       autostarted = true;
-      untrack(() => { onstart?.(model); if (!unavailable) listen(); });
+      untrack(() => {
+        if (!powerCheck) onstart?.(model);
+        if (!unavailable) listen();
+      });
     }
   });
   // Don't leave a camera capturing out of sight, even while permission is pending.
@@ -158,6 +162,7 @@
   async function listen() {
     if (disposed || listening || starting || !connected || unavailable) return;
     const {signal} = captureController;
+    const check = powerCheck;
 
     starting = true;
     hint = '';
@@ -180,6 +185,14 @@
       return;
     }
     if (disposed || signal.aborted) { media.getTracks().forEach(track => track.stop()); return; }
+    if (check) {
+      // finish() must also stop the stream while the Android check is pending.
+      microphone = media;
+      const allowed = await check();
+      if (disposed || signal.aborted) return;
+      if (!allowed || document.hidden) return close();
+      onstart?.(model);
+    }
     return startPcm(media, signal);
   }
 

@@ -50,8 +50,16 @@ class HostPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun powerCallState(call: PluginCall) = activity.runOnUiThread {
+        val allowed = (activity as? MainActivity)?.powerHost() != null
+        val state = JSObject().put("allowed", allowed)
+        if (allowed) MainActivity.power.pendingId?.let { state.put("id", it) }
+        call.resolve(state)
+    }
+
+    @PluginMethod
     fun takePowerCall(call: PluginCall) = activity.runOnUiThread {
-        call.resolve(JSObject().put("start", (activity as? MainActivity)?.takePowerCall() == true))
+        call.resolve(JSObject().put("start", (activity as? MainActivity)?.takePowerCall(call.getString("id")) == true))
     }
 
     @PluginMethod

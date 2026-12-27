@@ -35,7 +35,7 @@
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
-  import { powerCall } from './power-call.js';
+  import { powerCall, powerMicrophoneAllowed } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import { applySwitchReply, decisionLocks } from './model-switch.js';
@@ -181,16 +181,17 @@
   $: if (power && powerReady) power.check();
 
   function openPowerCall() {
-    if (activeApp) minimized = true;
-    workingSheet?.close();
-    if (voiceMode) return setCallView('full');
-    if (recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
-        (profileOpen && instructionsDirty) || notesBusy || shareBusy || switching) {
+    // Child editors (including SwitchSettings) own drafts unknown to App.
+    if (profileOpen || settingsOpen || machineOpen || notesOpen || todoOpen || limitsOpen ||
+        recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
+        notesBusy || shareBusy || switching) {
       error = 'Завершите запись или редактирование перед звонком.';
       return;
     }
-    downloadsOpen = notesOpen = todoOpen = false;
-    if (limitsOpen) closeLimits();
+    if (activeApp) minimized = true;
+    workingSheet?.close();
+    if (voiceMode) return setCallView('full');
+    downloadsOpen = false;
     openVoiceMode();
     powerOpening = voiceMode;
   }
@@ -678,7 +679,7 @@
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
-      if (voiceMode) startCall();
+      if (voiceMode && !powerOpening) startCall();
       voiceDelivery.setConnected(true);
       apps.refresh(); notesRevision++; drafts.reconnect(msg.draftVersions === 1); camera.reconnect();
       if (selected !== null) {
@@ -1095,7 +1096,12 @@
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
-    onstart:() => { powerOpening = false; startCall(); micPress(); },
+    onstart:() => { startCall(); micPress(); },
+    powerCheck:powerOpening ? () => powerMicrophoneAllowed(
+      () => host.powerCallState(),
+      () => powerOpening && voiceMode && connected && !document.hidden,
+    ) : null,
+    onlistening:() => { powerOpening = false; },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
   $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
@@ -1112,11 +1118,14 @@
     for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
     if (Capacitor.getPlatform() === 'android' && !overlay) {
       power = powerCall({
-        take: () => host.takePowerCall(),
+        state: () => host.powerCallState(),
+        take: id => host.takePowerCall({id}),
         ready: () => powerReady && !document.hidden,
         open: openPowerCall,
       });
       window.addEventListener('secretary-power', power.check);
+      window.addEventListener('secretary-power-cancel', cancelPowerLaunch);
+      window.addEventListener('pagehide', cancelPowerLaunch);
     }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
@@ -1156,6 +1165,8 @@
       if (power) {
         power.invalidate();
         window.removeEventListener('secretary-power', power.check);
+        window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
+        window.removeEventListener('pagehide', cancelPowerLaunch);
       }
       window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
