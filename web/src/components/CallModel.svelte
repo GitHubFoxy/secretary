@@ -33,6 +33,7 @@
       const details = typeof id === 'string'
         ? ['Native · ' + label(direct, id)]
         : ['ASR · ' + label(cloud.asr, id.asr), 'LLM · ' + label(cloud.llm, id.llm), 'TTS · ' + label(cloud.tts, id.tts)];
+      if (id?.llm?.startsWith('voice-pag/')) details.push('PAG на Host сохраняет запросы и ответы.');
       if (!confirm([...details, 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
     }
     const previous = model && typeof id !== typeof model ? {id:model, voice} : other;
@@ -42,6 +43,8 @@
   function enableMode(useCascade) {
     if (other && useCascade !== cascade && !missing) return choose(other.id, other.voice);
     if (!useCascade) return select('direct', direct[0].id);
+    if (!compact && cloud.llm[0].id.startsWith('voice-pag/') &&
+        !confirm('Использовать PAG · ' + cloud.llm[0].name + '? PAG сохраняет запросы и ответы. Возможна оплата.')) return;
     const tts = cloud.tts[0];
     choose({mode:'cascade', asr:cloud.asr[0].id, llm:cloud.llm[0].id, tts:tts.id}, voices(tts)[0].id);
   }

@@ -1,3 +1,4 @@
+import {PagVoice} from './pag-voice';
 import {savedLiveKit} from './saved-livekit';
 import {join} from 'node:path';
 import type {Providers} from './cascade';
@@ -10,7 +11,7 @@ import {lkMedia, lkAsr, lkSpeak} from './lk-media';
 
 export class VoiceProviders {
   private accounts;
-  constructor(dir:string, busy:()=>boolean, request=fetch, secretsRoot?:string) {
+  constructor(dir:string, busy:()=>boolean, request=fetch, secretsRoot?:string, readonly pag=new PagVoice()) {
     const media=lkMedia();
     this.accounts={
       openai:new VoiceAccount(join(dir,'voice-openai.json'),busy,request),
@@ -62,7 +63,7 @@ export class VoiceProviders {
         });
       }
       return {
-        llm:[...livekit.options('llm'),...groq.options('llm'),...llmCatalog(openai)],
+        llm:[...livekit.options('llm'),...groq.options('llm'),...llmCatalog(openai),...this.pag.options()],
         asr:[...labels('asr'),...groq.options('asr'),...media.asr],
         tts:[...labels('tts').filter(x=>'voices' in x),...media.tts],
       };
@@ -78,6 +79,7 @@ export class VoiceProviders {
       return speakCloud(id,...args,this.accounts.openai);
     },
     generateCloud:(id,...args)=>{
+      if(id.startsWith('voice-pag/')) return this.pag.generate(id,...args);
       const auth=this.route('llm',id);
       return auth ? gatewayAnswer(auth,...args) : generateCloud(id,...args,this.accounts.openai);
     },

@@ -11,6 +11,10 @@ function vercelKey() {
   const key = take('SECRETARY_VERCEL_VOICE_KEY');
   const path = take('SECRETARY_VERCEL_VOICE_KEY_FILE');
   if (key !== undefined || !path?.startsWith('/')) return key;
+  return voiceKeyFile(path);
+}
+
+export function voiceKeyFile(path:string) {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -23,6 +27,7 @@ function vercelKey() {
 }
 
 export const voiceEnv = {
+  SECRETARY_PAG_BASE_URL: take('SECRETARY_PAG_BASE_URL'),
   SECRETARY_VERCEL_VOICE_KEY: vercelKey(),
   SECRETARY_DEEPGRAM_KEY: take('SECRETARY_DEEPGRAM_KEY'),
   SECRETARY_CARTESIA_KEY: take('SECRETARY_CARTESIA_KEY'),
