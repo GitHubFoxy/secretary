@@ -73,7 +73,14 @@ export function billingSource(id) {
   return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';
 }
 
-export function callName({id,name}) {
+const vercelNames = new Map([
+  [nativeRoute.id, 'GPT-Live · Vercel'],
+  ['google/gemini-live-1', 'Gemini Live · Vercel'],
+  ['openai/gpt-realtime-mini', 'Realtime Mini · Vercel'],
+]);
+
+export function callName({id,name,provider}) {
+  if (provider === 'vercel' && vercelNames.has(id)) return vercelNames.get(id);
   return (name || id).replace(accountPrefix, '');
 }
 
@@ -83,6 +90,7 @@ export function callLabel(item) {
 
 function byProvider(kind, list) {
   const sources = Object.keys(providers);
-  const rank = item => sources.indexOf(billingSource(item.id));
+  const rank = item => kind === 'direct' && item.provider === 'vercel' && item.id === nativeRoute.id
+    ? -1 : sources.indexOf(billingSource(item.id));
   return ordered(kind, list).sort((a,b) => rank(a) - rank(b));
 }

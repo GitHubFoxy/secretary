@@ -9,7 +9,10 @@ export function showVoicePicker() {
   const account = '00000000-0000-4000-8000-000000000001';
   const option = (source, name, voices) => ({id: source === 'host' ? name : 'voice-'+source+'/'+account+'/'+name, name, voices});
   const realtime = {
-    models:async()=>[option('host','Realtime',['Echo']),option('openai','Realtime',['Marin','Cedar'])],
+    models:async()=>[option('host','Realtime',['Echo']),option('openai','Realtime',['Marin','Cedar']),
+      ...['google/gemini-live-1','openai/gpt-realtime-mini','openai/gpt-live-1'].map(id=>({
+        ...option('host',id,['default']),provider:'vercel',
+      }))],
     catalog:async()=>({
       asr:[option('groq','Whisper Large'),option('livekit','Nova 3')],
       llm:[option('openai','GPT-4.1 mini'),option('livekit','GPT-4.1 mini'),option('groq','Llama 3.3'),option('host','Qwen 3')],

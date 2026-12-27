@@ -12,7 +12,7 @@
   const results = $derived(options.filter(item => {
     const source = billingSource(item.id);
     return (voice || !provider || source === provider) &&
-      (voice ? item.id : providers[source] + ' ' + callName(item)).toLowerCase().includes(query.trim().toLowerCase());
+      (voice ? item.id : providers[source] + ' ' + callName(item) + ' ' + (item.name || '')).toLowerCase().includes(query.trim().toLowerCase());
   }));
 
   function open() {

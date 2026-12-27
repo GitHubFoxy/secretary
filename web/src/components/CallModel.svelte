@@ -86,13 +86,16 @@
 <div class="grid min-w-0 grid-cols-1 gap-1 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && available) || (compact && cascade && missing)}
+      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && !!model) || (cascade && missing)}
         onclick={() => enableMode(false)}>Native</button>
       <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
         onclick={() => enableMode(true)}>Cascade</button>
     </div>
     {#if missing && (compact || (cascade ? direct.length : canCascade))}
-      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Проверьте их в профиле.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
+      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Проверьте их в профиле.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
+    {/if}
+    {#if cascade && missing && !compact && direct.length}
+      {@render selector('Модель Native', 'direct', direct, '')}
     {/if}
     {#if !connected}<p>Нет подключения</p>
     {:else}

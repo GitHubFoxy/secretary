@@ -30,6 +30,7 @@ for(const width of [320,1280]){
    if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/'+label+'-'+width+'.png'});
  };
  const scroll=()=>page.getByText('Звонки',{exact:true}).evaluate(el=>el.parentElement.scrollIntoView());
+ assert.equal((await route()).id,'');
  await click('Cascade');
  assert((await route()).id.llm.startsWith('voice-livekit/'));
  await scroll();
@@ -51,7 +52,22 @@ for(const width of [320,1280]){
  assert.equal((await route()).voice,'Cedar');
  await click('Native');
  await click('Модель Native');
- await choose(/Host Realtime/);
+ assert.equal((await route()).id,'openai/gpt-live-1');
+ await dlg.getByRole('searchbox').fill('vercel');
+ for(const name of ['GPT-Live','Gemini Live','Realtime Mini'])
+   await dlg.getByRole('button',{name:'Host '+name+' · Vercel',exact:true}).waitFor();
+ await dlg.getByRole('searchbox').fill('google/gemini-live-1');
+ await choose(/Gemini Live/);
+ assert.equal((await route()).id,'google/gemini-live-1');
+ await click('Модель Native');
+ await choose(/OpenAI API Realtime/);
+ const paid=await route();
+ assert(paid.id.startsWith('voice-openai/'));
+ await click('Cascade');
+ await click('Native');
+ assert.deepEqual(await route(),paid);
+ await click('Модель Native');
+ await choose(/^Host Realtime$/);
  assert.equal((await route()).id,'Realtime');
  await click('Cascade');
  assert((await route()).id.asr.startsWith('voice-groq/'));
