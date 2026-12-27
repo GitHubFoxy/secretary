@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import AgentSkills from './AgentSkills.svelte';
   import TextSkills from './TextSkills.svelte';
+  import ReviewSkills from './ReviewSkills.svelte';
   let managed = $state(false);
   let { agent, connected, request, onback, onprocedures } = $props();
   let skills = $state([]), selected = $state(null), error = $state('');
@@ -50,6 +51,7 @@
         {#key JSON.stringify([agent?.id, agent?.folder, agent?.harness, agent?.model, agent?.hidden, agent?.orphaned_worker])}
           {#if connected && agent?.id && agent.node_id == null}
             <TextSkills {agent} {request} />
+            <ReviewSkills {agent} {request} />
           {/if}
           <AgentSkills {agent} {connected} {request} />
         {/key}

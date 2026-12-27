@@ -10,7 +10,7 @@ export async function checkSkills() {
   const items = [item, {...item, name:'conflict', ambiguous:true}, {...item, name:'plan', skill:false}];
   const request = async command => {
     calls.push(command);
-    if (command.type === 'textSkills') return {scope:'fixture', epoch:1, items:[]};
+    if (['textSkills','reviewSkills'].includes(command.type)) return {scope:'fixture', epoch:1, items:[]};
     return {id:7, harness:'codex', items:items.slice()};
   };
   const show = agent => mount(SkillsScreen, {target:document.body, props:{agent, request, connected:true}});
@@ -30,6 +30,6 @@ export async function checkSkills() {
   const remote = show({...agent, node_id:42});
   await tick();
   check(document.body.innerText.includes('Удалённая машина'), 'Нет ограничения Node');
-  check(calls.length === 3 && calls.every(c => c.id === 7) && calls.filter(c => c.type === 'agentSkills').length === 2, 'Запрос не для текущего чата');
+  check(calls.length === 4 && calls.every(c => c.id === 7) && calls.filter(c => c.type === 'agentSkills').length === 2, 'Запрос не для текущего чата');
   await unmount(remote);
 }
