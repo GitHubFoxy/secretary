@@ -118,10 +118,10 @@ export class Realtime {
   private previews?:Preview;
 
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
-    private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
+    private connect = (url: URL, key: string) => new WebSocket(url.href, {followRedirects:false,headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
     private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools,
-    private account?:VoiceAccount) {
+    private account?:Pick<VoiceAccount,'options'|'resolve'>) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
@@ -166,7 +166,8 @@ export class Realtime {
     const route = this.account?.options('native').find(item=>item.id === cmd.model);
     const auth = route && this.account?.resolve(route.id);
     const config = route && auth ? {
-      url:new URL('wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(auth.model)),
+      url:new URL('/v1/realtime?model=' + encodeURIComponent(auth.model),
+        route.id.startsWith('voice-livekit/') ? 'wss://agent-gateway.livekit.cloud' : 'wss://api.openai.com'),
       key:auth.key, model:route.id, live:false,
     } : this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');

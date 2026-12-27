@@ -95,7 +95,7 @@ function parse(value: string) {
 }
 
 async function readAnswer(body: ReadableStream<Uint8Array>, model: string, signal: AbortSignal,
-                          onText: (delta:string) => void): Promise<'answer'|'delegate'> {
+                          onText: (delta:string) => void, aliases:string[] = []): Promise<'answer'|'delegate'> {
   let text = '', name = '', args = '', callId = '';
   let tool = false, finished = false;
   for await (const data of events(body, signal)) {
@@ -105,7 +105,7 @@ async function readAnswer(body: ReadableStream<Uint8Array>, model: string, signa
     }
     const chunk = parse(data);
     check(chunk && !chunk.error && Array.isArray(chunk.choices));
-    if (chunk.model !== model) throw new Error('Шлюз не подтвердил точный ID выбранной модели');
+    if (chunk.model !== model && !aliases.includes(chunk.model)) throw new Error('Шлюз не подтвердил точный ID выбранной модели');
     if (!chunk.choices.length && chunk.usage) continue;
     check(!finished && chunk.choices.length === 1);
     const choice = chunk.choices[0];
@@ -158,9 +158,27 @@ export function cloudGenerator(request:CloudRequest) {
     const config = legacy?.models.has(id) ? {...legacy,model:id} : {
       ...resolveAccount(account,'llm',id), url:new URL('https://api.openai.com/v1/chat/completions'),
     };
+    return complete(request,config,messages,signal,onText);
+  };
+}
+
+type Messages = {role:'system'|'assistant'|'user', content:string}[];
+
+export function gatewayAnswer(auth:{provider:'groq'|'livekit';model:string;key:string},
+  messages:Messages,signal:AbortSignal,onText:(delta:string)=>void,request:CloudRequest=fetch) {
+  const url = new URL(auth.provider==='groq' ? 'https://api.groq.com/openai/v1/chat/completions'
+    : 'https://agent-gateway.livekit.cloud/v1/chat/completions');
+  return complete(request,{...auth,url},messages,signal,onText);
+}
+
+async function complete(request:CloudRequest,config:{url:URL;model:string;key:string;provider?:string},
+  messages:Messages,signal:AbortSignal,onText:(delta:string)=>void):Promise<'answer'|'delegate'> {
+    signal.throwIfAborted();
+    const livekit=config.provider==='livekit';
     const {model} = config;
     const body = JSON.stringify({
-      model, messages, stream:true, max_tokens:1024,
+      model, messages, stream:true,
+      ...(livekit ? {max_completion_tokens:1024,stream_options:{include_usage:true}} : {max_tokens:1024}),
       tools:[{type:'function', function:{
         name:'delegate', description:'Request delegation to the Secretary Agent.',
         parameters:{type:'object', properties:{}, additionalProperties:false},
@@ -181,8 +199,10 @@ export function cloudGenerator(request:CloudRequest) {
       void response.body?.cancel().catch(() => {});
       throw new Error('Ожидался поток голосовой модели, HTTP ' + response.status);
     }
-    return readAnswer(response.body, model, deadline, onText);
-  };
+    const name=model.replace(/^openai\//,'');
+    const snapshot=name==='gpt-5.4' ? 'gpt-5.4-2026-03-05' : 'gpt-5.4-mini-2026-03-17';
+    const aliases=livekit ? [name,snapshot,'openai/'+snapshot] : [];
+    return readAnswer(response.body, model, deadline, onText, aliases);
 }
 
 export const generateCloud = cloudGenerator((url,init)=>fetch(url,init));

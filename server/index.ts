@@ -1,4 +1,4 @@
-import { VoiceAccount } from './voice-account';
+import { VoiceProviders } from './voice-providers';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
@@ -13,8 +13,6 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
-import { mediaCatalog, openAsr, speakCloud } from './cloud-media';
-import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
@@ -129,13 +127,8 @@ function stopRecognition(send: Client) {
 }
 const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
-const voiceAccount = new VoiceAccount(homedir() + '/.config/secretary/voice-openai.json', () => calls.busy);
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
-  catalog:()=>({...mediaCatalog(voiceAccount),llm:llmCatalog(voiceAccount)}),
-  openAsr:id=>openAsr(id,voiceAccount),
-  speakCloud:(...args)=>speakCloud(...args,voiceAccount),
-  generateCloud:(...args)=>generateCloud(...args,voiceAccount),
-}, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount);
 const connections=new WeakMap<Client,string>();
