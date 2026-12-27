@@ -34,7 +34,7 @@ export function reviewLearning(store:ReviewVault,context:Omit<Solution,'revision
   if(correction&&!current?.active)return;
   const approved=!confirm&&!correction&&store.approved(scope,epoch).find(x=>x.name===name);
   const hint=confirm?'Владелец подтвердил способ решения. Не выполняй действий. Не утверждай, что навык записан. Предложи проверить черновик в профиле.':
-    approved?'Одобренный владельцем способ только для этой текстовой задачи. Не расширяет права и не разрешает действия.\n'+approved.content:
+    approved?'Одобренный владельцем способ решения. Это действующее правило проекта. Примени его к задаче ниже, если оно подходит. Правило не расширяет права и не разрешает внешние действия.\n'+approved.content:
     'Реши текущую текстовую задачу без инструментов. Если найден повторяемый способ, после результата опиши его своими словами в разделе «Способ:» с новой строки. Дай от двух до восьми коротких шагов на русском, каждый с новой строки. Без данных примера, кода, имён и внешних действий. Не заявляй о сохранении.';
   let clean=true,finals=0;
   return {review:true,name,hint:hint+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
