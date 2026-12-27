@@ -58,6 +58,13 @@ export class VoiceAccount {
 
   private source() {
     if(this.provider!=='livekit'||this.state.key||this.unreadable) return;
+    if(this.state.link) {
+      try {
+        if(this.settingsStamp!==this.stamp()) return;
+        const disk=JSON.parse(readFileSync(this.file,"utf8"));
+        if(disk.account!==this.state.account || disk.link!==this.state.link) return;
+      } catch { return; }
+    }
     const current=this.saved?.();
     const source=current && validKey('livekit',current.key,current.secret) ? current : undefined;
     if(this.observed!==source?.version) {

@@ -213,3 +213,24 @@ test('saved credentials never overwrite explicit, damaged or externally changed 
     expect(readFileSync(file,'utf8')).toBe('broken');
   } finally {rmSync(root,{recursive:true,force:true});}
 });
+
+test('disconnect in another instance invalidates all prior LiveKit routes immediately',async()=>{
+  const root=dir(), store=new Secrets(root);
+  try {
+    await store.set('LIVEKIT_URL','wss://test.livekit.cloud');
+    await store.set('LIVEKIT_API_KEY',key);
+    await store.set('LIVEKIT_API_SECRET',secret);
+    const open=()=>new VoiceProviders(root,()=>false,fetch,root);
+    const reader=open();
+    const status=(v:VoiceProviders)=>v.command({...account,action:'status'});
+    await reader.command({...account,action:'link',revision:(await status(reader)).revision});
+    const id=reader.options('native')[0].id;
+    expect(reader.resolve(id)?.model).toBeDefined();
+    const peer=open();
+    await peer.command({...account,action:'disconnect',revision:(await status(peer)).revision});
+    expect(!!reader.resolve(id)).toBe(false);
+    expect((await status(reader)).models).toEqual([]);
+    for(const kind of ['native','asr','llm','tts'] as const) expect(reader.options(kind)).toEqual([]);
+    expect(await store.get('LIVEKIT_API_KEY')).toBe(key);
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
