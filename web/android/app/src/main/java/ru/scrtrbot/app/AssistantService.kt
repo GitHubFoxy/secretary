@@ -1,8 +1,10 @@
 package ru.scrtrbot.app
 
+import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -11,6 +13,7 @@ import android.os.SystemClock
 import android.service.voice.VoiceInteractionService
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
+import android.view.WindowManager
 import android.widget.Toast
 
 internal fun Context.canStartPowerCall(): Boolean {
@@ -25,40 +28,74 @@ class AssistantSessionService : VoiceInteractionSessionService() {
 }
 
 class AssistantSession(private val service: AssistantSessionService) : VoiceInteractionSession(service) {
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) setUiEnabled(false)
+    }
+
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
         try {
-            MainActivity.power.cancel()
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                // Android 7 has no headless session API.
+                window?.window?.apply {
+                    addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+                    clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                    attributes = attributes.apply { alpha = 0f }
+                }
+            }
             if (!service.canStartPowerCall()) {
+                MainActivity.power.cancel()
                 Toast.makeText(service, "Разблокируйте устройство и вызовите помощника снова", Toast.LENGTH_SHORT).show()
                 return
             }
-            val host = HostAddress.get(service)
-            val action = host?.let { MainActivity.power.issue(it, SystemClock.elapsedRealtime()) }
+            val action = MainActivity.power.begin(HostAddress.get(service), SystemClock.elapsedRealtime()) ?: return
             val foreground = MainActivity.resumed
-            if (foreground != null) {
-                if (action != null) foreground.receivePower(action)
+            if (foreground != null && foreground.powerForeground()) {
+                foreground.receivePower(action)
                 return
             }
-            // Use the ordinary singleTask launcher, not a second assistant-task WebView.
-            service.startActivity(Intent(service, MainActivity::class.java).apply {
-                this.action = action
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            })
-            // Android can silently suppress a background launch. Never retry by itself.
-            if (action != null) Handler(Looper.getMainLooper()).postDelayed({
-                if (MainActivity.power.undelivered(action)) unavailable()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startAssistantActivity(Intent(service, PowerLaunchActivity::class.java).setAction(action))
+            } else {
+                service.openMain(action)
+            }
+            // A suppressed launch may not throw. Never retry a possibly delivered intent.
+            Handler(Looper.getMainLooper()).postDelayed({
+                if (MainActivity.power.expireUndelivered(action)) service.unavailable()
             }, 5000)
         } catch (_: RuntimeException) {
-            unavailable()
+            MainActivity.power.cancel()
+            service.unavailable()
         } finally {
             hide()
         }
     }
+}
 
-    private fun unavailable() {
-        MainActivity.power.cancel()
-        Toast.makeText(service, "Откройте Secretary и нажмите «Позвонить»", Toast.LENGTH_LONG).show()
+private fun Context.unavailable() {
+    Toast.makeText(this, "Откройте Secretary и нажмите «Позвонить»", Toast.LENGTH_LONG).show()
+}
+
+private fun Context.openMain(action: String) {
+    startActivity(Intent(this, MainActivity::class.java).setAction(action)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+}
+
+// startAssistantActivity targets an assistant task. Only the ordinary app task
+// may own a Capacitor bridge, including when the launcher already opened it.
+class PowerLaunchActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            val action = intent?.action ?: return
+            if (!MainActivity.power.forward(action, HostAddress.get(this), SystemClock.elapsedRealtime(), canStartPowerCall())) return
+            openMain(action)
+        } catch (_: RuntimeException) {
+            intent?.action?.let { if (MainActivity.power.expireUndelivered(it)) unavailable() }
+        } finally {
+            finish()
+        }
     }
 }
 
