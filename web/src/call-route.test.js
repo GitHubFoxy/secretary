@@ -77,3 +77,11 @@ test('на одном origin каждый Hosted Host видит только с
     else delete globalThis.localStorage;
   }
 });
+
+test('same model on Host and a separate OpenAI account shows the billing source first',async()=>{
+  const {callLabel}=await import('./call-route.js');
+  for(const name of ['gpt-realtime','gpt-4.1-2025-04-14']){
+    expect(callLabel({id:name,name})).toBe('Host · '+name);
+    expect(callLabel({id:'voice-openai/'+crypto.randomUUID()+'/'+name,name})).toBe('OpenAI API · '+name);
+  }
+});

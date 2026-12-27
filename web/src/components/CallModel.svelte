@@ -1,5 +1,5 @@
 <script>
-  import { nativeOnly, supportsRoute } from '../call-route.js';
+  import { nativeOnly, supportsRoute, callLabel } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
   import VoicePreview from './VoicePreview.svelte';
 
@@ -64,7 +64,7 @@
       }}>
       {#if !options.some(o => o.id === value)}<option {value} disabled>Недоступно</option>{/if}
       {#each options as item}
-        <option value={item.id}>{item.name || item.id}</option>
+        <option value={item.id}>{kind === "voice" ? item.id : callLabel(item)}</option>
       {/each}
     </select>
   </label>

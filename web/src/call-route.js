@@ -65,3 +65,9 @@ export function supportsRoute({direct, cascade}, id, voice) {
     cascade.llm.some(item => item.id === id.llm) &&
     supportsVoice(cascade.tts, id.tts, voice);
 }
+
+// Put the billing source first so it stays visible in a narrow native selector.
+export function callLabel({id,name}) {
+  const account = /^voice-openai\/[a-f0-9-]{36}\//.test(id);
+  return (account ? 'OpenAI API' : 'Host') + ' · ' + (name || id);
+}

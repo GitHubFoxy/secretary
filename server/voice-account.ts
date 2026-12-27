@@ -2,7 +2,7 @@ import {lstatSync, readFileSync, writeFileSync, renameSync, rmSync, mkdirSync} f
 import {dirname} from 'node:path';
 
 export const nativeTranscription = 'gpt-4o-mini-transcribe';
-const supported = {
+export const supported = {
   native: ['gpt-realtime', 'gpt-realtime-mini'],
   asr: ['gpt-4o-transcribe', nativeTranscription],
   llm: ['gpt-4.1-2025-04-14', 'gpt-4.1-mini-2025-04-14', 'gpt-4.1-nano-2025-04-14', 'gpt-4o-mini-2024-07-18'],

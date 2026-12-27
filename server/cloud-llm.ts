@@ -1,3 +1,4 @@
+import { supported as allowed } from './voice-account';
 import { voiceEnv } from './voice-env';
 
 type Option = {id:string; name:string};
@@ -5,12 +6,6 @@ type Kind = 'asr'|'llm'|'tts';
 export type CascadeAccount = {
   options(kind:Kind):Option[];
   resolve(id:string):{key:string; model:string}|undefined;
-};
-
-const allowed = {
-  asr:['gpt-4o-transcribe','gpt-4o-mini-transcribe'],
-  llm:['gpt-4.1-2025-04-14','gpt-4.1-mini-2025-04-14','gpt-4.1-nano-2025-04-14','gpt-4o-mini-2024-07-18'],
-  tts:['gpt-4o-mini-tts','tts-1'],
 };
 
 export function accountOptions(account:CascadeAccount|undefined, kind:Kind):Option[] {
