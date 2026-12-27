@@ -98,3 +98,15 @@ test('voice providers keep distinct routes, hide account IDs and prefer LiveKit'
     expect(list.map(m=>m.id)).toEqual([...ids].reverse());
   }
 });
+
+test('только доступный GPT-Live через Vercel получает приоритет перед личным подключением', async()=>{
+  const {callLabel}=await import('./call-route.js');
+  const id='openai/gpt-live-1';
+  const live={id:'voice-vercel/'+id,name:id,provider:'vercel',voices:['default']};
+  const paid={id:'voice-openai/'+crypto.randomUUID()+'/'+id,name:id,voices:['echo']};
+  expect(directModels([paid,live])).toEqual([live,paid]);
+  expect(callLabel(live)).toBe('Vercel · GPT-Live');
+  expect(callLabel(paid)).toBe('OpenAI API · '+id);
+  for (const change of [{available:false},{voices:[]},{provider:'host'},{id:'google/gemini-live-1'}])
+    expect(directModels([{...live,...change},paid])[0]).toBe(paid);
+});

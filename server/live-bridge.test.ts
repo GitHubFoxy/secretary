@@ -867,3 +867,17 @@ test('Gemini: повтор старой ASR с новым callId после вы
     expect(events.filter(e=>e.kind==='proposal')).toHaveLength(1);
   } finally { bridge.close(); }
 });
+
+test('Русское поручение: блокируем обещание до вызова, не предлагаем отказ',()=>{
+  const {bridge,say,delegate,events,runs}=fixture();
+  say('Не запускай поиск.');
+  delegate('refused');
+  expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+  say('Секретарь, запусти в фоне проверку.');
+  bridge.receive({type:'session.output_audio.delta',delta:'AAAA'});
+  expect(events.some(e=>e.kind==='liveAudio')).toBeFalse();
+  delegate('new');
+  expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{action:'start'}]);
+  expect(runs).toHaveLength(0);
+  bridge.close();
+});

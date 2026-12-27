@@ -27,7 +27,7 @@ class Wire {
     this.receive({type:'input-transcription-completed', itemId, transcript});
   }
   delegate(callId:string) {
-    this.receive({type:'function-call-arguments-done', callId, name, arguments:'{}'});
+    this.receive({type:'function-call-arguments-done', callId, name, arguments:'{}',responseId:callId});
   }
   outputs(callId:string) {
     return this.sent.filter(e => e.type === 'conversation-item-create' && e.item.callId === callId)
@@ -155,14 +155,20 @@ test('Gemini V4: подтверждение, одно поручение и вы
     expect(JSON.stringify(wire.sent)).not.toContain(result);
     await stream.decision(preview);
     await expect(stream.decision(preview)).rejects.toThrow();
-    expect(wire.outputs('status')).toEqual([{task,status:'reported',result,truncated:false}]);
+    expect(wire.outputs('status')).toEqual([{read_verbatim:result}]);
     expect(db.query("SELECT task FROM live_task_requests WHERE action='start'").all()).toEqual([{task}]);
     expect(turns.filter(t => t.options.mcpRole === 'specialist')).toHaveLength(1);
 
     const audio = (responseId:string) => wire.receive({type:'audio-delta',responseId,
       itemId:'out-'+responseId,delta:Buffer.alloc(960).toString('base64')});
     const played = () => events.filter(e => e.kind === 'liveAudio').length;
-    audio('answer');
+    wire.receive({type:'audio-transcript-delta',responseId:'status',delta:result.slice(0,7)});
+    audio('status');
+    expect(played()).toBe(0);
+    wire.receive({type:'audio-delta',responseId:'answer',delta:Buffer.alloc(960,10).toString('base64')});
+    expect(played()).toBe(0);
+    wire.receive({type:'audio-transcript-delta',responseId:'answer',delta:result.slice(7)});
+    await Bun.sleep(780);
     expect(played()).toBe(1);
     wire.receive({type:'speech-started'});
     expect(events.at(-1).kind).toBe('interrupted');

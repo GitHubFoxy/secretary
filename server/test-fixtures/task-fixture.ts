@@ -17,6 +17,7 @@ export function taskFixture() {
     folder = mkdtempSync(join(tmpdir(), 'live-test-')),
     checkModel: (harness: string, model: string, reasoning: string) => Promise<void> = async () => {},
     onChange: () => void = () => {},
+    acceptImmediately = true,
   ) {
     roots.push(folder);
     const db = openDatabase(join(folder, 'test.sqlite'));
@@ -24,7 +25,7 @@ export function taskFixture() {
     const turn: Turn = (options, text) => new Promise(resolve => {
       options.onSessionId(options.resumeId ?? crypto.randomUUID());
       options.onDispatching();
-      options.onAccepted();
+      if (acceptImmediately) options.onAccepted();
       calls.push({ options, text, finish: resolve });
     });
     const events: string[] = [];

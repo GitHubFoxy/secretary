@@ -223,3 +223,175 @@ test('при исчерпании лимита ASR сессия закрывае
   expect(ws.readyState).toBe(3);
   expect(received).toHaveLength(4113);
 });
+
+const prelude={type:'audio-transcript-delta',responseId:'a',delta:'Передаю'};
+const toolCall={...call,responseId:'a'};
+const done={type:'response-done',responseId:'a',status:'completed'};
+
+for(const phrase of ['Секретарь, поручи проверить места','Прочитай последний отчёт.']) test(phrase+' Gemini: «Передаю» и PCM до функции не попадают в звонок, ответ после подтверждения слышен',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input(phrase));
+  wire.receive(audio);
+  wire.receive(prelude);
+  wire.receive({type:'audio-done',responseId:'a'});
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta']);
+  wire.receive(toolCall);
+  wire.receive(toolCall);
+  wire.receive(audio);
+  expect(received.slice(2).map(e=>e.type)).toEqual(['session.delegation.created']);
+  expect(wire.sent).toHaveLength(1);
+  send(result);
+  wire.receive({...audio,responseId:'b'});
+  expect(received.at(-1)).toEqual({type:'session.output_audio.delta',delta:audio.delta});
+  expect(wire.sent[1].item.callId).toBe(call.callId);
+});
+
+test('Gemini: разговор идёт без задержки, поздняя функция не забирает вопрос',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Как настроение?'));
+  wire.receive(audio);
+  expect(received.at(-1).type).toBe('session.output_audio.delta');
+  wire.receive(toolCall);
+  expect(received.some(e=>e.type==='session.delegation.created')).toBe(false);
+});
+
+for (const boundary of ['done','interrupt','cancel','next','timeout']) test('Gemini: старое вступление и вызов после '+boundary,async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Поручи проверить места'));
+  wire.receive(prelude);
+  if (boundary==='done') wire.receive(done);
+  if (boundary==='interrupt') send({type:'session.interrupt'});
+  if (boundary==='cancel') wire.receive({type:'custom',rawType:'toolCallCancellation',raw:{toolCallCancellation:{ids:['c1']}}});
+  if (boundary==='next') wire.receive(input('Поручи проверить билеты','u2'));
+  const now=performance.now;
+  try {
+    if (boundary==='timeout') performance.now=()=>now.call(performance)+16000;
+    wire.receive(toolCall);
+  } finally { performance.now=now; }
+  wire.receive(audio);
+  expect(received.some(e=>e.type==='session.delegation.created'||e.type.endsWith('.delta')&&e.type!=='session.input_transcript.delta')).toBe(false);
+  if (boundary!=='next') wire.receive(input('Поручи проверить билеты','u2'));
+  wire.receive({...toolCall,responseId:'b',callId:'c2'});
+  expect(received.at(-1).delegation?.id).toBe('c2');
+});
+
+test('Gemini: обсуждение команды не блокирует обычную речь',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Что означает слово «поручи»?'));
+  wire.receive(audio);
+  expect(received.at(-1)).toEqual({type:'session.output_audio.delta',delta:audio.delta});
+});
+
+test('Gemini: поздний хвост расшифровки после отмены не открывает второе поручение',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Передай секретарю'));
+  wire.receive(audio);
+  wire.receive(toolCall);
+  wire.receive({type:'custom',rawType:'toolCallCancellation',raw:{toolCallCancellation:{ids:['c1']}}});
+  send(result);
+  wire.receive(input('Передай секретарю.'));
+  wire.receive({...toolCall,callId:'late',responseId:'later'});
+  wire.receive(audio);
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta',
+    'session.delegation.created','session.delegation.cancelled']);
+  expect(wire.sent.slice(1).map(e=>e.item.callId)).toEqual(['late']);
+});
+
+test('Отказ от запуска не озвучивает преждевременное «отменяю»',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Не запускай поиск, ничего не отправляй.'));
+  wire.receive(audio);
+  wire.receive({...prelude,delta:'Отменяю'});
+  wire.receive(toolCall);
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta']);
+  expect(wire.sent.at(-1).item.callId).toBe(call.callId);
+  expect(wire.sent.at(-1).item.output).toContain('не выполнялось');
+});
+
+test('Промежуточное обращение к Secretary сохраняет продолжение ASR и не пропускает PCM',async()=>{
+  const {wire,received}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Секретарь,'));
+  wire.receive(audio);
+  wire.receive(input('Секретарь, поручи проверить сумму'));
+  wire.receive(toolCall);
+  expect(received.map(e=>e.type)).toEqual(['session.started','session.input_transcript.delta',
+    'session.input_transcript.delta','session.delegation.created']);
+  expect(received[2].delta).toBe(' поручи проверить сумму');
+});
+
+test('Отказ владельца отсекает позднее аудио того же вызова',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Поручи проверить сумму'));
+  wire.receive(toolCall);
+  send({...result,content:'Владелец отказался. Действие не выполнялось.'});
+  wire.receive(audio);
+  wire.receive(prelude);
+  expect(received.at(-1).type).toBe('session.delegation.created');
+  wire.receive({...audio,responseId:'next'});
+  expect(received.at(-1).type).toBe('session.output_audio.delta');
+});
+
+test('Чтение Gemini связывает PCM и продолжение расшифровки с одним ответом',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  wire.receive({...prelude,delta:'Парк Победы и '});
+  wire.receive({...audio,responseId:'4'});
+  const count=received.length;
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького'});
+  wire.receive({...audio,responseId:'5'});
+  expect(received).toHaveLength(count);
+  wire.receive({...prelude,responseId:'4',delta:'Парк Горького'});
+  expect(received.at(-1)).toEqual({type:'session.output_transcript.delta',delta:'Парк Горького'});
+});
+
+test('Повтор функции до начала чтения не меняет поручение и не теряет начало ответа',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  wire.receive({...toolCall,callId:'again',responseId:'4'});
+  expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
+  expect(wire.sent.at(-1).item.callId).toBe('again');
+  expect(wire.sent.at(-1).item.output).not.toContain('Парк Победы');
+  const count=received.length;
+  wire.receive({...prelude,delta:'Парк'});
+  wire.receive({...audio,responseId:'4'});
+  wire.receive({...prelude,responseId:'4',delta:'Парк Победы и '});
+  expect(received).toHaveLength(count);
+  wire.receive({...audio,responseId:'5'});
+  wire.receive({...prelude,responseId:'6',delta:'чужой ответ'});
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького'});
+  expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького']);
+});
+
+test('Повтор функции после префикса сохраняет его без склейки со старым или промежуточным ответом',async()=>{
+  const {wire,received,send}=await connect();
+  wire.receive(ready);
+  wire.receive(input('Прочитай последний отчёт'));
+  wire.receive(toolCall);
+  send({...result,content:JSON.stringify({read_verbatim:'Парк Победы и Парк Горького'})});
+  const count=received.length;
+  wire.receive({...prelude,delta:'Парк Победы и '});
+  wire.receive({...toolCall,callId:'again',responseId:'4'});
+  wire.receive({...prelude,delta:'Пар'});
+  wire.receive({...prelude,responseId:'4',delta:'Парк'});
+  wire.receive({...audio,responseId:'4'});
+  expect(received).toHaveLength(count);
+  wire.receive({...audio,responseId:'5'});
+  wire.receive({...prelude,responseId:'6',delta:'чужой ответ'});
+  wire.receive({...prelude,responseId:'5',delta:'Парк Горького.'});
+  expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького.']);
+  expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
+});

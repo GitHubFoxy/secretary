@@ -40,7 +40,7 @@ async function connect() {
   ws.onmessage = e => received.push(JSON.parse(e.data));
   expect(ws.readyState).toBe(0);
   await Bun.sleep(0);
-  const wire = connections[0];
+  const wire = connections.at(-1)!;
   wire.readyState = 1;
   wire.onopen!();
   expect(opened).toBe(true);
@@ -196,7 +196,17 @@ test('Vercel V4 → подтверждённое поручение → резу
       w.receive({type:'response-created',responseId});
       w.receive({type:'response-done',responseId,status:'completed'});
     };
+    const delegate=(id:string)=>{
+      expect(w.sent.at(-2).config.providerOptions.tool_choice).toBe('required');
+      const count=events.length;
+      w.receive({...created,responseId:'fn-'+id});
+      w.receive({...argsDone,responseId:'fn-'+id,callId:'call-'+id});
+      expect(events.slice(count).some(e=>e.kind==='proposal')).toBeFalse();
+      done('fn-'+id);
+      expect(w.sent.at(-1).config.providerOptions.tools).toEqual([]);
+    };
     const id=say('Поручи проверить сумму два плюс два');
+    delegate(id);
     const offer=events.at(-1);
     expect(offer.kind).toBe('proposal');
     expect(turns).toHaveLength(0);
@@ -211,11 +221,14 @@ test('Vercel V4 → подтверждённое поручение → резу
     turns[1].finish(true);
     await Bun.sleep(0);
     const check=say('Статус поручения номер '+live.list()[0].id);
+    delegate(check);
     await stream.decision(events.at(-1));
     expect(events.at(-1).preview).toContain('Ответ четыре');
     expect(JSON.stringify(w.sent)).not.toContain('Ответ четыре');
     await stream.decision(events.at(-1));
     expect(w.sent.at(-1).options.instructions).toContain('Ответ четыре');
+    expect(w.sent.filter(e=>e.item?.type==='function-call-output').map(e=>e.item.callId))
+      .toEqual(['call-'+id,'call-'+check]);
     done(check);
     const responseId=say('Расскажи о море');
     w.receive({type:'response-created',responseId});
@@ -223,4 +236,144 @@ test('Vercel V4 → подтверждённое поручение → резу
     expect(w.sent.at(-1).type).toBe('response-cancel');
     expect(live.list()).toHaveLength(1);
   } finally {rt.close(owner); calls.close(owner); db.close();}
+});
+
+const tool = {type:'function',name:'delegate_to_secretary',description:'Запросить подтверждение',
+  parameters:{type:'object',properties:{},additionalProperties:false}};
+const ask = {type:'response.create',response:{instructions:'Запроси подтверждение',output_modalities:['text'],
+  metadata:{turn:'t'},tools:[tool],tool_choice:'required'}};
+const created = {type:'response-created',responseId:'r'};
+const argsDone = {type:'function-call-arguments-done',responseId:'r',callId:'c',name:tool.name,arguments:'{}'};
+const call = {type:'function_call',name:tool.name,arguments:'{}',call_id:'c'};
+const done = {type:'response-done',responseId:'r',status:'completed'};
+const answer = {type:'conversation.item.create',item:{type:'function_call_output',call_id:'c',output:'Не подтверждено'}};
+
+test('V4 OpenAI — обязательная функция на один ход, результат только по явной команде',async()=>{
+  const {wire,received,send} = await connect();
+  send(ask);
+  expect(wire.sent).toEqual([
+    {type:'session-update',config:{tools:[tool],providerOptions:{tool_choice:'required'}}},
+    {type:'response-create',options:{instructions:ask.response.instructions,modalities:['text'],metadata:{turn:'t'}}},
+  ]);
+  wire.receive(created);
+  wire.receive(created);
+  wire.receive({...argsDone,responseId:'other',callId:'other'});
+  wire.receive({type:'function-call-arguments-delta',responseId:'r',callId:'c',delta:'{'});
+  wire.receive(argsDone);
+  wire.receive(argsDone);
+  send(answer);
+  expect(received).toEqual([{type:'response.created',response:{id:'r'}}]);
+  expect(wire.sent).toHaveLength(2);
+  wire.receive(done);
+  wire.receive(argsDone);
+  wire.receive(done);
+  expect(received.slice(1)).toEqual([{type:'response.done',response:{id:'r',status:'completed',output:[call]}}]);
+  expect(wire.sent[2]).toEqual({type:'session-update',config:{providerOptions:{tools:[],tool_choice:'auto'}}});
+  send({...answer,item:{...answer.item,call_id:'other'}});
+  expect(()=>send({type:'response.create'})).toThrow();
+  expect(wire.sent).toHaveLength(3);
+  send(answer);
+  send(answer);
+  expect(wire.sent.slice(3)).toEqual([{type:'conversation-item-create',
+    item:{type:'function-call-output',callId:'c',output:answer.item.output}}]);
+  send({type:'response.create'});
+  expect(wire.sent.at(-1)).toEqual({type:'response-create'});
+});
+
+test('готовый raw.output без промежуточного события и повтор call_id в другом ответе',async()=>{
+  const {wire,ws,received,send} = await connect();
+  for (const id of ['r','other']) {
+    send(ask);
+    wire.receive({...created,responseId:id});
+    wire.receive({...done,responseId:id,raw:{response:{id,status:'completed',output:[{type:'reasoning'},{...call,status:'completed'},{type:'message'}]}}});
+    if (id === 'r') send(answer);
+  }
+  expect(received.filter(e=>e.type==='response.done')).toEqual([
+    {type:'response.done',response:{id:'r',status:'completed',output:[call]}},
+  ]);
+  expect(ws.readyState).toBe(3);
+});
+
+for (const [reason,bad] of Object.entries({
+  name:{...argsDone,name:'unexpected'}, arguments:{...argsDone,arguments:'{'}, id:{...argsDone,callId:'different'},
+  response:{...done,raw:{response:{id:'other',output:[call]}}},
+  status:{...done,raw:{response:{status:'incomplete',output:[call]}}},
+  mixed:{...done,raw:{response:{output:[call,{type:'custom_tool_call'}]}}},
+  disguised:{...done,raw:{response:{output:[{...call,type:'custom_tool_call'}]}}},
+  malformed:{...done,raw:{response:{output:[null,call]}}},
+  multiple:{...done,raw:{response:{output:[call,call]}}},
+  conflict:{...done,raw:{response:{output:[{...call,arguments:'{"x":1}'}]}}},
+})) test('неоднозначный вызов не выдаётся клиенту — '+reason,async()=>{
+  const {wire,ws,received,send} = await connect();
+  send(ask);
+  wire.receive(created);
+  wire.receive(argsDone);
+  wire.receive(bad);
+  wire.receive(done);
+  expect(ws.readyState).toBe(3);
+  expect(received).toHaveLength(1);
+  expect(()=>send(answer)).toThrow();
+});
+
+test('отмена до завершения и позднее completed не дают права отправить результат',async()=>{
+  const {wire,received,send} = await connect();
+  send(ask);
+  wire.receive(created);
+  wire.receive(argsDone);
+  send({type:'response.cancel',response_id:'r'});
+  wire.receive({...done,raw:{response:{output:[call]}}});
+  expect(received.at(-1).response).toEqual({id:'r',status:'cancelled',output:[]});
+  send(answer);
+  send({type:'response.create'});
+  expect(wire.sent.map(e=>e.type)).toEqual(['session-update','response-create','response-cancel','session-update','response-create']);
+});
+
+test('обрыв после аргументов не завершает вызов и не переносит результат в другой сокет',async()=>{
+  const {wire,received,send} = await connect();
+  send(ask);
+  wire.receive(created);
+  wire.receive(argsDone);
+  wire.close();
+  wire.receive(done);
+  expect(received).toHaveLength(1);
+  const next = await connect();
+  next.send(answer);
+  expect(next.wire.sent).toEqual([]);
+});
+
+test('неизвестный результат отправки не допускает повторной записи',async()=>{
+  const {wire,ws,send} = await connect();
+  send(ask);
+  wire.receive(created);
+  wire.receive(argsDone);
+  wire.receive(done);
+  let attempts = 0;
+  wire.send = ()=>{ attempts++; throw Error('interrupted'); };
+  expect(()=>send(answer)).toThrow();
+  expect(()=>send(answer)).toThrow();
+  expect(attempts).toBe(1);
+  expect(ws.readyState).toBe(3);
+});
+
+test('без явного выбора единственной разрешённой функции делегирования нет',async()=>{
+  const {wire,received,send} = await connect();
+  for (const patch of [{tools:[]},{tools:[tool,tool]},{tools:[{...tool,name:'other'}]},{tool_choice:'auto'}])
+    expect(()=>send({...ask,response:{...ask.response,...patch}})).toThrow();
+  wire.receive(argsDone);
+  wire.receive({...done,raw:{response:{output:[call]}}});
+  send(answer);
+  expect(received).toEqual([]);
+  expect(wire.sent).toEqual([]);
+});
+
+test('после обрыва между response.done и решением результат не отправляется',async()=>{
+  const {wire,ws,send} = await connect();
+  send(ask);
+  wire.receive(created);
+  wire.receive(argsDone);
+  wire.receive(done);
+  wire.close();
+  expect(ws.readyState).toBe(3);
+  expect(()=>send(answer)).toThrow();
+  expect(wire.sent.some(e=>e.type==='conversation-item-create')).toBe(false);
 });

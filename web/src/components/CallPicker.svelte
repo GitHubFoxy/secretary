@@ -8,11 +8,11 @@
   let query = $state('');
   let provider = $state('');
   const current = $derived(options.find(item => item.id === value));
-  const sources = Object.keys(providers);
+  const sources = $derived(Object.keys(providers).filter(source=>source!=='vercel' || options.some(item=>billingSource(item.id)===source)));
   const results = $derived(options.filter(item => {
     const source = billingSource(item.id);
     return (voice || !provider || source === provider) &&
-      (voice ? item.id : providers[source] + ' ' + callName(item)).toLowerCase().includes(query.trim().toLowerCase());
+      (voice ? item.id : providers[source] + ' ' + callName(item) + ' ' + (item.name || '')).toLowerCase().includes(query.trim().toLowerCase());
   }));
 
   function open() {

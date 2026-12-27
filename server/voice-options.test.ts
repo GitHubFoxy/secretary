@@ -116,3 +116,53 @@ test('ключи голоса доступны Host, но не наследую�
   `], {cwd:import.meta.dir, env:Object.fromEntries(keys.map(key=>[key,'fixture'])), stderr:'inherit'});
   expect(await child.exited).toBe(0);
 });
+
+test('Vercel читает только закрытый файл владельца и убирает путь из окружения', async () => {
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync('/tmp/voice-key-');
+  try {
+    const path = dir+'/key';
+    fs.writeFileSync(path,'fixture\n',{mode:0o600});
+    fs.symlinkSync(path,dir+'/link');
+    async function check(file:string, expected?:string, direct?:string) {
+      const child = Bun.spawn([process.execPath,'-e',`
+        import {voiceEnv} from './voice-env';
+        if (voiceEnv.SECRETARY_VERCEL_VOICE_KEY !== ${JSON.stringify(expected)} ||
+            process.env.SECRETARY_VERCEL_VOICE_KEY_FILE || process.env.SECRETARY_VERCEL_VOICE_KEY) process.exit(1);
+      `],{cwd:import.meta.dir,env:{SECRETARY_VERCEL_VOICE_KEY_FILE:file,SECRETARY_VERCEL_VOICE_KEY:direct}});
+      expect(await child.exited).toBe(0);
+    }
+    await check(path,'fixture');
+    await check(path,'explicit','explicit');
+    await check(dir+'/link');
+    await check(dir+'/missing');
+    fs.writeFileSync(path,'bad\nvalue');
+    await check(path);
+    fs.writeFileSync(path,'fixture');
+    fs.chmodSync(path,0o644);
+    await check(path);
+  } finally { fs.rmSync(dir,{recursive:true}); }
+});
+
+test('Отмена чтения останавливает Piper, даже если процесс игнорирует SIGTERM', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'voice-piper-'));
+  try {
+    const child = Bun.spawn([process.execPath, '-e', String.raw`
+      import {piperReport} from './speech';
+      import {chmodSync,existsSync} from 'node:fs';
+      const root=process.env.HOME+'/.secretary/tts/';
+      const bin=root+'piper/piper';
+      await Bun.write(bin, '#!/bin/sh\ntrap "" TERM\n: > "$HOME/ready"\nexec /bin/sleep 3\n');
+      chmodSync(bin,0o700);
+      for(const suffix of ['', '.json']) await Bun.write(root+'ru_RU-dmitri-medium.onnx'+suffix,'fixture');
+      const controller=new AbortController();
+      const result=piperReport('Проверка',controller.signal).then(()=>false,()=>true);
+      const start=Date.now();
+      while(!existsSync(process.env.HOME+'/ready') && Date.now()-start<1000) await Bun.sleep(10);
+      if(!existsSync(process.env.HOME+'/ready')) process.exit(1);
+      controller.abort();
+      if(!await result || Date.now()-start>2000) process.exit(1);
+    `],{cwd:import.meta.dir,env:{HOME:home},stderr:'inherit'});
+    expect(await child.exited).toBe(0);
+  } finally { await rm(home,{recursive:true,force:true}); }
+});

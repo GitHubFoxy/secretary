@@ -1,3 +1,4 @@
+import {assignment, declined, salutation} from './voice-command';
 import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
 import type { LiveChat } from './live-chat';
@@ -214,6 +215,10 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
+    if (e.type==='session.output_audio.interrupted') {
+      this.report?.stop();
+      return this.send({kind:'interrupted'});
+    }
     if (e.type==='session.delegation.cancelled') {
       const id = e.delegation_id;
       if (typeof id !== 'string' || !id) return;
@@ -238,6 +243,8 @@ export class LiveBridge {
         !this.input.trim().replace(chatPrefix,'')) this.finishDictation();
     if (e.type === 'session.output_audio.delta' || e.type === 'session.output_transcript.delta') {
       if (this.proposal || this.busy || this.suppression) return false;
+      // Some providers start narrating a handoff before emitting the delegation.
+      if (assignment.test(this.input.trim().replace(salutation,''))) return false;
       if (this.partial) {
         // At most one input gap of 24 kHz PCM16 in base64, plus the transcript.
         if (typeof e.delta === 'string' && e.delta) {
@@ -390,7 +397,7 @@ export class LiveBridge {
       }
     }
     // A playback interruption is neither a task nor permission to cancel one.
-    if (interrupt.test(text) || (this.waiting && cancel.test(text))) {
+    if (declined(text) || interrupt.test(text) || (this.waiting && cancel.test(text))) {
       this.stopWaiting();
       return this.declineFunction(id);
     }
@@ -407,7 +414,9 @@ export class LiveBridge {
       return this.offer(id,body,'secretary',0,this.tasks.list(),undefined,true);
     }
     const tasks = this.tasks.list();
-    const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(text) ? 'cancel'
+    const command=text.replace(salutation,'');
+    const action = /^(?:пожалуйста[, ]+)?(?:отмени(?:те)?|останови(?:те)?)(?:\s|$)/iu.test(command) ? 'cancel'
+      : /^(?:запусти (?:в фоне|фоновую задачу)|попроси специалиста|создай (?:задачу|поручение)|поручи специалисту)(?:\s|[,:])/iu.test(command) ? 'start'
       : asksDelivery(text) ? 'secretary'
       : /памят|помнишь|запомни|вспомни|инструмент/iu.test(text) ? 'secretary'
       : /отч[её]т/iu.test(text) ? 'report'
@@ -520,14 +529,15 @@ export class LiveBridge {
           return;
         }
         this.sharedPrivateData = true;
-        if (action === 'report') {
-          const {data} = JSON.parse(payload);
+        const reading = action==='status' && this.requiredReply===p.id ? JSON.parse(payload).result : undefined;
+        if (action === 'report' || reading) {
+          const data = reading ?? JSON.parse(payload).data;
           this.flush();
           this.report?.stop();
-          this.report = new ReportPlayback(data,this.send);
+          this.report = new ReportPlayback(data,this.send,!!reading);
           this.emit({type:'result',liveTranscript:true,result:data});
         }
-        this.reply(p.id,payload);
+        this.reply(p.id,reading ? JSON.stringify({read_verbatim:reading}) : payload);
         this.send({kind:'task',message:'Данные переданы по вашему запросу'});
         return;
       }
@@ -585,7 +595,7 @@ class ReportPlayback {
   private transcript = '';
   private settled = false;
   private timer?: ReturnType<typeof setTimeout>;
-  constructor(private source:string, private send:Send) {}
+  constructor(private source:string, private send:Send, private verbatim=false) {}
 
   stop() {
     clearTimeout(this.timer);
@@ -614,7 +624,7 @@ class ReportPlayback {
   private wait() {
     clearTimeout(this.timer);
     this.timer = setTimeout(()=> {
-      const expected = spokenReport(this.source);
+      const expected = this.verbatim ? this.source : spokenReport(this.source);
       const normalize = (s:string)=>s.trim().replace(/\s+/gu,' ').normalize('NFC');
       const text = normalize(expected);
       const spoken = normalize(this.transcript);

@@ -326,3 +326,13 @@ test('Gemini Live передаёт PCM без commit и отключает зв�
   expect(m.commits).toBe(0);
   m.call.stop();
 });
+
+test('Отдельные Vercel-маршруты Live продолжают передавать непрерывную речь',()=>{
+  for (const id of ['voice-vercel/openai/gpt-live-1','voice-vercel/google/gemini-live-1']) {
+    const m=mock(id);
+    m.feed(silence,2);
+    expect(m.sent.length).toBe(2);
+    expect(m.commits).toBe(0);
+    m.call.stop();
+  }
+});

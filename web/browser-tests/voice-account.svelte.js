@@ -117,8 +117,10 @@ export async function checkVoiceAccount() {
     window.confirm=()=>true;
     await click('Отключить');
     await answer(take('disconnect','replaced'),false,'f');
-    check(!button('Native').disabled && button('Cascade').disabled,'Независимая конфигурация Host');
-    await click('Native');
+    check(button('Native').disabled && button('Cascade').disabled,'Нет автоматической замены недоступного маршрута');
+    check(savedRoute(host).other.id==='native','Сохранённый Native остаётся до ручной замены');
+    await select('Модель Native','host');
+    await frame();
     check(savedRoute(host).id==='host','Модель Host после отключения');
     check(requests.filter(t=>t==='realtimeModels').length===7 && requests.filter(t=>t==='cascadeCatalog').length===7,'Оба каталога обновлены');
     for (const [provider, title] of [['groq','Groq'],['livekit','LiveKit Inference']]) {

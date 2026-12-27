@@ -48,7 +48,14 @@
   {#if connected && realtime?.voiceAccount}
     <section class="divide-y divide-neutral-800 rounded-2xl border border-neutral-800 bg-neutral-900/50 text-sm text-neutral-200">
       {#each Object.entries(providers) as [provider,title]}
-        {#if provider === 'host'}
+        {#if provider === 'vercel'}
+          {#if catalog().direct.some(model => model.provider === 'vercel')}
+            <div class="flex flex-wrap justify-between gap-1 px-3 py-3">
+              <span>Vercel · через Host</span>
+              <span class="text-xs text-neutral-400">Звонки платные</span>
+            </div>
+          {/if}
+        {:else if provider === 'host'}
           <div class="flex items-center justify-between gap-2 px-3 py-2">
             <span>Host</span>
             <button class="icon-btn" aria-label="Обновить модели Host" disabled={changing || callActive} onclick={() => revision++}><Icon name="refresh" class="size-4" /></button>
