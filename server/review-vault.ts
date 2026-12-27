@@ -10,7 +10,12 @@ type Decision = {
   name:string; revision:number; decision:'approve'|'reject'|'revoke'|'restore';
   digest?:string; version?:number;
 };
+type Signal = { revision:number; digest:string; evidence:string; created:number; checksum:string };
+const windowMs = 30 * 86_400_000;
+const fingerprint = /^[0-9a-f]{64}$/;
+
 type State = {
+  blocked:Set<string>;
   revision:number; next:number; active:Draft|null; draft:Draft|null; approved:Map<number,Draft>;
 };
 type Event = {
@@ -33,7 +38,7 @@ function key(value:string) {
 }
 
 function empty():State {
-  return {revision:0,next:1,active:null,draft:null,approved:new Map()};
+  return {revision:0,next:1,active:null,draft:null,approved:new Map(),blocked:new Set()};
 }
 
 // The same transition rules validate stored history and incoming changes.
@@ -62,12 +67,14 @@ function apply(state:State, e:Event) {
       if (e.action==='approve') {
         state.approved.set(draft.version,draft);
         state.active = draft;
-      }
+      } else state.blocked.add(draft.digest);
       state.draft = null;
       break;
     }
     case 'revoke':
       check(state.active || state.draft);
+      if (state.active) state.blocked.add(state.active.digest);
+      if (state.draft) state.blocked.add(state.draft.digest);
       state.active = state.draft = null;
       break;
     default: throw Error('Неизвестное решение');
@@ -87,6 +94,11 @@ export class ReviewVault {
         version INTEGER, digest TEXT, content TEXT, restored INTEGER, created INTEGER NOT NULL,
         UNIQUE(scope,epoch,name,revision)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS review_vault_signals(
+        scope TEXT NOT NULL, epoch INTEGER NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL,
+        digest TEXT NOT NULL, evidence TEXT NOT NULL, created INTEGER NOT NULL, checksum TEXT NOT NULL,
+        PRIMARY KEY(scope,epoch,name)
+      ) STRICT;
       CREATE INDEX IF NOT EXISTS review_vault_history ON review_vault_log(scope,epoch,id);
     `);
   }
@@ -98,11 +110,17 @@ export class ReviewVault {
     const current = this.db.query<{epoch:number;head:string},[string]>(
       'SELECT epoch,head FROM review_vault_scopes WHERE scope=?');
     const seen = current.get(scope);
-    if (!seen) check(!this.db.query('SELECT 1 FROM review_vault_log WHERE scope=? LIMIT 1').get(scope));
     if (!seen || seen.epoch<epoch) {
-      this.db.run(`INSERT INTO review_vault_scopes VALUES(?,?,?)
-        ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,head=excluded.head
-        WHERE excluded.epoch>review_vault_scopes.epoch`,[scope,epoch,initial(scope,epoch)]);
+      this.db.transaction(()=>{
+        if (!current.get(scope)) {
+          check(!this.db.query(`SELECT 1 FROM review_vault_log WHERE scope=?
+            UNION ALL SELECT 1 FROM review_vault_signals WHERE scope=? LIMIT 1`).get(scope,scope));
+        }
+        this.db.run(`INSERT INTO review_vault_scopes VALUES(?,?,?)
+          ON CONFLICT(scope) DO UPDATE SET epoch=excluded.epoch,head=excluded.head
+          WHERE excluded.epoch>review_vault_scopes.epoch`,[scope,epoch,initial(scope,epoch)]);
+        this.db.run('DELETE FROM review_vault_signals WHERE scope=? AND epoch<?',[scope,epoch]);
+      }).immediate();
     }
     return this.db.transaction(()=>{
       const row = current.get(scope);
@@ -134,11 +152,43 @@ export class ReviewVault {
       active ? [{name,content:active.content,version:active.version}] : []));
   }
 
+  observe(scope:string,epoch:number,name:string,content:string,expectedRevision:number,evidence:string):boolean {
+    check(typeof evidence==='string' && fingerprint.test(evidence));
+    return this.offer(scope,epoch,name,content,expectedRevision,evidence);
+  }
+
   propose(scope:string,epoch:number,name:string,content:string,expected:number):void {
+    check(this.offer(scope,epoch,name,content,expected));
+  }
+
+  private offer(scope:string,epoch:number,name:string,content:string,expected:number,evidence?:string) {
     check(typeof content==='string' && Buffer.from(content).toString()===content);
-    this.write(scope,epoch,name,expected,state=>({
-      action:'propose',version:state.next,content,digest:sha(content),restored:null,
-    }));
+    const digest = sha(content);
+    return this.write(scope,epoch,name,expected,state=>{
+      // Apply current policy only to new proposals. Historical journal entries remain replayable.
+      if (state.draft) return null;
+      if (state.active?.digest===digest || state.blocked.has(digest)) {
+        if (evidence!==undefined) this.clearSignal(scope,epoch,name);
+        return null;
+      }
+      if (evidence!==undefined) {
+        const first = this.db.query<Signal,[string,number,string]>(`SELECT revision,digest,evidence,created,checksum
+          FROM review_vault_signals WHERE scope=? AND epoch=? AND name=?`).get(scope,epoch,name);
+        const checksum = (method:string,example:string,time:number) =>
+          sha(JSON.stringify([scope,epoch,name,expected,method,example,time]));
+        const now = Date.now();
+        if (first) check(first.revision===expected && first.checksum===checksum(first.digest,first.evidence,first.created));
+        this.db.run('DELETE FROM review_vault_signals WHERE scope=? AND created<=?',[scope,now-windowMs]);
+        if (first?.digest===digest && first.evidence===evidence) return null;
+        if (!first || first.digest!==digest || now<first.created || now-first.created>=windowMs) {
+          this.db.run(`INSERT OR REPLACE INTO review_vault_signals
+            (scope,epoch,name,revision,digest,evidence,created,checksum) VALUES(?,?,?,?,?,?,?,?)`,
+            [scope,epoch,name,expected,digest,evidence,now,checksum(digest,evidence,now)]);
+          return null;
+        }
+      }
+      return {action:'propose',version:state.next,content,digest,restored:null};
+    });
   }
 
   decide(scope:string,epoch:number,cmd:Decision):void {
@@ -158,19 +208,27 @@ export class ReviewVault {
     });
   }
 
+  private clearSignal(scope:string,epoch:number,name:string) {
+    this.db.run('DELETE FROM review_vault_signals WHERE scope=? AND epoch=? AND name=?',[scope,epoch,name]);
+  }
+
   private write(scope:string,epoch:number,name:string,expected:number,
-    change:(state:State)=>Omit<Event,'name'|'revision'|'created'>) {
+    change:(state:State)=>Omit<Event,'name'|'revision'|'created'>|null) {
     key(name);
-    this.access(scope,epoch,'immediate',(items,head)=>{
+    return this.access(scope,epoch,'immediate',(items,head)=>{
       const state = items.get(name) ?? empty();
       if (state.revision!==expected) throw Error('Обновите список навыков');
-      const e = {...change(state),name,revision:expected+1,created:Date.now()};
+      const event = change(state);
+      if (!event) return false;
+      const e = {...event,name,revision:expected+1,created:Date.now()};
       apply(state,e);
+      this.clearSignal(scope,epoch,name);
       // Bun's UTF-16 SQLite text binding strips a leading BOM. Bind the exact UTF-8 bytes.
       const bytes = e.content===null ? null : Buffer.from(e.content);
       this.db.run(`INSERT INTO review_vault_log(scope,epoch,name,revision,action,version,digest,content,restored,created)
         VALUES(?,?,?,?,?,?,?,CAST(? AS TEXT),?,?)`,[scope,epoch,name,e.revision,e.action,e.version,e.digest,bytes,e.restored,e.created]);
       this.db.run('UPDATE review_vault_scopes SET head=? WHERE scope=? AND epoch=?',[chain(head,e),scope,epoch]);
+      return true;
     });
   }
 }
