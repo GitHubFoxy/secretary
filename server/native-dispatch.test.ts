@@ -144,7 +144,7 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR â
     if (provider!=='host') {
       const outputs=frames.filter(f=>f.item?.type==='function_call_output');
       expect(outputs.map(f=>f.item.call_id)).toEqual(['tool-'+start,'tool-'+status]);
-      expect(outputs[1].item.output).toContain(result);
+      expect(JSON.parse(outputs[1].item.output)).toEqual({result});
     }
     const beforeResult=events.length;
     const mismatch=provider==='openai';
