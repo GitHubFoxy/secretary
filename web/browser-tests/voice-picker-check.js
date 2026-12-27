@@ -1,0 +1,66 @@
+import {svelte} from '@sveltejs/vite-plugin-svelte';
+import tw from '@tailwindcss/vite';
+import {build} from 'vite';
+const {chromium} = await import(process.env.PLAYWRIGHT || 'playwright-core');
+import assert from 'node:assert/strict';
+const [{output}]=await build({configFile:false,plugins:[svelte(),tw()],logLevel:'error',build:{cssCodeSplit:false,write:false,lib:{entry:'browser-tests/voice-picker.js',formats:['iife'],name:'testUI'}}});
+const browser=await chromium.launch({executablePath:'/usr/bin/chromium',args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+try {
+for(const width of [320,1280]){
+ const page=await browser.newPage({offline:true,viewport:{width,height:width===320?880:720}});
+ page.setDefaultTimeout(2200);
+ const errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('https://fixture.invalid/', route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}));
+ await page.goto('https://fixture.invalid/');
+ await page.addStyleTag({content:output.find(f=>f.fileName.endsWith('.css')).source});
+ await page.addScriptTag({content:output.find(f=>f.type==='chunk').code});
+ await page.evaluate(()=>testUI.checkVoiceAccount());
+ await page.evaluate(()=>{window.getRoute=testUI.showVoicePicker()});
+ const btn=name=>page.getByRole('button',{name,exact:true});
+ const click=name=>btn(name).click();
+ const dlg=page.getByRole('dialog');
+ const choose=t=>dlg.getByRole('button',{name:t}).click();
+ const route=()=>page.evaluate(()=>getRoute());
+ const shot=async label=>{
+   await page.mouse.move(0,0);
+   await page.evaluate(()=>Promise.all(document.getAnimations().map(a=>a.finished)));
+   assert(!await page.evaluate(()=>document.body.innerText.includes('00000000-')));
+   assert(await page.evaluate(()=>[...document.querySelectorAll('dialog[open],dialog[open] div,section')].every(e=>e.scrollWidth<=e.clientWidth)));
+   if (process.env.SHOTS) await page.screenshot({path:process.env.SHOTS+'/'+label+'-'+width+'.png'});
+ };
+ const scroll=()=>page.getByText('Звонки',{exact:true}).evaluate(el=>el.parentElement.scrollIntoView());
+ await click('Cascade');
+ assert((await route()).id.llm.startsWith('voice-livekit/'));
+ await scroll();
+ await shot('cascade');
+ await click('Модель (LLM)');
+ await shot('picker');
+ await choose(/^OpenAI API 1/);
+ await dlg.getByRole('searchbox').fill('gpt');
+ await shot('search');
+ await choose(/GPT-4/);
+ assert((await route()).id.llm.startsWith('voice-openai/'));
+ await click('Распознавание (ASR)');
+ await choose(/Whisper/);
+ await click('Голос');
+ await choose('River');
+ assert.equal((await route()).voice,'River');
+ await click('Озвучка (TTS)');
+ await choose(/TTS Mini/);
+ assert.equal((await route()).voice,'Cedar');
+ await click('Native');
+ await click('Модель Native');
+ await choose(/Host Realtime/);
+ assert.equal((await route()).id,'Realtime');
+ await click('Cascade');
+ assert((await route()).id.asr.startsWith('voice-groq/'));
+ await click('Native');
+ await click('LiveKit Inference');
+ await click('Добавить ключ');
+ await scroll();
+ await shot('livekit');
+ assert.deepEqual(errors,[]);
+ console.log(width,'OK');
+}
+}finally{await browser.close()}

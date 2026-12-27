@@ -1,6 +1,7 @@
 <script>
   import { nativeOnly, supportsRoute, callLabel } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
+  import CallPicker from './CallPicker.svelte';
   import VoicePreview from './VoicePreview.svelte';
 
   let {connected, locked, realtime, catalog, route, onchoose, compact = false} = $props();
@@ -54,23 +55,27 @@
 </script>
 
 {#snippet selector(label, kind, options, value)}
-  <label>
-    <span>{label}</span>
-    <select disabled={disabled || !options.length} value={value}
-      onchange={e => {
-        const id = e.currentTarget.value;
-        e.currentTarget.value = value;
-        select(kind, id);
-      }}>
-      {#if !options.some(o => o.id === value)}<option {value} disabled>Недоступно</option>{/if}
-      {#each options as item}
-        <option value={item.id}>{kind === "voice" ? item.id : callLabel(item)}</option>
-      {/each}
-    </select>
-  </label>
+  {#if !compact}
+    <CallPicker {label} {options} {value} {disabled} voice={kind === 'voice'} onchoose={id => select(kind, id)} />
+  {:else}
+    <label>
+      <span>{label}</span>
+      <select disabled={disabled || !options.length} value={value}
+        onchange={e => {
+          const id = e.currentTarget.value;
+          e.currentTarget.value = value;
+          select(kind, id);
+        }}>
+        {#if !options.some(o => o.id === value)}<option {value} disabled>Недоступно</option>{/if}
+        {#each options as item}
+          <option value={item.id}>{kind === "voice" ? item.id : callLabel(item)}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
 {/snippet}
 
-<div class="grid gap-2 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
+<div class="grid min-w-0 grid-cols-1 gap-1 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
       <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && available) || (compact && cascade && missing)}

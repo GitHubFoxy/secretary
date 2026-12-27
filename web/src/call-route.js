@@ -42,7 +42,7 @@ export function saveRoute(route, host) {
 
 export function directModels(list) {
   if (nativeOnly) list = list.filter(item => item?.id === nativeRoute.id);
-  return ordered('direct', list.filter(item => item?.id && item.available !== false && Array.isArray(item.voices) && item.voices.length));
+  return byProvider('direct', list.filter(item => item?.id && item.available !== false && Array.isArray(item.voices) && item.voices.length));
 }
 
 export function supportsVoice(catalog, id, voice) {
@@ -50,7 +50,7 @@ export function supportsVoice(catalog, id, voice) {
 }
 
 export function cascadeModels({asr, llm, tts}) {
-  const available = (kind, list) => ordered(kind, list.filter(item => item?.id && item.available !== false));
+  const available = (kind, list) => byProvider(kind, list.filter(item => item?.id && item.available !== false));
   return {
     asr:available('asr', asr),
     llm:available('llm', llm),
@@ -66,8 +66,23 @@ export function supportsRoute({direct, cascade}, id, voice) {
     supportsVoice(cascade.tts, id.tts, voice);
 }
 
-// Put the billing source first so it stays visible in a narrow native selector.
-export function callLabel({id,name}) {
-  const account = /^voice-openai\/[a-f0-9-]{36}\//.test(id);
-  return (account ? 'OpenAI API' : 'Host') + ' · ' + (name || id);
+export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host'};
+const accountPrefix = /^voice-(livekit|groq|openai)\/[a-f0-9-]{36}\//i;
+
+export function billingSource(id) {
+  return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';
+}
+
+export function callName({id,name}) {
+  return (name || id).replace(accountPrefix, '');
+}
+
+export function callLabel(item) {
+  return providers[billingSource(item.id)] + ' · ' + callName(item);
+}
+
+function byProvider(kind, list) {
+  const sources = Object.keys(providers);
+  const rank = item => sources.indexOf(billingSource(item.id));
+  return ordered(kind, list).sort((a,b) => rank(a) - rank(b));
 }

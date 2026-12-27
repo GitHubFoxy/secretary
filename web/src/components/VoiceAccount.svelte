@@ -1,16 +1,21 @@
 <script>
   import { onMount } from 'svelte';
 
-  let {realtime, callActive, onreload, changing = $bindable(false)} = $props();
+  import { providers } from '../call-route.js';
+  let {provider, realtime, callActive, onreload, changing = $bindable(false)} = $props();
+  const title = $derived(providers[provider]);
+  const livekit = $derived(provider === 'livekit');
+  let secretInput = $state();
   let account = $state(null);
   let error = $state('');
   let editing = $state(false);
   let loading = $state(false);
   let disposed = false;
-  let input;
+  let input = $state();
 
   function closeEditor() {
     if (input) input.value = '';
+    if (secretInput) secretInput.value = '';
     editing = false;
   }
 
@@ -25,24 +30,27 @@
 
   function run(action) {
     if (disposed || loading || (callActive && action !== 'status')) return;
-    let key;
+    let key, secret;
     if (action === 'connect') {
       key = input.value.trim();
       input.value = '';
-      if (!key) {
-        error = 'Введите API-ключ.';
+      if (livekit) {
+        secret = secretInput.value.trim();
+        secretInput.value = '';
+      }
+      if (!key || (livekit && !secret)) {
+        error = livekit ? 'Введите API Key и API Secret.' : 'Введите API-ключ.';
         return;
       }
-      if (!confirm(account.connected
-        ? 'Заменить API-ключ OpenAI на Host? Следующие звонки через него будут оплачиваться по новому ключу.'
-        : 'Сохранить API-ключ OpenAI на Host для звонков? Использование API оплачивается отдельно.')) return;
+      const actionLabel = account.connected ? 'Заменить' : 'Сохранить';
+      if (!confirm(`${actionLabel} данные ${title} на Host? Звонки оплачиваются по тарифу провайдера.`)) return;
     }
-    if (action === 'disconnect' && !confirm('Отключить ключ OpenAI API для звонков? Другие настройки Host сохранятся.')) return;
+    if (action === 'disconnect' && !confirm(`Отключить ${title} для звонков? Другие настройки Host сохранятся.`)) return;
     error = '';
     editing = false;
     loading = true;
     changing = action !== 'status';
-    finish(action, realtime.voiceAccount(action, key, account?.revision));
+    finish(action, realtime.voiceAccount(action, key, account?.revision, provider, secret));
   }
 
   async function finish(action, pending) {
@@ -55,7 +63,7 @@
       if (disposed) return;
       // Provider errors can contain credentials. Re-read before allowing another change.
       account = null;
-      error = action === 'status' ? 'Не удалось получить состояние OpenAI API.' : 'Не удалось подтвердить изменение. Проверьте состояние подключения.';
+      error = action === 'status' ? `Не удалось получить состояние ${title}.` : 'Не удалось подтвердить изменение. Проверьте состояние подключения.';
     } finally {
       if (!disposed) {
         loading = changing = false;
@@ -65,34 +73,45 @@
   }
 </script>
 
-<section class="space-y-2 rounded-2xl border border-neutral-800 bg-neutral-900/50 p-3 text-sm text-neutral-200">
-  <div class="flex flex-wrap items-center justify-between gap-1">
-    <h3 class="font-medium">OpenAI API</h3>
-    <span role="status" class="text-xs" class:text-emerald-300={account?.connected && !loading}>
-      {loading ? 'Проверяем…' : account?.connected ? 'Ключ подключён' : account ? 'Ключ не подключён' : 'Статус неизвестен'}
-    </span>
-  </div>
+<section class="space-y-2 px-3 pb-3 text-sm text-neutral-200">
+  <p role="status" class="text-xs text-neutral-300">
+    {#if loading}Загрузка…
+    {:else if !account}Статус неизвестен
+    {:else if !account.connected}Ключ не добавлен
+    {:else if livekit}Данные сохранены
+    {:else}Ключ подключён · Моделей {account.count}{/if}
+  </p>
   <div class="space-y-1 text-xs leading-5 text-neutral-400">
-    <p>Ключ хранится в файле на Host. Его могут читать процессы с правами вашего пользователя. OpenAI API оплачивается отдельно от подписки ChatGPT.</p>
-    <p>Другие подключения Host работают независимо.</p>
-    {#if account?.connected && !account.models.includes('gpt-4o-mini-transcribe')}
-      <p>Для Native через OpenAI нужна модель расшифровки gpt-4o-mini-transcribe.</p>
+    <p>Данные хранятся в файле на Host. Их могут читать процессы с правами вашего пользователя.</p>
+    {#if livekit}
+      <p class="text-amber-200">Проверка только при первом звонке. Бесплатной проверки нет.</p>
+    {:else if provider === 'openai'}
+      <p>API оплачивается отдельно от подписки ChatGPT.</p>
+      {#if account?.connected && !account.models.includes('gpt-4o-mini-transcribe')}
+        <p>Для Native нужна расшифровка gpt-4o-mini-transcribe.</p>
+      {/if}
+    {:else}
+      <p>Звонки расходуют квоту Groq.</p>
     {/if}
-    {#if account?.connected}<p>Моделей по ключу OpenAI · {account.count}</p>{/if}
   </div>
   {#if error}<p role="alert" class="text-xs text-amber-200">{error}</p>{/if}
   {#if editing && !callActive}
-    <label class="block">API-ключ OpenAI
+    <label class="block">{livekit ? 'API Key' : 'API-ключ ' + title}
       <input class="field mt-1" type="password" bind:this={input} autocomplete="off" autocapitalize="off" spellcheck="false" autocorrect="off" />
     </label>
+    {#if livekit}
+      <label class="block">API Secret
+        <input class="field mt-1" type="password" bind:this={secretInput} autocomplete="off" autocapitalize="off" spellcheck="false" autocorrect="off" />
+      </label>
+    {/if}
     <div class="flex flex-wrap gap-1">
-      <button class="btn" onclick={() => run('connect')}>{account.connected ? 'Заменить ключ' : 'Подключить'}</button>
+      <button class="btn" onclick={() => run('connect')}>{account.connected ? 'Заменить ключ' : 'Сохранить'}</button>
       <button class="btn-ghost" onclick={() => { closeEditor(); error = ''; }}>Отмена</button>
     </div>
   {:else}
     <div class="flex flex-wrap gap-1">
       {#if account}
-        <button class="btn" disabled={changing || callActive} onclick={() => editing = true}>{account.connected ? 'Сменить ключ' : 'Подключить OpenAI'}</button>
+        <button class="btn" disabled={changing || callActive} onclick={() => editing = true}>{account.connected ? 'Сменить ключ' : 'Добавить ключ'}</button>
         <button class="btn-ghost disabled:opacity-40" disabled={changing || callActive} onclick={() => account.connected ? run('refresh') : onreload()}>Обновить модели</button>
         {#if account.connected}
           <button class="px-3 py-2 text-red-300 disabled:opacity-40" disabled={changing || callActive} onclick={() => run('disconnect')}>Отключить</button>

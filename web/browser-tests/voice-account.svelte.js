@@ -27,10 +27,10 @@ export async function checkVoiceAccount() {
   const click = async name => { const el=button(name); check(el && !el.disabled,name); el.click(); await frame(); };
   const field = () => document.querySelector('input[type=password]');
   const visible = text => document.body.innerText.includes(text);
-  function take(action, revision) {
+  function take(action, revision, provider='openai') {
     check(pending.length === 1,'Один запрос');
     const req = pending.shift();
-    check(req.cmd.action === action && req.cmd.revision === revision && req.cmd.id===1,action);
+    check(req.cmd.action === action && req.cmd.revision === revision && req.cmd.id===1 && req.cmd.provider===provider,action);
     check(req.cmd.key === (action==='connect'?secret:undefined),'Ключ только при подключении');
     return req;
   }
@@ -40,34 +40,37 @@ export async function checkVoiceAccount() {
     await frame();
     check([...document.querySelectorAll('div,section')].every(e=>e.scrollWidth<=e.clientWidth),'Ширина');
   }
-  function select(label, value) {
-    const el = [...document.querySelectorAll('label')].find(e=>e.textContent.includes(label)).querySelector('select');
-    el.value=value;
-    el.dispatchEvent(new Event('change',{bubbles:true}));
+  async function select(label, value) {
+    document.querySelector('button[aria-label="'+label+'"]').click();
+    await frame();
+    const option = [...document.querySelectorAll('dialog[open] button')].find(el=>el.textContent.trim().endsWith(value));
+    check(option, label);
+    option.click();
   }
   const original = window.confirm;
   try {
     await frame();
+    await click('OpenAI API');
     await answer(take('status'),false,'a');
     check(visible('озвучка с голосом') && !visible('Выберите режим'), 'Неполный каталог');
-    await click('Подключить OpenAI');
+    await click('Добавить ключ');
     field().value=secret;
     window.confirm=()=>false;
-    await click('Подключить');
+    await click('Сохранить');
     check(!field().value && !pending.length,'Отмена');
     window.confirm=()=>true;
     const input=field();
     input.value=secret;
-    button('Подключить').click();
+    button('Сохранить').click();
     check(!input.value,'Очистка сразу');
     await answer(take('connect','a'),true,'b');
     await click('Native');
-    select('Голос','b');
+    await select('Голос','b');
     await frame();
     await click('Cascade');
-    select('Модель (LLM)','two');
+    await select('Модель (LLM)','two');
     await frame();
-    select('Голос','d');
+    await select('Голос','d');
     await frame();
     await click('Native');
     check(savedRoute(host).voice==='b','Сохранение Native');
@@ -79,7 +82,7 @@ export async function checkVoiceAccount() {
     field().value=secret;
     props.callActive=true;
     await frame();
-    check(!field() && !document.querySelector('button:enabled,select:enabled'),'Блокировка звонка');
+    check(!field() && !document.querySelector('button:enabled:not(dialog *)'),'Блокировка звонка');
     props.callActive=false;
     await frame();
     await click('Сменить ключ');
@@ -98,6 +101,7 @@ export async function checkVoiceAccount() {
     await frame();
     props.connected=true;
     await frame();
+    await click('OpenAI API');
     await answer(take('status'),true,'e');
     old.resolve({connected:false,revision:'old',models:[]});
     await frame();
@@ -117,6 +121,21 @@ export async function checkVoiceAccount() {
     await click('Native');
     check(savedRoute(host).id==='host','Модель Host после отключения');
     check(requests.filter(t=>t==='realtimeModels').length===7 && requests.filter(t=>t==='cascadeCatalog').length===7,'Оба каталога обновлены');
+    for (const [provider, title] of [['groq','Groq'],['livekit','LiveKit Inference']]) {
+      await click(title);
+      await answer(take('status',undefined,provider),false,'v1');
+      await click('Добавить ключ');
+      const fields = [...document.querySelectorAll('input[type=password]')];
+      const pair = provider==='livekit';
+      check(fields.length===(pair?2:1), title);
+      fields[0].value=secret;
+      if (pair) fields[1].value='fixture-second';
+      await click('Сохранить');
+      const req=take('connect','v1',provider);
+      check(req.cmd.secret===(pair?'fixture-second':undefined) && fields.every(el=>!el.value),'API Secret');
+      await answer(req,true,'v2');
+      if (pair) check(visible('только при первом звонке') && !visible('Ключ подключён'),'LiveKit не проверен');
+    }
     check(requests.every(t=>['voiceAccount','realtimeModels','cascadeCatalog'].includes(t)), 'Без запуска и прослушивания');
   } finally { window.confirm=original; await unmount(screen); }
 }
