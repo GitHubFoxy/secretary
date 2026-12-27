@@ -74,7 +74,11 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
       if (frames.at(-1)?.response?.tools) {
         expect(frames.at(-1).response.tool_choice).toBe('required');
         receive('response.created',{response:{id:'fn-'+id}});
+        const beforeAudio=events.length;
+        receive('response.output_audio.delta',{response_id:'fn-'+id,item_id:'commentary',delta:pcm});
+        expect(events.slice(beforeAudio).some(e=>e.kind==='audio')).toBeFalse();
         receive('response.done',{response:{id:'fn-'+id,status:'completed',output:[
+          {type:'message',role:'assistant'},
           {type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'tool-'+id},
         ]}});
       }
@@ -159,6 +163,10 @@ for (const [provider, model] of routes) test(`Native ${provider} ${model}: ASR �
     expect(proposals()).toHaveLength(3);
     expect(turns.filter(t => t.options.mcpRole === 'specialist')).toHaveLength(1);
     expect(live.list()).toHaveLength(1);
+    const refused=speak('Секретарь, не запускай поиск.');
+    expect(events.at(-1)).toMatchObject({kind:'done',turnId:refused});
+    expect(proposals()).toHaveLength(3);
+    expect(creates()).toHaveLength(4);
     const aborted=speak(request);
     const unconfirmed=proposals().at(-1);
     stream.cancel(0,aborted);
@@ -193,4 +201,16 @@ test('Gemini не предлагается на обычном шлюзе про
     SECRETARY_REALTIME_KEY:'synthetic',
   });
   expect((await rt.models({id:1})).models).toHaveLength(0);
+});
+
+test('Vercel: отдельный каталог, прежняя настройка сохраняется, ключ не выдаётся', async()=>{
+  const {db,live}=setup();
+  const rt=new Realtime(new VoiceCalls(db,()=>{}),()=>{},{
+    SECRETARY_REALTIME_MODEL:'old',SECRETARY_REALTIME_ENDPOINT:'wss://example.invalid/realtime',
+    SECRETARY_REALTIME_KEY:'synthetic-old',SECRETARY_VERCEL_VOICE_KEY:'synthetic-new',
+  },undefined,live);
+  const {models}=await rt.models({id:1});
+  expect(models.map(m=>m.id)).toEqual(['old','openai/gpt-live-1','google/gemini-live-1','openai/gpt-realtime-mini']);
+  expect(JSON.stringify(models)).not.toContain('synthetic');
+  await expect(rt.models({id:2})).rejects.toThrow();
 });
