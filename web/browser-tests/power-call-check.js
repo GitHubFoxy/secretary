@@ -138,7 +138,7 @@ try {
     push({...request,kind:'task',message:'Поручение принято'});
     await page.getByText('Поручение принято',{exact:true}).waitFor();
     const notice = page.getByText('Поручение принято',{exact:true});
-    await notice.evaluate(el=>Promise.all(el.closest('section').getAnimations({subtree:true})
+    await notice.evaluate(el=>Promise.allSettled(el.closest('section').getAnimations({subtree:true})
       .filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
     const face = await page.locator('.face').boundingBox();
     assert((await notice.boundingBox()).y > face.y + face.height);

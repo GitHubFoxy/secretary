@@ -139,7 +139,7 @@ async function check(sheet, width, scenario) {
     return;
   }
   async function capture(label) {
-    await call.evaluate(el=>Promise.all(el.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
+    await call.evaluate(el=>Promise.allSettled(el.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
     for (const control of [mic, sheet ? expand : exit]) {
       assert(await control.evaluate(el=>{
         const r=el.getBoundingClientRect();
@@ -206,11 +206,14 @@ async function check(sheet, width, scenario) {
         send({...stream,kind:'toolResult',value,notice:message});
         send({...stream,kind:'task',message:'Другая задача'});
         send({...stream,kind:'task',message});
-        const receipt = page.getByRole('dialog',{name:'Ответ инструмента'});
+        const receipt = page.getByRole('region',{name:'Ответ инструмента'});
         await receipt.waitFor();
+        await capture('result');
+        assert.equal(await page.locator('dialog[open],[aria-modal=true]:visible').count(),0);
         assert.equal(await receipt.locator('pre').textContent(), value);
         const warning = receipt.getByText(message,{exact:true});
         await warning.waitFor({timeout:3000});
+        assert.equal(await call.getByText(message,{exact:true}).count(),1);
         assert(await warning.evaluate(el => {
           const box = el.getBoundingClientRect();
           return el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
@@ -226,7 +229,7 @@ async function check(sheet, width, scenario) {
     const text = action === 'context' ? '' : 'Проверь отчёт за сегодня';
     const preview = 'Встреча в пятницу в 15:00.\n' + 'Текст для проверки. '.repeat(30);
     send({...stream,kind:'proposal',token:'abc',action,tasks:[],text,
-      ...(action === 'context' ? {preview} : {}),threads:[{id:1},{id:2,name:'Studio'}]});
+      ...(action === 'context' ? {preview} : {}),threads:[{id:1},{id:2,name:'Studio',folder:'/studio',node:'remote'}]});
     const reject = scenario === 'cancel' || scenario === 'unclear';
     if (scenario === 'unclear') {
       await call.getByText(/Уточните действие/).waitFor();
@@ -238,7 +241,18 @@ async function check(sheet, width, scenario) {
       if (action === 'secretary') assert.match(await card.innerText(),/#1 · Secretary/);
     }
     await capture(scenario);
-    if (scenario === 'disconnect') await socket.close();
+    if (scenario === 'send') {
+      await card.getByRole('button',{name:'Чат и текст'}).click();
+      const draft = call.getByRole('region',{name:'Передать в чат'});
+      assert.equal(await draft.getByLabel('Сообщение').inputValue(),text);
+      await draft.getByLabel('Чат',{exact:true}).selectOption({index:1});
+      assert.match(await draft.innerText(),/\/studio · remote/);
+      await draft.getByLabel('Сообщение').fill('Изменено');
+      await capture('dictation');
+      assert.equal(messages.length,0);
+      await draft.getByRole('button',{name:'Отправить'}).click();
+      await draft.waitFor({state:'hidden'});
+    } else if (scenario === 'disconnect') await socket.close();
     else if (scenario !== 'unclear') await card.getByText(reject ? 'Отклонить' : action === 'context' ? 'Передать' : 'Разрешить',{exact:true}).click();
     await card.waitFor({state:'hidden'});
     if (scenario === 'disconnect') assert.equal(messages.length,0);
@@ -247,7 +261,7 @@ async function check(sheet, width, scenario) {
       assert.equal(messages.length,1);
       const {requestId,...decision} = messages[0];
       assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'abc',action:reject?'reject':action,task:0,
-        text:reject?'':text,...(action === 'secretary' ? {thread:1} : {})});
+        text:reject?'':scenario === 'send'?'Изменено':text,...(action === 'secretary' ? {thread:2} : {})});
     }
     assert.deepEqual(errors, []);
     await page.close();
@@ -396,6 +410,7 @@ async function check(sheet, width, scenario) {
 }
 try {
   for (const width of [320,390,1280]) {
+    await check(false,width,'send');
     await check(false,width,'review');
     await check(false,width,'direct');
     await check(false,width,'preview');
