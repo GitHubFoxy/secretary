@@ -31,6 +31,8 @@ for(const width of [320,1280]){
  };
  const scroll=()=>page.getByText('Звонки',{exact:true}).evaluate(el=>el.parentElement.scrollIntoView());
  assert.equal((await route()).id,'');
+ assert.equal(await btn('Vercel').count(),0);
+ await page.getByText('Vercel · через Host',{exact:true}).waitFor();
  await click('Cascade');
  assert((await route()).id.llm.startsWith('voice-livekit/'));
  await scroll();
