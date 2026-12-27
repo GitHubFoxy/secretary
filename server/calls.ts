@@ -21,6 +21,8 @@ export class VoiceCalls {
     db.run('UPDATE voice_calls SET interrupted = 1 WHERE duration_ms IS NULL AND interrupted = 0');
   }
 
+  get busy() { return this.active.size > 0; }
+
   private announce(callId: string, cursor: number, durationMs: number | null) {
     this.publish({type:'message', sessionId:SECRETARY_ID, message:{kind:'call', callId, cursor, durationMs, hasTurns:hasCallTurns(this.db, SECRETARY_ID, callId)}});
   }

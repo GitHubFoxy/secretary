@@ -1,3 +1,4 @@
+import type {VoiceAccount} from './voice-account';
 import type { VoiceTools } from './voice-tools';
 import { pcmBytes, repeatedTurn, uuid, Cascade, Preview, type Pipeline, type Providers } from './cascade';
 import { voiceEnv } from './voice-env';
@@ -119,7 +120,8 @@ export class Realtime {
   constructor(private calls: VoiceCalls, private emit: Send, env: Record<string, string | undefined> = voiceEnv,
     private connect = (url: URL, key: string) => new WebSocket(url.href, {headers:{Authorization:'Bearer ' + key}}),
     private tasks?:LiveTasks, private chat?:LiveChat, private cloud?:Providers,
-    private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools) {
+    private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools,
+    private account?:VoiceAccount) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
   }
@@ -136,10 +138,11 @@ export class Realtime {
 
   async models({id}: {id:number}) {
     if (id !== SECRETARY_ID) throw new Error('Только для Secretary');
-    if (!this.config) return {models:[]};
-    if (this.config.live) return {models:this.tasks ? [{id:this.config.model,name:this.config.model,voices:['default']}] : []};
-    const {model} = this.config;
-    return {models:[{id:model, name:model, voices}]};
+    const models = (this.account?.options('native') ?? []).map(item=>({...item, voices}));
+    const config = this.config;
+    if (config && (!config.live || this.tasks))
+      models.unshift({id:config.model, name:config.model, voices:config.live ? ['default'] : voices});
+    return {models};
   }
 
   start(cmd: Call & {model:string|Pipeline; voice:string}, send: Send) {
@@ -160,7 +163,12 @@ export class Realtime {
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
     }
-    const config = this.config;
+    const route = this.account?.options('native').find(item=>item.id === cmd.model);
+    const auth = route && this.account?.resolve(route.id);
+    const config = route && auth ? {
+      url:new URL('wss://api.openai.com/v1/realtime?model=' + encodeURIComponent(auth.model)),
+      key:auth.key, model:route.id, live:false,
+    } : this.config;
     if (!config || cmd.model !== config.model || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined);

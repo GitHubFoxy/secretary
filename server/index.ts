@@ -1,3 +1,5 @@
+import { VoiceAccount } from './voice-account';
+import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
@@ -127,11 +129,15 @@ function stopRecognition(send: Client) {
 }
 const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
+const voiceAccount = new VoiceAccount(homedir() + '/.config/secretary/voice-openai.json', () => calls.busy);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
-  catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
+  catalog:()=>({...mediaCatalog(voiceAccount),llm:llmCatalog(voiceAccount)}),
+  openAsr:id=>openAsr(id,voiceAccount),
+  speakCloud:(...args)=>speakCloud(...args,voiceAccount),
+  generateCloud:(...args)=>generateCloud(...args,voiceAccount),
 }, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
-}),display,callId));
+}),display,callId),voiceAccount);
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
@@ -221,6 +227,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     }
     return stream.asr.handle(cmd);
   },
+  voiceAccount: cmd => voiceAccount.command(cmd),
   cascadeCatalog: cmd => realtime.catalog(cmd),
   cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
