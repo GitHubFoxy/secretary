@@ -116,3 +116,30 @@ test('ключи голоса доступны Host, но не наследую�
   `], {cwd:import.meta.dir, env:Object.fromEntries(keys.map(key=>[key,'fixture'])), stderr:'inherit'});
   expect(await child.exited).toBe(0);
 });
+
+test('Vercel читает только закрытый файл владельца и убирает путь из окружения', async () => {
+  const fs = await import('node:fs');
+  const dir = fs.mkdtempSync('/tmp/voice-key-');
+  try {
+    const path = dir+'/key';
+    fs.writeFileSync(path,'fixture\n',{mode:0o600});
+    fs.symlinkSync(path,dir+'/link');
+    async function check(file:string, expected?:string, direct?:string) {
+      const child = Bun.spawn([process.execPath,'-e',`
+        import {voiceEnv} from './voice-env';
+        if (voiceEnv.SECRETARY_VERCEL_VOICE_KEY !== ${JSON.stringify(expected)} ||
+            process.env.SECRETARY_VERCEL_VOICE_KEY_FILE || process.env.SECRETARY_VERCEL_VOICE_KEY) process.exit(1);
+      `],{cwd:import.meta.dir,env:{SECRETARY_VERCEL_VOICE_KEY_FILE:file,SECRETARY_VERCEL_VOICE_KEY:direct}});
+      expect(await child.exited).toBe(0);
+    }
+    await check(path,'fixture');
+    await check(path,'explicit','explicit');
+    await check(dir+'/link');
+    await check(dir+'/missing');
+    fs.writeFileSync(path,'bad\nvalue');
+    await check(path);
+    fs.writeFileSync(path,'fixture');
+    fs.chmodSync(path,0o644);
+    await check(path);
+  } finally { fs.rmSync(dir,{recursive:true}); }
+});
