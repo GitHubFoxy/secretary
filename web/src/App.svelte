@@ -34,7 +34,7 @@
   import { createSpeechPlayer } from './speech.js';
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
-  import LiveProposal from './components/LiveProposal.svelte';
+  import {reviewProposal} from './live-tools.js';
   import { powerCall, powerMicrophoneAllowed } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
@@ -98,7 +98,14 @@
 
   let checkingStart = null;
   async function receiveProposal(item) {
-    if (!item.handsFree || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
+    item.review = reviewProposal(item);
+    if (!item.review) {
+      checkingStart = null;
+      proposal = item;
+      realtime.event({...item, kind:'task', message:'Уточните действие и детали голосом. Ничего не выполнено.'});
+      return decideProposal(item, {action:'reject', task:0, text:''});
+    }
+    if (item.handsFree !== true || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
       checkingStart = null;
       proposal = item;
       return;
@@ -1207,13 +1214,9 @@
     {#key chatAction.key}
       <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
     {/key}
-  {:else if proposal}
-    {#key proposal.token}
-      <LiveProposal {proposal} ondecide={decideProposal} />
-    {/key}
   {/if}
   {#key routeHost}
-    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+    <VoiceMode proposal={toolResult || chatAction ? null : proposal} ondecide={decideProposal} {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
   {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}

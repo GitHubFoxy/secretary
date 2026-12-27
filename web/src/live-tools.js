@@ -1,6 +1,6 @@
 export const toolLabels = {
   android_action: 'Действие на Android',
-  list: 'Показать треды', send: 'Отправить сообщение в тред', read: 'Прочитать тред',
+  list: 'Показать треды', send: 'Отправить сообщение', read: 'Прочитать тред',
   memory_search: 'Найти в памяти', auto_skill: 'Применить навык сводки',
   stop: 'Остановить выполнение в треде', recall: 'Найти в истории',
   schedule_list: 'Показать расписания', schedule_add: 'Создать расписание',
@@ -11,7 +11,7 @@ export const toolLabels = {
 };
 
 const labels = {
-  id: 'Идентификатор', session_id: 'Номер треда', message: 'Сообщение', text: 'Текст',
+  action: 'Действие', target: 'Приложение', id: 'Идентификатор', session_id: 'Номер треда', message: 'Сообщение', text: 'Текст',
   query: 'Поисковый запрос', limit: 'Количество сообщений', hidden: 'Только скрытые',
   cron: 'Повторять (cron, время сервера)', at: 'Однократно (ISO 8601 с часовым поясом)',
   title: 'Заголовок', content: 'Содержание', body: 'Текст заметки', name: 'Название',
@@ -69,4 +69,74 @@ export function toolDecision(tool, fields, values, threads) {
   if (tool.name === 'schedule_add' && fields.some(f => ['cron','at'].includes(f.key)) &&
       Boolean(args.at) === Boolean(args.cron)) return null;
   return {action:'tool', name:tool.name, args};
+}
+
+const actions = {
+  start:'Создать поручение', followup:'Дополнить поручение', cancel:'Остановить поручение',
+  secretary:'Отправить в чат', status:'Статус поручения', context:'Контекст чата', report:'Последний отчёт',
+};
+
+function target(list, id) {
+  if (!Number.isSafeInteger(id) || id < 1) return;
+  const matches = list.filter(item => item.id === id);
+  if (matches.length !== 1) return;
+  const item = matches[0];
+  return ['#' + id, item.name, item.folder, item.node].filter(Boolean).join(' · ');
+}
+
+// Build the read-only summary and the wire decision from the same validated values.
+export function reviewProposal(p) {
+  const {action, tasks = [], threads = [], tool, preview} = p;
+  if (typeof action !== 'string' || !Array.isArray(tasks) || !Array.isArray(threads)) return;
+  if (p.thread !== undefined && action !== 'secretary') return;
+  if (action === 'tool') {
+    if (!tool || preview != null || !Array.isArray(p.tools) || !tool.args || Array.isArray(tool.args) || typeof tool.args !== 'object') return;
+    const schema = availableTools(p.tools).find(t => t.name === tool.name);
+    if (!schema) return;
+    const fields = fieldsFor(schema);
+    const specialists = threads.filter(t => t.id !== 1 && !t.live);
+    const decision = toolDecision(schema, fields, safeArgs(tool.args, fields), specialists);
+    if (!decision || Object.keys(decision.args).length !== Object.keys(tool.args).length) return;
+    const {name, args} = decision;
+    if ((tool.requiresTarget || ['read','stop','send'].includes(name)) && !args.id) return;
+    if (name === 'send' && !args.message && !args.text) return;
+    if (name === 'android_action' && (!args.action || !args.target)) return;
+    const rows = [];
+    if (name === 'android_action') rows.push(['', 'На устройстве этого звонка']);
+    for (const {key, label, thread} of fields) {
+      if (!Object.hasOwn(args, key)) continue;
+      const value = thread ? target(threads, args[key]) : String(args[key]);
+      if (!value) return;
+      rows.push([thread ? 'Чат' : label, value]);
+    }
+    if (name === 'schedule_add' && args.session_id === undefined) {
+      if (!target(threads, 1)) return;
+      rows.unshift(['Чат', '#1 · Secretary']);
+    }
+    return {title:toolLabels[name], rows, decision};
+  }
+  if (tool || !Object.hasOwn(actions, action)) return;
+  const sharing = ['status','context','report'].includes(action);
+  if (preview != null && (!sharing || typeof preview !== 'string' || !preview.trim())) return;
+  const text = p.text ?? '';
+  if (typeof text !== 'string' || text.length > 4000) return;
+  if (['start','followup','secretary'].includes(action) && !text.trim()) return;
+  const decision = {action, task:0, text};
+  const rows = [];
+  if (['followup','status','cancel'].includes(action)) {
+    const task = target(tasks, p.task);
+    if (!task) return;
+    decision.task = p.task;
+    rows.push(['Поручение',task]);
+  }
+  if (action === 'secretary') {
+    const thread = p.thread === undefined ? 1 : p.thread;
+    const chat = target(threads,thread);
+    if (!chat) return;
+    decision.thread = thread;
+    rows.push(['Чат',thread === 1 ? '#1 · Secretary' : chat]);
+  }
+  if (preview) rows.push(['Голосовому сервису',preview]);
+  else if (text) rows.push(['',text]);
+  return {title:actions[action],rows,decision,confirm:sharing ? preview ? 'Передать' : 'Посмотреть' : 'Разрешить'};
 }

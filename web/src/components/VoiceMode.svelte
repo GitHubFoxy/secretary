@@ -2,6 +2,7 @@
   import { realtimeCall, rate } from '../realtime-call.js';
   import { watchCallAudioRoute } from '../call-audio-route.js';
   import { resumeAudio } from '../speech.js';
+  import LiveProposal from './LiveProposal.svelte';
   import CallModel from './CallModel.svelte';
   import { callCatalog } from '../call-catalog.svelte.js';
   import worklet from '../realtime-worklet.js?url&no-inline';
@@ -12,7 +13,7 @@
   import Icon from './Icon.svelte';
   import { VAD, voiceActivity, initialVoiceActivity } from '../voice-vad.js';
   let {
-    routeHost, delegated, realtime, view, onview, onprofile,
+    proposal, ondecide, routeHost, delegated, realtime, view, onview, onprofile,
     connected = false, openedAt = performance.now(), onstart, powerCheck, onlistening, onphoto, oncamera, onclose,
   } = $props();
 
@@ -271,8 +272,23 @@
         <p role="status">Поручение №{delegated.id} · {delegated.status === 'running' ? 'в работе' : 'см. чат'}</p>
       {/if}
       {#if taskNotice}<p role="status" class="line-clamp-2 break-words">{taskNotice}</p>{/if}
+      {#if proposal}
+        {#key proposal.token}
+          <LiveProposal {proposal} {ondecide} />
+        {/key}
+      {/if}
       {#if !nativeOnly && checked}
-        <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
+        {#snippet settings()}
+          <CallModel compact {connected} locked={routeBusy} catalog={catalog()} {route} onchoose={choose} />
+        {/snippet}
+        {#if proposal}
+          <details>
+            <summary class="cursor-pointer leading-[44px]">Модель звонка</summary>
+            {@render settings()}
+          </details>
+        {:else}
+          {@render settings()}
+        {/if}
       {/if}
       {#if issue}<p role="alert" class="font-medium text-white">{issue}</p>{/if}
       {#if connected && model && unavailable && checked}
