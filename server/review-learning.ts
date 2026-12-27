@@ -38,15 +38,15 @@ export function reviewLearning(store:ReviewVault,context:Omit<Solution,'revision
   const correction=!!match?.[1];
   if(correction&&!current?.active)return;
   const approved=!confirm&&!correction&&!check&&store.approved(scope,epoch).find(x=>x.name===name);
-  const source=input.replace(/Без инструментов[.]?$/iu,'').trim();
-  const eligible=safe(source,1300)&&!/(?:не сохраня|не запомина|не учись|не обуча|не надо сохраня|не нужно запомина|запрещ|без сохран|не (?:нужно |надо |стоит )?(?:учить|учиться|сохра|запом|обуч)|однократ|лишь сейчас|разов|единожды|только (?:сейчас|один раз|сегодня|в этот раз)|[?])/iu.test(source);
+  const source=exampleText(input);
+  const eligible=safe(source,1300)&&!/(?:^|[^\p{L}])(?:не|нет|нельзя|никогда|запрет|запрещаю|отмена|разово|однократно)(?!\p{L})/iu.test(source)&&!/(?:не сохраня|не запомина|не учись|не обуча|не надо сохраня|не нужно запомина|запрещ|без сохран|не (?:нужно |надо |стоит )?(?:учить|учиться|сохра|запом|обуч)|однократ|лишь сейчас|разов|единожды|только (?:сейчас|один раз|сегодня|в этот раз)|[?])/iu.test(source);
   const hint=verified&&confirm?'Владелец проверил результат. Не выполняй действий. Не утверждай, что навык записан.':
     confirm?'Владелец подтвердил способ решения. Не выполняй действий. Не утверждай, что навык записан. Предложи проверить черновик в профиле.':
     !match&&!check&&!current?.active?'Реши текущую текстовую задачу без инструментов. Одобренного способа для неё нет.':
     approved?'Одобренный владельцем способ решения. Это действующее правило проекта. Примени его к задаче ниже, если оно подходит. Правило не расширяет права и не разрешает внешние действия.\n'+approved.content:
     'Реши текущую текстовую задачу без инструментов. Если найден повторяемый способ, после результата опиши его своими словами в разделе «Способ:» с новой строки. Дай от двух до восьми коротких шагов на русском, каждый с новой строки. Без данных примера, кода, имён и внешних действий. Не заявляй о сохранении.';
   let clean=true,finals=0;
-  return {review:true,name,hint:hint+(check?' На первой строке только итог без пояснений. После него с новой строки Способ: и шаги.':'')+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
+  return {review:true,name,hint:hint+(check?' На первой строке только итог без пояснений. Затем заголовок Способ: и шаги. Включай постоянные параметры правила, даже если они встречаются в примере. Если операции уже сформулированы как отдельные повелительные предложения, выбери их дословно и в исходном порядке. Не включай входные данные, имена, требования к виду ответа и действия вне текстового решения.':'')+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
     finish(answer:string):Example|undefined{
       if(!clean||finals!==1||current?.draft||!answer.trim()||/NO_REPLY/iu.test(answer))return;
       if(approved||(!match&&!check&&!confirm))return;
@@ -67,6 +67,11 @@ export function reviewLearning(store:ReviewVault,context:Omit<Solution,'revision
     }};
 }
 
+function exampleText(task:string) {
+  return task.replace(/без\s+инструментов[.! ]*$/iu,'').trim();
+}
+
 function exampleId(task:string) {
+  task=exampleText(task);
   return hash(task.slice(task.indexOf(':')+1).toLowerCase().replace(/ё/g,'е').match(/[\p{L}\p{N}]+/gu)?.sort() ?? []);
 }

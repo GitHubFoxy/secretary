@@ -75,6 +75,7 @@ test('blind controls require different verified inputs, preserve approval and is
  try {
   let answer='',prompt='',tool=false;
   const sessions=new Sessions(db,{textRoot:root,turns:{claude:async(o,text)=>{
+    if(text.includes('На первой строке только итог') && (o.mcpUrl || o.mcpToken || o.mcpRoot || o.todoKey)) throw Error('review capability');
     prompt=text;o.onModel?.('opus');o.onDispatching();o.onAccepted();
     if(tool)o.onEvent({type:'assistant',message:{content:[{type:'tool_use',name:'Read'}]}});
     o.onEvent({type:'result',result:answer});return true;
@@ -94,7 +95,13 @@ test('blind controls require different verified inputs, preserve approval and is
    await ask(title+data+'\nКонтрольный ответ: '+expected,actual+'\nСпособ:\n'+body);
    expect(prompt).not.toContain('Контрольный ответ');
   }
+  for(const task of ['Тема два: строка\nещё строка','Тема 2: строка','Тема два: строка\nКонтрольный ответ: другой']){
+    expect(()=>a.send(task+'\nКонтрольный ответ: контроль',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true)).toThrow('Неверный формат');
+    expect(prompt).toBe('');
+  }
   await sample('серый синий','синий');
+  await sample('серый синий. Без инструментов.','синий');
+  await sample('серый красный, не хочу сохранять','красный');
   await sample('серый синий!','синий');
   await sample('синий серый','синий');
   await sample('серый красный','красный','серый');

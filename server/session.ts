@@ -553,6 +553,11 @@ export class Session {
     }
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
+    if(ownerInput){
+      const markers=text.normalize('NFKC').replace(/\p{Cf}/gu,'').match(/контрольный\s+ответ\s*:/giu);
+      if(markers && (!control || markers.length!==1 || !control[2].trim()))
+        throw Error('Неверный формат проверки. Нужна одна строка задачи с темой из букв и одна строка контрольного ответа');
+    }
     if(control && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
         delegated || independentVoice || resetContext || voice || callId || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте задачу с контрольным ответом отдельным текстом после завершения хода');
@@ -965,7 +970,7 @@ export class Session {
       const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
-      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
+      if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
           if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
@@ -977,7 +982,7 @@ export class Session {
       // Delivery survives restart independently of the mode selected for the next turn.
       const sent = this.id === SECRETARY_ID && !compact && items.every(item => item.system)
         ? this.interruptedReplies() : new Set<string>();
-      if (!pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
+      if (!review && !pilot && experimentalMode && this.id === SECRETARY_ID && !compact) {
         turn.replies = { token: crypto.randomUUID(), sent };
         context.mcpToken = turn.replies.token;
       } else if (turn.applied) context.mcpToken = crypto.randomUUID();
@@ -988,9 +993,9 @@ export class Session {
           turn.skillToken = crypto.randomUUID();
           turn.context = {mcpUrl:context.mcpUrl, mcpToken:turn.skillToken, systemPrompt:pilot.prompt};
         }
-      } else turn.context = { ...context, experimentalMode: !!turn.replies };
+      } else turn.context = review ? {} : { ...context, experimentalMode: !!turn.replies };
       let codexFinal = false;
-      if (this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
+      if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact)
         turn.todoKey = crypto.randomUUID();
       let confirmed = false;
       let verified = !selection;
@@ -1007,7 +1012,7 @@ export class Session {
         legacyProcedureCheck: !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
           this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
-        allowCodexSkills: target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
+        allowCodexSkills: !review && target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
         folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot || review ? null : target.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
