@@ -39,6 +39,10 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  expect(state().items).toHaveLength(0);
  await ask(question,result('Останови сервер.'));await ask(confirm);
  expect(state().items).toHaveLength(0);
+ await ask('Для задачи «Другое»: проверь цвета',result(first));
+ await ask('Для задачи «Другое» всегда: пиши кратко','Принял правило.',b);
+ await ask(confirm);
+ expect(state().items).toHaveLength(0);
  const previousResume=a.info.harness_session_id;
  await ask(question,result(first));await ask(confirm);
  expect(a.info.harness_session_id).toBe(previousResume);
@@ -52,7 +56,7 @@ test('owner confirms a public solution; only reviewed versions cross threads',as
  f.reviewDecision(yes);
  expect(()=>f.reviewDecision(yes)).toThrow();
  await ask('Для задачи «Сигналы» всегда: пиши кратко','Принял правило.');
- expect(f.textSkills(a.id).items).toHaveLength(0);
+ expect(f.textSkills(a.id).items.map(x=>x.name)).toEqual(['другое']);
  await ask(question,'ok',b);expect(prompt).toContain(first);
  expect(b.info.harness_session_id).toBeNull();
  await ask('Другая задача','ok',b,false);expect(prompt).not.toContain(first);

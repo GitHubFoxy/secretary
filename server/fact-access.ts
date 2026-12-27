@@ -59,10 +59,14 @@ export class FactAccess {
   reviewDecision(cmd:Target & {epoch:number} & Parameters<ReviewVault['decide']>[2]) {
     const {scope,epoch}=this.textTarget(cmd.id);
     if(scope!==cmd.scope || epoch!==cmd.epoch) throw Error('Обновите список навыков');
+    if((cmd.decision==='approve'||cmd.decision==='restore') &&
+        this.vault!.list(scope,epoch).some(x=>x.name===cmd.name))throw Error('Это имя занято правилом оформления');
+    // Reviewed turns are never resumed or included in transcripts. Keep the ordinary
+    // thread and its request history intact, including on rejection and revocation.
     this.change(scope,()=>{
       this.reviews!.decide(scope,epoch,cmd);
-      return cmd.decision!=='restore';
-    },undefined,true);
+      return false;
+    });
     return this.reviewSkills(cmd.id);
   }
 
@@ -89,14 +93,18 @@ export class FactAccess {
     const format=named(input);
     if(format && this.reviews?.list(scope,epoch).some(x=>x.name===format.name) && (format.text||!plain)) return;
     const review=plain && this.reviews && reviewLearning(this.reviews,{scope,epoch,model,harness,boundary},input,previous);
+    const occupied=()=>review && vault.list(scope,epoch).some(x=>x.name===review.name);
     const plan = (row.id!==SECRETARY_ID && artifactLearning(vault,scope,epoch,input,row.folder)) ||
-      (review && !vault.list(scope,epoch).some(x=>x.name===format?.name) ? review :
+      (review && !occupied() ? review :
       prepareText(vault,scope,epoch,input,row.id===SECRETARY_ID,previous?.solution?undefined:previous));
     if (!plan) return;
     const valid = () => {
       const current=this.textTarget(row.id);
       const info=this.sessions.get(row.id).info;
-      return current.scope===scope && current.epoch===epoch && info.model===model &&
+      if(current.scope!==scope || current.epoch!==epoch)return false;
+      if(plan===review && occupied())return false;
+      if(format?.text && this.reviews?.list(scope,epoch).some(x=>x.name===format.name))return false;
+      return info.model===model &&
         info.harness===harness && boundary===this.afterEvent(row.id);
     };
     return {...plan,valid};
@@ -200,7 +208,7 @@ export class FactAccess {
     }, cmd.version);
   }
 
-  private change(scope: string, write: () => boolean, version?: number, keepSteps=false) {
+  private change(scope: string, write: () => boolean, version?: number) {
     const members = this.members(scope);
     if (members.some(s => s.busy || s.info.status === 'running' || s.queue.length))
       throw new Error('Дождитесь завершения работы и очереди связанных тредов');
@@ -215,7 +223,7 @@ export class FactAccess {
       if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate(previous?.value);
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
-        if(!keepSteps)this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
+        this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
         this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
         this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
           (SELECT MAX(rowid) FROM events WHERE session_id=?),0) WHERE session_id=?`, [id,id]);

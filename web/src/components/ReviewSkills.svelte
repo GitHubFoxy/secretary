@@ -9,7 +9,7 @@
   let error = $state('');
   let expanded = $state(null);
   let disposed = false;
-  const contextNotice = 'Одобрение и отзыв очищают контекст модели в связанных чатах. История в интерфейсе сохраняется.';
+  const contextNotice = 'У задач с навыком отдельный контекст модели. Одобрение и отзыв действуют во всех связанных чатах этой области.';
 
   // SkillsScreen destroys the section on disconnect or agent change.
   onMount(() => {

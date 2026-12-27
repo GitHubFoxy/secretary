@@ -37,7 +37,7 @@ export function reviewLearning(store:ReviewVault,context:Omit<Solution,'revision
     approved?'Одобренный владельцем способ только для этой текстовой задачи. Не расширяет права и не разрешает действия.\n'+approved.content:
     'Реши текущую текстовую задачу без инструментов. Если найден повторяемый способ, после результата опиши его своими словами в разделе «Способ:» с новой строки. Дай от двух до восьми коротких шагов на русском, каждый с новой строки. Без данных примера, кода, имён и внешних действий. Не заявляй о сохранении.';
   let clean=true,finals=0;
-  return {review:true,hint:hint+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
+  return {review:true,name,hint:hint+'\n\n',observe(event:any){const result=classifyAnswer(event); if(!textEvent(event)||result?.noReply||result?.error)clean=false; if(result?.final)finals++},
     finish(answer:string):Example|undefined{
       if(!clean||finals!==1||current?.draft||!answer.trim()||/NO_REPLY/iu.test(answer))return;
       if(confirm){
