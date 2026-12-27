@@ -1,3 +1,5 @@
+import {piperReport} from './speech';
+import {transcribe} from './voice';
 import {test,expect} from 'bun:test';
 import {openDatabase} from './database';
 import {VoiceCalls} from './calls';
@@ -12,6 +14,14 @@ const days=['Пн','Вт','Ср','Чт','Пт','Сб','Вс'];
 const plan=['Плавание','Бег и растяжка','Йога','Силовая','Пилатес','Теннис','Велосипед'];
 const now=new Date('2026-12-27T18:01:00Z'); // Monday in Krasnoyarsk, Sunday in UTC
 const answer='Завтра по плану — бег и растяжка.';
+// Optional offline pass on a Host with local Piper and GigaAM installed.
+function wav(pcm:Buffer) {
+  const header=Buffer.from('524946460000000057415645666d74201000000001000100c05d000080bb0000020010006461746100000000','hex');
+  header.writeUInt32LE(pcm.length+36,4);
+  header.writeUInt32LE(pcm.length,40);
+  return Buffer.concat([header,pcm]);
+}
+
 function fixture() {
   const root=mkdtempSync(tmpdir()+'/workout-');
   const db=openDatabase(':memory:');
@@ -39,15 +49,28 @@ test(mode+' '+state+' — '+phrase,async()=>{
   const f=fixture();
   if(state==='empty') f.save(['Плавание']);
   if(state==='unavailable') f.chat.threads=()=>[];
+  const offline=state==='plan' && process.env.SECRETARY_TEST_LOCAL_AUDIO==='1';
+  const audio=offline ? await piperReport(phrase,AbortSignal.timeout(8000)) : f.pcm;
+  const packets:Buffer[]=[];
+  async function recognize(data:Buffer) {
+    return offline ? await transcribe(wav(data)) : phrase;
+  }
   let lookups=0;
-  const ws:any={readyState:1,bufferedAmount:0,send:(s:string)=>f.sent.push(JSON.parse(s)),close(){}};
+  const ws:any={readyState:1,bufferedAmount:0,send(s:string){
+    const event=JSON.parse(s);
+    if(event.type==='input_audio_buffer.append') packets.push(Buffer.from(event.audio,'base64'));
+    f.sent.push(event);
+  },close(){}};
   const llm=mode==='PAG'?'voice-pag/alpha':'alpha';
   const pipeline={mode:'cascade' as const,llm,tts:'tts',asr:'asr'};
   const cloud:any={catalog:()=>({llm:[{id:llm}],asr:[{id:'asr'}],tts:[{id:'tts',voices:['marin']}]}),
-    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>phrase}),
+    openAsr:()=>({ready:Promise.resolve(),audio(x:string){packets.push(Buffer.from(x,'base64'));},stop(){},finish:()=>recognize(Buffer.concat(packets))}),
     generateCloud:async()=>{f.sent.push('LLM');throw Error()},speakCloud:async()=>{f.sent.push('TTS');throw Error()}};
   const rt=new Realtime(f.calls,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
-    ()=>ws,f.tasks,f.chat,cloud,undefined,undefined,f.reader,()=>{lookups++;return f.source();});
+    ()=>ws,f.tasks,f.chat,cloud,undefined,undefined,offline ? async(text,signal)=>{
+      f.spoken.push(text);
+      return piperReport(text,signal);
+    } : f.reader,()=>{lookups++;return f.source();});
   const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model:mode==='Native'?'gpt-realtime':pipeline,voice:'marin'};
   const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
   try {
@@ -56,15 +79,24 @@ test(mode+' '+state+' — '+phrase,async()=>{
     if(mode==='Native'){ws.onopen();receive('session.updated');}
     await start;
     const stream=rt.stream(cmd,f.owner), id=crypto.randomUUID();
-    stream.audio(f.pcm.toString('base64'),id);stream.commit(id);stream.commit(id);
+    for(let i=0;i<audio.length;i+=4800) stream.audio(audio.subarray(i,i+4800).toString('base64'),id);
+    stream.commit(id);stream.commit(id);
     if(mode==='Native'){
       receive('input_audio_buffer.committed',{item_id:id});
-      for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:phrase});
+      const transcript=await recognize(Buffer.concat(packets));
+      expect(transcript.replace(/[?.!]$/, '')).toBe(phrase.slice(0,-1));
+      for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript});
     }
-    await Bun.sleep(20);
+    for(let n=0;n<500 && !f.events.some(e=>e.kind==='done');n++) await Bun.sleep(10);
+    expect(Buffer.concat(packets).equals(audio)).toBe(true);
     expect(lookups).toBe(1);
     expect(f.spoken).toEqual([state==='plan'?answer:state==='empty'?'В плане нет записи о тренировке на завтра.':'Сейчас не могу проверить план тренировок.']);
-    expect(f.events.filter(e=>e.kind==='audio')).toHaveLength(1);
+    const frames=f.events.filter(e=>e.kind==='audio');
+    expect(f.events.filter(e=>e.kind==='done')).toHaveLength(1);
+    if(offline) {
+      const result=wav(Buffer.concat(frames.map(e=>Buffer.from(e.audio,'base64'))));
+      expect((await transcribe(result)).replace(/[—.,:]/g,'').replace(/\s+/g,' ')).toBe('Завтра по плану бег и растяжка');
+    } else expect(frames).toHaveLength(1);
     expect(f.events.some(e=>['task','proposal','error'].includes(e.kind))).toBe(false);
     expect(f.sent.some(e=>typeof e==='string'||e.type==='response.create')).toBe(false);
     expect(JSON.stringify(f.sent)).not.toContain('растяжка');
