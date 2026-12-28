@@ -46,4 +46,35 @@ class ReturnTest {
         assertFalse(read)
         assertTrue(radioMatch(enabled = true) { true })
     }
+
+    @Test fun delayedBroadcastCannotRearmAFinishedRule() {
+        for (phase in finished) {
+            val closed = Visit(phase, 1)
+            assertEquals(closed, closed.step("exit", "armed", 2)
+                .step("enter", "wait_exit", 3).step("dwell", "wait_exit", 4))
+        }
+    }
+
+    @Test fun outsideMeasurementInvalidatesAnEntryAttempt() {
+        val away = Visit("armed", 1)
+        val conflict = away.step("enter", "armed", 2)
+        assertNotEquals("fired", conflict.step("dwell", "wait_exit", 3).phase)
+        val candidate = away.step("enter", "unknown", 2)
+        val outside = candidate.step("dwell", "armed", 3)
+        assertNotEquals("fired", outside.step("dwell", "wait_exit", 4).phase)
+    }
+
+    @Test fun recoveredRegistrationCannotDeliverAReturnRetroactively() {
+        for (old in listOf("armed", "candidate")) {
+            val restored = Visit(registrationPhase(old, "wait_exit"), 100)
+            assertEquals("missed", restored.phase)
+            assertEquals(restored, restored.step("exit", "armed", 99))
+            assertEquals("missed", restored.step("enter", "wait_exit", 101)
+                .step("dwell", "wait_exit", 102).phase)
+            assertEquals("fired", restored.step("exit", "armed", 103)
+                .step("enter", "wait_exit", 104).step("dwell", "wait_exit", 105).phase)
+        }
+        assertEquals("unknown", registrationPhase("armed", "unknown"))
+        assertEquals("armed", registrationPhase("wait_exit", "armed"))
+    }
 }

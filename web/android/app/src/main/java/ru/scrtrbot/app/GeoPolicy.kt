@@ -15,14 +15,6 @@ fun reconcile(local: String, desired: String, observed: String, samePlace: Boole
     else -> local
 }
 
-enum class Startup { REVOKE, REPAIR, KEEP }
-
-fun startup(status: Int?, registrationPresent: Boolean) = when {
-    status == 401 -> Startup.REVOKE
-    !registrationPresent -> Startup.REPAIR
-    else -> Startup.KEEP
-}
-
 fun canEdit(displayed: String, current: String) = displayed == current
 
 fun removed(id: String, pending: Map<String, String>, successful: Set<String>) =
@@ -38,3 +30,21 @@ fun shouldNotify(phase: String, desired: String, manual: Boolean = false): Boole
     if (desired != "active" && desired != "complete") return false
     return if (manual) phase == "uncertain" else phase == "fired"
 }
+
+private val sessionCookie = Regex("secretary=[a-f0-9]{64}")
+
+fun geoCookie(header: String?) = header?.split(';')?.map { it.trim() }?.singleOrNull(sessionCookie::matches)
+
+enum class GeoReply { OFFLINE, REVOKED, SEND, APPLY }
+
+fun geoReply(probe: Boolean, sameSession: Boolean, status: Int?, expected: String, actual: String?,
+             unauthorized: Boolean): GeoReply = when {
+    !sameSession -> GeoReply.OFFLINE
+    status == 401 && unauthorized -> GeoReply.REVOKED
+    status != 200 || actual != expected -> GeoReply.OFFLINE
+    probe -> GeoReply.SEND
+    else -> GeoReply.APPLY
+}
+
+fun needsPauseEvent(rev: Long, reason: String, previousRev: Long, previousReason: String) =
+    rev != previousRev || reason != previousReason

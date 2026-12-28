@@ -44,7 +44,11 @@ fun GeoStore.stop(rule: JSONObject, cancel: Boolean) {
 
 fun GeoStore.pause(rule: JSONObject, reason: String) {
     stop(rule, false)
-    if (rule.optString("reason") != reason) emit(rule, "paused", reason)
+    val rev = rule.getLong("rev")
+    if (needsPauseEvent(rev, reason, rule.optLong("pausedRev"), rule.optString("reason"))) {
+        rule.put("pausedRev", rev)
+        emit(rule, "paused", reason)
+    }
     save()
 }
 
@@ -61,9 +65,13 @@ fun JSONObject.position(fix: Location?): String {
 fun Context.measure(maxAge: Long = 60000, result: (Location?) -> Unit) {
     val request = CurrentLocationRequest.Builder().setDurationMillis(10000).setMaxUpdateAgeMillis(maxAge)
         .setPriority(Priority.PRIORITY_HIGH_ACCURACY).build()
-    LocationServices.getFusedLocationProviderClient(this)
-        .getCurrentLocation(request, CancellationTokenSource().token)
-        .addOnCompleteListener { result(if (it.isSuccessful) it.result else null) }
+    val task = try {
+        LocationServices.getFusedLocationProviderClient(this)
+            .getCurrentLocation(request, CancellationTokenSource().token)
+    } catch (_: SecurityException) {
+        return result(null)
+    }
+    task.addOnCompleteListener { result(if (it.isSuccessful) it.result else null) }
 }
 
 // A persisted "registering" without an in-process task is an interrupted registration.
@@ -74,8 +82,15 @@ fun GeoStore.refresh(reset: Boolean = false) {
     rules.keys().forEach { id ->
         val rule = rules.getJSONObject(id)
         val phase = rule.getString("phase")
-        if (phase == "fired") deliver(rule)
-        if (phase in finished || rule.optString("desired") != "active") return@forEach
+        if (phase in finished || rule.optString("desired") != "active") {
+            // Recover an older snapshot saved between reserving delivery and retiring the fence.
+            if (rule.has("request")) {
+                stop(rule, false)
+                save()
+            }
+            if (phase == "fired") deliver(rule)
+            return@forEach
+        }
         val place = rule.optLong("place")
         val center = center(rule)
         val reason = when {
@@ -119,28 +134,35 @@ private fun GeoStore.register(rule: JSONObject) {
                 store.drainRemovals()
                 val current = store.rules.optJSONObject(id) ?: return@use
                 if (current.optString("request") != request || !current.optBoolean("registering")) return@use
-                if (!success) {
-                    store.pause(current, "registration")
+                val blocked = app.blocked()
+                if (!success || blocked != null) {
+                    store.pause(current, blocked ?: "registration")
                     store.drainRemovals()
                     return@use
                 }
-                val position = center.position(fix)
-                current.put("last", SystemClock.elapsedRealtimeNanos())
-                val missed = current.optString("phase") in listOf("armed", "candidate") && position == "wait_exit"
-                val phase = if (missed) "missed" else position
-                current.put("phase", phase).remove("registering")
-                store.emit(current, "registered")
-                store.emit(current, phase)
-                store.save()
+                store.finishRegistration(current, center.position(fix))
             }
         }
     }
-    LocationServices.getGeofencingClient(ctx).addGeofences(
-        GeofencingRequest.Builder().setInitialTrigger(0).addGeofence(fence).build(), pending
-    ).addOnCompleteListener {
+    val task = try {
+        LocationServices.getGeofencingClient(ctx).addGeofences(
+            GeofencingRequest.Builder().setInitialTrigger(0).addGeofence(fence).build(), pending
+        )
+    } catch (_: SecurityException) {
+        return complete(false, null)
+    }
+    task.addOnCompleteListener {
         if (it.isSuccessful && app.allowed(ACCESS_FINE_LOCATION)) app.measure { fix -> complete(true, fix) }
         else complete(false, null)
     }
+}
+
+private fun GeoStore.finishRegistration(rule: JSONObject, position: String) {
+    val phase = registrationPhase(rule.getString("phase"), position)
+    rule.put("last", SystemClock.elapsedRealtimeNanos()).put("phase", phase).remove("registering")
+    emit(rule, "registered")
+    emit(rule, phase)
+    save()
 }
 
 class GeoReceiver : BroadcastReceiver() {
@@ -164,8 +186,9 @@ class GeoReceiver : BroadcastReceiver() {
                     val requests = event.triggeringGeofences.orEmpty().map { it.requestId }
                     store.rules.keys().forEach { id ->
                         val rule = store.rules.getJSONObject(id)
-                        if (rule.optString("request") in requests && !rule.optBoolean("registering") &&
-                            context.boot() == rule.optInt("boot")) store.transition(rule, signal, fix)
+                        if (rule.optString("request") in requests && context.boot() == rule.optInt("boot")) {
+                            store.transition(rule, signal, fix)
+                        }
                     }
                 }
             } finally { token.finish() }
@@ -174,6 +197,7 @@ class GeoReceiver : BroadcastReceiver() {
 }
 
 private fun GeoStore.transition(rule: JSONObject, signal: String, fix: Location) {
+    if (rule.getString("phase") in finished || rule.optString("desired") != "active") return
     ctx.blocked()?.let {
         pause(rule, it)
         drainRemovals()
@@ -182,14 +206,20 @@ private fun GeoStore.transition(rule: JSONObject, signal: String, fix: Location)
     val center = center(rule) ?: return
     val current = Visit(rule.getString("phase"), rule.getLong("last"))
     val position = center.position(fix)
+    if (rule.optBoolean("registering")) {
+        // A matching GMS event proves registration survived process death. Use it only as a baseline.
+        if (rule.getString("request") !in registering && fix.elapsedRealtimeNanos > current.last && fix.fresh()) {
+            finishRegistration(rule, position)
+        }
+        return
+    }
     val next = current.step(signal, position, fix.elapsedRealtimeNanos,
         signal == "enter" && position == "wait_exit" && radioMatch { ctx.matchesRadio(center) })
     rule.put("last", next.last).put("phase", next.phase)
     if (next.phase != current.phase && next.phase != "candidate") emit(rule, next.phase)
+    if (next.phase == "fired") stop(rule, false)
     save()
     if (next.phase == "fired") {
-        stop(rule, false)
-        save()
         drainRemovals()
         deliver(rule)
     } else if (signal == "exit" && position == "unknown" && fix.fresh() && next.last > current.last) {

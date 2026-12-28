@@ -9,13 +9,18 @@ fun initial(distance: Float, accuracy: Float): String = when {
     else -> "unknown"
 }
 
+fun registrationPhase(previous: String, position: String): String =
+    if ((previous == "armed" || previous == "candidate") && position == "wait_exit") "missed"
+    else position
+
 data class Visit(val phase: String, val last: Long) {
     fun step(signal: String, position: String, time: Long, accelerated: Boolean = false): Visit {
-        if (phase == "fired" || time < last) return this
+        if (phase in finished || time < last) return this
         val next = when {
             time == last -> "unknown"
             signal == "exit" && position == "armed" -> "armed"
             signal == "exit" -> "unknown"
+            position == "armed" && (phase == "armed" || phase == "candidate") -> "armed"
             signal == "enter" && phase == "armed" ->
                 if (accelerated && position == "wait_exit") "fired" else "candidate"
             signal == "dwell" && phase == "candidate" && position == "wait_exit" -> "fired"

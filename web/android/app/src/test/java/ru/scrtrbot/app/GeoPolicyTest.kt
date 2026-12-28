@@ -29,11 +29,38 @@ class GeoPolicyTest {
             assertEquals(phase, reconcile("fired", "cancel", phase, true))
         }
     }
-    @Test fun startupDoesNotEraseOfflineOrChangeAWorkingRegistration() {
-        assertEquals(Startup.REVOKE, startup(401, true))
-        assertEquals(Startup.KEEP, startup(null, true))
-        assertEquals(Startup.KEEP, startup(200, true))
-        assertEquals(Startup.REPAIR, startup(null, false))
+    @Test fun onlyOneValidSessionCookieCanStartSync() {
+        val token = "secretary=" + "a".repeat(64)
+        assertNull(geoCookie(null))
+        assertNull(geoCookie("other=ok; secretary=bad"))
+        assertNull(geoCookie("$token; $token"))
+        assertEquals(token, geoCookie("other=ok; $token; unrelated=1"))
+    }
+
+    @Test fun onlyVerifiedProbeAllowsSendingAndOnlyVerifiedPostAppliesReceipts() {
+        assertEquals(GeoReply.SEND, geoReply(true, true, 200, "a", "a", false))
+        assertEquals(GeoReply.APPLY, geoReply(false, true, 200, "a", "a", false))
+        for (probe in listOf(true, false)) {
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, true, 200, "a", "b", false))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, true, 200, "a", null, false))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, false, 200, "a", "a", false))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, true, 409, "a", null, false))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, true, null, "a", null, false))
+        }
+    }
+
+    @Test fun onlyCurrentSessionRejectionCanClearOfflineQueue() {
+        for (probe in listOf(true, false)) {
+            assertEquals(GeoReply.REVOKED, geoReply(probe, true, 401, "a", null, true))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, false, 401, "a", null, true))
+            assertEquals(GeoReply.OFFLINE, geoReply(probe, true, 401, "a", null, false))
+        }
+    }
+
+    @Test fun pauseIsReportedOncePerRevisionAndReason() {
+        assertTrue(needsPauseEvent(2, "fine", 1, "fine"))
+        assertFalse(needsPauseEvent(2, "fine", 2, "fine"))
+        assertTrue(needsPauseEvent(2, "background", 2, "fine"))
     }
 
     @Test fun staleScreenCannotCancelOrRedeliver() {

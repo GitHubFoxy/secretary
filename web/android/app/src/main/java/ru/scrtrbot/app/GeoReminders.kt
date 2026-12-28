@@ -43,33 +43,44 @@ private fun GeoStore.syncGeo(address: String, host: String, client: PluginCall?)
         client?.reject("Синхронизация уже идёт")
         return
     }
-    val cookie = CookieManager.getInstance().getCookie(address)?.split(';')?.map { it.trim() }
-        ?.firstOrNull { it.matches(Regex("secretary=[a-f0-9]{64}")) }
-    val payload = JSONObject().put("op", "sync").put("version", 1).put("name", Build.MODEL)
-        .put("deviceId", installation).put("events", events)
-    val builder = Request.Builder().url("$address/api/geo").header("X-Secretary-Host", host)
-    if (cookie != null) builder.header("Cookie", cookie)
-    val request = builder.post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+    fun currentCookie() = geoCookie(CookieManager.getInstance().getCookie(address))
+    // Android 15 force-stop invalidates the mutable broadcast token.
+    fun repair() = app.fenceIntent(android.app.PendingIntent.FLAG_NO_CREATE) == null
+    val cookie = currentCookie()
+    if (cookie == null) {
+        if (client == null) refresh(repair())
+        client?.reject("Не удалось синхронизировать")
+        return
+    }
+    val probe = Request.Builder().url("$address/api/geo").header("X-Secretary-Host", host)
+        .header("Cookie", cookie).build()
     if (saved.isEmpty()) save()
-    syncingDevice = installation
 
-    fun finish(status: Int?, body: JSONObject?) {
-        geoQueue.execute {
+    fun exchange(request: Request) {
+        syncingDevice = installation
+        requestGeo(request) { status, body, unauthorized ->
             if (syncingDevice == installation) syncingDevice = null
             try {
                 GeoStore(app).use { store ->
                     check(store.device == installation && HostAddress.get(app) == address)
-                    // Android 15 force-stop invalidates the mutable broadcast token.
-                    val decision = startup(status, app.fenceIntent(android.app.PendingIntent.FLAG_NO_CREATE) != null)
-                    if (decision == Startup.REVOKE) {
-                        store.clearRules()
-                    } else if (status == 200 && body?.optString("host") == host) {
-                        store.data.put("host", host)
-                        store.applySnapshot(body, decision == Startup.REPAIR)
-                        client?.resolve(JSObject().put("deviceId", installation))
-                        return@execute
-                    } else if (client == null) {
-                        store.refresh(decision == Startup.REPAIR)
+                    val reply = geoReply(request.method == "GET", cookie == currentCookie(),
+                        status, host, body?.optString("host"), unauthorized)
+                    when (reply) {
+                        GeoReply.SEND -> {
+                            val payload = JSONObject().put("op", "sync").put("version", 1)
+                                .put("name", Build.MODEL).put("deviceId", installation).put("events", store.events)
+                            exchange(probe.newBuilder().post(payload.toString()
+                                .toRequestBody("application/json".toMediaType())).build())
+                            return@requestGeo
+                        }
+                        GeoReply.APPLY -> {
+                            store.data.put("host", host)
+                            store.applySnapshot(checkNotNull(body), repair())
+                            client?.resolve(JSObject().put("deviceId", installation))
+                            return@requestGeo
+                        }
+                        GeoReply.REVOKED -> store.clearRules()
+                        GeoReply.OFFLINE -> if (client == null) store.refresh(repair())
                     }
                     client?.reject("Не удалось синхронизировать")
                 }
@@ -78,11 +89,20 @@ private fun GeoStore.syncGeo(address: String, host: String, client: PluginCall?)
             }
         }
     }
+    exchange(probe)
+}
+
+private fun requestGeo(request: Request, finish: (Int?, JSONObject?, Boolean) -> Unit) {
     geoHttp.newCall(request).enqueue(object : Callback {
-        override fun onFailure(call: Call, e: java.io.IOException) = finish(null, null)
+        override fun onFailure(call: Call, e: java.io.IOException) {
+            geoQueue.execute { finish(null, null, false) }
+        }
+
         override fun onResponse(call: Call, response: Response) {
-            val body = response.use { runCatching { JSONObject(it.body!!.string()) }.getOrNull() }
-            finish(response.code, body)
+            val text = response.use { runCatching { it.body?.string() }.getOrNull() }
+            val body = if (response.code == 200 && text != null) runCatching { JSONObject(text) }.getOrNull() else null
+            // The Host rejects a revoked cookie before it handles /api/geo.
+            geoQueue.execute { finish(response.code, body, text == "Unauthorized") }
         }
     })
 }

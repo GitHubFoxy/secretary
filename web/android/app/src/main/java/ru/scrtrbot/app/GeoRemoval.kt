@@ -20,8 +20,14 @@ fun GeoStore.drainRemovals() {
     val batch = removals.keys - inFlight - registering
     if (batch.isEmpty()) return
     val app = ctx
+    val removal = try {
+        LocationServices.getGeofencingClient(app).removeGeofences(batch.toList())
+    } catch (_: SecurityException) {
+        // Keep the encrypted batch pending until GMS can confirm removal.
+        return
+    }
     inFlight.addAll(batch)
-    LocationServices.getGeofencingClient(app).removeGeofences(batch.toList()).addOnCompleteListener { task ->
+    removal.addOnCompleteListener { task ->
         geoQueue.execute {
             inFlight.removeAll(batch)
             if (!task.isSuccessful) return@execute
