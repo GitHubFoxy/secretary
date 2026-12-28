@@ -145,7 +145,7 @@ export class Session {
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
-  onComplete?: (answer: string, source?: string, reportId?: string) => void;
+  onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
 
   constructor(
@@ -252,13 +252,13 @@ export class Session {
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  enqueueReport(text: string, commit?: () => void, callReport = false, origin?:Origin) {
+  enqueueReport(text: string, commit?: () => void, callReport = false, origin?:Origin,returnVoice?:(text:string)=>void) {
     this.requireAccess();
-    const message = this.queue.add(text, [], false, false, undefined, [], { origin, callReport, mode:'steer', commit });
+    const message = this.queue.add(text, [], false, false, returnVoice && Object.assign(()=>{},{localReply:returnVoice}), [], { origin, callReport, mode:returnVoice?'follow_up':'steer', commit });
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(false);
-    if (!this.nextModel) active?.inbox.offer(message);
+    if (!returnVoice && !this.nextModel) active?.inbox.offer(message);
     return message;
   }
 
@@ -508,11 +508,11 @@ export class Session {
     return { queueId, delivery } as const;
   }
 
-  sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:number) {
+  sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:number,returnVoice?:(text:string)=>void) {
     this.requireAccess();
     const creation = typeof identity === 'object' ? identity : undefined;
     const clientMessageId = typeof identity === 'string' ? identity : creation?.key;
-    const queueId = this.send(text, undefined, mode === 'interrupt', false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent, creation);
+    const queueId = this.send(text, undefined, mode === 'interrupt', false, returnVoice && Object.assign(()=>{},{localReply:returnVoice}), undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent, creation);
     if (!queueId) throw new Error('Старая квитанция не содержит номера сообщения');
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
@@ -932,7 +932,8 @@ export class Session {
     this.setStatus('running');
     const callId = items[0]?.callId;
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
-    if (speechTarget) this.publish({ type: 'speech_start', speechTarget });
+    const localReply=this.id===SECRETARY_ID && items.length===1 ? items[0].speechTarget?.localReply : undefined;
+    if (speechTarget && !localReply) this.publish({ type: 'speech_start', speechTarget });
     let completed = false;
     let terminalFailure = false;
     let awaitingCodexEnd = false;
@@ -977,6 +978,7 @@ export class Session {
       const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
+      if(localReply) context.systemPrompt += '\nЭто разговор владельца с основным Secretary. Отвечай естественно и полно. Если нужны актуальные сведения специалиста, выбери его через list и отправь вопрос через send с mode follow_up и новым clientMessageId. Не используй call_task. Учитывай поправки. На отчёт по этому звонку верни владельцу полный ответ сразу, без служебных деталей. Не делай предположений о результате. Чувствительные операции требуют отдельного согласия.';
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
@@ -1124,7 +1126,7 @@ export class Session {
               turn.reply = visible && turn.delivery === 'accepted' && !turn.voice && !event.callId && !event.voice && answer?.final && !failed ? { cursor } : undefined;
             }
           }
-          if (speechTarget && !turn.replies && !internal) this.publish({type:'speech_event', event});
+          if (speechTarget && !localReply && !turn.replies && !internal) this.publish({type:'speech_event', event});
           this.publish(event, cursor);
           if (answer || terminal || memoryEvents.privateInput) this.clearPreview(turn);
         },
@@ -1206,7 +1208,7 @@ export class Session {
       }
     }
     await turn.inbox.close();
-    if (speechTarget) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
+    if (speechTarget && !localReply) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
     // A final answer can precede a failed turn/completed or a transport error.
     if (turn.delivery === 'accepted') {
       finishVoice(this.db, this.id, turn.items, {
@@ -1224,6 +1226,8 @@ export class Session {
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
     }
     try {
+      if(localReply && completed && !terminalFailure && !awaitingCodexEnd && turn.delivery==="accepted" && !turn.terminalFailure && !turn.userInterrupt &&
+          !turn.stop.signal.aborted && !turn.interrupt.signal.aborted && !turn.noReply && visibleAnswer(turn.answer)) localReply(turn.answer);
       this.finish(turn, completed, launchError, awaitingCodexEnd);
     } finally {
       // A discarded or failed turn never committed the observed reply.
@@ -1319,7 +1323,7 @@ export class Session {
     if (!this.stopped && !launchFailed && this.queue.length) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
     if (errorReport || (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length)) {
-      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, turn.reportId); }
+      try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, turn.reportId, turn.items[0]?.speechTarget?.localReply); }
       catch (error) { console.error('Report failed', error); }
     }
   }

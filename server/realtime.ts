@@ -1,4 +1,5 @@
-import {WorkoutDialogue, unavailable, type Workout} from './workout';
+import {conversation,localInput,localModel,type Submit} from './call-conversation';
+import type {Sessions} from './sessions';
 import {existsSync} from 'node:fs';
 import {secretaryFolder} from './config';
 import {piperReport} from './speech';
@@ -149,7 +150,7 @@ export class Realtime {
     private tools?:(owner:Send,display:(value:string, notice?:string)=>void,callId:string)=>VoiceTools,
     private account?:Pick<VoiceAccount,'options'|'resolve'>,
     private reader:typeof piperReport | null | undefined=existsSync(secretaryFolder+'/tts/piper/piper') ? piperReport : undefined,
-    private lookup=()=>this.chat?.tomorrowWorkout(new Date(),secretaryFolder+'/voice-workout.json') ?? unavailable) {
+    private sessions?:Sessions) {
     if (cloud) this.previews = new Preview(cloud);
     this.config = configuration(env);
     const key = env.SECRETARY_VERCEL_VOICE_KEY?.trim();
@@ -181,6 +182,7 @@ export class Realtime {
       if (!route.live || this.tasks)
         models.push({id:vercelId(route.model),name:route.model,provider:'vercel',voices:route.live ? ['default'] : voices});
     }
+    if(this.sessions && this.reader) models.push(localInput.catalog().tts[0]);
     return {models};
   }
 
@@ -194,11 +196,20 @@ export class Realtime {
       if (stream && this.active === stream)
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
     },cmd.callId);
-    const workout={lookup:this.lookup,read:this.reader ?? undefined};
-    if (typeof cmd.model === 'object' && cmd.model?.mode === 'cascade') {
-      if (!this.cloud || !this.tasks) throw new Error('Облачный звонок недоступен');
-      stream = new Cascade(this.cloud,cmd.model,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
-        ()=>{ this.active = undefined; },this.tasks,call.turnIds,this.chat,tools,workout);
+    let link:ReturnType<typeof conversation>|undefined;
+    const release=()=>{link?.close();this.active=undefined;};
+    const submit:Submit|undefined=this.sessions ? (text,id)=>{
+      if(this.active!==stream) return;
+      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined);
+      link.submit(text,id);
+    } : undefined;
+    const local=cmd.model===localModel && !!submit && !!this.reader;
+    const pipeline=local ? {mode:'cascade' as const,asr:localModel,llm:localModel,tts:localModel} : cmd.model;
+    if (typeof pipeline === 'object' && pipeline?.mode === 'cascade') {
+      const providers=local ? localInput : this.cloud;
+      if (!providers || !this.tasks) throw new Error('Голосовой звонок недоступен');
+      stream = new Cascade(providers,pipeline,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
+        release,this.tasks,call.turnIds,this.chat,tools,submit);
       this.active = stream;
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
@@ -213,9 +224,9 @@ export class Realtime {
     } : vercel ?? this.config;
     if (!config || (!vercel && cmd.model !== config.model) || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
-      this.emit, () => { this.active = undefined; }, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
+      this.emit, release, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,
-      !config.live && this.tasks ? {reader:this.reader ?? undefined,native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined,workout);
+      !config.live && this.tasks ? {reader:this.reader ?? undefined,native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined,submit);
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -238,7 +249,7 @@ export class Realtime {
   }
 }
 
-type Turn = {local?:boolean; turnId?:string; played?:boolean; completed?:boolean;
+type Turn = { turnId?:string; played?:boolean; completed?:boolean;
   playback?:{expected:string;frames:string[];transcript?:string;invalid?:boolean}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; done:boolean};
 
@@ -269,16 +280,15 @@ class Stream {
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
     private emit: Send, private release: () => void, private turnIds:Set<string>, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown},
-    private expected?:{model:string;voice:string}, private dispatch?:Dispatch, private workout?:Workout) {
+    private expected?:{model:string;voice:string}, private dispatch?:Dispatch, private submit?:Submit) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
         this.send({type:'realtime',callId,streamId,...e});
-      },e=>this.emit({...e,callId}),live.chat,live.tools,workout);
+      },e=>this.emit({...e,callId}),live.chat,live.tools,submit);
   }
 
   private bridge?: LiveBridge;
-  private dialogue=new WorkoutDialogue();
   private request = new VoiceRequest();
   private review?: LiveBridge;
   private transcriptTimer?: ReturnType<typeof setTimeout>;
@@ -294,15 +304,10 @@ class Stream {
     if (!this.dispatch || turn!==this.current || turn.cancelled || !this.waitingInput) return;
     clearTimeout(this.transcriptTimer);
     this.waitingInput=false;
-    const result=this.workout && this.dialogue.answer(text,this.workout);
-    if(result && this.workout) {
-      this.request.reset();
-      turn.completed=true;
-      turn.local=true;
-      if(this.workout.read) return void this.readReport(turn,result,this.workout.read,true);
-      turn.done=true;
-      console.info('Voice local Native text only');
-      this.event('task',{message:result});
+    if(this.submit){
+      if(text) this.submit(text,turn.turnId);
+      turn.user='';
+      turn.done=turn.completed=true;
       this.event('done',{turnId:turn.turnId});
       return;
     }
@@ -343,7 +348,7 @@ class Stream {
 
   private reading?:AbortController;
 
-  private async readReport(turn:Turn,text:string,reader:typeof piperReport,privateAnswer=false) {
+  private async readReport(turn:Turn,text:string,reader:typeof piperReport) {
     const controller=this.reading=new AbortController();
     const timeout=setTimeout(()=>controller.abort(),12000);
     try {
@@ -355,16 +360,14 @@ class Stream {
       if (this.closed || turn.cancelled || this.current!==turn) return;
       if (controller.signal.aborted || !pcm.length) throw Error();
       turn.outputBytes=pcm.length;
-      if(privateAnswer) console.info('Voice local Native PCM');
-      else turn.assistant=text;
+      turn.assistant=text;
       for (let i=0;i<pcm.length;i+=24000) {
         if (this.closed || turn.cancelled) break;
         this.event('audio',{turnId:turn.turnId,audio:pcm.subarray(i,i+24000).toString('base64')});
       }
     } catch {
       if (!this.closed && !turn.cancelled) {
-        if(privateAnswer) console.info('Voice local Native text only');
-        this.event('task',{message:privateAnswer ? text : 'Не получилось озвучить ответ.'});
+        this.event('task',{message:'Не получилось озвучить ответ.'});
       }
     } finally {
       clearTimeout(timeout);
@@ -420,7 +423,7 @@ class Stream {
     }, 15000);
     ws.onopen = () => {
       if (this.ws !== ws) return;
-      this.write(this.live ? liveStart(this.live.model, this.bridge!.context()) : sessionUpdate(voice!,!!this.dispatch));
+      this.write(this.live ? liveStart(this.live.model, this.submit ? "" : this.bridge!.context()) : sessionUpdate(voice!,!!this.dispatch));
     };
     ws.onmessage = ({data}) => {
       if (this.ws !== ws) return;
@@ -642,7 +645,6 @@ class Stream {
     const turn = this.current;
     if (!turnId || !turn?.done || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.played = true;
-    if(turn.local) console.info('Voice local Native playback acknowledged');
     this.flush();
   }
 

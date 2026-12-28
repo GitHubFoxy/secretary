@@ -260,7 +260,7 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { clientMessageId, immediate = false, delegated = false, independentVoice = false, mode, parent }: { parent?:number; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
+  sendToSpecialist(threadId: number, message: string, { returnVoice, clientMessageId, immediate = false, delegated = false, independentVoice = false, mode, parent }: { parent?:number; returnVoice?:(text:string)=>void; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
@@ -270,7 +270,7 @@ export class Sessions {
     delegated = delegated && row.parent_id === null;
     let receipt;
     if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent);
-    else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice, parent);
+    else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice, parent,returnVoice);
     const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
     return { id: target.id, status, ...receipt };
   }
@@ -559,11 +559,11 @@ export class Sessions {
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
         undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
     };
-    session.onComplete = (answer, source, reportId) => {
+    session.onComplete = (answer, source, reportId,returnVoice) => {
       const discard = () => this.reports.discard(reportId);
       if (this.schedules.cancelled(session.id)) return discard();
       if (this.callTasks.report(session, source, answer, discard)) return;
-      if (reportId) this.reports.deliver(reportId);
+      if (reportId) this.reports.deliver(reportId,returnVoice);
     };
     return session;
   }

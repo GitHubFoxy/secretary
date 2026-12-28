@@ -115,6 +115,9 @@
       <p>Загружаю модели…</p>
     {/if}
   {:else if ready}
+    {#if !compact}
+      <p>Отвечает ваш Secretary. Голосовые ответы озвучивает Host. {cascade ? 'Используется выбранное распознавание. LLM и TTS сохранены, но не вызываются.' : ''}</p>
+    {/if}
     {#if !compact && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
     {/if}

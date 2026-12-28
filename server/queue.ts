@@ -9,7 +9,7 @@ import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
-export type SpeechTarget = ((message: object) => void) & {signal?: AbortSignal; owner?: (message: object) => void};
+export type SpeechTarget = ((message: object) => void) & {localReply?:(text:string)=>void; signal?: AbortSignal; owner?: (message: object) => void};
 export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
 
 // Stored in the existing delegated columns of active_turns and schedules.

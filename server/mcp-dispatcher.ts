@@ -219,6 +219,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           throw new Error('Группа доступна только при создании Worker локальным Specialist');
         if ((args.group || lead) && (!mode || !clientMessageId)) throw new Error('Для группы нужны mode и clientMessageId');
         if (lead && args.folder !== undefined) throw new Error('Группа наследует рабочую папку');
+        const returnVoice=isSecretary && !independentVoice ? sessions.get(callerId).callSource?.speechTarget?.localReply : undefined;
+        if(returnVoice && (!args.id || args.mode!=='follow_up' || !args.clientMessageId || sessions.get(args.id).info.node_id!==null)) throw Error('Для звонка нужен существующий специалист, follow_up и clientMessageId');
         const parent = independentVoice ? undefined : sessions.get(callerId).requestSource;
         if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
         if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
@@ -243,7 +245,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           }
           if (isSecretary) {
             if (!allowed.includes(args.id)) throw new Error('Нет доступа к Session');
-            const result = sessions.sendToSpecialist(args.id, args.message, { parent, delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
+            const result = sessions.sendToSpecialist(args.id, args.message, { parent, returnVoice, delegated: !independentVoice, independentVoice, mode, immediate, clientMessageId });
             if (mode !== undefined || clientMessageId === undefined) return result;
             return { ...result, queueId: sessions.get(result.id).clientReceipt(clientMessageId).queueId };
           }
@@ -580,6 +582,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     if (sessions.recallWorker(caller)) return tools.filter(tool => tool.name === 'recall');
     if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)) || tool.name === 'recall' || tool.name === 'change_model');
 
+    if(transport!=='internal' && isSecretary && secretary.callSource?.speechTarget?.localReply)
+      return tools.filter(tool=>['list','read','send'].includes(tool.name));
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task')

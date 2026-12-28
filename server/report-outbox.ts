@@ -35,12 +35,12 @@ export class ReportOutbox {
     for (const report of reports) this.enqueue(report, 'restore');
   }
 
-  deliver(id: string) {
+  deliver(id: string,returnVoice?:(text:string)=>void) {
     const report = this.db.query<PendingReport, [string]>('SELECT * FROM pending_reports WHERE id = ?').get(id);
-    if (report) this.enqueue(report, 'live');
+    if (report) this.enqueue(report, 'live',returnVoice);
   }
 
-  private enqueue(report: PendingReport, mode: 'restore' | 'live') {
+  private enqueue(report: PendingReport, mode: 'restore' | 'live',returnVoice?:(text:string)=>void) {
     const child = this.sessions.get(report.child_id);
     const parent = this.sessions.get(report.parent_id);
     // MessageQueue runs commit inside the insert transaction before changing its in-memory list.
@@ -52,6 +52,6 @@ export class ReportOutbox {
     if ((!delegated && source.parent_id !== parent.id) || parent.info.orphaned_worker) return commit();
     const origin = {kind:'report' as const, report:report.id};
     if (mode === 'restore') parent.queue.add(report.text, [], false, false, undefined, [], { origin, mode:'steer', commit });
-    else parent.enqueueReport(report.text, commit, false, origin);
+    else parent.enqueueReport(report.text, commit, !!returnVoice, origin,returnVoice);
   }
 }
