@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -148,7 +148,7 @@ test('MCP: agy входит в выбор send/list, Specialist и Worker нас
   expect(env.sessions.get(worker.data.id).info).toMatchObject({ parent_id: created.data.id, harness: 'agy', model: 'opus' });
 });
 
-test('Specialist изолирован на своих детях, наследует folder, а Worker не имеет доступа к внутреннему MCP', async () => {
+test('Specialist изолирован на своих детях, наследует folder, а Worker получает только свой recall', async () => {
   const env = setup();
   servers.push(env.server);
 
@@ -166,7 +166,8 @@ test('Specialist изолирован на своих детях, наследу
   expect((await env.callTool(s1, 'stop', { id: s2 })).isError).toBe(true);
 
   const denied = await env.rpc(childId, 'tools/list');
-  expect(denied.status).toBe(401);
+  expect(denied.body.result.tools.map((t:any)=>t.name)).toEqual(['recall']);
+  expect((await env.callTool(childId, 'list')).isError).toBe(true);
 
   await env.callTool(1, 'stop', { id: s1 });
   expect(env.calls[0].options.stop.aborted).toBe(true);
@@ -352,7 +353,7 @@ test('расписания доступны Specialist только для се�
   expect((await env.callTool(first, 'schedule_add', { message: 'чужой', session_id: second, cron: '* * * * *' })).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_add', { message: 'worker', session_id: worker, cron: '* * * * *' })).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_list')).data).toHaveLength(2);
-  expect((await env.rpc(worker, 'tools/list')).status).toBe(401);
+  expect((await env.callTool(worker, 'schedule_list')).isError).toBe(true);
 });
 
  test('hide управляет только непосредственными детьми', async () => {
@@ -491,7 +492,7 @@ test('commitments: обещание, длинная просьба, провер
   expect(weekly(db,0).steps.find(s=>s.id===old)?.outcome).toBe('superseded');
 });
 
-test('commitments: #485 лимит → рестарт → продолжение, исходная команда не повторяется', async () => {
+test('commitments: #485 лимит после ACK переживает рестарт без продолжения', async () => {
   const dir = mkdtempSync(join(tmpdir(),'commitment-'));
   const file = join(dir,'db');
   const {weekly} = await import('./commitments');
@@ -513,13 +514,9 @@ test('commitments: #485 лимит → рестарт → продолжение
     const b = setup(undefined,undefined,undefined,undefined,[],undefined,file);
     servers.push(b.server);
     for(let i=0;i<2;i++) b.sessions.schedules.tick(Date.now()+7200000);
-    expect(b.calls).toHaveLength(1);
-    expect(b.calls[0].text).toContain('Лимит подписки сбросился');
-    b.calls[0].start();
-    b.calls[0].answer('Проверил');
-    await flush();
+    expect(b.calls).toHaveLength(0);
     expect(weekly(b.db,0).steps[1]).toMatchObject({id:correction,turn_id:id,state:'limit'});
-    expect(weekly(b.db,0).steps[2]).toMatchObject({kind:'resume',parent:correction,state:'reported'});
+    expect(weekly(b.db,0).steps).toHaveLength(2);
     b.db.close();
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
@@ -1099,13 +1096,13 @@ test('голосовой ход получает права чата тольк�
   const turn = p.say();
   expect(await names()).toEqual(['call_task']);
   turn.start();
-  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments'));
+  expect(await names()).toEqual(chat.filter((name:string) => name !== 'skill_propose' && name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read'));
   expect((await p.callTool(1, 'list')).isError).toBe(false);
   p.voice.close(p.socket);
   expect(p.parent.callSource).toBeUndefined();
   expect(await names()).toEqual(['call_task']);
   const internal = createDispatcher(p.sessions, { listModels: async () => [] });
-  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
+  expect(internal.schemas().map(t => t.name)).toEqual(chat.filter((name:string) => name !== 'begin_delegation' && name !== 'commitments' && name !== 'change_model' && name !== 'job_start' && name !== 'job_read').map((name:string) => name === 'skill_propose' ? 'auto_skill' : name));
   expect((await internal.execute('list', {})).sessions).toEqual([]);
   expect((await p.callTool(1, 'list')).isError).toBe(true);
   expect((await p.task(startTask)).isError).toBe(true);
@@ -1274,7 +1271,7 @@ test('HTTP и внутренний Secretary используют общие с�
   const d = createDispatcher(p.sessions, { listModels: async () => [] });
   const http = (await p.rpc(1, 'tools/list')).body.result.tools;
   const internal = d.schemas();
-  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments'));
+  expect(internal.filter(t => t.name !== 'auto_skill')).toEqual(http.filter((t:any) => t.name !== 'skill_propose' && t.name !== 'begin_delegation' && t.name !== 'commitments' && t.name !== 'change_model' && t.name !== 'job_start' && t.name !== 'job_read'));
   expect(internal.some(t => t.name === 'auto_skill')).toBe(true);
   await expect(d.execute('skill_propose', {name:'manual',content:'x',reason:'y'})).rejects.toThrow('Неизвестный инструмент');
   expect((await p.callTool(1,'auto_skill',{text:'Сводка выполненных за вчера'})).isError).toBe(true);
@@ -2226,14 +2223,14 @@ test('Worker Groups: две фичи, уточнение, независимое
   expect((await send(specialist, request)).id).toBe(a);
   expect(calls).toHaveLength(2);
   expect(calls[0].options.mcpRole).toBe('worker');
-  expect((await rpc(a,'tools/list')).body.result.tools.map((t:any)=>t.name).sort()).toEqual(['list','read','send','stop']);
+  expect((await rpc(a,'tools/list')).body.result.tools.map((t:any)=>t.name).sort()).toEqual(['change_model','list','read','recall','send','stop']);
   expect((await callTool(a,'send',{...task('Ещё','Нет'),group:true})).isError).toBe(true);
   expect((await callTool(a,'send',{name:'Без UUID',message:'Нет'})).isError).toBe(true);
   const review = task('Ревью','Проверь шапку');
   const child = (await send(a,review)).id;
   calls[2].start();
   expect((await send(a,review)).id).toBe(child);
-  expect(calls[2].options.mcpToken).toBeUndefined();
+  expect((await rpc(child,'tools/list')).body.result.tools.map((t:any)=>t.name)).toEqual(['recall']);
   expect((await callTool(a,'read',{id:child,raw:true})).isError).toBe(true);
   expect((await callTool(a,'note_list')).isError).toBe(true);
   const other = (await send(b,task('Тесты','Проверь очередь'))).id;
@@ -2328,3 +2325,157 @@ test('Worker Groups: рестарт сохраняет состав, требо�
     await rm(root,{recursive:true,force:true});
   }
 });
+import {Realtime} from './realtime';
+import {conversation} from './call-conversation';
+
+test('Voice Call → Secretary → MCP send → отчёт → тот же звонок',async()=>{
+  const {db,sessions,calls,callTool,rpc}=setup();
+  const child=await sessions.create({harness:'claude',model:'m',reasoning:null,folder:'/tmp',name:'test'});
+  const voice=new VoiceCalls(db,()=>{}), output:any[]=[],spoken:string[]=[];
+  const owner=(e:any)=>output.push(e);
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  voice.start(cmd,owner);
+  const link=conversation(voice,sessions,cmd,owner,async text=>{spoken.push(text);return Buffer.alloc(4800);});
+  const input=crypto.randomUUID(),phrase=crypto.randomUUID();
+  link.submit(phrase,input);link.submit(phrase,input);
+  expect(calls.length).toBe(1);
+  const names=async()=> (await rpc(1,'tools/list')).body.result.tools.map((t:any)=>t.name);
+  expect(await names()).toEqual(['list','send']);
+  expect((await callTool(1,'list')).isError).toBe(true);
+  expect((await callTool(1,'send',{id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase})).isError).toBe(true);
+  expect(calls.length).toBe(1);
+  calls[0].start();
+  expect(await names()).toEqual(['list','send']);
+  expect((await callTool(1,'read',{id:1,raw:true})).isError).toBe(true);
+  const args={id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase};
+  expect((await callTool(1,'send',args)).isError).toBe(false);
+  await callTool(1,'send',args);
+  expect(calls.length).toBe(2);
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await flush();
+  const evidence=crypto.randomUUID();
+  calls[1].answer(evidence);
+  await flush();
+  expect(calls[2].text).toContain(evidence);
+  expect(spoken).toEqual([]);
+  calls[2].start();
+  const final=crypto.randomUUID();
+  calls[2].answer(final);
+  await flush();
+  expect(spoken).toEqual([final]);
+  expect(output.filter(e=>e.kind==='secretaryAudio').map(e=>e.callId)).toEqual([cmd.callId]);
+  link.submit(crypto.randomUUID());
+  calls[3].start();
+  voice.close(owner);
+  calls[3].answer(crypto.randomUUID());
+  await flush();
+  expect(spoken).toEqual([final]);
+});
+
+for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
+  const offline=route==='Local';
+  const {db,sessions,calls}=setup();
+  const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
+  const owner=(e:any)=>output.push(e);
+  const phrase='Какая у меня завтра тренировка?';
+  let transcript=phrase;
+  const prompts:any[]=[], audio:any[]=[];
+  const pipeline={mode:'cascade' as const,asr:'mic',tts:'out',llm:route==='PAG'?'voice-pag/sample':'llm'};
+  const model=offline?'secretary-local':route==='Native'?'gpt-realtime':pipeline;
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline?'default':'marin'};
+  voice.start(cmd,owner);
+  const sent:any[]=[];
+  const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
+  const cloud:any={catalog:()=>({llm:[{id:pipeline.llm}],asr:[{id:'mic'}],tts:[{id:'out',voices:['marin']}]}),
+    openAsr:(id:string)=>{expect(id).toBe('mic');return {ready:Promise.resolve(),audio(){},stop(){},finish:async()=>transcript};},
+    async generateCloud(id:string,messages:any[],_:AbortSignal,delta:(text:string)=>void){
+      prompts.push({id,messages});
+      delta('Ответ модели');
+      return 'answer';
+    },
+    async speakCloud(tts:string,voice:string,text:string,_:AbortSignal,emit:(data:string)=>void){
+      audio.push({tts,voice,text});emit('AAA=');
+    }};
+  const rt=new Realtime(voice,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
+    ()=>ws,{list:()=>[]} as any,undefined,cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
+  try{
+    const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
+    const ready=rt.start(cmd,owner);
+    if(route==='Native'){ws.onopen();receive('session.updated');}
+    await ready;
+    const stream=rt.stream(cmd,owner),id=crypto.randomUUID();
+    async function ordinary(){
+      const turn=crypto.randomUUID();
+      transcript='Секретарь, почему небо голубое?';
+      stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+      await flush();
+      expect(output.some(e=>e.kind==='audio' && e.turnId===turn)).toBe(true);
+      stream.played(turn);
+      transcript=phrase;
+    }
+    if(typeof model==='object'){
+      await ordinary();
+      expect(calls).toHaveLength(0);
+    }
+    const pcm=offline?await (await import('./speech')).piperReport(phrase,AbortSignal.timeout(8000)):Buffer.alloc(9600);
+    for(let i=0;i<pcm.length;i+=4800)stream.audio(pcm.subarray(i,i+4800).toString('base64'),id);
+    stream.commit(id);stream.commit(id);
+    if(route==='Native'){
+      receive('input_audio_buffer.committed',{item_id:id});
+      for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:phrase});
+    }
+    const limit=Date.now()+8000;
+    while(!calls.length && Date.now()<limit) await Bun.sleep(20);
+    expect(calls.length).toBe(1);
+    expect(calls[0].text).toContain(phrase.slice(0,-1));
+    calls[0].start();
+    const answer=crypto.randomUUID();
+    calls[0].answer(answer);
+    await flush();
+    expect(spoken).toEqual([answer]);
+    expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    expect(JSON.stringify(sent)).not.toContain(answer);
+    expect(sent.some(e=>e.type==='response.create')).toBe(false);
+    if(typeof model==='object'){
+      expect(audio).toHaveLength(1);
+      expect(output.some(e=>e.kind==='audio' && e.turnId===id)).toBe(false);
+      await ordinary();
+      expect(calls).toHaveLength(1);
+      expect(prompts.map(p=>p.id)).toEqual(Array(2).fill(pipeline.llm));
+      expect(JSON.stringify(prompts)).not.toContain(phrase);
+      expect(JSON.stringify(prompts)).not.toContain(answer);
+      expect(audio).toEqual(Array(2).fill({tts:'out',voice:'marin',text:'Ответ модели'}));
+    }
+  }finally{rt.close(owner);voice.close(owner);}
+});
+
+import {LiveTurns} from './live-turns';
+test('Live: позднее ASR не попадает в следующую реплику',async()=>{
+  const sockets:any[]=[],sent:any[]=[];
+  const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
+    const ws:any={readyState:1,bufferedAmount:0,send(){},close(){}};
+    sockets.push(ws);
+    return ws;
+  },(text,id)=>sent.push([text,id]),()=>{});
+  const receive=(socket:any,type:string,delta='')=>socket.onmessage({data:JSON.stringify({type,delta})});
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  try{
+    for(const id of ids){
+      live.audio(Buffer.alloc(4800).toString('base64'),id);
+      live.commit(id);live.commit(id);
+    }
+    expect(sockets.length).toBe(1);
+    for(const [i,id] of ids.entries()){
+      const socket=sockets[i];
+      socket.onopen();
+      receive(socket,'session.started');
+      if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
+      receive(socket,'session.input_transcript.delta',id);
+      const deadline=Date.now()+4000;
+      while(sent.length<=i && Date.now()<deadline)await Bun.sleep(30);
+      expect(sent[i]).toEqual([id,id]);
+    }
+    expect(sent.length).toBe(2);
+  }finally{live.close();}
+},10000);

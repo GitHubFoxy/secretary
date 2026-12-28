@@ -228,6 +228,44 @@ async function run(browser, touch, scenario) {
 
   await page.goto(origin);
   await rows.getByText(task).waitFor();
+  if (scenario === 'inside-call') {
+    const intro = 'Сейчас проверю.';
+    const final = 'Готово. Проверил службу и очередь.';
+    const title = 'Ход завершён · 2';
+    const sendCall = {tool:'mcp__secretary__send', action:'delegate', id:'0000000000000001'};
+    const readCall = {tool:'mcp__secretary__read', id:'0000000000000002'};
+    status('running');
+    push({kind:'step',journalSince:sessions[0].runningSince,tool:sendCall.tool,calls:[sendCall]});
+    push({kind:'agent', text:intro});
+    await rows.getByText(intro,{exact:true}).waitFor();
+    push({kind:'stepResult',calls:[{id:sendCall.id,status:'ok'}]});
+    push({kind:'step',journalSince:sessions[0].runningSince,tool:readCall.tool,calls:[readCall]});
+    await button('В работе · 2').waitFor();
+    check(!await page.getByText('Выполняю задачу…',{exact:true}).count(),'Двойной индикатор');
+    push({kind:'stepResult',calls:[{id:readCall.id,status:'ok'}]});
+    push({kind:'agent',text:final});
+    status('idle');
+    const verify = async () => {
+      await rows.getByText(final,{exact:true}).waitFor();
+      await button(title).waitFor();
+      check(await rows.getByText(intro,{exact:true}).count() === 1,'Промежуточная реплика');
+      check(await rows.getByRole('button',{name:/Ход завершён/}).count() === 1,'Один журнал');
+    };
+    await verify();
+    await shot('combined');
+    await click(button(title));
+    await rows.getByRole('list',{name:'Шаги'}).waitFor();
+    await shot('combined-open');
+    const old = socket;
+    await socket.close();
+    for (let i=0;socket===old && i<100;i++) await page.waitForTimeout(100);
+    check(socket !== old, 'Переподключение');
+    await verify();
+    await page.reload();
+    await verify();
+    await page.close();
+    return;
+  }
   if (scenario === 'single-cancel') {
     start(10, 'cancelled');
     const text = 'Проверяю состояние очереди';
@@ -298,7 +336,7 @@ async function run(browser, touch, scenario) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium' });
   try {
     for (const touch of [false, true]) {
-      for (const scenario of ['single-cancel', 'normal', 'experimental', 'journal']) {
+      for (const scenario of ['inside-call', 'single-cancel', 'normal', 'experimental', 'journal']) {
         await run(browser, touch, scenario);
       }
     }

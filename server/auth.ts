@@ -43,7 +43,13 @@ export function openAuth(folder: string) {
     const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
     return token && db.query('SELECT 1 FROM devices WHERE token = ?').get(hash(token)) ? hash(token) : null;
   }
-  return {createCode, pair, identity, authorized: (request:Request) => !!identity(request)};
+  function pairedDevice(request: Request) {
+    const token = request.headers.get('cookie')?.match(/(?:^|;\s*)secretary=([a-f0-9]{64})(?:;|$)/)?.[1];
+    if (!token) return;
+    const row=db.query('SELECT rowid AS id FROM devices WHERE token = ?').get(hash(token)) as {id:number}|null;
+    return row ? 'device-'+row.id : undefined;
+  }
+  return {identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;

@@ -1,7 +1,7 @@
 export function createDrafts({request, selected, setText, onError, onBusy, inDelivery = () => false}) {
   const from = crypto.randomUUID();
   const pending = new Map(), revisions = new Map();
-  let token = 0, visible, saved, versioned = false;
+  let token = 0, visible, saved, deferred, versioned = false;
 
   function clear(id) {
     clearTimeout(pending.get(id)?.timer);
@@ -44,6 +44,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     });
   }
   function schedule(text) {
+    deferred = undefined;
     const id = selected();
     if (id === null) return;
     clearTimeout(pending.get(id)?.timer);
@@ -67,11 +68,22 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       setText(result.text);
     } catch (err) { if (!err.disconnected) onError(err.message); }
   }
+  function apply(msg) {
+    deferred = undefined;
+    token++;
+    saved = msg.draftId ? msg : undefined;
+    visible = msg.draftId;
+    setText(msg.text);
+  }
   return {
+    blur() {
+      if (deferred && deferred.sessionId === selected()) apply(deferred);
+    },
     get busy() { return pending.size > 0; },
     schedule,
     save,
     take(id) {
+      deferred = undefined;
       // Flush the actual draft before dispatch. Only Host acceptance may delete it.
       token++;
       const draftId = visible;
@@ -86,6 +98,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       save(id);
     },
     select(id) {
+      deferred = undefined;
       saved = undefined;
       const entry = pending.get(id);
       visible = entry?.sent ? undefined : entry?.draftId;
@@ -93,6 +106,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       else load(id);
     },
     reconnect(versions = false) {
+      deferred = undefined;
       versioned = versions;
       for (const id of pending.keys()) save(id);
       const id = selected();
@@ -105,11 +119,12 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       if (entry && msg.accepted !== entry.draftId) return;
       if (entry) clear(id);
       if (id !== selected()) return;
-      if (msg.accepted ? visible !== msg.accepted : editing) return;
-      token++;
-      saved = msg.draftId ? msg : undefined;
-      visible = msg.draftId;
-      setText(msg.text);
+      if (msg.accepted && visible !== msg.accepted && deferred?.draftId !== msg.accepted) return;
+      if (editing && !msg.accepted) {
+        deferred = msg;
+        return;
+      }
+      apply(msg);
     },
   };
 }

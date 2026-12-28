@@ -1,6 +1,7 @@
 <script>
   import { getContext } from 'svelte';
   const openArtifact = getContext('openArtifact');
+  import RetryPhoto from './RetryPhoto.svelte';
   import Visual from './Visual.svelte';
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
@@ -9,6 +10,7 @@
   import ApprovalCard from './ApprovalCard.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
   import Report from './Report.svelte';
+  import Receipt from './Receipt.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
   import ChatImage from './ChatImage.svelte';
@@ -17,7 +19,7 @@
   import { fileSize } from '../file-size.js';
   import { harnessInfo, modelLabel } from '../agents.js';
 
-  let { sessionId, onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+  let { loadDiagnostics, sessionId, onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
@@ -175,6 +177,12 @@
           {/if}
         </div>
       {/if}
+      {#if !m.report && (m.kind === 'user' || m.acknowledged)}
+        <Receipt message={m} />
+      {/if}
+      {#if m.deliveryLabel}
+        <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
+      {/if}
       {#if m.kind === 'preparing'}
         <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
             <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
@@ -182,6 +190,9 @@
           {:else}{deliveryCaption(m, connected)}{/if}</span>
       {/if}
       {#if m.kind === 'cancelled'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-500">{m.byOwner ? 'Отменено вами' : 'Отправка отменена'}</span>{/if}
+      {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
+        <RetryPhoto {sessionId} message={m} {connected} />
+      {/if}
       {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
       {#if m.kind === 'preparing' && m.cancellable}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
@@ -205,49 +216,50 @@
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
   {:else if m.kind === 'error'}
-    <div class="flex justify-start">
-      <p data-reply={m.cursor} class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
-    </div>
+    <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
     <div class="flex justify-start">
-      <div data-reply={m.kind === 'agent' ? m.cursor : undefined} class="max-w-[85%] min-w-0 px-1">
-        {#if m.preview?.id}
-          <AppCard preview={m.preview} />
-        {:else if m.preview}
-          <div class="mb-3 flex flex-col items-start gap-2 rounded-lg bg-neutral-800 p-3 text-sm text-neutral-100">
-            <span>Страница доступна каждому, у кого есть ссылка, до {new Date(m.preview.expires_at).toLocaleString('ru-RU')}.</span>
-            <a class="rounded-lg bg-neutral-700 px-3 py-2 hover:bg-neutral-600" href={m.preview.url} target="_blank" rel="noopener noreferrer">Открыть</a>
-          </div>
-        {/if}
-        {#each m.files || [] as file}
-          {@const src = fileUrl(file)}
-          <div class="mb-3 flex flex-col items-start gap-2">
-            {#snippet download()}
-              <!-- ?download: сервер отдаёт файл как вложение, и Android WebView передаёт его системному загрузчику. -->
-              <a href={src + '?download'} download={file.name} class="flex max-w-full items-center gap-2 rounded-lg bg-neutral-800 px-3 py-2 text-neutral-100 hover:bg-neutral-700">
-                <Icon name="file" class="size-6 shrink-0" />
-                <span class="min-w-0">
-                  <span class="block break-all text-sm">{file.name}</span>
-                  <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
-                </span>
-                <Icon name="download" class="ml-2 size-5 shrink-0 text-neutral-400" />
-                <span class="sr-only">Скачать</span>
-              </a>
-            {/snippet}
-            {#if isImage(file.type)}
-              <ChatImage {src} original={src} name={file.name} fallback={download} />
-            {:else}
-              {#if isVideo(file.type)}
-                <MediaPlayer {src} video />
-              {:else if file.type.startsWith('audio/')}
-                <MediaPlayer {src} title={file.name} />
+      <div class="max-w-[85%] min-w-0 px-1">
+        <div data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+          {#if m.preview?.id}
+            <AppCard preview={m.preview} />
+          {:else if m.preview}
+            <div class="mb-3 flex flex-col items-start gap-2 rounded-lg bg-neutral-800 p-3 text-sm text-neutral-100">
+              <span>Страница доступна каждому, у кого есть ссылка, до {new Date(m.preview.expires_at).toLocaleString('ru-RU')}.</span>
+              <a class="rounded-lg bg-neutral-700 px-3 py-2 hover:bg-neutral-600" href={m.preview.url} target="_blank" rel="noopener noreferrer">Открыть</a>
+            </div>
+          {/if}
+          {#each m.files || [] as file}
+            {@const src = fileUrl(file)}
+            <div class="mb-3 flex flex-col items-start gap-2">
+              {#snippet download()}
+                <!-- ?download: сервер отдаёт файл как вложение, и Android WebView передаёт его системному загрузчику. -->
+                <a href={src + '?download'} download={file.name} class="flex max-w-full items-center gap-2 rounded-lg bg-neutral-800 px-3 py-2 text-neutral-100 hover:bg-neutral-700">
+                  <Icon name="file" class="size-6 shrink-0" />
+                  <span class="min-w-0">
+                    <span class="block break-all text-sm">{file.name}</span>
+                    <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
+                  </span>
+                  <Icon name="download" class="ml-2 size-5 shrink-0 text-neutral-400" />
+                  <span class="sr-only">Скачать</span>
+                </a>
+              {/snippet}
+              {#if isImage(file.type)}
+                <ChatImage {src} original={src} name={file.name} fallback={download} />
+              {:else}
+                {#if isVideo(file.type)}
+                  <MediaPlayer {src} video />
+                {:else if file.type.startsWith('audio/')}
+                  <MediaPlayer {src} title={file.name} />
+                {/if}
+                {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
+                {@render download()}
               {/if}
-              {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
-              {@render download()}
-            {/if}
-          </div>
-        {/each}
-        {#if m.text}<Markdown text={m.text} />{/if}
+            </div>
+          {/each}
+          {#if m.text}<Markdown text={m.text} />{/if}
+        </div>
+        {#if m.kind === 'agent' && !m.progress && m.cursor}<Receipt {loadDiagnostics} message={m} />{/if}
       </div>
     </div>
   {/if}

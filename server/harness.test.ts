@@ -21,7 +21,7 @@ harnessTiming.interruptDeadlineMs = 300;
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 let folders = 0;
-function run(turn: Turn, text: string, { resumeId = null as string | null, folder = 'f', persona = false, compact = false } = {}) {
+function run(turn: Turn, text: string, { resumeId = null as string | null, folder = 'f', persona = false, compact = false, legacyProcedureCheck = undefined as Parameters<Turn>[0]['legacyProcedureCheck'] } = {}) {
   const dir = join(root, `${folder}-${++folders}`);
   mkdirSync(dir);
   if (persona) {
@@ -33,7 +33,7 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
   const previews: (string | null)[] = [];
   const result = turn({
     onPreview: text => previews.push(text),
-    folder: dir, model: 'm', reasoning: null, resumeId, compact, secretary: persona, systemPrompt: persona ? SECRETARY_PROMPT : undefined, interrupt: interrupt.signal, stop: stop.signal,
+    folder: dir, model: 'm', reasoning: null, resumeId, compact, legacyProcedureCheck, secretary: persona, systemPrompt: persona ? SECRETARY_PROMPT : undefined, interrupt: interrupt.signal, stop: stop.signal,
     onSessionId: id => log.push(`session ${id}`),
     onEvent: event => { const answer = event.result || event.params?.item?.text || event.text; if (answer) log.push(answer); },
     onDispatching: () => log.push('dispatching'),
@@ -43,6 +43,30 @@ function run(turn: Turn, text: string, { resumeId = null as string | null, folde
   return { result, previews, log, calls, interrupt, stop, dir };
 }
 const until = async (check: () => boolean) => { for (let i = 0; !check(); i++) { if (i > 400) throw new Error('timeout'); await Bun.sleep(10); } };
+
+test('Codex resumes ordinary chat and compaction without fetching turns', async () => {
+  for (const compact of [false, true]) {
+    const t = run(codexTurn, 'новая задача', { resumeId: 'codex-thread', compact });
+    await t.result;
+    expect(JSON.parse(readFileSync(join(t.dir, 'resume.json'), 'utf8'))).toMatchObject({
+      threadId: 'codex-thread', excludeTurns: true,
+    });
+  }
+});
+
+test('Codex blocks legacy procedure input before both dispatch and compaction', async () => {
+  for (const compact of [false, true]) {
+    const t = run(codexTurn, 'новая задача', {
+      folder: 'legacy-procedure', resumeId: 'codex-thread', compact, legacyProcedureCheck: messages => {
+        expect(messages).toEqual(['Служебное сообщение']);
+        return true;
+      },
+    });
+    await expect(t.result).rejects.toThrow('правило прежней версии');
+    expect(t.calls()).toEqual([]);
+    expect(t.log).toEqual([]);
+  }
+});
 
 for (const [name, turn, resumeKey] of [['claude', claudeTurn, 'resume'], ['codex', codexTurn, 'thread']] as const) {
   test(`${name}: ход отдаёт ответ, принимает сообщение один раз и продолжает сессию`, async () => {
@@ -299,4 +323,28 @@ test('Codex показывает только части своего final_answ
   const turn = run(codexTurn,'STREAM');
   expect(await turn.result).toBe(true);
   expect(turn.previews).toEqual(['Первая','Первая часть',null]);
+});
+
+test('Claude останавливает ход при подмене модели до подтверждения и в ответе', async () => {
+  for (const text of ['WRONG_MODEL', 'MODEL_CHANGED']) {
+    const t = run(claudeTurn, text);
+    await expect(t.result).rejects.toThrow('Claude Code подтвердил другую модель');
+    expect(t.log).toEqual(text === 'WRONG_MODEL' ? ['dispatching'] : ['dispatching', 'session claude-session', 'accepted']);
+    expect(t.calls()).toHaveLength(1);
+  }
+});
+
+test('OpenCode не подставляет путь навыка из кеша после отключения Codex', async () => {
+  for (const allowCodexSkills of [false, true]) {
+    const t = run(async (options, text, images) => {
+      const fixture = [{name:'QA', enabled:true, path:'/fixture/QA/SKILL.md', description:'test'}];
+      writeFileSync(join(options.folder,'skills.fixture.json'), JSON.stringify(fixture));
+      await slashCommands('opencode', options.folder, true);
+      return opencodeTurn({...options, allowCodexSkills}, text, images);
+    }, '/QA');
+    await t.result;
+    const sent = t.calls().find(call => call.text)?.text;
+    expect(sent).toContain('/QA');
+    expect(sent.includes('/fixture/QA/SKILL.md')).toBe(allowCodexSkills);
+  }
 });

@@ -8,7 +8,8 @@ import { saveFile } from './files';
 
 test('HTTP responses include security headers', async () => {
   const home = mkdtempSync(join(tmpdir(), 'secretary-headers-'));
-  const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_PREVIEW_URL: 'https://preview.example.com', SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0' }, stdout: 'pipe', stderr: 'pipe' });
+  await Bun.write(join(home, 'public/setup.html'), 'setup');
+  const proc = Bun.spawn([process.execPath, 'index.ts'], { cwd: import.meta.dir, env: { ...process.env, HOME: home, SECRETARY_WEB_DIR: home, SECRETARY_PREVIEW_URL: 'https://preview.example.com', SECRETARY_PORT: '0', SECRETARY_MCP_PORT: '0', SECRETARY_PREVIEW_PORT: '0' }, stdout: 'pipe', stderr: 'pipe' });
   try {
     const reader = proc.stdout.getReader();
     const { value } = await reader.read();
@@ -20,6 +21,26 @@ test('HTTP responses include security headers', async () => {
     await Bun.write(html, 'test');
     const app = await createApp('Тест', html, join(home, '.secretary'), 'https://preview.example.com');
     const cookie = `secretary=${token}`;
+    const assetPath = '/assets/index-12345678.js';
+    const body = 'console.log("fixture")';
+    await Bun.write(join(home, 'dist', assetPath), body);
+    const get = (encoding: string) => fetch(new URL(assetPath, url), {
+      headers: {cookie, 'Accept-Encoding': encoding}, decompress:false
+    });
+    expect(await (await get('gzip')).text()).toBe(body);
+    await Bun.write(join(home, 'dist', assetPath + '.gz'), Bun.gzipSync(body));
+    const compressed = await get('br, gzip');
+    expect(compressed.headers.get('content-encoding')).toBe('gzip');
+    expect(compressed.headers.get('vary')).toContain('Accept-Encoding');
+    expect(compressed.headers.get('content-type')).toContain('javascript');
+    expect(compressed.headers.has('content-security-policy')).toBe(true);
+    expect(new TextDecoder().decode(Bun.gunzipSync(new Uint8Array(await compressed.arrayBuffer())))).toBe(body);
+    for (const encoding of ['identity', 'gzip;q=0']) {
+      const plain = await get(encoding);
+      expect(plain.headers.has('content-encoding')).toBe(false);
+      expect(await plain.text()).toBe(body);
+    }
+    expect((await fetch(new URL(assetPath, url))).status).toBe(401);
     const apps = new URL('/apps', url);
     expect((await fetch(apps)).status).toBe(401);
     expect(await (await fetch(apps, { headers: { cookie } })).json()).toEqual([app]);

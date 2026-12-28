@@ -245,6 +245,10 @@ test('отмена удаляет продолжения Specialist и Worker д
   await Bun.sleep(0);
   hitLimit(calls[0]);
   await Bun.sleep(0);
+  expect(sessions.schedules.list([task, worker.id])).toEqual([]);
+  // Older versions could leave both continuations scheduled after ACK.
+  for (const id of [task,worker.id])
+    db.run("INSERT INTO schedules(session_id,text,next_run) VALUES (?, 'продолжение', ?)",[id,Date.now()+3600000]);
   expect(sessions.schedules.list([task, worker.id])).toHaveLength(2);
   // Worker reported to the busy Specialist, so its next turn is already running.
   expect(sessions.get(task).info.status).toBe('running');
@@ -458,4 +462,26 @@ test('комментарий Codex виден во время работы, но
   await Bun.sleep(0);
   expect(await live.run('status',task,'','')).toEqual({task,status:'idle'});
   db.close();
+});
+
+test('Отправка адаптеру не равна принятию голосового поручения',async()=>{
+  const {live,calls}=setup(undefined,undefined,undefined,false);
+  const initial=await live.run('start',0,'проверить сумму','waiting');
+  expect(initial.status).toBe('queued');
+  expect((await live.run('status',initial.task,'','')).status).toBe('queued');
+  calls[0].options.onAccepted();
+  expect((await live.run('status',initial.task,'','')).status).toBe('running');
+  calls[0].finish(true);
+});
+
+test('обрывок не доходит до исполнителя и не создаёт квитанцию даже через прямой вызов',async()=>{
+  const {live,db,calls}=setup();
+  try {
+    for (const text of ['Поручи.', 'Секретарь, поручи проверить статус', 'Поручи найти в истории']){
+      await expect(live.run('start',0,text,'confirmed:partial')).rejects.toThrow();
+    }
+    expect(calls).toHaveLength(0);
+    expect(live.list()).toHaveLength(0);
+    expect(db.query('SELECT count(*) AS n FROM live_task_requests').get()).toEqual({n:0});
+  } finally {db.close();}
 });

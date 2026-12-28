@@ -4,6 +4,7 @@
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
+  import { replyReceipts } from './receipts.js';
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
@@ -28,6 +29,7 @@
   import SettingsPanel from './components/SettingsPanel.svelte';
   import { createGeo } from './geo.svelte.js';
   import GeoCards from './components/GeoCards.svelte';
+  import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
   import { createVoiceDelivery } from './voice-delivery.js';
@@ -35,8 +37,11 @@
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
+  import {reviewProposal} from './live-tools.js';
+  import { powerCall, powerMicrophoneAllowed } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
+  import { applySwitchReply, decisionLocks } from './model-switch.js';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
@@ -60,7 +65,7 @@
       if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = {...snapshot, history:cacheHistory(snapshot.history)};
     }
   } catch {}
-  // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
+  // Legacy overlay documents are independent of the Android assistant launch.
   const launchParams = new URLSearchParams(location.search);
   const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
@@ -81,7 +86,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay && !overlayBridge?.openApp ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -93,6 +98,31 @@
   }
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
+
+  let checkingStart = null;
+  async function receiveProposal(item) {
+    item.review = reviewProposal(item);
+    if (!item.review) {
+      checkingStart = null;
+      proposal = item;
+      realtime.event({...item, kind:'task', message:'Уточните действие и детали голосом. Ничего не выполнено.'});
+      return decideProposal(item, {action:'clarify', task:0, text:''});
+    }
+    if (item.handsFree !== true || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
+      checkingStart = null;
+      proposal = item;
+      return;
+    }
+    checkingStart = item;
+    const valid = () => connected && voiceMode && !document.hidden && realtime.matches(item);
+    const allowed = Capacitor.getPlatform() === 'android'
+      ? await powerMicrophoneAllowed(() => host.powerCallState(), valid)
+      : valid() && document.hasFocus();
+    if (checkingStart !== item || !realtime.matches(item)) return;
+    checkingStart = null;
+    proposal = item;
+    if (allowed && valid()) decideProposal(item, {action:'start', task:0, text:item.text});
+  }
 
   async function decideProposal(item, decision) {
     if (proposal !== item) return;
@@ -106,7 +136,7 @@
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { checkingStart = proposal = toolResult = null; });
 
   function startCall() {
     if (activeCall || !connected || !callSession) return;
@@ -147,7 +177,9 @@
     if (overlay) openProfile();
     else drawerOpen = true;
   }
+  let powerOpening = false;
   function finishForExit() {
+    powerOpening = false;
     voiceMode = false;
     finishCall();
     return !overlay || !(pendingInput || composer?.recordingMedia());
@@ -171,6 +203,32 @@
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true;
+  }
+  let power;
+  $: powerReady = connected && sessionsReceived && !!callSession;
+  $: if (power && powerReady) power.check();
+
+  function openPowerCall() {
+    if (voiceMode) {
+      workingSheet?.close();
+      return setCallView('full');
+    }
+    // Child editors (including SwitchSettings) own drafts unknown to App.
+    if (profileOpen || settingsOpen || machineOpen || notesOpen || todoOpen || limitsOpen ||
+        recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
+        notesBusy || shareBusy || switching) {
+      error = 'Завершите запись или редактирование перед звонком.';
+      return;
+    }
+    workingSheet?.close();
+    downloadsOpen = false;
+    openVoiceMode();
+    powerOpening = voiceMode;
+  }
+
+  function cancelPowerLaunch() {
+    power?.invalidate();
+    if (powerOpening) endVoiceMode();
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
     if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
@@ -259,10 +317,16 @@
   }
   let interruptStates = {};
   // Тихая отправка: очередь видна на самом сообщении, fallback-кнопка — только при проблеме.
-  function setQueue(items) { queue = Array.isArray(items) ? items : []; }
+  let queueErrors = new Map();
+  function setQueue(items) {
+    queue = Array.isArray(items) ? items : [];
+    if (queueErrors.size) queueErrors = new Map([...queueErrors].filter(([id, failure]) =>
+      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && (!item.retrying || item.retry))));
+  }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
+    receipts.clear();
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
@@ -292,6 +356,21 @@
     window.history.replaceState(window.history.state,'',url);
   }
   setContext('openArtifact', showArtifact);
+  let connectionEpoch = 0;
+  function resendPhoto(id, row) {
+    const host = historyHost, epoch = connectionEpoch;
+    // The rendered album combines previews and originals. Send the original arrays.
+    const source = history.find(m => m.cursor === row.cursor && m.clientMessageId === row.clientMessageId);
+    const cancelled = () => !connected || !sessionsReceived || !historyLoaded || historyLoading ||
+      sessionUnavailable || !messageReceipts || hostChanged || historyHost !== host || connectionEpoch !== epoch ||
+      selected !== id || current?.id !== id || remote || !history.includes(source);
+    if (source?.retryPhotoId && !cancelled()) scrollRequest = source.retryPhotoId;
+    return retryCancelledPhoto(delivery, host, id, source, cancelled);
+  }
+  setContext('retryCancelledPhoto', {
+    sent: (id, row) => photoRetried(historyHost, id, row.clientMessageId),
+    send: resendPhoto,
+  });
   setContext('visualAnswer', async (id,cursor,text)=>{
     const host = historyHost;
     const cancelled = ()=>!host || hostChanged || historyHost!==host || selected!==id || readOnly || !messageReceipts;
@@ -363,6 +442,8 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      cancelPowerLaunch();
+      connectionEpoch++;
       pendingNodes = undefined;
       android.reset();
       geo.connect(null);
@@ -379,7 +460,14 @@
     connection.request, status => androidStatus = status);
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
+  let loadDiagnostics = null;
+  const receipts = replyReceipts();
   const replies = createReplyNotifications({
+    diagnostics: load => loadDiagnostics = load,
+    onSeen(id, cursor, seenAt) {
+      receipts.record(id, cursor, seenAt);
+      if (id === selected) history = history.map(m => m.cursor === cursor ? receipts.apply(id, m) : m);
+    },
     hosted: !cacheChat,
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
@@ -391,12 +479,27 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => connection.request(value).catch(err => { error = err.message; });
+  async function queueCommand(type, messageId) {
+    const id = selected, host = historyHost;
+    try {
+      await connection.request({type, id, messageId});
+      if (host !== historyHost) return;
+      if (queueErrors.delete(messageId)) queueErrors = new Map(queueErrors);
+    } catch (err) {
+      if (host !== historyHost) return;
+      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && (!item.retrying || item.retry))) {
+        queueErrors = new Map(queueErrors).set(messageId, {sessionId:id, message:deliveryError(err)});
+      } else error = err.message;
+    }
+  }
   function sendQueued(id) {
     // Статус мог измениться до перерисовки кнопки.
     const item = queue.find(item => item.id === id);
+    if (current?.switchOffer || item?.retry?.retryAt > Date.now()) return;
     const sessionStatus = sessions.find(session => session.id === selected)?.status;
     if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
-    return command({type:'sendQueued', id:selected, messageId:id});
+    if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
+    return queueCommand('sendQueued', id);
   }
   const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
   // Между страницами звонок может завершиться или получить первую реплику.
@@ -414,6 +517,7 @@
       historyLoading = mode !== null && !historyLoadingOlder;
     },
     commit({messages, hasMore, replace, missing}) {
+      messages = messages.map(m => receipts.apply(selected, m));
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
         return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
@@ -466,7 +570,7 @@
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
-      history = []; setQueue([]); agentPreview = ''; scrollRequest = null; message = '';
+      history = []; queue = []; agentPreview = ''; scrollRequest = null; message = '';
       machineOpen = false;
       selected = id;
       drafts.select(id);
@@ -476,7 +580,7 @@
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
-      history = saved.history;
+      history = saved.history.map(m => receipts.apply(selected, m));
       historyLoader.reset(saved.position);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
@@ -535,15 +639,16 @@
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
-          proposal = msg;
+          void receiveProposal(msg);
         }
         return;
       }
       if (msg.kind === 'dismiss') {
+        if (checkingStart?.token === msg.token && realtime.matches(msg)) checkingStart = null;
         if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
         return;
       }
-      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      if (msg.kind === 'error' && realtime.matches(msg)) checkingStart = proposal = null;
       return realtime.event(msg);
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
@@ -581,10 +686,12 @@
         unread = {};
         ownerName = '';
         videoInterval = '1';
+        receipts.clear();
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
         historyVersion++;
+        queueErrors = new Map();
         setQueue([]);
         try { localStorage.removeItem('last-chat'); } catch {}
       }
@@ -606,7 +713,7 @@
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
-      if (voiceMode) startCall();
+      if (voiceMode && !powerOpening) startCall();
       voiceDelivery.setConnected(true);
       apps.refresh(); notesRevision++; drafts.reconnect(msg.draftVersions === 1); camera.reconnect();
       if (selected !== null) {
@@ -653,6 +760,7 @@
     }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
+      decisions.sync(msg.sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
@@ -668,7 +776,7 @@
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
       }
-      history = receiveMessage(history, m);
+      history = receiveMessage(history, receipts.apply(selected, m));
       // Отмена приходит раньше обновлённой очереди.
       if (m.report && m.queueId != null) setQueue(queue.filter(item => item.id !== m.queueId));
     }
@@ -874,7 +982,21 @@
       settingsOpen = false; select(id);
     } catch (err) { error = err.message; }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  let profileAgent = null;
+  let switchLocks = new Map();
+  const decisions = decisionLocks(async command => {
+    const reply = await connection.request(command, 15000);
+    if (command.type === 'switchDecision') sessions = applySwitchReply(sessions, command, reply);
+  }, locks => switchLocks = locks);
+
+  async function decideSwitch(id, offer, decision) {
+    if (!sessionsReceived) throw new Error('Дождитесь обновления списка агентов');
+    const currentOffer = sessions.find(s => s.id === id)?.switchOffer;
+    if (currentOffer?.queueId !== offer.queueId || currentOffer.version !== offer.version) return;
+    await decisions.send(id, offer, decision);
+  }
+
+  function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -981,18 +1103,18 @@
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
   $: pending = splitQueue(queue.filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
-  ), current?.status, failedIds);
-  $: pendingRows = deliveryRows(confirmed, [], preparingHere).map(item => ({
+  ), current?.status, failedIds, remote);
+  $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
-  $: pendingHere = pending.waiting.length + preparingHere.length;
+  $: pendingHere = pending.waiting.length + pendingRows.length;
   $: messages = [
 
     ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
-    ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:!!groupedHistory.at(-1)?.live, pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
+    ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:groupedHistory.some(m => m.live), pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
@@ -1010,6 +1132,11 @@
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); },
+    powerCheck:powerOpening ? () => powerMicrophoneAllowed(
+      () => host.powerCallState(),
+      () => powerOpening && voiceMode && connected && !document.hidden,
+    ) : null,
+    onlistening:() => { powerOpening = false; },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
   $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
@@ -1024,6 +1151,17 @@
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
     for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
+    if (Capacitor.getPlatform() === 'android' && !overlay) {
+      power = powerCall({
+        state: () => host.powerCallState(),
+        take: id => host.takePowerCall({id}),
+        ready: () => powerReady && !document.hidden,
+        open: openPowerCall,
+      });
+      window.addEventListener('secretary-power', power.check);
+      window.addEventListener('secretary-power-cancel', cancelPowerLaunch);
+      window.addEventListener('pagehide', cancelPowerLaunch);
+    }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
@@ -1031,7 +1169,12 @@
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
+    const reconnect = () => {
+      if (document.hidden) return cancelPowerLaunch();
+      connection.connect();
+      power?.check();
+      updates.check();
+    };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
@@ -1053,31 +1196,42 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => {
+      if (power) {
+        power.invalidate();
+        window.removeEventListener('secretary-power', power.check);
+        window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
+        window.removeEventListener('pagehide', cancelPowerLaunch);
+      }
+      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if toolResult}
-    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
-      <h2>Ответ инструмента</h2>
-      {#if toolResult.notice}<p role="status">{toolResult.notice}</p>{/if}
-      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult.value}</pre>
-      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
-    </section>
-  {:else if chatAction}
-    {#key chatAction.key}
-      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
-    {/key}
-  {:else if proposal}
-    {#key proposal.token}
-      <LiveProposal {proposal} ondecide={decideProposal} />
-    {/key}
-  {/if}
   {#key routeHost}
-    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode}
+      resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal)}>
+      {#if toolResult}
+        <section aria-label="Ответ инструмента" class="grid w-[min(86vw,350px)] min-w-0 gap-1 rounded-2xl bg-neutral-800 p-3 text-left text-sm text-white">
+          <div class="flex items-center justify-between">
+            <h2 class="font-medium">Ответ инструмента</h2>
+            <button class="min-h-11 px-2 text-amber-200" onclick={() => toolResult = null}>Закрыть</button>
+          </div>
+          {#if toolResult.notice}<p role="status" class="text-amber-200">{toolResult.notice}</p>{/if}
+          <pre class="max-h-[16dvh] touch-pan-y overflow-auto overscroll-contain select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-xs">{toolResult.value}</pre>
+        </section>
+      {:else if chatAction}
+        {#key chatAction.key}
+          <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+        {/key}
+      {:else if proposal}
+        {#key proposal.token}
+          <LiveProposal {proposal} ondecide={decideProposal} />
+        {/key}
+      {/if}
+    </VoiceMode>
   {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
@@ -1091,7 +1245,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
@@ -1213,7 +1367,7 @@
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
+        <MessageList {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
@@ -1231,10 +1385,10 @@
           {:else}
           {#if pending.waiting.length}
             {#key selected}
-              <QueuePanel items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

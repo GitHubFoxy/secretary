@@ -53,6 +53,8 @@ async function check(sheet, width, scenario) {
       if (cmd.type === 'realtimeDecision') { messages.push(cmd); decided.resolve(); }
       if (cmd.type === 'send' && cmd.images) photo = cmd;
       else if (['send','settings','callDelegate'].includes(cmd.type)) errors.push(cmd.type);
+      if (cmd.type === 'cascadeCatalog') return send({type:'reply',requestId:cmd.requestId,
+        asr:[{id:'speech'}],llm:[{id:'chat'}],tts:[{id:'voice',voices:['default']}]});
       send({type:'reply', requestId:cmd.requestId, text:'', draft:'', messages:[], queue:[], apps:[], notes:[],
         models:[{id:'openai/gpt-live-1', voices:['default']}]});
     });
@@ -102,6 +104,10 @@ async function check(sheet, width, scenario) {
   const exit = button('Завершить звонок');
   const mic = button('Выключить микрофон');
   const unmute = button('Включить микрофон');
+  page.once('dialog', async dialog => {
+    assert.match(dialog.message(), /Использовать в звонке/);
+    await dialog.accept();
+  });
   await call.getByRole('button',{name:'Native',exact:true}).click();
   await mic.waitFor().catch(async error => { console.error(await call.innerText()); throw error; });
   assert.equal(await mic.getAttribute('aria-pressed'), 'true');
@@ -132,12 +138,45 @@ async function check(sheet, width, scenario) {
     await page.close();
     return;
   }
+  async function capture(label) {
+    await call.evaluate(el=>Promise.allSettled(el.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished)));
+    for (const control of [mic, sheet ? expand : exit]) {
+      assert(await control.evaluate(el=>{
+        const r=el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      }));
+    }
+    if (process.env.CALL_SHOTS) await page.screenshot({path:join(process.env.CALL_SHOTS,label+'-'+(sheet?'panel':'full')+'-'+width+'.png')});
+  }
   if (scenario) {
-    const dialog = page.getByRole('dialog', {name:'Подтверждение действия'});
+    const card = page.getByRole('region', {name:'Запрос согласия'});
+    if (scenario === 'review') {
+      const request = {...stream,kind:'proposal',action:'report',task:0,tasks:[]};
+      send({...request,token:'look',text:'Обсудим отчёт'});
+      await card.waitFor();
+      await capture('review');
+      assert.equal(messages.length,0);
+      await card.getByRole('button',{name:'Посмотреть'}).click();
+      await Promise.race([decided.promise,page.waitForTimeout(3000)]);
+      assert.deepEqual(messages.map(m=>[m.token,m.action,m.text]),[['look','report','Обсудим отчёт']]);
+      send({...request,token:'share',text:'',preview:'В отчёте три пункта.'});
+      await card.getByText('В отчёте три пункта.',{exact:true}).waitFor();
+      send({...stream,kind:'dismiss',token:'look'});
+      await capture('share');
+      assert.equal(messages.length,1);
+      await card.getByRole('button',{name:'Отклонить'}).click();
+      await card.waitFor({state:'hidden'});
+      await mic.click();
+      await unmute.waitFor();
+      assert.deepEqual(messages.map(m=>[m.token,m.action]),[['look','report'],['share','reject']]);
+      assert.deepEqual(errors,[]);
+      await page.close();
+      return;
+    }
     if (['delivery','direct','schedule','android'].includes(scenario)) {
       const tool = scenario === 'android' ? {name:'android_action',args:{action:'scroll_down',target:'youtube'}}
         : scenario === 'schedule' ? {name:'schedule_add',args:{message:'Secretary',cron:'0 9 * * *'}}
-        : scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Тест'}};
+        : scenario === 'delivery' ? {name:'delivery',args:{}} : {name:'send',args:{id:2,message:'Проверь итоговую сумму в отчёте.'}};
       const inputSchema = scenario === 'android'
         ? {properties:{action:{type:'string',enum:['scroll_down']},target:{type:'string',enum:['youtube']}},required:['action','target']}
         : tool.name === 'schedule_add'
@@ -147,19 +186,16 @@ async function check(sheet, width, scenario) {
         : {properties:{id:{type:'integer'}},required:[]};
       send({...stream,kind:'proposal',token:'exact',action:'tool',tasks:[],tool,tools:[{name:tool.name,inputSchema}],
         threads:[{id:1},{id:2,name:'Тестовый специалист'},{id:3,live:true}]});
-      await dialog.waitFor();
-      const recipient = dialog.getByRole('combobox',{name:/^Тред/});
-      if (scenario === 'android') {
-        await dialog.getByText('youtube',{exact:true}).waitFor();
-        assert.equal(await dialog.getByRole('combobox').count(),0);
-      } else assert.equal(await recipient.locator('option').count(),2);
-      if (scenario === 'schedule') {
-        await recipient.selectOption({index:1});
-        tool.args.session_id = 2;
-      }
+      await card.waitFor();
+      assert.equal(await card.locator('input,textarea,select').count(),0);
+      assert.equal(await page.locator('dialog[open]').count(),0);
+      if (scenario === 'direct') assert.match(await card.innerText(),/#2 · Тестовый специалист/);
+      if (scenario === 'schedule') assert.match(await card.innerText(),/#1 · Secretary/);
+      for (const value of Object.values(tool.args)) assert((await card.innerText()).includes(String(value)));
       assert.equal(messages.length,0);
-      await dialog.getByRole('button',{name:'Подтвердить'}).click();
-      await dialog.waitFor({state:'hidden'});
+      await capture(scenario);
+      await card.getByRole('button',{name:'Разрешить'}).click();
+      await card.waitFor({state:'hidden'});
       await Promise.race([decided.promise,page.waitForTimeout(3000)]);
       assert.equal(messages.length,1);
       const {requestId,...decision} = messages[0];
@@ -170,11 +206,14 @@ async function check(sheet, width, scenario) {
         send({...stream,kind:'toolResult',value,notice:message});
         send({...stream,kind:'task',message:'Другая задача'});
         send({...stream,kind:'task',message});
-        const receipt = page.getByRole('dialog',{name:'Ответ инструмента'});
+        const receipt = page.getByRole('region',{name:'Ответ инструмента'});
         await receipt.waitFor();
+        await capture('result');
+        assert.equal(await page.locator('dialog[open],[aria-modal=true]:visible').count(),0);
         assert.equal(await receipt.locator('pre').textContent(), value);
         const warning = receipt.getByText(message,{exact:true});
         await warning.waitFor({timeout:3000});
+        assert.equal(await call.getByText(message,{exact:true}).count(),1);
         assert(await warning.evaluate(el => {
           const box = el.getBoundingClientRect();
           return el.contains(document.elementFromPoint(box.x + box.width/2, box.y + box.height/2));
@@ -186,28 +225,43 @@ async function check(sheet, width, scenario) {
       await page.close();
       return;
     }
-    send({...stream,kind:'proposal',token:'abc',action:'start',tasks:[],text:'Привет!',
-      threads:[{id:1},{id:2,name:'Studio',folder:'/studio',node:'remote'}]});
-    await dialog.waitFor();
-    assert.equal(messages.length,0);
-    assert.equal(await dialog.locator('textarea').inputValue(), 'Привет!');
-    if (scenario === 'send') {
-      await dialog.getByLabel('Действие').selectOption('secretary');
-      await dialog.getByLabel('Адресат').selectOption({index:1});
-      await dialog.locator('textarea').fill('Изменено');
+    const action = scenario === 'send' ? 'secretary' : scenario === 'preview' ? 'context' : scenario === 'unclear' ? 'cancel' : 'start';
+    const text = action === 'context' ? '' : 'Проверь отчёт за сегодня';
+    const preview = 'Встреча в пятницу в 15:00.\n' + 'Текст для проверки. '.repeat(30);
+    send({...stream,kind:'proposal',token:'abc',action,tasks:[],text,
+      ...(action === 'context' ? {preview} : {}),threads:[{id:1},{id:2,name:'Studio',folder:'/studio',node:'remote'}]});
+    const reject = scenario === 'cancel' || scenario === 'unclear';
+    if (scenario === 'unclear') {
+      await call.getByText(/Уточните действие/).waitFor();
+      assert.equal(await card.count(),0);
+    } else {
+      await card.waitFor();
+      assert.equal(messages.length,0);
+      assert((await card.textContent()).includes(action === 'context' ? preview : text));
+      if (action === 'secretary') assert.match(await card.innerText(),/#1 · Secretary/);
     }
-    if (scenario === 'disconnect') await socket.close();
-    else await dialog.getByText(scenario === 'cancel' ? 'Отклонить' : 'Подтвердить').click();
-    await dialog.waitFor({state:'hidden'});
+    await capture(scenario);
+    if (scenario === 'send') {
+      await card.getByRole('button',{name:'Чат и текст'}).click();
+      const draft = call.getByRole('region',{name:'Передать в чат'});
+      assert.equal(await draft.getByLabel('Сообщение').inputValue(),text);
+      await draft.getByLabel('Чат',{exact:true}).selectOption({index:1});
+      assert.match(await draft.innerText(),/\/studio · remote/);
+      await draft.getByLabel('Сообщение').fill('Изменено');
+      await capture('dictation');
+      assert.equal(messages.length,0);
+      await draft.getByRole('button',{name:'Отправить'}).click();
+      await draft.waitFor({state:'hidden'});
+    } else if (scenario === 'disconnect') await socket.close();
+    else if (scenario !== 'unclear') await card.getByText(reject ? 'Отклонить' : action === 'context' ? 'Передать' : 'Разрешить',{exact:true}).click();
+    await card.waitFor({state:'hidden'});
     if (scenario === 'disconnect') assert.equal(messages.length,0);
     else {
       await Promise.race([decided.promise,page.waitForTimeout(3000)]);
       assert.equal(messages.length,1);
       const {requestId,...decision} = messages[0];
-      const action = scenario === 'send' ? 'secretary' : scenario === 'cancel' ? 'reject' : 'start';
-      assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'abc',action,task:0,
-        text:action === 'reject' ? '' : action === 'start' ? 'Привет!' : 'Изменено',
-        ...(action === 'secretary' ? {thread:2} : {})});
+      assert.deepEqual(decision,{type:'realtimeDecision',id:1,callId,streamId,token:'abc',action:scenario==='unclear'?'clarify':reject?'reject':action,task:0,
+        text:reject?'':scenario === 'send'?'Изменено':text,...(action === 'secretary' ? {thread:2} : {})});
     }
     assert.deepEqual(errors, []);
     await page.close();
@@ -302,7 +356,7 @@ async function check(sheet, width, scenario) {
     assert.equal(photo.images[0].type, 'image/jpeg');
     assert.equal(photo.id, 1);
     assert(photo.images[0].data.length > 0);
-    assert(await button('Видео недоступно').isDisabled());
+    assert(await button('Диагностика звонка').isEnabled());
     assert(!/демо|смахните вверх|тап по фону/i.test(await call.innerText()));
     await button('Выключить камеру').click();
 
@@ -310,7 +364,7 @@ async function check(sheet, width, scenario) {
     const profile = page.getByTitle('Настройки', {exact:true});
     await profile.click();
     await page.getByText(/Идёт звонок/).waitFor();
-    const model = page.getByRole('combobox', {name:'Модель Native', exact:true});
+    const model = button('Модель Native');
     assert(await model.isDisabled());
     assert.deepEqual(writes, []);
     await button('Открыть панель Secretary').click();
@@ -322,7 +376,7 @@ async function check(sheet, width, scenario) {
     assert.equal(await picker.inputValue(),'openai/gpt-live-1');
     await exit.click();
     await stopped();
-    await model.selectOption('openai/gpt-live-1');
+    assert(await model.isEnabled());
     await button('Назад').click();
     await page.evaluate(() => window.deny = true);
     await button('Позвонить').click();
@@ -355,8 +409,16 @@ async function check(sheet, width, scenario) {
   console.log(width, sheet ? 'overlay OK' : 'full OK');
 }
 try {
+  for (const width of [320,390,1280]) {
+    await check(false,width,'send');
+    await check(false,width,'review');
+    await check(false,width,'direct');
+    await check(false,width,'preview');
+    await check(true,width,'direct');
+    await check(true,width,'unclear');
+  }
   await check(false, 1280, 'android');
-  for (const scenario of ['android','direct','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
+  for (const scenario of ['android','delivery','schedule','delegate','send','cancel','disconnect']) await check(true, 320, scenario);
   for (const width of [320, 390, 1280]) await check(false, width, 'hangup');
   for (const width of [320, 390, 1280]) {
     await check(false, width);

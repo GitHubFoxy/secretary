@@ -21,3 +21,11 @@ test('OpenCode возвращает команды кроме compact, skills в
   expect(parseOpencodeCommands({availableCommands:[{name:'compact', description:'сжать'}, {name:'review', description:'ревью'}, {name:'x'}]})).toEqual([{name:'review', description:'ревью'}, {name:'x', description:''}]);
   expect(() => parseOpencodeCommands({})).toThrow();
 });
+
+test('Claude сообщает источник, но не гарантирует, что команда является навыком', () => {
+  const commands = [{name:'a',source:'project'}, {name:'b',source:'user'}, {name:'c',source:'/private'}];
+  const list=parseClaudeCommands({response:{subtype:'success',response:{commands}}});
+  expect(list.map(c=>c.scope)).toEqual(['repo','user',undefined]);
+  expect(list.every(c=>!c.path)).toBe(true);
+  expect(JSON.stringify(list)).not.toContain('/private');
+});

@@ -13,6 +13,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
   if (id === undefined) return;
   if (method === 'initialize') return send({ id, result: {} });
+  if (method === 'skills/list') {
+    const cwd = process.cwd();
+    if (params.cwds[0] !== cwd) throw Error('Wrong skill directory');
+    const skills = existsSync('skills.fixture.json') ? JSON.parse(readFileSync('skills.fixture.json','utf8')) : [];
+    return send({id, result:{data:[{cwd,skills}]}});
+  }
   if (method === 'account/read') return send({ id, result: { account: process.cwd().includes('no-auth') ? null : { type: 'chatgpt' }, requiresOpenaiAuth: true } });
   const reset = `${process.env.CODEX_HOME}/used-reset`;
   if (method === 'account/rateLimits/read' && params?.excludeResetCreditDetails === true) {
@@ -26,9 +32,22 @@ createInterface({ input: process.stdin }).on('line', line => {
     return send({ id, result: { outcome: 'reset' } });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
+    if (method === 'thread/resume') writeFileSync('resume.json', JSON.stringify(params));
+    if (method === 'thread/resume' && !params.excludeTurns && process.cwd().includes('legacy-procedure')) {
+      const turns = [{ items: [
+        { type: 'agentMessage', text: 'Цитата ответа' },
+        { type: 'userMessage', content: [{ type: 'text', text: 'Служебное сообщение' }] },
+      ] }];
+      return send({ id, result: { thread: { id: params.threadId, turns } } });
+    }
     prompt = params.developerInstructions;
     model = params.model;
-    return setTimeout(() => send({ id, result: { thread } }), process.cwd().includes('slow-thread') ? 300 : 0);
+    appendFileSync('rpc.log', JSON.stringify({ method, threadId: params.threadId ?? null }) + '\n');
+    return setTimeout(() => send({ id, result: { thread, model: process.cwd().includes('refuse-model') ? 'wrong' : model } }), process.cwd().includes('slow-thread') ? 300 : 0);
+  }
+  if (method === 'thread/compact/start') {
+    send({ id, result: {} });
+    return send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: 'compact', status: 'completed' } } });
   }
   if (method === 'turn/interrupt') {
     send({ id, result: {} });
@@ -41,6 +60,8 @@ createInterface({ input: process.stdin }).on('line', line => {
     const text = params.input[0].text;
     const complete = () => send({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: busy, status: 'completed' } } });
     const ack = () => send({ id, result: { turnId: busy } });
+    const steerDelay = Number(process.env.FAKE_CODEX_STEER_DELAY_MS ?? 0);
+    if (steerDelay > 0) return setTimeout(() => { ack(); complete(); }, steerDelay);
     if (text === 'STUCK') return setTimeout(complete, 800);
     if (text === 'FOREIGN') {
       send({ method: 'turn/completed', params: { threadId: 'other', turn: { id: busy, status: 'failed' } } });

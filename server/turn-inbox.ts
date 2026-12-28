@@ -36,12 +36,12 @@ export class TurnInbox {
 
   pump() {
     if (this.closed || !this.channel || this.sending) return;
-    const item = this.queue.peek('steer')[0];
-    if (!item || item.urgent || !this.waiting.has(item)) return;
+    const item = this.queue.peekWaiting(this.waiting);
+    if (!item) return;
     const channel = this.channel;
     this.sending = Promise.resolve().then(async () => {
-      // A higher priority item may have arrived since pump was scheduled.
-      if (this.closed || this.queue.peek('steer')[0] !== item) return;
+      // A higher priority waiting item may have arrived since pump was scheduled.
+      if (this.closed || this.queue.peekWaiting(this.waiting) !== item) return;
       this.waiting.delete(item);
       this.queue.begin([item]);
       let result: 'accepted' | 'rejected' | undefined;

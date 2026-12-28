@@ -50,7 +50,7 @@ async function scenario(browser, width) {
   const chats = { 1: main, 2: { messages: [], queue: [urgent, other] } };
   const sent = [];
   const commands = new EventEmitter();
-  let socket;
+  let socket, rejection;
   const emit = event => socket.send(JSON.stringify(event));
   function queue(...items) {
     main.queue = items;
@@ -76,6 +76,7 @@ async function scenario(browser, width) {
       if (cmd.type === 'sendQueued' || cmd.type === 'send') {
         sent.push(cmd);
         commands.emit('send', cmd);
+        if (rejection) return ws.send(JSON.stringify({type:'error', message:rejection, requestId:cmd.requestId}));
       }
       const body = cmd.type === 'read' ? { ...chats[cmd.id], hasMore: false } : { text: '' };
       ws.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...body }));
@@ -331,6 +332,31 @@ async function scenario(browser, width) {
       assert.deepEqual([cmd.type, cmd.id, cmd.messageId], ['sendQueued', 1, item.id]);
     }
     assert.deepEqual(sent.map(cmd => cmd.messageId), [second.id, incoming.id, recovery.id, nextSteer.id, follow.id, interrupt.id]);
+    stage = 'Сбой при смене чата';
+    queue(follow);
+    rejection = 'Не удалось записать сообщение';
+    await press(retryButtons.first());
+    await rows.getByText(rejection).waitFor();
+    await press(link.first());
+    await rows.filter({ hasText: other.text }).waitFor();
+    assert.equal(await rows.getByText(rejection).count(), 0);
+    await page.goBack();
+    await rows.getByText(rejection).waitFor();
+    const attempts = sent.length;
+    rejection = null;
+    await press(retryButtons.first());
+    await rows.getByRole('alert').waitFor({state:'detached'});
+    assert.equal(sent.length, attempts + 1);
+    assert.equal(sent.at(-1).messageId, follow.id);
+    stage = "Прерывание отправляет видимый текст до blur";
+    emit({type:"sessions", sessions});
+    await page.locator("#message").fill("Локальный текст");
+    await page.waitForTimeout(650);
+    emit({type:"draftChanged", sessionId:1, text:"Удалённый текст", draftId:"B", revision:5});
+    page.once("dialog", dialog => dialog.accept());
+    const [[immediate]] = await Promise.all([once(commands, "send", {signal:AbortSignal.timeout(5000)}),
+      press(page.getByRole("button", {name:"Прервать и отправить"}))]);
+    assert.equal(immediate.text, "Локальный текст");
     assert.deepEqual(errors, []);
     console.log(width, 'OK');
   } catch (error) {

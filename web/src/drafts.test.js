@@ -194,3 +194,25 @@ test('правка без соединения не отменяет приём 
     expect(text).toBe('');
   }
 });
+
+test('после blur применяется последняя удалённая версия, пока нет нового ввода', async () => {
+  let text = 'первый';
+  const client = createDrafts({selected:()=>1, setText:t=>text=t, request:async()=>({})});
+  const edit = revision => ({type:'draftChanged',sessionId:1,text:String(revision),revision,draftId:String(revision)});
+  client.receive(edit(2), true);
+  client.receive(edit(3), true);
+  client.receive(edit(2), true);
+  expect(text).toBe('первый');
+  client.blur();
+  expect(text).toBe('3');
+  client.receive(edit(4), true);
+  client.schedule(text = 'локальный');
+  client.save(1);
+  await Promise.resolve();
+  client.blur();
+  expect(text).toBe('локальный');
+  client.receive(edit(5), true);
+  client.receive({...edit(6),text:'',accepted:'5'}, true);
+  client.blur();
+  expect(text).toBe('');
+});

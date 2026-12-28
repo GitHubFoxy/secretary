@@ -310,3 +310,49 @@ test('Cascade отбрасывает длинную реплику целико�
   expect(errors).toEqual([]);
   call.stop();
 });
+
+test('Gemini Live передаёт PCM без commit и отключает звук при локальном и удалённом перебивании',()=>{
+  const m=mock('google/gemini-live-1');
+  m.feed(speech,1);
+  const reply=()=>m.receive({kind:'liveAudio',audio:btoa(m.sent[0])});
+  reply();
+  m.receive({kind:'interrupted'});
+  expect(m.sources[0].stopped).toBe(true);
+  m.context.currentTime+=1;
+  reply();
+  m.feed(speech,30);
+  expect(m.sources[1].stopped).toBe(true);
+  expect(m.cancelled).toEqual([0]);
+  expect(m.commits).toBe(0);
+  m.call.stop();
+});
+
+test('Отдельные Vercel-маршруты Live продолжают передавать непрерывную речь',()=>{
+  for (const id of ['voice-vercel/openai/gpt-live-1','voice-vercel/google/gemini-live-1']) {
+    const m=mock(id);
+    m.feed(silence,2);
+    expect(m.sent.length).toBe(2);
+    expect(m.commits).toBe(0);
+    m.call.stop();
+  }
+});
+
+test('Локальный ответ ждёт конца реплики, перебивание отсекает только его хвост',()=>{
+  const m=mock();
+  const audio=btoa('\0\x10'.repeat(2400));
+  const packet={kind:'secretaryAudio',turnId:'one',audio};
+  m.feed(speech,20);
+  m.receive(packet);
+  expect(m.sources.length).toBe(0);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[0]});
+  expect(m.sources.length).toBe(1);
+  m.feed(speech,24);
+  expect(m.sources[0].stopped).toBe(true);
+  m.receive(packet);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[1]});
+  m.receive({...packet,turnId:'two'});
+  expect(m.sources.length).toBe(2);
+  m.call.stop();
+});

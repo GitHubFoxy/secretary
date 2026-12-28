@@ -32,6 +32,10 @@ for line in sys.stdin:
         ok(thread=dict(id=thread))
     elif method == 'turn/start':
         text = msg['params']['input'][0]['text']
+        if (home / 'hold').exists():
+            (home / 'pending').touch()
+            while (home / 'hold').exists():
+                time.sleep(.025)
         ok(turn=dict(id=turn,status='inProgress'))
         if 'маршрут' in text:
             answer(['Начнём с набережной. ', 'Затем заглянем в старый город. ', 'Вот план прогулки.\n\n'] +

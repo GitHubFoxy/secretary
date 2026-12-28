@@ -77,3 +77,36 @@ test('на одном origin каждый Hosted Host видит только с
     else delete globalThis.localStorage;
   }
 });
+
+test('same model on Host and a separate OpenAI account shows the billing source first',async()=>{
+  const {callLabel}=await import('./call-route.js');
+  for(const name of ['gpt-realtime','gpt-4.1-2025-04-14']){
+    expect(callLabel({id:name,name})).toBe('Host · '+name);
+    expect(callLabel({id:'voice-openai/'+crypto.randomUUID()+'/'+name,name})).toBe('OpenAI API · '+name);
+  }
+});
+
+test('voice providers keep distinct routes, hide account IDs and prefer LiveKit', async () => {
+  const {callLabel,directModels,cascadeModels} = await import('./call-route.js');
+  const account = crypto.randomUUID();
+  const ids = ['shared', ...['openai','groq','livekit'].map(p => 'voice-'+p+'/'+account+'/shared')];
+  const options = ids.map(id=>({id,voices:['a']}));
+  const labels = ['LiveKit Inference · shared','Groq · shared','OpenAI API · shared','Host · shared'];
+  expect(directModels(options).map(callLabel)).toEqual(labels);
+  for (const list of Object.values(cascadeModels({asr:options,llm:options,tts:options}))) {
+    expect(list.map(callLabel)).toEqual(labels);
+    expect(list.map(m=>m.id)).toEqual([...ids].reverse());
+  }
+});
+
+test('только доступный GPT-Live через Vercel получает приоритет перед личным подключением', async()=>{
+  const {callLabel}=await import('./call-route.js');
+  const id='openai/gpt-live-1';
+  const live={id:'voice-vercel/'+id,name:id,provider:'vercel',voices:['default']};
+  const paid={id:'voice-openai/'+crypto.randomUUID()+'/'+id,name:id,voices:['echo']};
+  expect(directModels([paid,live])).toEqual([live,paid]);
+  expect(callLabel(live)).toBe('Vercel · GPT-Live');
+  expect(callLabel(paid)).toBe('OpenAI API · '+id);
+  for (const change of [{available:false},{voices:[]},{provider:'host'},{id:'google/gemini-live-1'}])
+    expect(directModels([{...live,...change},paid])[0]).toBe(paid);
+});

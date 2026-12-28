@@ -1,4 +1,9 @@
 import { geoResponse } from './geo';
+import { VoiceProviders } from './voice-providers';
+import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
+import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
+import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
 import { AndroidActions } from './android';
 import './voice-env';
@@ -9,16 +14,15 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
-import { mediaCatalog, openAsr, speakCloud } from './cloud-media';
-import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
+import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
-import { publishUnread, replies, replyHello, unreadCounts } from './replies';
-import { slashCommands } from './commands';
+import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
+import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, hasCallTurns, isCallTurn } from './chat';
+import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -55,7 +59,11 @@ ensurePersona(secretaryFolder);
 const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
-const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const publish = (message: object) => {
+  const event=message as {type?:string; cursor:number; sessionId:number};
+  const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
+  return server.publish('events', JSON.stringify(payload));
+};
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
@@ -74,6 +82,8 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
+  textRoot: realpathSync(secretaryFolder) + "/learned-text",
+  subscriptions: subscriptions([...enabled]),
   nodes,
   turns,
   checkModel: checkReasoning,
@@ -88,13 +98,16 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
-    const message = chatMessage(event, time, session.id);
+    const message = chatMessage(event, time, session.id, db);
+    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+      message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
+    }
     if (event.callId && event.type === 'agent_preview') return;
     if (message && isCallTurn(event, message)) {
       if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});
       return;
     }
-    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
+    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, ...receiptFields(db,cursor,message.kind), cursor, callId:event.callId} });
     else if (event.type === 'draftChanged' || event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
@@ -115,27 +128,45 @@ function stopRecognition(send: Client) {
 }
 const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
-  catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
-}, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy, fetch, secretaryFolder);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
-}),display,callId));
+}),display,callId),voiceAccount,undefined,sessions);
+const connections=new WeakMap<Client,string>();
+function requireReplyHost(cmd:any) {
+  if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
+}
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
-  replies: cmd => replies(db, cmd.after),
-  replySeen: async cmd => {
+  replies: (cmd,send) => catchUp(db, cmd.after,connections.get(send)!),
+  replyStates: cmd => {requireReplyHost(cmd); return replyStates(db,cmd.cursors);},
+  notificationDiagnostic: (cmd,send) => {requireReplyHost(cmd); clientNotice(db,cmd,connections.get(send)!);},
+  notificationDiagnostics: cmd => {requireReplyHost(cmd); return noticeHistory(db,cmd);},
+  replySeen: async (cmd,send) => {
     if (cmd.sessionId !== undefined && cmd.replyHost === undefined) throw new Error('Не указан replyHost');
     const committed = await sessions.replySeen(cmd.cursor, cmd.sessionId, cmd.replyHost);
     if (!committed) throw new Error('Ответ не сохранён');
+    recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
+    return {seenAt:seenTime(db,cmd.cursor)};
   },
+  hermesImport: cmd => hermesImport(db, cmd),
+  reviewSkills: cmd => sessions.facts.reviewSkills(cmd.id),
+  reviewSkillDecision: cmd => sessions.facts.reviewDecision(cmd),
+  textSkills: cmd => sessions.facts.textSkills(cmd.id),
+  textSkillRollback: cmd => sessions.facts.rollbackText(cmd),
   facts: cmd => sessions.facts.view(cmd.id),
+  procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  switchSources: () => sessions.switchSources(),
+  switchSettings: cmd => sessions.switchSettings(cmd.sourceId),
+  saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
+  switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
@@ -153,7 +184,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder} = sessions.getLocal(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
+  agentSkills: cmd => agentSkills(sessions, cmd.id),
+  slashCommands: cmd => agentCommands(sessions, cmd.id),
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),
@@ -176,7 +208,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
+    return {...page,queue: session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -187,7 +221,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     }
     return stream.asr.handle(cmd);
   },
-  cascadeCatalog: cmd => realtime.catalog(cmd),
+  voiceAccount: cmd => voiceAccount.command(cmd),
+  cascadeCatalog: async cmd => {
+    if (cmd.id !== SECRETARY_ID) throw Error('Облачный звонок недоступен');
+    await voiceAccount.pag.refresh();
+    return realtime.catalog(cmd);
+  },
   cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
@@ -255,10 +294,12 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
+      const device=socket.data.device;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -326,8 +367,8 @@ function handleRequest(request: Request, server: any) {
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (url.pathname === '/movie-picker/' && request.method === 'GET') return moviePickerShell();
-    const identity = auth.identity(request);
-    if (!identity) {
+    const device = auth.pairedDevice(request);
+    if (!device) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
       return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
     }
@@ -336,7 +377,7 @@ function handleRequest(request: Request, server: any) {
     const downloadHost = request.method === 'GET' && url.pathname.startsWith('/api/artifacts/') && url.pathname.endsWith('/download')
       ? url.searchParams.get('host') : null;
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
-    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, identity, request);
+    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
@@ -452,9 +493,22 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
+    if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {
+      const file = Bun.file(`${webDir}/dist${path}`);
+      const headers = new Headers({'Content-Type':file.type, 'Cache-Control':'no-cache', 'Vary':'Accept-Encoding'});
+      const encodings = request.headers.get('Accept-Encoding')?.toLowerCase().split(',').map(value => value.trim());
+      if (!request.headers.has('Range') && encodings?.includes('gzip')) {
+        const compressed = Bun.file(`${webDir}/dist${path}.gz`);
+        if (compressed.size > 0 && file.size > 0) {
+          headers.set('Content-Encoding', 'gzip');
+          return new Response(compressed, {headers});
+        }
+      }
+      return new Response(file, {headers});
+    }
     // Only the isolated interpreter worker needs WebAssembly compilation.
     if (/^\/assets\/visual\.worker-[\w-]+\.js$/.test(path))
       return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), {headers:{'Content-Security-Policy':"default-src 'none'; script-src 'wasm-unsafe-eval'"}});

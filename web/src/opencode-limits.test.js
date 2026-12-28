@@ -65,3 +65,22 @@ test('истёкшая limited дата одного из окон оставл�
 test('доступные окна сохраняют фактический остаток', () => {
   expect(opencodeWindows(windows(16, 16), now)[0]).toEqual(windows(16, 16)[0]);
 });
+
+test('месячный лимит блокирует неделю, сохраняя исходные 84% и срок сброса', () => {
+  const data = windows(16, 100);
+  const weekly = opencodeWindows(data, now)[1];
+  expect(weekly).toMatchObject({ ...data[1], effectivePercent: 100, blockedBy: ['monthly'], effectiveResetsAt: data[2].resetsAt });
+  expect(data[1].effectivePercent).toBeUndefined();
+  expect(opencodeWindows(windows(16, 0), now)[1]).toEqual(data[1]);
+});
+
+test('все зависимые окна ждут обновления после истечения срока', () => {
+  const data = windows(16, 16);
+  data[0].limited = true;
+  const result = opencodeWindows(data, Date.parse(data[0].resetsAt));
+  for (const window of result) {
+    expect(window.effectivePercent).toBe(100);
+    expect(window.waitingForRefresh).toBe(true);
+    expect(window.effectiveResetsAt).toBeUndefined();
+  }
+});

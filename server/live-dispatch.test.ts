@@ -108,9 +108,15 @@ test('GPT-Live → подтверждение владельца → насто�
     expect(turns[0].text).toContain('Проверь календарь');
     receive('session.delegation.created',{delegation:{target:'client',id:'job1'}});
     expect(tasks.list()).toHaveLength(1);
-    receive('session.output_transcript.delta',{delta:'Продолжаем разговор'});
-    receive('session.output_audio.delta',{delta:Buffer.alloc(1200).toString('base64')});
+    const ack=JSON.parse(provider.at(-1).content);
+    expect(ack.task).toBe(a.id);
+    expect(ack.read_verbatim).toBe(ack.status==='running'?'Передал.':'В очереди.');
+    receive('session.output_transcript.delta',{delta:ack.read_verbatim});
+    receive('session.output_audio.delta',{delta:Buffer.alloc(1200,12).toString('base64')});
+    await Bun.sleep(800);
     expect(client.at(-1).kind).toBe('liveAudio');
+    receive('session.input_transcript.delta',{delta:'Продолжим?'});
+    receive('session.output_transcript.delta',{delta:'Продолжаем разговор'});
     stream.cancel(0);
     expect(turns[0].options.stop.aborted).toBe(false);
     await stream.decision(propose('job2','Проверь почту'));

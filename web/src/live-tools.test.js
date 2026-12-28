@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { availableTools, fieldsFor, safeArgs, toolDecision } from './live-tools.js';
+import { availableTools, fieldsFor, safeArgs, toolDecision, reviewProposal } from './live-tools.js';
 
 const string = {type:'string'};
 const number = {type:'number'};
@@ -14,13 +14,13 @@ test('send требует точного совпадения треда и ис
   expect(decide(send, {id:7, message:' '})).toBeNull();
 });
 
-test('предложения с секретами и параметрами создания треда не заполняют форму', () => {
+test('предложения с секретами и параметрами создания треда нельзя подтвердить', () => {
   expect(availableTools([schema('request_secret'), schema('list', {token:string}), send])).toEqual([send]);
   for (const args of [{folder:'/tmp'}, {message:'Bearer abc'}, {token:'abc'}])
     expect(safeArgs(args, fieldsFor(send))).toBeNull();
 });
 
-test('вызовы без параметров не переносят значения из другой формы', () => {
+test('вызовы без параметров не переносят значения из другого запроса', () => {
   for (const name of ['list','schedule_list','note_list','camera_frame','delivery'])
     expect(decide(schema(name), {id:7})).toEqual({action:'tool', name, args:{}});
 });
@@ -59,4 +59,40 @@ test('имя Secretary разрешено, явные секреты забло�
   expect(safeArgs(args,fieldsFor(send))).toEqual(args);
   expect(decide(send,args).args).toEqual(args);
   expect(decide(send,{...args,message:'Secretary API_KEY=abc'})).toBeNull();
+});
+
+test('согласие связывает адресата, показанный текст и неизменяемые параметры', () => {
+  const args = {id:7,message:'Проверь <отчёт>\n  без правок'};
+  const proposal = {action:'tool', tools:[send], tool:{name:'send',args}, threads:[{id:7,name:'Аналитик',folder:'/test',node:'A'}]};
+  const review = reviewProposal(proposal);
+  expect(review.rows).toEqual([['Чат','#7 · Аналитик · /test · A'],['Сообщение',args.message]]);
+  expect(review.decision).toEqual({action:'tool',name:'send',args});
+  for (const change of [{id:8},{id:undefined},{message:' '},{message:'Bearer abc'},{immediate:true}])
+    expect(reviewProposal({...proposal,tool:{name:'send',args:{...args,...change}}})).toBeUndefined();
+  for (const threads of [[],[{id:7,live:true}],[{id:7},{id:7}]])
+    expect(reviewProposal({...proposal,threads})).toBeUndefined();
+});
+
+test('без адресата или номера поручения нет согласия даже при единственном варианте', () => {
+  const tasks = [{id:3,name:'Сводка'}];
+  for (const action of ['cancel','followup','status'])
+    expect(reviewProposal({action,tasks,text:'Проверь'})).toBeUndefined();
+  const proposal = {action:'tool',tool:{name:'delivery',args:{},requiresTarget:true},
+    threads:[{id:7}],tools:[schema('delivery',{id:number})]};
+  expect(reviewProposal(proposal)).toBeUndefined();
+  expect(reviewProposal({action:'secretary',text:'Отчёт',threads:[{id:7}]})).toBeUndefined();
+  expect(reviewProposal({action:'start',text:'   '})).toBeUndefined();
+  expect(reviewProposal({action:'unknown',text:'Проверь'})).toBeUndefined();
+});
+
+test('предпросмотр запрашивается отдельно от согласия передать точные данные', () => {
+  const p = {action:'status',task:3,tasks:[{id:3,name:'Сводка'}],text:'Статус'};
+  expect(reviewProposal(p).confirm).toBe('Посмотреть');
+  const preview = '{"status":"done","text":"<img>"}';
+  const review = reviewProposal({...p,text:'',preview});
+  expect(review.confirm).toBe('Передать');
+  expect(review.rows).toEqual([['Поручение','#3 · Сводка'],['Голосовому сервису',preview]]);
+  expect(review.decision).toEqual({action:'status',task:3,text:''});
+  expect(reviewProposal({...p,preview:''})).toBeUndefined();
+  expect(reviewProposal({...p,preview,action:'cancel'})).toBeUndefined();
 });
