@@ -209,6 +209,9 @@ function change(db:Database,data:any) {
   const rule = db.query('SELECT * FROM geo_rules WHERE id=? AND rev=?').get(id,rev) as Rule|null;
   if (op==='forget') {
     check(rule?.deviceId && rule.placeId==='home' && rule.desired!=='forget');
+    const active = db.query("SELECT id,rev FROM geo_rules WHERE deviceId=? AND placeId='home' AND desired='active'").all(rule.deviceId) as {id:string,rev:number}[];
+    check(Array.isArray(data.linked) && data.linked.length===active.length &&
+      active.every(r=>data.linked.some((entry:any)=>entry?.id===r.id && entry.rev===r.rev)));
     db.query('UPDATE geo_devices SET placeVersion=0 WHERE deviceId=?').run(rule.deviceId);
     const affected = db.query(`UPDATE geo_rules SET desired='forget',rev=rev+1,placeVersion=0,
       observed=CASE WHEN observed IN (${[...delivered].map(()=>'?').join(',')}) THEN observed ELSE 'pending' END,

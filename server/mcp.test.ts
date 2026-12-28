@@ -2511,3 +2511,14 @@ test('Возвращение домой из звонка: локальный о
     expect(db.query('SELECT count(*) n FROM geo_receipts').get()).toEqual({n:5});
   }finally{link.close();voice.close(owner);}
 });
+
+test('#234 подтверждённая диктовка в основной чат создаёт одно напоминание без модели',async()=>{
+  const {db,sessions,calls}=setup();
+  const {LiveChat}=await import('./live-chat');
+  const chat=new LiveChat(sessions,db);
+  const key=crypto.randomUUID();
+  for(let i=0;i<2;i++)expect(chat.send('Когда приду домой, напомни купить хлеб',key,1)).toContain('сохранён в чате');
+  await flush();
+  expect(calls).toHaveLength(0);
+  expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+});

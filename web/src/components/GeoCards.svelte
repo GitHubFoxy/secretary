@@ -64,7 +64,7 @@
     const linked = geo.reminders.filter(r => r.placeId === 'home' && r.deviceId === item.deviceId && r.desired === 'active');
     const list = linked.map(r => '• ' + r.text).join('\n');
     if (confirm('Забыть дом на этом телефоне? Связанные напоминания будут отменены. История чата сохранится. Без связи удаление отложится.\n' + list))
-      run({op:'forget',id:item.id,rev:item.rev});
+      run({op:'forget',id:item.id,rev:item.rev,linked:linked.map(({id,rev})=>({id,rev}))});
   }
 </script>
 

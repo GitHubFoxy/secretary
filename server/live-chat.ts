@@ -44,8 +44,10 @@ export class LiveChat {
     } else {
       const target = this.sessions.get(thread);
       if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
-      target.send(text, [], false, false, undefined, [], clientId);
+      target.send(text, [], false, false, undefined, [], clientId, undefined, false, thread === SECRETARY_ID ? 'dictation' : false);
     }
+    if (thread === SECRETARY_ID && this.db.query('SELECT 1 FROM geo_requests WHERE source=?').get(clientId))
+      return 'Ответ на запрос о напоминании сохранён в чате.';
     const { delivery } = this.sessions.get(thread).clientReceipt(clientId);
     if (delivery === 'queued') return 'Запрос в очереди чата №'+thread+'. Выполнение пока не подтверждено.';
     if (delivery === 'cancelled') return 'Отправка в чат №'+thread+' отменена.';

@@ -377,9 +377,9 @@ function handleRequest(request: Request, server: any) {
     const downloadHost = request.method === 'GET' && url.pathname.startsWith('/api/artifacts/') && url.pathname.endsWith('/download')
       ? url.searchParams.get('host') : null;
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
-    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
+    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     if (url.pathname.startsWith('/api/artifacts/')) {

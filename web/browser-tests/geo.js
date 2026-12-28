@@ -254,7 +254,7 @@ async function check(width) {
   page.once('dialog',dialog => dialog.accept());
   await click('Забыть дом');
   await see('Телефон ещё не подтвердил удаление дома');
-  assert.deepEqual(writes.at(-1),{op:'forget',id,rev:5});
+  assert.deepEqual(writes.at(-1),{op:'forget',id,rev:5,linked:[]});
   reminder.observed = 'posted';
   await refresh();
   await see('Уведомление отправлено');

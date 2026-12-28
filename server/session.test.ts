@@ -3761,12 +3761,9 @@ test('#204 MCP использует только поручение принят
   await tick();
   main.send(request,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
   await tick();
-  calls[1].start();
-  await expect(api.execute('geo_reminders',{op:'apply',text:'другое'})).rejects.toThrow();
-  for (let i=0;i<2;i++) expect(await api.execute('geo_reminders',{op:'apply'})).toContain('Купить хлеб');
-  expect(await api.execute('geo_reminders',{op:'read'})).toHaveLength(1);
-  calls[1].end(true);
-  await tick();
+  expect(calls).toHaveLength(1);
+  expect(main.events().some(e=>e.type==='owner_reply' && e.text.includes('Купить хлеб'))).toBe(true);
+  await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
 });
 
 test('#204 уточнение о другой задаче не меняет напоминание при возвращении',async () => {

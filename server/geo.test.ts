@@ -73,7 +73,7 @@ test('#204 два телефона требуют выбора, шестое п�
   expect((await sync([],'second',other)).reminders).toHaveLength(0);
   const [{id,rev}] = (await sync()).reminders;
   expect(await post({op:'assign',deviceId:other,id,rev})).toBe(409);
-  await post({op:'forget',id,rev});
+  await post({op:'forget',id,rev,linked:(await sync()).reminders.map(({id,rev}:any)=>({id,rev}))});
   expect((await sync()).reminders.map((r:any)=>r.desired)).toEqual(Array(5).fill('forget'));
 });
 
@@ -100,7 +100,7 @@ test('#204 отзыв дома сохраняет факт показа и от�
   const [{id,rev}] = (await sync()).reminders;
   const event = {id,rev,kind:'registered',seq:1,eventId:'a',placeVersion:1};
   await sync([event,{...event,kind:'posted',eventId:'b',seq:2}]);
-  await post({op:'forget',id,rev});
+  await post({op:'forget',id,rev,linked:[]});
   geoRequest(db,'2',ask);
   const rules = (await sync([{...event,eventId:'c',seq:3}])).reminders;
   expect(rules).toHaveLength(1);
@@ -140,7 +140,7 @@ test('#204 старое подтверждение удаления не дол�
   await sync();
   geoRequest(db,'1',ask);
   const [{id,rev}] = (await sync()).reminders;
-  const forgotten = (await post({op:'forget',id,rev})).reminders[0];
+  const forgotten = (await post({op:'forget',id,rev,linked:[{id,rev}]})).reminders[0];
   await sync([{id,rev:forgotten.rev,eventId:'erased',seq:1,kind:'forgotten'}]);
   geoRequest(db,'2',ask);
   expect(await post({op:'forget',id,rev:forgotten.rev})).toBe(409);
@@ -186,7 +186,7 @@ test('#204 офис меняет место одного правила без �
   geoRequest(db,'3',ask);
   const [home] = (await sync()).reminders;
   expect(home).toMatchObject({placeId:'home',placeVersion:11});
-  await post({op:'forget',id:home.id,rev:home.rev});
+  await post({op:'forget',id:home.id,rev:home.rev,linked:[{id:home.id,rev:home.rev}]});
   expect((await sync()).reminders[1]).toMatchObject({desired:'active',placeId:'office',placeVersion:22});
 });
 
@@ -420,4 +420,19 @@ test('#234 старые квитанции MCP сохраняются после
     expect((await sync()).reminders).toMatchObject([{text:'Молоко'}]);
     db.close();
   } finally { rmSync(folder,{recursive:true,force:true}); }
+});
+
+test('удаление дома требует актуального состава и версий всех активных напоминаний',async()=>{
+  const {db,sync,post}=setup();
+  await sync();
+  geoRequest(db,'a',ask);
+  const [{id,rev}]=(await sync()).reminders;
+  const command={op:'forget',id,rev,linked:[{id,rev}]};
+  geoRequest(db,'b',ask);
+  expect(await post(command)).toBe(409);
+  const updated=(await sync()).reminders;
+  expect(updated.map((r:any)=>r.desired)).toEqual(['active','active']);
+  const b=updated[0];
+  await post({op:'edit',id:b.id,rev:b.rev,text:'Проверка'});
+  expect(await post({...command,linked:[...command.linked,b]})).toBe(409);
 });
