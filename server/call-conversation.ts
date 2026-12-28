@@ -1,3 +1,4 @@
+import {speechText} from './speech-text';
 import type {VoiceCalls} from './calls';
 import type {Sessions} from './sessions';
 import {SECRETARY_ID} from './session-id';
@@ -7,6 +8,29 @@ import type {Providers} from './cascade';
 type Send=(message:object)=>void;
 export type Submit=(text:string,id?:string)=>void;
 type Reader=(text:string,signal:AbortSignal)=>Promise<Buffer>;
+
+// Piper reads raw Markdown aloud. Keep the saved chat and the next turn's context intact.
+function* spokenParts(answer:string) {
+  const plain=answer
+    .replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?(?:^(?:```|~~~)[^\n]*$|(?![\s\S]))/gm,'код в чате')
+    .replace(/!?\[([^\n\]]+)\]\(https?:\/\/[^\s]+\)/gi,'$1')
+    .replace(/https?:\/\/[^\s<>`]+/gi,'ссылка в чате');
+  let text=speechText(plain.replace(/^(?:#{1,6}[ \t]+(.+?)|\*\*(.+?)\*\*)[ \t]*$/gm,
+    (_,heading,bold)=> (heading ?? bold).replace(/([^.!?…:])$/u,'$1.')));
+  let first=true;
+  while(text.length>320) {
+    // Start longer reports with one sentence, then amortize Piper startup across paragraphs.
+    const window=text.slice(0,321);
+    const stops=[...window.matchAll(/[.!?…][»”"]?(?=\s)/gu)];
+    const stop=first ? stops[0] : stops.at(-1);
+    let cut=stop ? stop.index!+stop[0].length : window.lastIndexOf(' ');
+    if(cut<=0) cut=/[\uD800-\uDBFF]/.test(text[319]) ? 319 : 320;
+    yield text.slice(0,cut);
+    text=text.slice(cut).trimStart();
+    first=false;
+  }
+  if(text) yield text;
+}
 
 // Keep the return address in memory only. Normal chat history survives disconnection.
 export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;callId:string;streamId:string},
@@ -25,15 +49,20 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
       if(control.signal.aborted) return;
       if(!reader) throw Error();
       const id=crypto.randomUUID();
-      for(const chunk of text.match(/[\s\S]{1,320}(?=\s|$)|[\s\S]{1,320}/gu) ?? []) {
-        if(control.signal.aborted) return;
-        const signal=AbortSignal.any([control.signal,AbortSignal.timeout(20000)]);
-        const pcm=await reader(chunk,signal);
-        if(signal.aborted || !pcm.length) throw Error();
-        for(let i=0;i<pcm.length;i+=24000)
-          event({kind:'secretaryAudio',turnId:id,audio:pcm.subarray(i,i+24000).toString('base64')});
+      let sent=false;
+      try {
+        for(const chunk of spokenParts(text)) {
+          if(control.signal.aborted) return;
+          const signal=AbortSignal.any([control.signal,AbortSignal.timeout(20000)]);
+          const pcm=await reader(chunk,signal);
+          if(signal.aborted || !pcm.length) throw Error();
+          for(let i=0;i<pcm.length;i+=24000)
+            event({kind:'secretaryAudio',turnId:id,audio:pcm.subarray(i,i+24000).toString('base64')});
+          sent=true;
+        }
+      } finally {
+        if(sent) event({kind:'secretaryEnd',turnId:id});
       }
-      event({kind:'secretaryEnd',turnId:id});
     }).catch(()=>event({kind:'task',message:'Не удалось озвучить ответ. Он сохранён в истории.'}));
   }
   const submit:Submit=(text,id=crypto.randomUUID())=>{
