@@ -2410,23 +2410,32 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   }finally{rt.close(owner);voice.close(owner);}
 });
 
-import {LiveBridge} from './live-bridge';
-test('Live: позднее продолжение и функция без новой речи не создают второе сообщение',async()=>{
-  const sent:string[]=[];
-  const bridge=new LiveBridge({} as any,()=>{},()=>{},()=>{},undefined,undefined,(_,id)=>sent.push(id!));
-  const delta=(delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
-  const id=crypto.randomUUID();
-  try {
-    bridge.microphone(id);
-    delta('Какой сегодня');
-    await Bun.sleep(2050);
-    expect(sent).toEqual([]);
-    bridge.microphone();
-    delta(' день?');
-    await Bun.sleep(2050);
-    delta(' ещё раз');
-    bridge.receive({type:'session.delegation.created',delegation:{id:'retry',target:'client'}});
-    await Bun.sleep(2050);
-    expect(sent).toEqual([id]);
-  } finally {bridge.close();}
+import {LiveTurns} from './live-turns';
+test('Live: позднее ASR не попадает в следующую реплику',async()=>{
+  const sockets:any[]=[],sent:any[]=[];
+  const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
+    const ws:any={readyState:1,bufferedAmount:0,send(){},close(){}};
+    sockets.push(ws);
+    return ws;
+  },(text,id)=>sent.push([text,id]),()=>{});
+  const receive=(socket:any,type:string,delta='')=>socket.onmessage({data:JSON.stringify({type,delta})});
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  try{
+    for(const id of ids){
+      live.audio(Buffer.alloc(4800).toString('base64'),id);
+      live.commit(id);live.commit(id);
+    }
+    expect(sockets.length).toBe(1);
+    for(const [i,id] of ids.entries()){
+      const socket=sockets[i];
+      socket.onopen();
+      receive(socket,'session.started');
+      if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
+      receive(socket,'session.input_transcript.delta',id);
+      const deadline=Date.now()+4000;
+      while(sent.length<=i && Date.now()<deadline)await Bun.sleep(30);
+      expect(sent[i]).toEqual([id,id]);
+    }
+    expect(sent.length).toBe(2);
+  }finally{live.close();}
 },10000);

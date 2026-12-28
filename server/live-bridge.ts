@@ -1,4 +1,3 @@
-import type {Submit} from './call-conversation';
 import {handoffPrompt,incomplete,VoiceRequest,assignment, declined, salutation, ordinaryAssignment} from './voice-command';
 import { asksDelivery } from './voice-tools';
 import { sensitive } from './voice-context';
@@ -112,7 +111,6 @@ export class LiveBridge {
   }
 
   pause() {
-    this.capture=undefined;
     this.request.reset();
     clearTimeout(this.quiet);
     this.stopWaiting();
@@ -143,32 +141,7 @@ export class LiveBridge {
     this.sharedPrivateData = false;
   }
 
-  constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools,private submit?:Submit) {}
-
-  // ASR can keep extending an item after silence. Only microphone VAD can
-  // open another utterance. A transcript or a tool call cannot open one.
-  private capture?:{id:string;ended:boolean};
-  microphone(id?:string) {
-    if(!this.submit) return;
-    if(id && id!==this.capture?.id){
-      clearTimeout(this.quiet);
-      this.capture={id,ended:false};
-      this.input='';
-    } else if(!id && this.capture && !this.capture.ended){
-      this.capture.ended=true;
-      this.finishCapture();
-    }
-  }
-
-  private finishCapture(){
-    clearTimeout(this.quiet);
-    this.quiet=setTimeout(()=>{
-      const text=this.input.trim(),capture=this.capture;
-      this.input='';
-      this.capture=undefined;
-      if(!this.closed && capture && text) this.submit?.(text,capture.id);
-    },this.input.trim()?inputGap:5000);
-  }
+  constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools) {}
 
   start() {
     // Live uses a continuous audio clock, including while the microphone is muted.
@@ -247,20 +220,6 @@ export class LiveBridge {
   // Suppressed output must not refresh the socket's idle deadline.
   receive(e:any): false | void {
     if (this.closed) return;
-    if(this.submit){
-      if(e.type==='session.input_transcript.delta' && typeof e.delta==='string'){
-        if(!this.capture) return false;
-        this.input+=e.delta;
-        if(this.input.length>4000) throw Error('Слишком длинная реплика');
-        if(this.capture.ended) this.finishCapture();
-        return;
-      }
-      if(e.type==='session.delegation.created' && e.requiresResult && e.delegation?.id){
-        this.requiredReply=e.delegation.id;
-        this.declineFunction(e.delegation.id);
-      }
-      return false;
-    }
     if (this.stabilizing && (e.type==='session.output_audio.interrupted' ||
         (e.type==='session.input_transcript.delta' && e.delta?.trim()) ||
         (e.type==='session.delegation.cancelled' && e.delegation_id===this.proposal?.id))) {

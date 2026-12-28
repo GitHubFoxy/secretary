@@ -1,3 +1,4 @@
+import {LiveTurns} from './live-turns';
 import {conversation,localInput,localModel,type Submit} from './call-conversation';
 import type {Sessions} from './sessions';
 import {existsSync} from 'node:fs';
@@ -135,7 +136,7 @@ class LiveShutdown {
 export class Realtime {
   private config;
   private vercel;
-  private active?: Stream | Cascade;
+  private active?: Stream | Cascade | LiveTurns;
   private shutdown = new LiveShutdown(() => { if (this.active instanceof Stream) this.active.resume(); });
 
   get lastLiveUsageSeconds() { return this.shutdown.seconds; }
@@ -191,7 +192,7 @@ export class Realtime {
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
-    let stream: Stream | Cascade;
+    let stream: Stream | Cascade | LiveTurns;
     const tools = this.tools?.(send, (value,notice)=>{
       if (stream && this.active === stream)
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
@@ -223,6 +224,13 @@ export class Realtime {
       key:auth.key, model:route.id, live:false,
     } : vercel ?? this.config;
     if (!config || (!vercel && cmd.model !== config.model) || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
+    if(config.live && submit){
+      stream=new LiveTurns(send,cmd.callId,cmd.streamId,call.turnIds,config.model,
+        ()=>this.connect(config.url,config.key),submit,release);
+      this.active=stream;
+      send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId,utterances:true});
+      return;
+    }
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, release, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,
@@ -285,7 +293,7 @@ class Stream {
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
         this.send({type:'realtime',callId,streamId,...e});
-      },e=>this.emit({...e,callId}),live.chat,live.tools,submit);
+      },e=>this.emit({...e,callId}),live.chat,live.tools);
   }
 
   private bridge?: LiveBridge;
@@ -525,7 +533,7 @@ class Stream {
     }
     this.lastAudio = now;
     if (this.bridge) {
-      try { this.bridge.microphone(turnId); this.liveAudio(data); }
+      try { this.liveAudio(data); }
       catch { this.close('Переполнение буфера GPT-Live'); }
       return;
     }

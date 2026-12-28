@@ -42,7 +42,7 @@ export function realtimeCall(api, context, update, fail) {
     api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
   }
 
-  let localId, discarded, liveInput;
+  let localId, discarded;
   const deferred=[];
   function interruptLocal() {
     discarded=localId;
@@ -75,8 +75,9 @@ export function realtimeCall(api, context, update, fail) {
     state();
   }
 
-  function event({kind, audio, message, turnId:id}) {
+  function event({kind, audio, message, turnId:id, utterances}) {
     if (closed) return;
+    if(kind==='ready' && utterances) live=gemini=false;
     if(kind==='secretaryAudio'){
       if(!id || id===discarded) return;
       if(input.streaming || pending) { deferred.push({kind,audio,turnId:id});return; }
@@ -163,11 +164,6 @@ export function realtimeCall(api, context, update, fail) {
       if (!live) return input.frame(samples);
       // Live detects speech on the server. Local interruption stops playback only.
       vad = microphoneFrame(vad, samples, rate, output.playing, output.pause);
-      if (!liveInput && (vad.accepted || vad.interrupt)) liveInput=crypto.randomUUID();
-      if (vad.end) {
-        liveInput=undefined;
-        vad=initialVoiceActivity();
-      }
       if (vad.interrupt) {
         interruptLocal();
         vad = initialVoiceActivity();
@@ -177,13 +173,12 @@ export function realtimeCall(api, context, update, fail) {
         state();
       }
       update({rms:vad.rms});
-      api.audio(encode(samples), liveInput);
+      api.audio(encode(samples));
     },
     cancel,
     get streaming() { return input.streaming; },
     resetInput() {
       vad = initialVoiceActivity();
-      liveInput=undefined;
       input.resetInput();
     },
     stop() {
