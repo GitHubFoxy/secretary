@@ -130,7 +130,7 @@ const liveChat = new LiveChat(sessions, db);
 const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy, fetch, secretaryFolder);
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
-}),display,callId),voiceAccount);
+}),display,callId),voiceAccount,undefined,sessions);
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');

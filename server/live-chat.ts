@@ -1,4 +1,3 @@
-import {tomorrow} from './workout';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
 import { isSpecialist, SECRETARY_ID } from './session';
@@ -20,10 +19,6 @@ export class LiveChat {
       (!row.internal || (live.has(row.id) && !row.node_id))))
       .map(row=>({id:row.id,live:live.has(row.id),name:row.secretary?'Secretary':live.get(row.id) || row.name || 'Специалист №'+row.id,
         folder:row.folder, node:'node_id' in row ? row.node_id : null}));
-  }
-
-  tomorrowWorkout(now:Date,binding:string) {
-    return tomorrow(this.threads(),now,binding);
   }
 
   claim(key:string) {

@@ -2324,3 +2324,118 @@ test('Worker Groups: рестарт сохраняет состав, требо�
     await rm(root,{recursive:true,force:true});
   }
 });
+import {Realtime} from './realtime';
+import {conversation} from './call-conversation';
+
+test('Voice Call → Secretary → MCP send → отчёт → тот же звонок',async()=>{
+  const {db,sessions,calls,callTool}=setup();
+  const child=await sessions.create({harness:'claude',model:'m',reasoning:null,folder:'/tmp',name:'test'});
+  const voice=new VoiceCalls(db,()=>{}), output:any[]=[],spoken:string[]=[];
+  const owner=(e:any)=>output.push(e);
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  voice.start(cmd,owner);
+  const link=conversation(voice,sessions,cmd,owner,async text=>{spoken.push(text);return Buffer.alloc(4800);});
+  const input=crypto.randomUUID(),phrase=crypto.randomUUID();
+  link.submit(phrase,input);link.submit(phrase,input);
+  expect(calls.length).toBe(1);
+  calls[0].start();
+  expect((await callTool(1,'read',{id:1,raw:true})).isError).toBe(true);
+  const args={id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase};
+  expect((await callTool(1,'send',args)).isError).toBe(false);
+  await callTool(1,'send',args);
+  expect(calls.length).toBe(2);
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await flush();
+  const evidence=crypto.randomUUID();
+  calls[1].answer(evidence);
+  await flush();
+  expect(calls[2].text).toContain(evidence);
+  expect(spoken).toEqual([]);
+  calls[2].start();
+  const final=crypto.randomUUID();
+  calls[2].answer(final);
+  await flush();
+  expect(spoken).toEqual([final]);
+  expect(output.filter(e=>e.kind==='secretaryAudio').map(e=>e.callId)).toEqual([cmd.callId]);
+  link.submit(crypto.randomUUID());
+  calls[3].start();
+  voice.close(owner);
+  calls[3].answer(crypto.randomUUID());
+  await flush();
+  expect(spoken).toEqual([final]);
+});
+
+for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
+  const offline=route==='Local';
+  const {db,sessions,calls}=setup();
+  const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
+  const owner=(e:any)=>output.push(e);
+  const phrase='Какая у меня завтра тренировка?';
+  const pipeline={mode:'cascade' as const,asr:'mic',tts:'out',llm:route==='PAG'?'voice-pag/sample':'llm'};
+  const model=offline?'secretary-local':route==='Native'?'gpt-realtime':pipeline;
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline?'default':'marin'};
+  voice.start(cmd,owner);
+  const sent:any[]=[];
+  const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
+  const cloud:any={catalog:()=>({llm:[{id:pipeline.llm}],asr:[{id:'mic'}],tts:[{id:'out',voices:['marin']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>phrase})};
+  const rt=new Realtime(voice,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
+    ()=>ws,{list:()=>[]} as any,undefined,cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
+  try{
+    const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
+    const ready=rt.start(cmd,owner);
+    if(route==='Native'){ws.onopen();receive('session.updated');}
+    await ready;
+    const stream=rt.stream(cmd,owner),id=crypto.randomUUID();
+    const pcm=offline?await (await import('./speech')).piperReport(phrase,AbortSignal.timeout(8000)):Buffer.alloc(9600);
+    for(let i=0;i<pcm.length;i+=4800)stream.audio(pcm.subarray(i,i+4800).toString('base64'),id);
+    stream.commit(id);stream.commit(id);
+    if(route==='Native'){
+      receive('input_audio_buffer.committed',{item_id:id});
+      for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:phrase});
+    }
+    const limit=Date.now()+8000;
+    while(!calls.length && Date.now()<limit) await Bun.sleep(20);
+    expect(calls.length).toBe(1);
+    expect(calls[0].text).toContain(phrase.slice(0,-1));
+    calls[0].start();
+    const answer=crypto.randomUUID();
+    calls[0].answer(answer);
+    await flush();
+    expect(spoken).toEqual([answer]);
+    expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    expect(JSON.stringify(sent)).not.toContain(answer);
+    expect(sent.some(e=>e.type==='response.create')).toBe(false);
+  }finally{rt.close(owner);voice.close(owner);}
+});
+
+import {LiveTurns} from './live-turns';
+test('Live: позднее ASR не попадает в следующую реплику',async()=>{
+  const sockets:any[]=[],sent:any[]=[];
+  const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
+    const ws:any={readyState:1,bufferedAmount:0,send(){},close(){}};
+    sockets.push(ws);
+    return ws;
+  },(text,id)=>sent.push([text,id]),()=>{});
+  const receive=(socket:any,type:string,delta='')=>socket.onmessage({data:JSON.stringify({type,delta})});
+  const ids=[crypto.randomUUID(),crypto.randomUUID()];
+  try{
+    for(const id of ids){
+      live.audio(Buffer.alloc(4800).toString('base64'),id);
+      live.commit(id);live.commit(id);
+    }
+    expect(sockets.length).toBe(1);
+    for(const [i,id] of ids.entries()){
+      const socket=sockets[i];
+      socket.onopen();
+      receive(socket,'session.started');
+      if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
+      receive(socket,'session.input_transcript.delta',id);
+      const deadline=Date.now()+4000;
+      while(sent.length<=i && Date.now()<deadline)await Bun.sleep(30);
+      expect(sent[i]).toEqual([id,id]);
+    }
+    expect(sent.length).toBe(2);
+  }finally{live.close();}
+},10000);

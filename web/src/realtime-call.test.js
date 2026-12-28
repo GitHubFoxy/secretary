@@ -336,3 +336,23 @@ test('Отдельные Vercel-маршруты Live продолжают пе�
     m.call.stop();
   }
 });
+
+test('Локальный ответ ждёт конца реплики, перебивание отсекает только его хвост',()=>{
+  const m=mock();
+  const audio=btoa('\0\x10'.repeat(2400));
+  const packet={kind:'secretaryAudio',turnId:'one',audio};
+  m.feed(speech,20);
+  m.receive(packet);
+  expect(m.sources.length).toBe(0);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[0]});
+  expect(m.sources.length).toBe(1);
+  m.feed(speech,24);
+  expect(m.sources[0].stopped).toBe(true);
+  m.receive(packet);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[1]});
+  m.receive({...packet,turnId:'two'});
+  expect(m.sources.length).toBe(2);
+  m.call.stop();
+});
