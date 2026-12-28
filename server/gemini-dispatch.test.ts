@@ -217,7 +217,13 @@ test('Gemini продолжает незавершённое поручение 
   wire.delegate('partial');
   wire.input('u1','Поручи. Проверить статус проекта Lampa');
   wire.delegate('partial');
-  await Bun.sleep(4200);
+  // Keep the full duplicate detection window even if the first proposal arrives early.
+  const start = performance.now();
+  while (performance.now() - start < 7000) {
+    if (performance.now() - start >= 4000 && events.some(e => e.kind === "proposal")) break;
+    await Bun.sleep(20);
+  }
+  await Bun.sleep(200);
   expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,text:'Поручи Проверить статус проекта Lampa'}]);
   expect(live.list()).toHaveLength(0);
 }));
