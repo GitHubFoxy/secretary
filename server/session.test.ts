@@ -4270,3 +4270,19 @@ test('Policy R2: режим без списка и другая платформ
     (await create({harness:'opencode',model:'any'})).send('без ограничений');
     expect(calls.map(c=>c.text)).toEqual(['другая','без ограничений']);
   }));
+
+test('#234 поздний MCP не отвечает за владельца на новое уточнение о доме',async()=>{
+  const {sessions,calls}=setup();
+  const main=sessions.get(1);
+  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  send('Купить сыр');
+  await tick();
+  calls[0].start();
+  send('Напомни, когда в следующий раз вернусь домой');
+  expect(()=>main.geoReminders({op:'apply'})).toThrow();
+  expect(main.geoReminders({op:'read'})).toEqual([]);
+  send('Купить молоко');
+  expect(main.geoReminders({op:'read'})).toMatchObject([{text:'Купить молоко'}]);
+  calls[0].end(true);
+  await tick();
+});
