@@ -28,7 +28,7 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
-        <activity android:name=".GeoActivity" android:exported="false" />
+        <activity android:name=".GeoActivity" android:theme="@style/AppTheme.NoActionBar" android:exported="false" />
         <receiver android:name=".GeoReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
