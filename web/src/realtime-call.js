@@ -42,7 +42,7 @@ export function realtimeCall(api, context, update, fail) {
     api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
   }
 
-  let localId, discarded;
+  let localId, discarded, liveInput;
   const deferred=[];
   function interruptLocal() {
     discarded=localId;
@@ -163,6 +163,11 @@ export function realtimeCall(api, context, update, fail) {
       if (!live) return input.frame(samples);
       // Live detects speech on the server. Local interruption stops playback only.
       vad = microphoneFrame(vad, samples, rate, output.playing, output.pause);
+      if (!liveInput && (vad.accepted || vad.interrupt)) liveInput=crypto.randomUUID();
+      if (vad.end) {
+        liveInput=undefined;
+        vad=initialVoiceActivity();
+      }
       if (vad.interrupt) {
         interruptLocal();
         vad = initialVoiceActivity();
@@ -172,12 +177,13 @@ export function realtimeCall(api, context, update, fail) {
         state();
       }
       update({rms:vad.rms});
-      api.audio(encode(samples));
+      api.audio(encode(samples), liveInput);
     },
     cancel,
     get streaming() { return input.streaming; },
     resetInput() {
       vad = initialVoiceActivity();
+      liveInput=undefined;
       input.resetInput();
     },
     stop() {

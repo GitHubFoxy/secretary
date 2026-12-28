@@ -2339,6 +2339,7 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   link.submit(phrase,input);link.submit(phrase,input);
   expect(calls.length).toBe(1);
   calls[0].start();
+  expect((await callTool(1,'read',{id:1,raw:true})).isError).toBe(true);
   const args={id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase};
   expect((await callTool(1,'send',args)).isError).toBe(false);
   await callTool(1,'send',args);
@@ -2365,9 +2366,8 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   expect(spoken).toEqual([final]);
 });
 
-for(const route of ['Native','Cascade','PAG','Local']) test('Voice ingress '+route+' → Secretary',async()=>{
+for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
   const offline=route==='Local';
-  if(offline && !process.env.SECRETARY_TEST_LOCAL_AUDIO) return;
   const {db,sessions,calls}=setup();
   const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
   const owner=(e:any)=>output.push(e);
@@ -2409,3 +2409,24 @@ for(const route of ['Native','Cascade','PAG','Local']) test('Voice ingress '+rou
     expect(sent.some(e=>e.type==='response.create')).toBe(false);
   }finally{rt.close(owner);voice.close(owner);}
 });
+
+import {LiveBridge} from './live-bridge';
+test('Live: позднее продолжение и функция без новой речи не создают второе сообщение',async()=>{
+  const sent:string[]=[];
+  const bridge=new LiveBridge({} as any,()=>{},()=>{},()=>{},undefined,undefined,(_,id)=>sent.push(id!));
+  const delta=(delta:string)=>bridge.receive({type:'session.input_transcript.delta',delta});
+  const id=crypto.randomUUID();
+  try {
+    bridge.microphone(id);
+    delta('Какой сегодня');
+    await Bun.sleep(2050);
+    expect(sent).toEqual([]);
+    bridge.microphone();
+    delta(' день?');
+    await Bun.sleep(2050);
+    delta(' ещё раз');
+    bridge.receive({type:'session.delegation.created',delegation:{id:'retry',target:'client'}});
+    await Bun.sleep(2050);
+    expect(sent).toEqual([id]);
+  } finally {bridge.close();}
+},10000);

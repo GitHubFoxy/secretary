@@ -583,7 +583,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)) || tool.name === 'recall' || tool.name === 'change_model');
 
     if(transport!=='internal' && isSecretary && secretary.callSource?.speechTarget?.localReply)
-      return tools.filter(tool=>['list','read','send'].includes(tool.name));
+      return tools.filter(tool=>['list','send'].includes(tool.name));
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
       ? tools.filter(tool => tool.name === 'call_task')

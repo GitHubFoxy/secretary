@@ -1,3 +1,4 @@
+import {CONVERSATION_PROMPT} from './persona';
 import type { Jobs } from './jobs';
 import type { Route } from './subscriptions';
 import type { SwitchPolicy } from './switch';
@@ -978,7 +979,7 @@ export class Session {
       const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
-      if(localReply) context.systemPrompt += '\nЭто разговор владельца с основным Secretary. Отвечай естественно и полно. Если нужны актуальные сведения специалиста, выбери его через list и отправь вопрос через send с mode follow_up и новым clientMessageId. Не используй call_task. Учитывай поправки. На отчёт по этому звонку верни владельцу полный ответ сразу, без служебных деталей. Не делай предположений о результате. Чувствительные операции требуют отдельного согласия.';
+      if(localReply) context.systemPrompt=CONVERSATION_PROMPT;
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
@@ -1026,7 +1027,7 @@ export class Session {
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
+        onSteer: localReply || item?.returnVoice || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
           if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },

@@ -525,7 +525,7 @@ class Stream {
     }
     this.lastAudio = now;
     if (this.bridge) {
-      try { this.liveAudio(data); }
+      try { this.bridge.microphone(turnId); this.liveAudio(data); }
       catch { this.close('Переполнение буфера GPT-Live'); }
       return;
     }
