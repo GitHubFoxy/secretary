@@ -56,3 +56,8 @@ test('Сбой второй части закрывает начатый зву�
   link.close();
   expect(events).toEqual(['secretaryAudio','secretaryEnd','task']);
 });
+
+test('Отступ перед блоком кода не скрывает следующую часть ответа',async()=>{
+  const text='Начало.\n  ````js\nне читать\n```\nпродолжение кода\n````\nКонец.';
+  expect(await read(text)).toEqual(['Начало. код в чате Конец.']);
+});

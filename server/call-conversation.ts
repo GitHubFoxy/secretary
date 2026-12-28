@@ -11,8 +11,17 @@ type Reader=(text:string,signal:AbortSignal)=>Promise<Buffer>;
 
 // Piper reads raw Markdown aloud. Keep the saved chat and the next turn's context intact.
 function* spokenParts(answer:string) {
-  const plain=answer
-    .replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?(?:^(?:```|~~~)[^\n]*$|(?![\s\S]))/gm,'код в чате')
+  let fence='';
+  const plain=answer.split(/\r?\n/).map(line=>{
+    const marker=line.trimStart().match(/^(?:```+|~~~+)/)?.[0];
+    if(fence) {
+      if(marker?.startsWith(fence) && line.trim()===marker) fence='';
+      return '';
+    }
+    if(!marker) return line;
+    fence=marker;
+    return 'код в чате';
+  }).join('\n')
     .replace(/!?\[([^\n\]]+)\]\(https?:\/\/[^\s]+\)/gi,'$1')
     .replace(/https?:\/\/[^\s<>`]+/gi,'ссылка в чате');
   let text=speechText(plain.replace(/^(?:#{1,6}[ \t]+(.+?)|\*\*(.+?)\*\*)[ \t]*$/gm,
