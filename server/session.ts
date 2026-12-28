@@ -586,11 +586,11 @@ export class Session {
         delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте поправку отдельным текстом после завершения задачи');
     let cleared: ReturnType<typeof acceptDraft>;
-    if (this.id === SECRETARY_ID && !control && !correction && ownerInput && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
+    if (this.id === SECRETARY_ID && !resetContext && !control && !correction && ownerInput && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
       const events = this.db.transaction(() => {
         const answer = geoRequest(this.db, clientMessageId, text);
         if (!answer) return;
-        this.db.query('INSERT INTO message_receipts (id, session_id, digest) VALUES (?, ?, ?)').run(clientMessageId, this.id, digest);
+        receipt!.commit(null);
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
         return [
           { type:'user', message:{role:'user',content:text}, clientMessageId, callId },

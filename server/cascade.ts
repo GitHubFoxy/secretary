@@ -235,7 +235,7 @@ export class Cascade {
     const command = user.replace(salutation,'');
     const direct = this.submit
       ? this.model.asr===localModel || sensitive(command) || !!suggested || this.bridge.isDictation(user)
-        || assignment.test(command) || personalReference(command,this.delegated)
+        || /(?:^|\s)напомни(?:те)?(?=[ ,.!?]|$)/iu.test(command) || assignment.test(command) || personalReference(command,this.delegated)
       : suggested === 'android_action' || suggested === 'delivery' || suggested === 'send';
     const instructions = this.submit ? conversationPrompt +
       (this.delegated ? ' Предыдущая реплика была передана Secretary. Любое продолжение этого разговора передай ему.' : '') : prompt;
