@@ -2479,3 +2479,35 @@ test('Live: позднее ASR не попадает в следующую ре�
     expect(sent.length).toBe(2);
   }finally{live.close();}
 },10000);
+
+test('Возвращение домой из звонка: локальный ответ, один черновик, автономное уведомление и повтор синхронизации',async()=>{
+  const {db,sessions,calls}=setup();
+  const {geoResponse}=await import('./geo');
+  const voice=new VoiceCalls(db,()=>{}), spoken:string[]=[];
+  const owner=()=>{};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  voice.start(cmd,owner);
+  const link=conversation(voice,sessions,cmd,owner,async text=>{spoken.push(text);return Buffer.alloc(2400);});
+  try {
+    const turn=crypto.randomUUID();
+    for(let i=0;i<2;i++)link.submit('Когда приду домой, напомни купить хлеб',turn);
+    await flush();
+    expect(calls).toHaveLength(0);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('хлеб');
+    const deviceId=crypto.randomUUID();
+    async function sync(events:object[]){
+      const response=await geoResponse(db,'test','device',new Request('https://host.invalid/api/geo',{
+        method:'POST',headers:{'X-Secretary-Host':'test'},body:JSON.stringify({op:'sync',version:1,name:'Test',deviceId,events})
+      }));
+      expect(response.status).toBe(200);
+      return (await response.json()).reminders;
+    }
+    const rules=await sync([]);
+    expect(rules).toHaveLength(1);
+    const {id,rev}=rules[0];
+    const events=['registered','wait_exit','armed','fired','posted'].map((kind,i)=>({kind,id,rev,placeVersion:1,eventId:crypto.randomUUID(),seq:i+1}));
+    for(let i=0;i<2;i++)expect(await sync(events)).toMatchObject([{id,observed:'posted',desired:'complete'}]);
+    expect(db.query('SELECT count(*) n FROM geo_receipts').get()).toEqual({n:5});
+  }finally{link.close();voice.close(owner);}
+});
