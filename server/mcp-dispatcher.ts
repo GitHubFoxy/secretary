@@ -555,7 +555,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
 
   const isSecretary = callerId === SECRETARY_ID;
   const pilot = () => transport !== 'internal' && isSecretary && secretary.inPilot;
-  function definitions() {
+  function definitions(discovery=false) {
     if (pilot()) return [];
     const caller = sessions.get(callerId).info;
     const lead = sessions.isGroupLead(caller);
@@ -582,7 +582,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     if (sessions.recallWorker(caller)) return tools.filter(tool => tool.name === 'recall');
     if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)) || tool.name === 'recall' || tool.name === 'change_model');
 
-    if(transport!=='internal' && isSecretary && secretary.callSource?.speechTarget?.localReply)
+    if(transport!=='internal' && isSecretary && (secretary.callSource?.speechTarget?.localReply || (discovery && secretary.localCallDiscovery)))
       return tools.filter(tool=>['list','send'].includes(tool.name));
     // A restricted harness token can outlive the accepted utterance.
     return transport !== 'internal' && isSecretary && sessions.voiceMcp && !secretary.callSource
@@ -642,7 +642,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
 
   return {
     get androidRegistration() { return device && android.registrationFor(device); },
-    schemas: (): { name: string; description: string; inputSchema: any }[] => pilot() && secretary.canProposeAuto ? [proposalTool] : schemas(definitions()),
+    schemas: (): { name: string; description: string; inputSchema: any }[] => pilot() && secretary.canProposeAuto ? [proposalTool] : schemas(definitions(true)),
     execute,
   };
 }

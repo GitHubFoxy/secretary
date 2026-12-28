@@ -246,6 +246,16 @@ export class Session {
     return items && (items.length === 1 || items.every(item => item.jobUntil)) ? items[0] : undefined;
   }
 
+  // The harness discovers MCP schemas before it acknowledges the turn.
+  // Never use this hint to authorize execution.
+  get localCallDiscovery() {
+    const turn=this.turn;
+    if (!turn || turn.items.length!==1 || turn.interrupt.signal.aborted || turn.stop.signal.aborted) return false;
+    const item=turn.items[0];
+    const target=item.speechTarget;
+    return !!(item.voice && item.callId && item.clientMessageId && target?.localReply && target.signal && !target.signal.aborted);
+  }
+
   get callSource() {
     const item = this.acceptedItem;
     if (!item) return;
