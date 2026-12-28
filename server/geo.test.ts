@@ -1,9 +1,10 @@
+import { Sessions } from './sessions';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { expect,test } from 'bun:test';
 import { openDatabase,writeEvent } from './database';
-import { geoRequest, geoResponse } from './geo';
+import { geoRequest, geoResponse, geoTool } from './geo';
 
 const host = 'test-host';
 const ask = 'Когда приду домой, напомни купить продукты';
@@ -242,6 +243,181 @@ test('#204 обновление схемы пилота сохраняет пр�
     writeEvent(db,1,{type:'user',clientMessageId:'1',message:{content:ask}});
     expect(geoRequest(db,'2','Лучше напомни взять хлеб')).toContain('подтверждения');
     expect((await sync()).reminders).toEqual([]);
+    db.close();
+  } finally { rmSync(folder,{recursive:true,force:true}); }
+});
+
+const question = 'Напомни, когда в следующий раз вернусь домой';
+function say(db: Database, source:string, text:string, callId?:string) {
+  const answer = geoRequest(db,source,text);
+  writeEvent(db,1,{type:'user',clientMessageId:source,callId,message:{role:'user',content:text}});
+  return answer;
+}
+
+test('#234 без текста спрашивает один раз, голосовое продолжение заполняет поручение',async () => {
+  const {db,sync} = setup();
+  await sync();
+  expect(say(db,'q',question,'call')).toContain('Что напомнить');
+  expect((await sync()).reminders).toHaveLength(0);
+  expect(say(db,'a','Купить продукты.','call')).toContain('Купить продукты');
+  expect((await sync()).reminders).toMatchObject([{text:'Купить продукты',placeId:'home'}]);
+});
+
+test('#234 порядок слов и пунктуация финальной расшифровки не попадают в текст карточки',async () => {
+  for (const phrase of [
+    'Напомни мне купить хлеб, когда я в следующий раз вернусь домой.',
+    'Когда в следующий раз я приду домой, напомни мне купить хлеб!',
+    'Напомни, когда вернусь домой, купить хлеб',
+    'напомни мне когда я домой вернусь купить хлеб',
+    'Напомни купить хлеб когда вернусь домой',
+  ]) {
+    const {db,sync} = setup();
+    await sync();
+    say(db,'v',phrase,'call');
+    expect((await sync()).reminders).toMatchObject([{text:'Купить хлеб'}]);
+  }
+});
+
+test('#234 чужое поручение не становится текстом и разрывает уточнение',async () => {
+  const {db,sync} = setup();
+  await sync();
+  for (const text of ['Покажи погоду','Напомни завтра в пять купить хлеб','Как дела?', 'Отмени встречу','Переведи «напомни, когда вернусь домой»']) {
+    say(db,crypto.randomUUID(),question);
+    expect(say(db,crypto.randomUUID(),text)).toBeUndefined();
+    expect(say(db,crypto.randomUUID(),'Купить молоко')).toBeUndefined();
+  }
+  expect((await sync()).reminders).toHaveLength(0);
+});
+
+test('#234 повторная финальная реплика и MCP используют одну квитанцию даже после перезапуска',async () => {
+  const folder = mkdtempSync(tmpdir()+'/geo-retry-');
+  try {
+    const path = folder+'/test.sqlite';
+    const first = setup(path);
+    say(first.db,'q',question);
+    first.db.close();
+    const {db,sync} = setup(path);
+    await sync();
+    const answer = say(db,'a','Купить продукты');
+    expect(answer).toContain('Купить продукты');
+    expect(geoTool(db,'a','Купить продукты',{op:'apply'})).toBe(answer);
+    expect(geoRequest(db,'a','Купить продукты')).toBe(answer);
+    expect(()=>geoRequest(db,'a',ask)).toThrow();
+    expect((await sync()).reminders).toHaveLength(1);
+    db.close();
+  } finally { rmSync(folder,{recursive:true,force:true}); }
+});
+
+test('#234 повтор прямой просьбы с тем же ID не создаёт вторую карточку',async () => {
+  const {db,sync} = setup();
+  await sync();
+  const result = geoRequest(db,'same',ask);
+  expect(geoRequest(db,'same',ask)).toBe(result);
+  expect((await sync()).reminders).toHaveLength(1);
+});
+
+test('#234 отмена вопроса оставляет прошлое правило, отмена карточки сохраняет одну ревизию',async () => {
+  const {db,sync} = setup();
+  await sync();
+  say(db,'first',ask);
+  say(db,'q',question);
+  expect(say(db,'stop','Не надо')).toContain('не создано');
+  expect(say(db,'unrelated','Купить хлеб')).toBeUndefined();
+  expect(say(db,'other','Отмени')).toBeUndefined();
+  expect((await sync()).reminders).toMatchObject([{desired:'active'}]);
+  say(db,'new','Когда приду домой напомни взять ключи');
+  const response = say(db,'cancel','Отмени это напоминание');
+  expect(response).toContain('подтверждения');
+  const after = (await sync()).reminders;
+  expect(after).toMatchObject([{desired:'cancel'},{desired:'active'}]);
+  expect(geoRequest(db,'cancel','Отмени это напоминание')).toBe(response);
+  expect((await sync()).reminders).toEqual(after);
+});
+
+test('#234 отмена по месту требует однозначного выбора',async () => {
+  const {db,sync} = setup();
+  await sync();
+  say(db,'first',ask);
+  say(db,'second','Напомни взять ключи, когда вернусь домой');
+  expect(say(db,'cancel','Отмени напоминание при возвращении домой')).toContain('Какое');
+  expect((await sync()).reminders).toMatchObject([{desired:'active'},{desired:'active'}]);
+});
+
+test('#234 маркер следующего раза и обращение не становятся поручением',async () => {
+  for (const phrase of [
+    'Напомни мне в следующий раз, когда я вернусь домой',
+    'В следующий раз, когда я вернусь домой, напомни мне',
+    'Напомни, пожалуйста, когда в следующий раз вернусь домой.',
+    'Когда я в следующий раз вернусь домой напомни',
+  ]) {
+    const {db,sync} = setup();
+    await sync();
+    expect(say(db,'q',phrase)).toContain('Что напомнить');
+    expect(say(db,'a','Про молоко')).toContain('Про молоко');
+    expect((await sync()).reminders).toMatchObject([{text:'Про молоко'}]);
+  }
+});
+
+test('#234 после вопроса команды с другим временем или адресатом не захватываются',async () => {
+  const {db,sync} = setup();
+  await sync();
+  for (const input of ['Напомни купить хлеб завтра','Переведи на английский этот текст','Напомни купить хлеб, когда приеду на работу','Напомни жене, когда я вернусь домой','Отмени встречу завтра']) {
+    say(db,crypto.randomUUID(),question);
+    expect(say(db,crypto.randomUUID(),input)).toBeUndefined();
+  }
+  expect((await sync()).reminders).toHaveLength(0);
+});
+
+test('#234 реальная граница Session.send для чата и голоса с повтором финального текста',async () => {
+  for (const voice of [true,false]) {
+    const {db,sync} = setup();
+    await sync();
+    const sessions = new Sessions(db,{turns:{claude:async()=>{throw new Error('Неожиданный вызов модели')}},checkModel:async()=>{},onEvent(){},onChange(){}});
+    sessions.load('/tmp/geo234-synthetic/.secretary');
+    const main = sessions.get(1);
+    for (const text of [question,'Позвонить маме']) {
+      const key = crypto.randomUUID();
+      for (let i=0;i<2;i++) main.send(text,[],false,voice,undefined,[],key,voice?'synthetic-call':undefined,false,true);
+    }
+    expect(main.events().filter(e=>e.type==='owner_reply')).toHaveLength(2);
+    expect((await sync()).reminders).toMatchObject([{text:'Позвонить маме'}]);
+    db.close();
+  }
+});
+
+test('#234 короткий запрос не считается ответом на вопрос о тексте',async () => {
+  const {db,sync} = setup();
+  await sync();
+  for (const input of ['Что нового', 'Не трогай файлы','Найти свободные окна в календаре','Покажи список напоминаний']) {
+    say(db,crypto.randomUUID(),question);
+    expect(say(db,crypto.randomUUID(),input)).toBeUndefined();
+  }
+  expect((await sync()).reminders).toHaveLength(0);
+});
+
+test('#234 явная отмена при следующем возвращении не подменяется новым поручением',async () => {
+  const {db,sync} = setup();
+  await sync();
+  say(db,'create',ask);
+  say(db,'other','Покажи погоду');
+  expect(say(db,'cancel','Отмени напоминание, когда в следующий раз вернусь домой')).toContain('подтверждения');
+  expect((await sync()).reminders).toMatchObject([{desired:'cancel'}]);
+});
+
+test('#234 старые квитанции MCP сохраняются после миграции',async () => {
+  const folder = mkdtempSync(tmpdir()+'/geo-receipt-');
+  try {
+    const path = folder+'/test.sqlite';
+    const old = new Database(path);
+    old.run('CREATE TABLE geo_requests(source TEXT PRIMARY KEY, answer TEXT NOT NULL)');
+    old.run("INSERT INTO geo_requests VALUES('legacy','Ответ из квитанции')");
+    old.close();
+    const {db,sync} = setup(path);
+    expect(geoTool(db,'legacy',ask,{op:'apply'})).toBe('Ответ из квитанции');
+    await sync();
+    say(db,'q',question);
+    say(db,'answer','Текст: Молоко');
+    expect((await sync()).reminders).toMatchObject([{text:'Молоко'}]);
     db.close();
   } finally { rmSync(folder,{recursive:true,force:true}); }
 });

@@ -1,9 +1,16 @@
+import { createHash } from 'node:crypto';
 import { SECRETARY_ID } from './session-id';
 import type { Database } from 'bun:sqlite';
 
 // A Host database belongs to one Owner. Location and radio data stay on the phone.
 export function initGeo(db: Database) {
   db.run('CREATE TABLE IF NOT EXISTS geo_requests(source TEXT PRIMARY KEY, answer TEXT NOT NULL)');
+  if (!db.query("SELECT 1 FROM pragma_table_info('geo_requests') WHERE name='digest'").get()) {
+    db.transaction(()=>{
+      db.run('ALTER TABLE geo_requests ADD COLUMN digest TEXT');
+      db.run('ALTER TABLE geo_requests ADD COLUMN awaitingText INTEGER NOT NULL DEFAULT 0');
+    })();
+  }
   const deviceSchema = 'CREATE TABLE IF NOT EXISTS geo_devices(deviceId TEXT PRIMARY KEY, identity TEXT UNIQUE, name TEXT NOT NULL, placeVersion INTEGER DEFAULT 0)';
   if (db.query(`SELECT 1 FROM pragma_table_info('geo_devices') WHERE name='identity' AND "notnull"=1`).get()) {
     // The first pilot required a credential even for retired installations.
@@ -24,21 +31,99 @@ export function initGeo(db: Database) {
   )`);
 }
 
+// Direct chat records the user event after this call. MCP has already recorded it.
+function previousTurn(db:Database,source:string) {
+  const previous = db.query("SELECT json_extract(json,'$.clientMessageId') AS turn FROM events " +
+    "WHERE session_id=? AND json_extract(json,'$.type')='user' AND json_extract(json,'$.clientMessageId') IS NOT ? " +
+    "ORDER BY rowid DESC LIMIT 1").get(SECRETARY_ID,source) as {turn:string|null}|null;
+  return previous?.turn;
+}
+
+function awaitingText(db:Database,source?:string|null) {
+  return source && db.query('SELECT 1 FROM geo_requests WHERE source=? AND awaitingText=1').get(source);
+}
+
+const arrival = /^(?:(?:каждый|в следующий) раз,? )?когда (?:я )?(?:в следующий раз (?:я )?)?(?:(?:приду|вернусь|приеду)(?: снова)? домой|домой (?:приду|вернусь|приеду))(?: в следующий раз)?(?=$|[, :—-])/iu;
+const remind = /^напомни(?: мне)?(?:,? пожалуйста)?(?=$|[, :—-])[, :—-]*/iu;
+const reminderText = /^(?:про|о|об|что|не|[\p{L}-]+(?:ть|ться|ти|чь))(?: |$)/iu;
+const conditions = /(?:кажд(?:ый раз|ую|ое)|ежедневно|после |в \d|по будням|если |завтра|сегодня|через \d)/iu;
+
+function returnTask(phrase:string):string|undefined {
+  const first = arrival.exec(phrase);
+  if (first) {
+    const rest = phrase.slice(first[0].length).replace(/^[, :—-]+/u,'');
+    if (remind.test(rest)) return rest.replace(remind,'');
+  }
+  if (!remind.test(phrase)) return;
+  const rest = phrase.replace(remind,'');
+  const when = rest.search(/(?:^|(?<=[ ,]))(?:в следующий раз,? )?когда /iu);
+  if (when<0) return;
+  const clause = rest.slice(when);
+  const event = arrival.exec(clause);
+  if (!event) return;
+  const before = rest.slice(0,when).replace(/[, :—-]+$/u,'');
+  const after = clause.slice(event[0].length).replace(/^[, :—-]+/u,'');
+  if (before && (after || !reminderText.test(before))) return;
+  return before || after;
+}
+
+function replyText(input:string,phrase:string) {
+  const explicit = /^текст(?: напоминания)?[: ]+(.+)$/iu.exec(phrase);
+  if (explicit) return explicit[1];
+  if (input.trim().endsWith('?') || conditions.test(phrase) || /(?:^| )когда /iu.test(phrase)) return;
+  if (remind.test(phrase)) {
+    const reply = phrase.replace(remind,'');
+    if (reminderText.test(reply)) return reply;
+  }
+  // Without an explicit reminder command only accept a topic or an action for the owner.
+  if (/^(?:про|о|об|(?:не )?[\p{L}-]+(?:ть|ться|чь|сти)|зайти|выйти)(?: |$)/iu.test(phrase)) return phrase;
+}
+
 export function geoRequest(db: Database, source: string, input: string) {
-  const phrase = input.trim().replace(/[.!?]$/, '').replace(/\s+/gu,' ');
-  const match = /^(?:каждый раз,? )?когда (?:я )?(?:приду|вернусь|приеду|вернусь снова) домой,? напомни (?:мне )?(.+)$/iu.exec(phrase);
+  return db.transaction(()=>{
+    const prior = db.query('SELECT answer,digest FROM geo_requests WHERE source=?').get(source) as
+      {answer:string; digest:string|null}|null;
+    const digest = createHash('sha256').update(input).digest('hex');
+    if (prior) {
+      if (prior.digest && prior.digest!==digest) throw new Error('ID реплики уже использован для другого текста');
+      return prior.answer;
+    }
+    const result = handleRequest(db,source,input);
+    if (!result) return;
+    const answer = typeof result==='string' ? result : result.question;
+    db.query('INSERT INTO geo_requests(source,answer,digest,awaitingText) VALUES(?,?,?,?)')
+      .run(source,answer,digest,Number(typeof result!=='string'));
+    return answer;
+  })();
+}
+
+function handleRequest(db:Database,source:string,input:string) {
+  const phrase = input.trim().replace(/[.!?]+$/, '').replace(/\s+/gu,' ');
+  let task = returnTask(phrase);
+  const contextualCancel = /^(?:отмена|не надо|отмени(?: (?:это )?напоминание)?)$/iu.test(phrase);
+  const cancelPlace = /^отмени напоминание,? (.+)$/iu.exec(phrase)?.[1];
+  const homeCancel = !!cancelPlace && (arrival.exec(cancelPlace)?.[0]===cancelPlace ||
+    /^(?:при (?:следующем )?возвращении|о возвращении) домой$/iu.test(cancelPlace));
+  const topic = /^отмени (?:напоминание )?про (.+)$/iu.exec(phrase)?.[1];
+  const cancel = contextualCancel || homeCancel || !!topic;
   const edit = /^лучше напомни (?:мне )?(.+)$/iu.exec(phrase);
-  const cancel = /^отмени (?:напоминание )?про (.+)$/iu.exec(phrase);
   const forget = /^забудь дом$/iu.test(phrase);
   const office = /^я имел(?:а)? в виду офис$/iu.test(phrase);
   const status = /^а ты поставил$/iu.test(phrase);
-  if (!match && !edit && !cancel && !forget && !status && !office) return;
-  if (/(?:кажд(?:ый раз|ую|ое)|ежедневно|после |в \d|по будням|если |завтра|сегодня|через \d)/iu.test(phrase))
+  const contextual = contextualCancel || !!edit || status || office;
+  const previous = contextual ? previousTurn(db,source) : null;
+  if (contextualCancel && awaitingText(db,previous)) return 'Напоминание не создано.';
+  if (task===undefined && !contextual && !cancel && !forget) {
+    task = replyText(input,phrase);
+    if (!task || !awaitingText(db,previousTurn(db,source))) return;
+  }
+  if ((task!==undefined || edit) && conditions.test(phrase))
     return 'Могу напомнить один раз при следующем возвращении без дополнительных условий. Подойдёт?';
-  const task = (match ?? edit)?.[1]?.trim() ?? '';
-  const text = task.charAt(0).toUpperCase()+task.slice(1);
+  if (task==='') return {question:'Что напомнить при следующем возвращении домой?'};
+  const value = task ?? edit?.[1] ?? '';
+  const text = value.charAt(0).toUpperCase()+value.slice(1);
   if (text.length>500) return 'Укажи текст до 500 символов.';
-  if (match) {
+  if (task) {
     db.query('INSERT INTO geo_rules(id,source,text) VALUES(?,?,?)').run(crypto.randomUUID(),source,text);
     assignSingle(db);
     const phones = devices(db);
@@ -50,19 +135,16 @@ export function geoRequest(db: Database, source: string, input: string) {
   let rules = db.query(`SELECT * FROM geo_rules WHERE desired IN ('active','draft')
     OR (? AND desired='complete' AND observed='fired') ORDER BY rowid DESC`).all(cancel ? 1 : 0) as Rule[];
   if (forget) return 'Проверь связанные напоминания и подтверди удаление дома в карточке.';
-  if (edit || status || office) {
-    // In MCP the current user event is already committed. Direct chat commits it afterwards.
-    const previous = db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
-      WHERE session_id=? AND json_extract(json,'$.type')='user'
-        AND json_extract(json,'$.clientMessageId') IS NOT ? ORDER BY rowid DESC LIMIT 1`).get(SECRETARY_ID,source) as {turn:string|null}|null;
-    rules = rules.filter(rule => (rule.lastTurn ?? rule.source)===previous?.turn);
+  if (contextual) {
+    rules = rules.filter(rule => (rule.lastTurn ?? rule.source)===previous);
     if (rules.length!==1) return;
-    db.query('UPDATE geo_rules SET lastTurn=? WHERE id=?').run(source,rules[0].id);
+    if (!cancel) db.query('UPDATE geo_rules SET lastTurn=? WHERE id=?').run(source,rules[0].id);
   }
-  const matches = cancel ? rules.filter(r=>r.text.toLowerCase().includes(cancel[1].toLowerCase())) : rules;
-  if (!matches.length) return;
-  if (matches.length>1) return 'Какое напоминание? '+matches.map(r=>r.text).join(', ');
-  const rule = matches[0];
+  if (homeCancel) rules = rules.filter(rule=>rule.placeId==='home');
+  if (topic) rules = rules.filter(rule=>rule.text.toLowerCase().includes(topic.toLowerCase()));
+  if (!rules.length) return;
+  if (rules.length>1) return 'Какое напоминание? '+rules.map(r=>r.text).join(', ');
+  const rule = rules[0];
   if (office) {
     if (rule.placeId==='home') {
       db.query(`UPDATE geo_rules SET placeId='office',placeVersion=0,rev=rev+1,
@@ -244,13 +326,7 @@ export function geoTool(db:Database,source:string,input:string,args:Record<strin
   if (Object.keys(args).length!==1) throw new Error('Укажи только op');
   if (args.op==='read') return db.query(`SELECT ${columns} FROM geo_rules ORDER BY rowid DESC`).all();
   if (args.op!=='apply') throw new Error('Неизвестная операция');
-  return db.transaction(()=>{
-    const prior = db.query('SELECT answer FROM geo_requests WHERE source=?').get(source) as {answer:string}|null;
-    if (prior) return prior.answer;
-    const phrase = input.trim().replace(/^напомни (.+?),? когда (?:я )?(?:приду|вернусь|приеду) домой[.!]?$/iu,'Когда приду домой, напомни $1');
-    const answer = geoRequest(db,source,phrase);
-    if (!answer) throw new Error('Нет однозначной просьбы о возвращении домой');
-    db.query('INSERT INTO geo_requests VALUES(?,?)').run(source,answer);
-    return answer;
-  })();
+  const answer = geoRequest(db,source,input);
+  if (!answer) throw new Error('Нет однозначной просьбы о возвращении домой');
+  return answer;
 }
