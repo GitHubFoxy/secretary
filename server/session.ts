@@ -1027,7 +1027,7 @@ export class Session {
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: localReply || item?.returnVoice || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
+        onSteer: localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
           if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
