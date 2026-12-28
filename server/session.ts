@@ -1,3 +1,4 @@
+import { geoRequest, geoTool } from './geo';
 import {CONVERSATION_PROMPT} from './persona';
 import type { Jobs } from './jobs';
 import type { Route } from './subscriptions';
@@ -201,6 +202,14 @@ export class Session {
 
   get managingGroup() {
     return !!this.turn && !this.stopped && !this.turn.stop.signal.aborted && !this.turn.interrupt.signal.aborted;
+  }
+
+  geoReminders(args:Record<string,unknown>) {
+    const item = this.acceptedItem;
+    if (this.id!==SECRETARY_ID || !item?.ownerInput || !item.clientMessageId || this.inPilot ||
+        (item.callId && !this.callSource) || this.turn?.inbox.latest)
+      throw new Error('Нужна принятая реплика владельца');
+    return geoTool(this.db,item.clientMessageId,item.text,args);
   }
 
   commitments(before?:number) {
@@ -528,7 +537,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -540,6 +549,8 @@ export class Session {
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
     // Hash the request, never whether a turn happened to be running on the first attempt.
+    const dictation = ownerInput === 'dictation';
+    if (dictation) ownerInput = false;
     const chatSteer = typeof ownerInput === 'object' && ownerInput.steer && !!clientMessageId &&
       !immediate && !voice && !callId && !images.length && !files.length;
     const digest = clientMessageId === undefined ? undefined : messageDigest(
@@ -577,6 +588,24 @@ export class Session {
         delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте поправку отдельным текстом после завершения задачи');
     let cleared: ReturnType<typeof acceptDraft>;
+    if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
+      const events = this.db.transaction(() => {
+        const answer = geoRequest(this.db, clientMessageId, text);
+        if (!answer) return;
+        receipt!.commit(null);
+        if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
+        return [
+          { type:'user', message:{role:'user',content:text}, clientMessageId, callId },
+          { type:'owner_reply', text:answer, callId },
+        ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
+      })();
+      if (events) {
+        if (cleared) this.publish({type:'draftChanged', ...cleared});
+        for (const {event,cursor} of events) this.publish(event,cursor);
+        if (voice) speechTarget?.localReply?.(events[1].event.text);
+        return;
+      }
+    }
     const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction || !!control,

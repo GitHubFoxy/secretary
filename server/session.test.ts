@@ -3733,6 +3733,56 @@ for (const experimental of [false,true]) for (const enabled of [true,false]) {
   });
 }
 
+test('#204 просьба Owner в чате и финальная расшифровка дают по одной карточке без запуска модели', async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  for (const voice of [false,true]) {
+    const key = crypto.randomUUID();
+    for (let i=0;i<2;i++) main.send('Когда приду домой, напомни купить продукты', [], false, voice, undefined, [], key, undefined, false, true);
+  }
+  await tick();
+  expect(calls).toHaveLength(0);
+  expect(history(main)).toHaveLength(2);
+  expect(main.events().filter(e => e.type === 'owner_reply').map(e => e.text)).toEqual([
+    'Купить продукты. Для настройки открой карточку на телефоне.', 'Купить продукты. Для настройки открой карточку на телефоне.',
+  ]);
+});
+
+test('#204 MCP использует только поручение принятого хода Owner и не выполняет его повторно',async () => {
+  const {sessions,calls} = setup();
+  const api = createDispatcher(sessions);
+  const main = sessions.get(1);
+  const request = 'Напомни купить хлеб, когда вернусь домой';
+  main.send(request);
+  await tick();
+  calls[0].start();
+  await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
+  calls[0].end(true);
+  await tick();
+  main.send(request,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(main.events().some(e=>e.type==='owner_reply' && e.text.includes('Купить хлеб'))).toBe(true);
+  await expect(api.execute('geo_reminders',{op:'apply'})).rejects.toThrow();
+});
+
+test('#204 уточнение о другой задаче не меняет напоминание при возвращении',async () => {
+  const {sessions,calls} = setup();
+  const main = sessions.get(1);
+  const send = (text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  send('Когда приду домой, напомни купить продукты');
+  send('Напомни о встрече в пять');
+  await tick();
+  calls[0].start();
+  calls[0].end(true);
+  await tick();
+  send('Лучше напомни купить молоко');
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  calls[1].end(true);
+  await tick();
+});
 test('повтор фото доступен только для отменённого сообщения Owner с квитанцией этой Session', async () => {
   const {db,sessions,calls,create,published} = setup();
   const photo = {type:'image/png', data:'iVBORw0KGgo='};
@@ -4220,3 +4270,19 @@ test('Policy R2: режим без списка и другая платформ
     (await create({harness:'opencode',model:'any'})).send('без ограничений');
     expect(calls.map(c=>c.text)).toEqual(['другая','без ограничений']);
   }));
+
+test('#234 поздний MCP не отвечает за владельца на новое уточнение о доме',async()=>{
+  const {sessions,calls}=setup();
+  const main=sessions.get(1);
+  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  send('Купить сыр');
+  await tick();
+  calls[0].start();
+  send('Напомни, когда в следующий раз вернусь домой');
+  expect(()=>main.geoReminders({op:'apply'})).toThrow();
+  expect(main.geoReminders({op:'read'})).toEqual([]);
+  send('Купить молоко');
+  expect(main.geoReminders({op:'read'})).toMatchObject([{text:'Купить молоко'}]);
+  calls[0].end(true);
+  await tick();
+});

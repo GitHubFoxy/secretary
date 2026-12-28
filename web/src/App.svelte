@@ -27,6 +27,8 @@
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
+  import { createGeo } from './geo.svelte.js';
+  import GeoCards from './components/GeoCards.svelte';
   import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
@@ -342,6 +344,7 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
   let artifactRevision = 0;
@@ -443,6 +446,7 @@
       connectionEpoch++;
       pendingNodes = undefined;
       android.reset();
+      geo.connect(null);
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
       reconnecting = false;
@@ -698,6 +702,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
         pendingNodes = undefined;
@@ -766,6 +771,7 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
+      if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
@@ -1197,7 +1203,7 @@
         window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
         window.removeEventListener('pagehide', cancelPowerLaunch);
       }
-      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
@@ -1354,6 +1360,11 @@
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
+    {#if connected && historyHost && current?.secretary}
+      {#key historyHost}
+        <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
+      {/key}
+    {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}

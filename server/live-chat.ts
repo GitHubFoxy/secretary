@@ -1,3 +1,4 @@
+import { awaitingGeoReply } from './geo';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
 import { isSpecialist, SECRETARY_ID } from './session';
@@ -20,6 +21,8 @@ export class LiveChat {
       .map(row=>({id:row.id,live:live.has(row.id),name:row.secretary?'Secretary':live.get(row.id) || row.name || 'Специалист №'+row.id,
         folder:row.folder, node:'node_id' in row ? row.node_id : null}));
   }
+
+  awaitingReminder() { return awaitingGeoReply(this.db); }
 
   claim(key:string) {
     // At-most-once across *different* actions as well. A crash after claiming
@@ -44,8 +47,10 @@ export class LiveChat {
     } else {
       const target = this.sessions.get(thread);
       if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
-      target.send(text, [], false, false, undefined, [], clientId);
+      target.send(text, [], false, false, undefined, [], clientId, undefined, false, thread === SECRETARY_ID ? 'dictation' : false);
     }
+    if (thread === SECRETARY_ID && this.db.query('SELECT 1 FROM geo_requests WHERE source=?').get(clientId))
+      return 'Ответ на запрос о напоминании сохранён в чате.';
     const { delivery } = this.sessions.get(thread).clientReceipt(clientId);
     if (delivery === 'queued') return 'Запрос в очереди чата №'+thread+'. Выполнение пока не подтверждено.';
     if (delivery === 'cancelled') return 'Отправка в чат №'+thread+' отменена.';

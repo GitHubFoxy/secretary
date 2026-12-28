@@ -98,7 +98,7 @@ export class Cascade {
 
   constructor(private providers:Providers, private model:Pipeline, private voice:string,
     readonly send:Send, readonly callId:string, readonly streamId:string, private emit:Send,
-    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, chat?:LiveChat, private tools?:VoiceTools, private submit?:Submit) {
+    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, private chat?:LiveChat, private tools?:VoiceTools, private submit?:Submit) {
     const catalog = providers.catalog();
     validateVoice(catalog,model.tts,voice);
     if (!catalog.asr.some(a=>a.id===model.asr) || !catalog.llm.some(m=>m.id===model.llm))
@@ -234,8 +234,8 @@ export class Cascade {
     const suggested = this.tools?.suggest(user)?.name;
     const command = user.replace(salutation,'');
     const direct = this.submit
-      ? this.model.asr===localModel || sensitive(command) || !!suggested || this.bridge.isDictation(user)
-        || assignment.test(command) || personalReference(command,this.delegated)
+      ? this.model.asr===localModel || this.chat?.awaitingReminder() || sensitive(command) || !!suggested || this.bridge.isDictation(user)
+        || /(?:^|\s)напомни(?:те)?(?=[ ,.!?]|$)/iu.test(command) || assignment.test(command) || personalReference(command,this.delegated)
       : suggested === 'android_action' || suggested === 'delivery' || suggested === 'send';
     const instructions = this.submit ? conversationPrompt +
       (this.delegated ? ' Предыдущая реплика была передана Secretary. Любое продолжение этого разговора передай ему.' : '') : prompt;

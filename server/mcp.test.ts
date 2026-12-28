@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -347,6 +347,7 @@ test('расписания доступны Specialist только для се�
   const first = (await env.callTool(1, 'send', { name: 'A', folder: '/tmp/a', message: 'старт' })).data.id;
   const second = (await env.callTool(1, 'send', { name: 'B', folder: '/tmp/b', message: 'старт' })).data.id;
   const worker = (await env.callTool(first, 'send', { name: 'worker', message: 'старт' })).data.id;
+  expect((await env.callTool(first, 'geo_reminders', {op:'apply'})).isError).toBe(true);
   expect((await env.callTool(first, 'schedule_add', { message: 'себе', cron: '* * * * *' })).isError).toBe(false);
   expect((await env.callTool(first, 'schedule_add', { message: 'Secretary', session_id: 1, cron: '* * * * *' })).isError).toBe(false);
   expect((await env.callTool(first, 'schedule_add', { message: 'чужой', session_id: second, cron: '* * * * *' })).isError).toBe(true);
@@ -2397,7 +2398,7 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       audio.push({tts,voice,text});emit('AAA=');
     }};
   const rt=new Realtime(voice,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
-    ()=>ws,{list:()=>[]} as any,undefined,cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
+    ()=>ws,{list:()=>[]} as any,new (await import('./live-chat')).LiveChat(sessions,db),cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
   try{
     const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
     const ready=rt.start(cmd,owner);
@@ -2445,6 +2446,18 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       expect(JSON.stringify(prompts)).not.toContain(phrase);
       expect(JSON.stringify(prompts)).not.toContain(answer);
       expect(audio).toEqual(Array(2).fill({tts:'out',voice:'marin',text:'Ответ модели'}));
+      calls[0].end(true);
+      await flush();
+      for(const line of ['Напомни, когда в следующий раз вернусь домой','Купить хлеб']){
+        transcript=line;
+        const turn=crypto.randomUUID();
+        stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+        await flush();
+      }
+      expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+      expect(spoken.slice(1)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
+      expect(prompts).toHaveLength(2);
+      expect(audio).toHaveLength(2);
     }
   }finally{rt.close(owner);voice.close(owner);}
 });
@@ -2478,3 +2491,46 @@ test('Live: позднее ASR не попадает в следующую ре�
     expect(sent.length).toBe(2);
   }finally{live.close();}
 },10000);
+
+test('Возвращение домой из звонка: локальный ответ, один черновик, автономное уведомление и повтор синхронизации',async()=>{
+  const {db,sessions,calls}=setup();
+  const {geoResponse}=await import('./geo');
+  const voice=new VoiceCalls(db,()=>{}), spoken:string[]=[];
+  const owner=()=>{};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  voice.start(cmd,owner);
+  const link=conversation(voice,sessions,cmd,owner,async text=>{spoken.push(text);return Buffer.alloc(2400);});
+  try {
+    const turn=crypto.randomUUID();
+    for(let i=0;i<2;i++)link.submit('Когда приду домой, напомни купить хлеб',turn);
+    await flush();
+    expect(calls).toHaveLength(0);
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]).toContain('хлеб');
+    const deviceId=crypto.randomUUID();
+    async function sync(events:object[]){
+      const response=await geoResponse(db,'test','device',new Request('https://host.invalid/api/geo',{
+        method:'POST',headers:{'X-Secretary-Host':'test'},body:JSON.stringify({op:'sync',version:1,name:'Test',deviceId,events})
+      }));
+      expect(response.status).toBe(200);
+      return (await response.json()).reminders;
+    }
+    const rules=await sync([]);
+    expect(rules).toHaveLength(1);
+    const {id,rev}=rules[0];
+    const events=['registered','wait_exit','armed','fired','posted'].map((kind,i)=>({kind,id,rev,placeVersion:1,eventId:crypto.randomUUID(),seq:i+1}));
+    for(let i=0;i<2;i++)expect(await sync(events)).toMatchObject([{id,observed:'posted',desired:'complete'}]);
+    expect(db.query('SELECT count(*) n FROM geo_receipts').get()).toEqual({n:5});
+  }finally{link.close();voice.close(owner);}
+});
+
+test('#234 подтверждённая диктовка в основной чат создаёт одно напоминание без модели',async()=>{
+  const {db,sessions,calls}=setup();
+  const {LiveChat}=await import('./live-chat');
+  const chat=new LiveChat(sessions,db);
+  const key=crypto.randomUUID();
+  for(let i=0;i<2;i++)expect(chat.send('Когда приду домой, напомни купить хлеб',key,1)).toContain('сохранён в чате');
+  await flush();
+  expect(calls).toHaveLength(0);
+  expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+});

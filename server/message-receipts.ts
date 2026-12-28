@@ -40,7 +40,7 @@ export function prepareReceipt(db: Database, session: number, id: string, digest
   }
   return {
     replay: false as const,
-    commit(queueId: number) {
+    commit(queueId: number | null) {
       // Only the reservation holder can commit the first message of this creation.
       if (creation) {
         if (creation.key !== id) throw new Error('Неверный резерв создания');

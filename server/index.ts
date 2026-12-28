@@ -1,3 +1,4 @@
+import { geoResponse } from './geo';
 import { VoiceProviders } from './voice-providers';
 import { homedir } from 'node:os';
 import { realpathSync } from 'node:fs';
@@ -369,7 +370,10 @@ function handleRequest(request: Request, server: any) {
     const device = auth.pairedDevice(request);
     if (!device) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
-      return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      const headers = new Headers({'Cache-Control':'no-store'});
+      if (url.pathname === '/api/geo' && request.headers.get('X-Secretary-Host') === replyHello(db).replyHost)
+        headers.set('X-Secretary-Host-Matched','1');
+      return new Response('Unauthorized', {status:401, headers});
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
     // Android DownloadManager forwards the login cookie but cannot set our custom header.
@@ -378,6 +382,7 @@ function handleRequest(request: Request, server: any) {
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
+    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     if (url.pathname.startsWith('/api/artifacts/')) {
