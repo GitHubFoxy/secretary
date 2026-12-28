@@ -2328,7 +2328,7 @@ import {Realtime} from './realtime';
 import {conversation} from './call-conversation';
 
 test('Voice Call → Secretary → MCP send → отчёт → тот же звонок',async()=>{
-  const {db,sessions,calls,callTool}=setup();
+  const {db,sessions,calls,callTool,rpc}=setup();
   const child=await sessions.create({harness:'claude',model:'m',reasoning:null,folder:'/tmp',name:'test'});
   const voice=new VoiceCalls(db,()=>{}), output:any[]=[],spoken:string[]=[];
   const owner=(e:any)=>output.push(e);
@@ -2338,7 +2338,13 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   const input=crypto.randomUUID(),phrase=crypto.randomUUID();
   link.submit(phrase,input);link.submit(phrase,input);
   expect(calls.length).toBe(1);
+  const names=async()=> (await rpc(1,'tools/list')).body.result.tools.map((t:any)=>t.name);
+  expect(await names()).toEqual(['list','send']);
+  expect((await callTool(1,'list')).isError).toBe(true);
+  expect((await callTool(1,'send',{id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase})).isError).toBe(true);
+  expect(calls.length).toBe(1);
   calls[0].start();
+  expect(await names()).toEqual(['list','send']);
   expect((await callTool(1,'read',{id:1,raw:true})).isError).toBe(true);
   const args={id:child.id,mode:'follow_up',clientMessageId:crypto.randomUUID(),message:phrase};
   expect((await callTool(1,'send',args)).isError).toBe(false);
