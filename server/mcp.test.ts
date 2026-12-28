@@ -2398,7 +2398,7 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       audio.push({tts,voice,text});emit('AAA=');
     }};
   const rt=new Realtime(voice,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
-    ()=>ws,{list:()=>[]} as any,undefined,cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
+    ()=>ws,{list:()=>[]} as any,new (await import('./live-chat')).LiveChat(sessions,db),cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
   try{
     const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
     const ready=rt.start(cmd,owner);
@@ -2446,6 +2446,18 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       expect(JSON.stringify(prompts)).not.toContain(phrase);
       expect(JSON.stringify(prompts)).not.toContain(answer);
       expect(audio).toEqual(Array(2).fill({tts:'out',voice:'marin',text:'Ответ модели'}));
+      calls[0].end(true);
+      await flush();
+      for(const line of ['Напомни, когда в следующий раз вернусь домой','Купить хлеб']){
+        transcript=line;
+        const turn=crypto.randomUUID();
+        stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+        await flush();
+      }
+      expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+      expect(spoken.slice(1)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
+      expect(prompts).toHaveLength(2);
+      expect(audio).toHaveLength(2);
     }
   }finally{rt.close(owner);voice.close(owner);}
 });

@@ -39,6 +39,16 @@ function previousTurn(db:Database,source:string) {
   return previous?.turn;
 }
 
+function lastOwnerInput(db:Database) {
+    return db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
+      WHERE session_id=? AND json_extract(json,'$.type')='user' ORDER BY rowid DESC LIMIT 1`)
+      .get(SECRETARY_ID) as {turn:string|null}|null;
+}
+
+export function awaitingGeoReply(db:Database) {
+  return !!awaitingText(db,lastOwnerInput(db)?.turn);
+}
+
 function awaitingText(db:Database,source?:string|null) {
   return source && db.query('SELECT 1 FROM geo_requests WHERE source=? AND awaitingText=1').get(source);
 }
@@ -331,10 +341,7 @@ export function geoTool(db:Database,source:string,input:string,args:Record<strin
   if (args.op!=='apply') throw new Error('Неизвестная операция');
   // A slow tool call must never consume a clarification from a newer message.
   if (!db.query('SELECT 1 FROM geo_requests WHERE source=?').get(source)) {
-    const latest = db.query(`SELECT json_extract(json,'$.clientMessageId') AS turn FROM events
-      WHERE session_id=? AND json_extract(json,'$.type')='user' ORDER BY rowid DESC LIMIT 1`)
-      .get(SECRETARY_ID) as {turn:string|null}|null;
-    if (latest?.turn !== source) throw new Error('В чате уже есть новая реплика');
+    if (lastOwnerInput(db)?.turn !== source) throw new Error('В чате уже есть новая реплика');
   }
   const answer = geoRequest(db,source,input);
   if (!answer) throw new Error('Нет однозначной просьбы о возвращении домой');
