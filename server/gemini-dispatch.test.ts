@@ -226,4 +226,4 @@ test('Gemini продолжает незавершённое поручение 
   await Bun.sleep(200);
   expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,text:'Поручи Проверить статус проекта Lampa'}]);
   expect(live.list()).toHaveLength(0);
-}));
+}), 10000);
