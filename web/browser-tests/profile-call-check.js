@@ -90,6 +90,7 @@ try {
   await page.evaluate(() => localStorage.clear());
   await page.goto(url);
   await button('Native').click();
+  await page.getByText(/Native используется для распознавания/).waitFor();
   await page.getByText(/предпрослушивание недоступно/).waitFor();
   await pick('Голос', 'cedar');
   await page.goto(url + '?active');
@@ -106,6 +107,7 @@ try {
   await page.goto(url);
   assert.deepEqual(await page.evaluate(() => volumeEvents), []);
   await button('Cascade').click();
+  await page.getByText(/В разговоре работают выбранные LLM и TTS/).waitFor();
   await pick('Распознавание (ASR)', 'second');
   await button('Модель (LLM)').click();
   const pag = page.getByRole('dialog',{name:'Модель (LLM)'});

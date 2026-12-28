@@ -115,8 +115,10 @@
       <p>Загружаю модели…</p>
     {/if}
   {:else if ready}
-    {#if !compact}
-      <p>Отвечает ваш Secretary. Голосовые ответы озвучивает Host. {cascade ? 'Используется выбранное распознавание. LLM и TTS сохранены, но не вызываются.' : ''}</p>
+    {#if cascade}
+      <p>В разговоре работают выбранные LLM и TTS. Ответы Secretary озвучивает Host локально.</p>
+    {:else}
+      <p>{model === 'secretary-local' ? 'Host распознаёт речь локально.' : 'Native используется для распознавания. Выбранный голос не озвучивает ответы.'} Отвечает Secretary, озвучивает Host.</p>
     {/if}
     {#if !compact && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}

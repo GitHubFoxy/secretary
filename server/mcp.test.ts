@@ -2372,6 +2372,8 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
   const owner=(e:any)=>output.push(e);
   const phrase='Какая у меня завтра тренировка?';
+  let transcript=phrase;
+  const prompts:any[]=[], audio:any[]=[];
   const pipeline={mode:'cascade' as const,asr:'mic',tts:'out',llm:route==='PAG'?'voice-pag/sample':'llm'};
   const model=offline?'secretary-local':route==='Native'?'gpt-realtime':pipeline;
   const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline?'default':'marin'};
@@ -2379,7 +2381,15 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   const sent:any[]=[];
   const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
   const cloud:any={catalog:()=>({llm:[{id:pipeline.llm}],asr:[{id:'mic'}],tts:[{id:'out',voices:['marin']}]}),
-    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>phrase})};
+    openAsr:(id:string)=>{expect(id).toBe('mic');return {ready:Promise.resolve(),audio(){},stop(){},finish:async()=>transcript};},
+    async generateCloud(id:string,messages:any[],_:AbortSignal,delta:(text:string)=>void){
+      prompts.push({id,messages});
+      delta('Ответ модели');
+      return 'answer';
+    },
+    async speakCloud(tts:string,voice:string,text:string,_:AbortSignal,emit:(data:string)=>void){
+      audio.push({tts,voice,text});emit('AAA=');
+    }};
   const rt=new Realtime(voice,()=>{},{SECRETARY_REALTIME_MODEL:'gpt-realtime',SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',SECRETARY_REALTIME_KEY:'test'},
     ()=>ws,{list:()=>[]} as any,undefined,cloud,undefined,undefined,async text=>{spoken.push(text);return Buffer.alloc(2400);},sessions);
   try{
@@ -2388,6 +2398,19 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
     if(route==='Native'){ws.onopen();receive('session.updated');}
     await ready;
     const stream=rt.stream(cmd,owner),id=crypto.randomUUID();
+    async function ordinary(){
+      const turn=crypto.randomUUID();
+      transcript='Секретарь, почему небо голубое?';
+      stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+      await flush();
+      expect(output.some(e=>e.kind==='audio' && e.turnId===turn)).toBe(true);
+      stream.played(turn);
+      transcript=phrase;
+    }
+    if(typeof model==='object'){
+      await ordinary();
+      expect(calls).toHaveLength(0);
+    }
     const pcm=offline?await (await import('./speech')).piperReport(phrase,AbortSignal.timeout(8000)):Buffer.alloc(9600);
     for(let i=0;i<pcm.length;i+=4800)stream.audio(pcm.subarray(i,i+4800).toString('base64'),id);
     stream.commit(id);stream.commit(id);
@@ -2407,6 +2430,16 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
     expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
     expect(JSON.stringify(sent)).not.toContain(answer);
     expect(sent.some(e=>e.type==='response.create')).toBe(false);
+    if(typeof model==='object'){
+      expect(audio).toHaveLength(1);
+      expect(output.some(e=>e.kind==='audio' && e.turnId===id)).toBe(false);
+      await ordinary();
+      expect(calls).toHaveLength(1);
+      expect(prompts.map(p=>p.id)).toEqual(Array(2).fill(pipeline.llm));
+      expect(JSON.stringify(prompts)).not.toContain(phrase);
+      expect(JSON.stringify(prompts)).not.toContain(answer);
+      expect(audio).toEqual(Array(2).fill({tts:'out',voice:'marin',text:'Ответ модели'}));
+    }
   }finally{rt.close(owner);voice.close(owner);}
 });
 
