@@ -29,8 +29,8 @@
   </header>
   <main class="min-h-0 flex-1 overflow-y-auto p-4">
     <div class="mx-auto max-w-3xl">
-      <h2 class="text-xl font-semibold text-neutral-100">Расписания</h2>
       <GeoCards all />
+      <h2 class="mt-4 text-sm font-medium text-neutral-300">По времени</h2>
       <p class="mt-2 text-sm text-neutral-400">Все расписания на Host.{#if zone} Часовой пояс Host: {zone}.{/if}</p>
       {#if loading}
         <p class="mt-6 text-sm text-neutral-400" role="status">Загрузка расписаний…</p>

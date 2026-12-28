@@ -65,7 +65,9 @@ export function createGeo(hostFetch) {
       state.error = warning;
       if (command && plugin && !warning) queued = true;
     } catch {
-      if (generation === current) state.error = 'Не удалось обновить напоминания';
+      if (generation === current) state.error = command?.action
+        ? 'Телефон не открыл настройки.'
+        : command ? 'Изменение не подтверждено. Обнови список.' : 'Не удалось обновить напоминания';
     } finally {
       if (generation === current) {
         state.busy = false;
