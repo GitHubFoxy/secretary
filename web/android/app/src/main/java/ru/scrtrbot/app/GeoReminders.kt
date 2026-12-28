@@ -102,7 +102,7 @@ private fun requestGeo(request: Request, finish: (Int?, JSONObject?, Boolean) ->
             val text = response.use { runCatching { it.body?.string() }.getOrNull() }
             val body = if (response.code == 200 && text != null) runCatching { JSONObject(text) }.getOrNull() else null
             // The Host rejects a revoked cookie before it handles /api/geo.
-            geoQueue.execute { finish(response.code, body, text == "Unauthorized") }
+            geoQueue.execute { finish(response.code, body, text == "Unauthorized" && response.header("X-Secretary-Host-Matched") == "1") }
         }
     })
 }

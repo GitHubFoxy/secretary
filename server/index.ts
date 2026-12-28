@@ -370,7 +370,10 @@ function handleRequest(request: Request, server: any) {
     const device = auth.pairedDevice(request);
     if (!device) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
-      return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      const headers = new Headers({'Cache-Control':'no-store'});
+      if (url.pathname === '/api/geo' && request.headers.get('X-Secretary-Host') === replyHello(db).replyHost)
+        headers.set('X-Secretary-Host-Matched','1');
+      return new Response('Unauthorized', {status:401, headers});
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
     // Android DownloadManager forwards the login cookie but cannot set our custom header.

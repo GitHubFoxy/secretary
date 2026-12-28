@@ -134,15 +134,25 @@ class GeoActivity : Activity() {
         if (busy) return
         busy = true
         val expected = displayed
+        val version = rev
+        val key = requireNotNull(id)
         geoQueue.execute {
-            GeoStore(applicationContext).use { store ->
-                val rule = store.rules.optJSONObject(id!!) ?: return@use
-                if (rule.getInt("rev") != rev || !canEdit(expected, rule.getString("phase"))) return@use
+            val applied = GeoStore(applicationContext).use { store ->
+                val rule = store.rules.optJSONObject(key) ?: return@use false
+                if (rule.getInt("rev") != version || !canEdit(expected, rule.getString("phase"))) return@use false
                 store.change(rule)
                 store.save()
                 store.refresh()
+                true
             }
-            runOnUiThread { finish() }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (applied) finish() else {
+                    busy = false
+                    Toast.makeText(this, "Статус изменился. Проверь напоминание и повтори действие.", Toast.LENGTH_LONG).show()
+                    showRules()
+                }
+            }
         }
     }
 
@@ -183,7 +193,7 @@ class GeoActivity : Activity() {
         if (phase == "armed") note("Жду возвращения. Напомню один раз.")
         if (phase == "unknown") {
             note("Первый приход можно пропустить, пока телефон не подтвердил выход.")
-            button("Я уже вне дома") { edit {
+            button(if (place == "офис") "Я уже вне офиса" else "Я уже вне дома") { edit {
                 if (it.optString("phase") == "unknown" && it.has("request")) {
                     it.put("phase", "armed").put("last", android.os.SystemClock.elapsedRealtimeNanos())
                     emit(it, "armed")
