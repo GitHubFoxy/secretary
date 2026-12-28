@@ -2,6 +2,7 @@ import {test,expect} from 'bun:test';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {VoiceProviders} from './voice-providers';
+import {Cascade} from './cascade';
 import {PagVoice} from './pag-voice';
 
 const base='https://gateway.invalid/v1';
@@ -30,8 +31,8 @@ function fixture() {
     expect(body.model).toBe('alpha');
     expect(body.stream).toBe(true);
     expect(body.tools[0].function.name).toBe('delegate');
-    expect(body.messages[0].content).toBe('Проверка');
-    const delta=delegate ? {tool_calls:[{index:0,id:'1',type:'function',function:{name:'delegate',arguments:'{}'}}]} : {content:'Готово'};
+    expect(body.messages.at(-1).content).toBe('Проверка');
+    const delta=delegate ? {content:'Передал',tool_calls:[{index:0,id:'1',type:'function',function:{name:'delegate',arguments:'{}'}}]} : {content:'Готово'};
     const chunk={model,choices:[{index:0,delta,finish_reason:delegate?'tool_calls':'stop'}]};
     return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
   });
@@ -69,4 +70,58 @@ test('PAG never falls back or sends prompts after model removal or endpoint chan
     expect(f.pag.options()).toEqual([]);
     expect(f.calls).toEqual(Array(2).fill('GET '+base+'/models'));
   } finally {f.cleanup();}
+});
+
+test('Cascade with Secretary routes PAG answers to selected TTS and tool calls only to Secretary',async()=>{
+  const f=fixture(), spoken:string[]=[], submitted:any[]=[], events:any[]=[];
+  await f.pag.refresh();
+  let text='Проверка';
+  const pipeline={mode:'cascade' as const,asr:'mic',llm:id,tts:'voice'};
+  const pending=Promise.withResolvers<void>();
+  const started=Promise.withResolvers<void>();
+  let hold=false;
+  const stream=new Cascade({
+    ...f.cascade,
+    async generateCloud(...args){
+      const action=await f.cascade.generateCloud(...args);
+      if(hold){started.resolve();await pending.promise;}
+      return action;
+    },
+    catalog:()=>({llm:f.pag.options(),asr:[{id:'mic',name:'mic'}],tts:[{id:'voice',name:'voice',voices:['a']}]}),
+    openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>text}),
+    async speakCloud(_,__,answer,___,emit){spoken.push(answer);emit('AAA=');},
+  },pipeline,'a',e=>events.push(e),'call','stream',()=>{},()=>{},{list:()=>[]} as any,new Set(),undefined,undefined,
+    (value,turn)=>submitted.push([value,turn]));
+  async function say(){
+    const turn=crypto.randomUUID();
+    stream.audio('AAA=',turn);
+    stream.commit(turn);stream.commit(turn);
+    for(let i=0;i<100 && !events.some(e=>e.kind==='done' && e.turnId===turn);i++)await Bun.sleep(2);
+    expect(events.filter(e=>e.kind==='done' && e.turnId===turn)).toHaveLength(1);
+    stream.played(turn);
+    return turn;
+  }
+  try{
+    await say();
+    expect(submitted).toEqual([]);
+    f.delegate();
+    const turn=await say();
+    expect(submitted).toEqual([[text,turn]]);
+    text='А откуда ты это знаешь?';
+    const follow=await say();
+    expect(submitted[1]).toEqual([text,follow]);
+    expect(spoken).toEqual(['Готово']);
+    expect(f.calls.filter(c=>c.startsWith('POST'))).toHaveLength(2);
+    hold=true;
+    text='Проверка';
+    const cancelled=crypto.randomUUID();
+    stream.audio('AAA=',cancelled);stream.commit(cancelled);
+    await started.promise;
+    expect(f.calls.filter(c=>c.startsWith('POST'))).toHaveLength(3);
+    stream.cancel(0,cancelled);
+    pending.resolve();
+    await Bun.sleep(0);
+    expect(submitted).toHaveLength(2);
+    expect(spoken).toEqual(['Готово']);
+  }finally{stream.close();f.cleanup();}
 });
