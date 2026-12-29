@@ -84,10 +84,10 @@ export class AndroidActions {
     if (!current || !packageControl(current.protocol) || current.id !== registration || current.reserved) return;
     if (this.devices.size !== 1) return this.claim(peer,current,undefined);
     current.reserved = true;
-    return (turn:AbortSignal | undefined) => {
+    return Object.assign((turn:AbortSignal | undefined) => {
       if (this.devices.get(peer) === current)
         this.claim(peer,current,this.devices.size === 1 ? turn : undefined);
-    };
+    }, {frames:!!current.frames});
   }
 
   revokeControl() {

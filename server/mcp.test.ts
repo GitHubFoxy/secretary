@@ -2985,8 +2985,9 @@ test('Android v3: ожидание выбора модели отзывает р
 });
 
 test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {
-  const {sessions,android,callTool,calls,server,rpc,events} = setup();
+  const {sessions,android,callTool,calls,server,rpc,db} = setup();
   servers.push(server);
+  sessions.get(1).configure('codex','test',null);
   const target = 'sample.catalog';
   const image = Buffer.from([255,216,255, ...Array(128).fill(0),255,217]).toString('base64');
   const sent:string[] = [];
@@ -3014,7 +3015,30 @@ test('Android кадры — HTTP MCP возвращает только разр
   expect((await ask('screenshot_next',{screen})).body.result.isError).toBe(true);
   expect(sent).toEqual(['open','screenshot','screenshot_next']);
   calls[0].options.onEvent({method:'item/completed',params:{item:{type:'mcpToolCall',result:{content}}}});
-  expect(JSON.stringify(events)).not.toContain(image);
-  calls[0].answer('Готово');
+  expect(calls[0].options.ephemeralFrames).toBe(true);
+  expect(calls[0].options.resumeId).toBeNull();
+  const options = calls[0].options;
+  options.onSessionId('never-resume');
+  expect(sessions.get(1).info.harness_session_id).not.toBe('never-resume');
+  for (const delta of [image.slice(0,40),image.slice(40)])
+    options.onEvent({method:'item/agentMessage/delta',params:{delta}});
+  options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽',extra:image}}});
+  options.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{content}]}}});
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(0,40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).toContain('Крылья 249 ₽');
+  calls[0].end(true);
   await flush();
+});
+
+test('Android кадры — обычный harness не получает доступ к снимку', async () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  sessions.get(1).configure('claude','test',null);
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  await flush();
+  expect(android.registrationFor(peer)).toBeUndefined();
+  expect(calls.length).toBe(0);
 });

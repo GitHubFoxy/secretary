@@ -1,4 +1,4 @@
-import { withoutFrameEcho } from './images';
+import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
@@ -97,7 +97,7 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
-type AndroidGrant = (turn:AbortSignal | undefined) => void;
+type AndroidGrant = ((turn:AbortSignal | undefined) => void) & {frames?:boolean};
 
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
@@ -1040,6 +1040,7 @@ export class Session {
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
     const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
+    const frames = !!acceptAndroid?.frames;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -1065,11 +1066,15 @@ export class Session {
       // A checked example never resumes a chat, invokes the pilot or falls back to memory.
       // Its reference lives only for the first direct attempt. Queue recovery drops isolated items.
       const control=item && this.controls.get(item);
-      const pilot = control || substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
-      const memory = control || compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
+      if (frames && (target.harness !== 'codex' || target.node_id !== null || control)) {
+        acceptAndroid?.(undefined);
+        throw Error('Для показа меню нужен локальный Codex с временным контекстом');
+      }
+      const pilot = frames || control || substitute ? undefined : this.isolatedPilot(item, run, turn.directOwner, item?.receivedAt ?? turn.startedAt);
+      const memory = frames || control || compact || pilot || substitute ? '' : this.facts.context(this.info, items.filter(item => item.plainMessage).map(item => item.text).join(' '));
       const previous = this.example;
       this.example = undefined;
-      if (turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
+      if (!frames && turn.directOwner && item && !pilot && !compact && !substitute && !memory && !this.callTask) {
         try {
           turn.learning = this.facts.prepare(this.info,item.text,
             previous && Date.now()-previous.at<1800000 ? previous : undefined, !item.images.length && !item.files.length, control);
@@ -1133,15 +1138,16 @@ export class Session {
         } : undefined,
         todoKey:turn.todoKey,
         subscriptionAccount: selection?.route.account,
-        legacyProcedureCheck: !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
+        ephemeralFrames:frames,
+        legacyProcedureCheck: !frames && !substitute && !pilot && this.id === SECRETARY_ID && this.row.harness === 'codex' &&
           this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
         allowCodexSkills: !review && target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
-        folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot || review ? null : target.harness_session_id, secretary: this.id === SECRETARY_ID,
+        folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: frames || pilot || review ? null : target.harness_session_id, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
+        onSteer: frames || localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
           if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
@@ -1151,7 +1157,7 @@ export class Session {
           if (!substitute && this.turn === turn && !pilot) this.observedModel = {model,reasoning};
         },
         onSessionId: id => {
-          if (review || substitute || pilot || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
+          if (frames || review || substitute || pilot || this.turn !== turn || turn.stop.signal.aborted || compact || id === this.row.harness_session_id) return;
           this.db.query('UPDATE sessions SET harness_session_id = ? WHERE id = ?').run(id, this.id);
           this.row.harness_session_id = id;
         },
@@ -1191,7 +1197,7 @@ export class Session {
             this.switches?.changed();
           }
         },
-        onPreview: turn.replies || pilot || compact || turn.voice || sent.size ? undefined : text => {
+        onPreview: frames || turn.replies || pilot || compact || turn.voice || sent.size ? undefined : text => {
           if (this.turn !== turn || turn.delivery !== 'accepted') return;
           if (!text || !visiblePreview(text) || turn.stop.signal.aborted || turn.interrupt.signal.aborted ||
               memoryEvents.privateInput || turn.terminalFailure || turn.answered) return this.clearPreview(turn);
@@ -1199,7 +1205,10 @@ export class Session {
           this.publish({type:'agent_preview', text});
         },
         onEvent: event => {
-          if (this.id === SECRETARY_ID) event = withoutFrameEcho(event);
+          if (frames) {
+            event = frameEvent(event);
+            if (!event) return;
+          }
           const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;

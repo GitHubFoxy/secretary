@@ -34,20 +34,16 @@ export function withoutImageEcho(event:any) {
   return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
 }
 
-// Some harnesses echo MCP content in both item and turn completion events.
-// Drop inline JPEGs before events reach learning, storage or another client.
-export function withoutFrameEcho(value:any):any {
-  if (typeof value === 'string') return value.includes('/9j/')
-    ? value.replace(/\/9j\/[A-Za-z0-9+/=]{64,}/g, '[изображение скрыто]') : value;
-  if (!value || typeof value !== 'object') return value;
-  if (value.type === 'image' && value.mimeType === 'image/jpeg')
-    return {type:'text',text:'[изображение скрыто]'};
-  let copy = value;
-  for (const key of Object.keys(value)) {
-    const next = withoutFrameEcho(value[key]);
-    if (next === value[key]) continue;
-    if (copy === value) copy = Array.isArray(value) ? value.slice() : {...value};
-    copy[key] = next;
+// Never persist deltas or tool payloads. A JPEG may span arbitrary events.
+export function frameEvent(event:any) {
+  if (event.method === 'turn/completed') {
+    const status = event.params?.turn?.status === 'completed' ? 'completed' : 'failed';
+    return {method:event.method,params:{turn:{status}}};
   }
-  return copy;
+  const item = event.params?.item;
+  if (event.method !== 'item/completed' || item?.type !== 'agentMessage' ||
+      item.phase !== 'final_answer' || typeof item.text !== 'string') return;
+  const text = /\/9j\/|[A-Za-z0-9+/]{64}/.test(item.text)
+    ? 'Ответ скрыт, так как может содержать данные снимка.' : item.text;
+  return {method:event.method,params:{item:{type:'agentMessage',phase:'final_answer',text}}};
 }
