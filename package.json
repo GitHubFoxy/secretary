@@ -3,10 +3,10 @@
   "private": true,
   "scripts": {
     "start": "bun run --cwd web build && bun run --cwd server start",
-    "test": "bun run test:server && bun run test:web",
+    "test": "bun scripts/verify.ts test",
     "test:changed": "bun scripts/test-changed.ts",
-    "verify": "bun run test && bun run check:build",
-    "test:server": "cd server && bun test --timeout 10000",
+    "verify": "bun scripts/verify.ts verify",
+    "test:server": "bun scripts/verify.ts server",
     "test:web": "cd web && bun test",
     "check:build": "bash scripts/check-web-build.sh"
   }
