@@ -16,7 +16,9 @@ const inspectionReasons = new Set([
   'screen_changed', 'window_changed', 'no_root', 'wrong_package', 'not_foreground',
   'unsupported_window', 'unsupported_layout', 'unsupported_node', 'webview',
   'sensitive', 'protected', 'empty', 'timeout', 'access_revoked', 'invalid_target',
-  'expired', 'locked', 'check_denied', 'unknown_screen', 'not_ready', 'authorization', 'unverified'
+  'expired', 'locked', 'check_denied', 'unknown_screen', 'not_ready', 'authorization', 'unverified',
+  'tree_limit', 'custom_action', 'hidden_node', 'unknown_control', 'unknown_label',
+  'missing_title', 'price_unverified'
 ]);
 
 export function inspectionReason(value) {
