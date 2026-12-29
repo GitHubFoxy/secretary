@@ -73,3 +73,10 @@ test('Номер пункта не задерживает первое зако�
   expect(chunks[0]).toBe('1. Бег 2.5 км.');
   expect(chunks.join(' ')).toBe(text);
 });
+
+test('Дата и номер первого пункта остаются с заданием в длинном плане',async()=>{
+  const text='2026-12-30 1. Бег 2.5 км. '+('2. Отдых 30 секунд. '.repeat(19))+'Заминка.';
+  const chunks=await read(text);
+  expect(chunks[0]).toBe('2026-12-30 1. Бег 2.5 км.');
+  expect(chunks.join(' ')).toBe(text);
+});

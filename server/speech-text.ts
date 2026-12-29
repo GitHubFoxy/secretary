@@ -28,3 +28,8 @@ export function speechText(text: string) {
 export function splitSentences(text: string): string[] {
   return text.match(/[^.!?…]+(?:[.!?…]+[»”"')\]]*|$)/g)?.map(sentence => sentence.trim()).filter(Boolean) ?? [];
 }
+
+// A dated list marker on its own is not a useful first spoken sentence.
+export function listMarker(text:string) {
+  return /^(?:\d{4}-\d{2}-\d{2} )?\d+\.$/.test(text);
+}

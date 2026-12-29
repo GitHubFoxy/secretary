@@ -10,7 +10,7 @@ test('Оба маршрута передают одинаковый PCM до в�
     const bin=root+'piper/piper';
     await Bun.write(bin,`#!${process.execPath}
 const text=await Bun.stdin.text();
-if(text!=='1. Разминка.\\nБег 2.5 км.\\nЗаминка.\\n') process.exit(2);
+if(text!=='2026-12-30 1. Разминка.\\nБег 2.5 км.\\nЗаминка.\\n') process.exit(2);
 const pcm=Buffer.alloc(4410);
 for(let i=0;i<2205;i++) pcm.writeInt16LE(i*10,2*i);
 process.stdout.write(pcm.subarray(0,2001));
@@ -26,7 +26,7 @@ process.stdout.write(pcm.subarray(2001));
       import {piperReport} from './speech';
       import assert from 'node:assert/strict';
       import {unlinkSync} from 'node:fs';
-      const text='1. Разминка. Бег 2.5 км. Заминка.';
+      const text='2026-12-30 1. Разминка. Бег 2.5 км. Заминка.';
       const gate=process.env.HOME+'/continue';
       const calls={requireActive:()=>({lifetime:new AbortController()}),target:()=>({})};
       const sessions={get:()=>({send:(_t,_a,_b,_c,target)=>target.localReply(text)})};

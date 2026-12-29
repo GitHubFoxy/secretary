@@ -1,5 +1,5 @@
 import type {Reading} from './speech';
-import {speechText} from './speech-text';
+import {listMarker,speechText} from './speech-text';
 import type {VoiceCalls} from './calls';
 import type {Sessions} from './sessions';
 import {SECRETARY_ID} from './session-id';
@@ -47,7 +47,7 @@ function* spokenParts(answer:string) {
     // Start longer reports with one sentence, then amortize Piper startup across paragraphs.
     const window=text.slice(0,321);
     const stops=[...window.matchAll(/[.!?…][»”"]?(?=\s)/gu)];
-    const stop=first ? stops.find(m=>!/^\d+$/.test(window.slice(0,m.index))) : stops.at(-1);
+    const stop=first ? stops.find(m=>!listMarker(window.slice(0,m.index!+1))) : stops.at(-1);
     let cut=stop ? stop.index!+stop[0].length : window.lastIndexOf(' ');
     if(cut<=0) cut=/[\uD800-\uDBFF]/.test(text[319]) ? 319 : 320;
     yield text.slice(0,cut);

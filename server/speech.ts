@@ -3,7 +3,7 @@ import { speechAnswer, visibleAnswer } from './chat';
 import https from 'node:https';
 import { join } from 'node:path';
 import { secretaryFolder } from './config';
-import { speechText, splitSentences } from './speech-text';
+import { listMarker, speechText, splitSentences } from './speech-text';
 
 const settingsFile = join(secretaryFolder, 'tts-engine');
 const keyFile = join(secretaryFolder, 'inworld-key');
@@ -241,7 +241,8 @@ async function localReport(text:string,signal:AbortSignal,send:(pcm:Buffer)=>voi
   }
   // Piper processes a line at a time. Feed complete sentences to one process.
   const lines=Array.from(new Intl.Segmenter('ru',{granularity:'sentence'}).segment(text),
-    part=>part.segment.trim()).filter(Boolean).join('\n').replace(/^(\d+\.)\n/gm,'$1 ');
+    part=>part.segment.trim()).filter(Boolean)
+    .map(line=>line+(listMarker(line)?' ':'\n')).join('').trimEnd();
   await piper(lines,signal,voices.piper[0].id,block=>convert(block));
   signal.throwIfAborted();
   convert(Buffer.alloc(0),true);
