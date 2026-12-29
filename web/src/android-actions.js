@@ -38,11 +38,11 @@ export function androidActions(plugin, request, show) {
     if (!plugin) return show('Требуется APK с действиями Android');
     if (!on) return revoke('Действия отключены');
     const disabled = reset();
+    token = crypto.randomUUID();
     const version = generation;
     try {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
-      token = crypto.randomUUID();
       const consent = await plugin.enable({token});
       if (version !== generation) return;
       if (consent.token !== token) throw new Error('Обновите APK Secretary');

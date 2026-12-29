@@ -273,3 +273,17 @@ test('смена чата отзывает регистрацию и отмен�
   expect(p.devices()).toBe(0);
   expect(p.client.handle('Открой Telegram')).toBe(false);
 });
+
+test('смена чата до ответа Host не даёт начать новый запрос согласия', async () => {
+  const barrier = Promise.withResolvers();
+  let asked = 0;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => { asked++; return {token, installed:['youtube']}; },
+  }, () => barrier.promise, () => {});
+  client.handle('/android on');
+  client.leaveSession();
+  barrier.resolve();
+  await Bun.sleep(0);
+  expect(asked).toBe(0);
+});
