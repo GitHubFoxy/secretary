@@ -1,6 +1,6 @@
 import {afterEach,expect,test} from 'bun:test';
 import {Database} from 'bun:sqlite';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {chmodSync,symlinkSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Nodes} from './nodes';
@@ -215,3 +215,18 @@ test('Отмена завершает зависший AX без ответа и
   await reading;
   expect(sent).toHaveLength(1);
 },1500);
+
+test('AX не запускает ссылку и программу с записью для группы',async()=>{
+  setting('SECRETARY_FAST_VIRTUAL');
+  helper(`echo '${JSON.stringify(sample)}'`);
+  const path=process.env.SECRETARY_FAST_AX!;
+  symlinkSync(path,path+'.link');
+  for(const file of [path+'.link',path]){
+    if(file===path) chmodSync(path,0o770);
+    setting('SECRETARY_FAST_AX',file);
+    const sent:any[]=[];
+    const requestId=crypto.randomUUID();
+    await macReader(frame=>sent.push(frame),'darwin')!.read(requestId);
+    expect(sent).toEqual([{type:'videoSample',requestId,sample:undefined}]);
+  }
+});

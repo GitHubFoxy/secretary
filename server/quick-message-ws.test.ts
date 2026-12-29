@@ -28,8 +28,8 @@ async function startApp(seed?: (db: Database) => void) {
   const token = 'c'.repeat(64);
   auth.run('INSERT INTO devices VALUES (?)', [createHash('sha256').update(token).digest('hex')]);
   auth.close();
-  async function connect() {
-    const socket = new WebSocket(`ws://${url.host}/ws`, { headers: { origin: url.origin, cookie: `secretary=${token}` } });
+  async function connect(cookie=token) {
+    const socket = new WebSocket(`ws://${url.host}/ws`, { headers: { origin: url.origin, cookie: `secretary=${cookie}` } });
     sockets.push(socket);
     await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = reject; });
     const events: any[] = [];
@@ -179,3 +179,25 @@ test('WS потеря ответа и повтор UUID при старом от
     await app.stop();
   }
 }, 20_000);
+
+test('Отозванный WS исключён из рассылки до первой входящей команды',async()=>{
+  const app=await startApp();
+  try {
+    const owner=await app.connect();
+    await owner.next(e=>e.type==='hello');
+    const token='d'.repeat(64);
+    const hash=createHash('sha256').update(token).digest('hex');
+    const auth=new Database(join(app.root,'auth.sqlite'));
+    auth.run('INSERT INTO devices VALUES (?)',[hash]);
+    const client=await app.connect(token);
+    await client.next(e=>e.type==='approvals');
+    const closed=Promise.withResolvers<number>();
+    client.socket.onclose=e=>closed.resolve(e.code);
+    client.socket.onmessage=()=>closed.resolve(-1);
+    auth.run('DELETE FROM devices WHERE token=?',[hash]);
+    auth.close();
+    owner.send({type:'setFastMode',enabled:true,requestId:'enable'});
+    await owner.next(e=>e.type==='reply' && e.requestId==='enable');
+    expect(await closed.promise).toBe(1008);
+  } finally {await app.stop();}
+});

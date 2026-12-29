@@ -61,19 +61,21 @@ export class ProtocolDevices {
         if(action==='video'){
           if(!config.mac || typeof config.mac!=='string' || !config.lg) return 'не настроено';
           const start=performance.now();
+          const wall=Date.now();
           const source=await this.node.readVideo(config.mac,stop);
           if(!source || !/^[\w-]{11}$/.test(source.id) || !Number.isSafeInteger(source.seconds) ||
              source.seconds<0 || source.seconds>=86400 || source.connection.aborted || performance.now()-start>5000)
             return 'нет свежих данных Helium';
           const connected=AbortSignal.any([source.connection,stop]);
-          const live=()=>!connected.aborted && performance.now()-start<=5000 && permitted();
+          const live=()=>!connected.aborted && Date.now()>=wall && Date.now()-wall<=5000 && performance.now()-start<=5000 && permitted();
           if(!live()) return 'нет разрешения';
           const recheck=async()=>{
-            if(!live()) return false;
+            if(!live()) return;
             const current=await this.node.readVideo(config.mac!,connected);
             const elapsed=(performance.now()-start)/1000;
             return live() && current?.connection===source.connection && current.id===source.id &&
-              Number.isSafeInteger(current.seconds) && current.seconds>=source.seconds && current.seconds<=source.seconds+Math.ceil(elapsed);
+              Number.isSafeInteger(current.seconds) && current.seconds>=source.seconds && current.seconds<=source.seconds+Math.ceil(elapsed)
+                ? current.seconds : undefined;
           };
           const confirmed=await playLG(config.lg,{id:source.id,seconds:source.seconds},connected,live,this.io,recheck);
           if(confirmed && !connected.aborted && permitted()) return 'воспроизведение с позиции Helium подтверждено';

@@ -1,3 +1,4 @@
+import {trustedProgram} from './trusted-program';
 type Send = (frame:object)=>void;
 type Sample = {id:string; seconds:number};
 export type NodeVideo = Sample & {connection:AbortSignal};
@@ -58,6 +59,7 @@ export function videoLink(send:Send) {
 async function readAX(path:string,signal:AbortSignal) {
   // The executable comes solely from the local operator. Never pass Host
   // arguments, credentials, or raw diagnostics across this boundary.
+  if (!trustedProgram(path)) return;
   const child = Bun.spawn([path],{env:{PATH:'/usr/bin:/bin'},stdin:'ignore',stdout:'pipe',stderr:'ignore'});
   const stop = ()=>child.kill('SIGKILL');
   signal.addEventListener('abort',stop,{once:true});

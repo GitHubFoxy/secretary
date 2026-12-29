@@ -78,17 +78,20 @@ function webOS(ws:LgSocket, signal:AbortSignal, stop:AbortController, check:()=>
 }
 
 export async function playLG(config:Config, video:Video, signal:AbortSignal,
-  authorized:()=>boolean, io:LgIO=live, recheck?:()=>Promise<boolean>):Promise<boolean> {
+  authorized:()=>boolean, io:LgIO=live, recheck?:()=>Promise<number|undefined>):Promise<boolean> {
   const started=performance.now();
+  const wall=Date.now();
   const stop=new AbortController();
   const lifetime=AbortSignal.any([signal,stop.signal,AbortSignal.timeout(12000)]);
   const check=()=>{
+    requireTrue(Date.now()>=wall && Date.now()-wall<12000);
     requireTrue(!lifetime.aborted && authorized()===true && !lifetime.aborted);
   };
   let ws:LgSocket|undefined;
   try {
     const {host,key,screen}=config;
-    const {id,seconds}=video;
+    const {id}=video;
+    let {seconds}=video;
     requireTrue(typeof host==='string' && /^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/i.test(host) &&
       typeof key==='string' && key.trim() && typeof screen==='string' && screen.trim());
     requireTrue(typeof id==='string' && /^[\w-]{11}$/.test(id) &&
@@ -137,7 +140,9 @@ export async function playLG(config:Config, video:Video, signal:AbortSignal,
     async function command(data:Record<string,string>) {
       params.set('RID',String(offset+2));
       const ack=[...frames(await bind({count:'1',ofs:String(offset++),...data}))];
-      requireTrue(ack.length===1 && ack[0].length===3 && Number.isSafeInteger(ack[0][1]) && ack[0][1]>=0);
+      requireTrue(ack.length===1 && ack[0].length===3 &&
+        (ack[0][0]===0 || ack[0][0]===1) && Number.isSafeInteger(ack[0][1]) && ack[0][1]>=0 &&
+        Number.isSafeInteger(ack[0][2]) && ack[0][2]>=0);
       return ack[0][1] as number;
     }
 
@@ -145,11 +150,15 @@ export async function playLG(config:Config, video:Video, signal:AbortSignal,
     await tv.youtube();
     check();
     const sampled=recheck ? performance.now() : started;
+    const sampledWall=recheck ? Date.now() : wall;
     if (recheck) {
-      const cancelled=new Promise<false>(resolve=>lifetime.addEventListener('abort',()=>resolve(false),{once:true}));
-      if (await Promise.race([recheck(),cancelled])!==true) return false;
+      const cancelled=new Promise<undefined>(resolve=>lifetime.addEventListener('abort',()=>resolve(undefined),{once:true}));
+      const fresh=await Promise.race([recheck(),cancelled]);
+      if (fresh===undefined || !Number.isSafeInteger(fresh) || fresh<seconds || fresh>=86400) return false;
+      seconds=fresh;
     }
     const sent=performance.now();
+    requireTrue(Date.now()>=sampledWall && Date.now()-sampledWall<=3000);
     requireTrue(sent-sampled<=3000 && sent-foreground<=3000);
     // The forward-channel ACK carries the latest server sequence at send time.
     const before=await command({req0__sc:'setPlaylist',req0_videoId:id,req0_currentTime:String(seconds)});
@@ -167,15 +176,15 @@ export async function playLG(config:Config, video:Video, signal:AbortSignal,
       let position:number|undefined;
       for (const [type,state] of events(body)) {
         if (aid<=before) continue;
-        if (type==='onStateChange' && state.state!==1 && state.state!=='1') position=previous=undefined;
-        if (type!=='nowPlaying') continue;
-        position=undefined;
+        if (type!=='nowPlaying' && type!=='onStateChange') continue;
         const time=state.currentTime;
-        if (state.videoId===id && (state.state==='1' || state.state===1) &&
+        const transition=type==='onStateChange';
+        if ((state.videoId===id || (transition && state.videoId===undefined)) && (state.state==='1' || state.state===1) &&
           (typeof time==='number' || (typeof time==='string' && /^\d+(\.\d+)?$/.test(time))) &&
-          time>=0 && time>=seconds-2 && time<=seconds+(performance.now()-sent)/1000+2)
-          position=Number(time);
-        else previous=undefined;
+          time>=0 && time>=seconds-2 && time<=seconds+(performance.now()-sent)/1000+2) {
+          if (!transition) position=Number(time);
+          else if (Number(time)<(position??previous??0)) position=previous=undefined;
+        } else position=previous=undefined;
       }
       if (position===undefined) continue;
       if (previous!==undefined && position>previous) {

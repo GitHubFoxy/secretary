@@ -1,14 +1,10 @@
-import fs from 'node:fs';
+import {trustedProgram} from './trusted-program';
 import { isAbsolute } from 'node:path';
 
 const maxOutput = 4096;
 
 async function invoke(path:string, operation:'cool'|'status', signal:AbortSignal) {
-  // Recheck the file before both launches. lstat rejects a symlink even
-  // when its target would be trusted. The owner must secure parent directories.
-  const file = fs.lstatSync(path);
-  if (!file.isFile() || (file.mode & 0o022) || (file.uid !== 0 && file.uid !== process.geteuid?.())) return;
-  fs.accessSync(path, fs.constants.X_OK);
+  if (!trustedProgram(path)) return;
   const started = Date.now();
   const child = Bun.spawn([path, operation], {
     cwd:'/', env:{HOME:process.env.HOME, PATH:'/usr/bin:/bin'},

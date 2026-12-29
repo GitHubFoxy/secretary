@@ -22,7 +22,7 @@ function fixture() {
       return base.request(url,init);
     },
   };
-  const play=(check?:()=>Promise<boolean>)=>playLG(config,video,controller.signal,()=>allowed,io,check);
+  const play=(check?:()=>Promise<number|undefined>)=>playLG(config,video,controller.signal,()=>allowed,io,check);
   return {controller,io,writes,play,closed:()=>closed,revoke(){allowed=false;}};
 }
 
@@ -35,9 +35,9 @@ test('повторное чтение после подготовки, одна 
     if (init.body instanceof URLSearchParams && init.body.get('count')==='0') bound=true;
     return request(url,init);
   };
-  expect(await f.play(async()=>{checks++;return bound && !f.writes.length;})).toBe(true);
+  expect(await f.play(async()=>{checks++;return bound && !f.writes.length ? 43 : undefined;})).toBe(true);
   expect(checks).toBe(1);
-  expect(f.writes).toEqual(['42']);
+  expect(f.writes).toEqual(['43']);
   expect(f.closed()).toBe(true);
 });
 
@@ -51,7 +51,7 @@ for (const reason of ['abort','revoke','changed','error']) test('перед за
     if(reason==='abort') f.controller.abort();
     if(reason==='revoke') f.revoke();
     if(reason==='error') throw Error();
-    return reason!=='changed';
+    return reason!=='changed' ? 42 : undefined;
   })).toBe(false);
   expect(f.writes).toHaveLength(0);
   expect(f.closed()).toBe(true);
@@ -61,7 +61,7 @@ test('отмена прерывает зависшее повторное чте
   const f=fixture();
   expect(await f.play(()=>{
     queueMicrotask(()=>f.controller.abort());
-    return new Promise<boolean>(()=>{});
+    return new Promise<number|undefined>(()=>{});
   })).toBe(false);
   expect(f.writes).toHaveLength(0);
 });
@@ -94,7 +94,7 @@ for(const mode of ['prompt','other key','inactive','switched','late','wrong id']
   expect(f.closed()).toBe(true);
 });
 
-for (const mode of ['stale','frozen','paused','wrong video','wrong time','disconnect','broken','abort']) {
+for (const mode of ['stale','frozen','paused','wrong video','wrong time','disconnect','broken','abort','contradiction']) {
   test('Lounge не подтверждает — '+mode,async()=>{
     const f=fixture();
     const request=f.io.request;
@@ -108,6 +108,7 @@ for (const mode of ['stale','frozen','paused','wrong video','wrong time','discon
       const state={videoId:mode==='wrong video'?'other':video.id,state:mode==='paused'?2:1,
         currentTime:mode==='frozen'?42:mode==='wrong time'?100:42+polls/4};
       return new Response(frame([[seq,['nowPlaying',state]]])+
+        (mode==='contradiction' && polls===2 ?frame([[seq+1,['onStateChange',{state:1,currentTime:900}]]]):'')+
         (mode==='disconnect' && polls===2 ?frame([[seq+1,['loungeScreenDisconnected']]]):''));
     };
     expect(await f.play()).toBe(false);
@@ -170,6 +171,19 @@ test('после потери подтверждения нет повторно
     const response=await request(url,init);
     if(f.writes.length) throw Error();
     return response;
+  };
+  expect(await f.play()).toBe(false);
+  expect(f.writes).toHaveLength(1);
+});
+
+test('Повреждённая квитанция не подтверждает отправку',async()=>{
+  const f=fixture();
+  const request=f.io.request;
+  f.io.request=async(url,init)=>{
+    const result=await request(url,init);
+    if(init.body instanceof URLSearchParams && init.body.get('req0__sc')==='setPlaylist')
+      return new Response(frame([null,0,{}]));
+    return result;
   };
   expect(await f.play()).toBe(false);
   expect(f.writes).toHaveLength(1);

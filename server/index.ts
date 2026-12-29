@@ -68,7 +68,7 @@ const db = openDatabase(databasePath);
 const publish = (message: object) => {
   const event=message as {type?:string; cursor:number; sessionId:number};
   const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
-  return server.publish('events', JSON.stringify(payload));
+  for (const send of pairedPeers.keys()) send(payload);
 };
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
@@ -87,9 +87,9 @@ const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
   if (connectedId) sessions.resumePending(connectedId);
 });
-const pairedPeers=new WeakMap<object,string>();
+const pairedPeers=new Map<Client,string>();
 function paired(peer:object) {
-  const identity=pairedPeers.get(peer);
+  const identity=pairedPeers.get(peer as Client);
   return !!identity && auth.stillPaired(identity);
 }
 const sessions = new Sessions(db, {
@@ -347,15 +347,18 @@ const server = Bun.serve({
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
       const {device,identity}=socket.data;
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      socket.data = (message: object) => {
+        if (socket.readyState !== 1) return;
+        if (!paired(socket.data as Client)) return socket.close(1008);
+        socket.send(JSON.stringify(message));
+      };
       connections.set(socket.data as Client,device);
       pairedPeers.set(socket.data as Client,identity);
-      socket.subscribe('events');
-      socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
-      socket.send(JSON.stringify(unreadCounts(db)));
-      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
-      socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
+      (socket.data as Client)(nodesEvent());
+      (socket.data as Client)({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)});
+      (socket.data as Client)(unreadCounts(db));
+      (socket.data as Client)({ type: 'sessions', sessions: sessions.list() });
+      (socket.data as Client)({ type:'approvals', approvals:pendingApprovals() });
     },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
@@ -371,7 +374,6 @@ const server = Bun.serve({
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
       if (!paired(socket.data as Client)) {
-        socket.unsubscribe('events');
         socket.close(1008);
         return;
       }
@@ -381,8 +383,8 @@ const server = Bun.serve({
         const command = commands[cmd.type];
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
-        socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
+        (socket.data as Client)({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) });
+      } catch (error) { (socket.data as Client)({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) }); }
     },
   },
 });
