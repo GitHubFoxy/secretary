@@ -43,14 +43,17 @@ test('повтор после потерянного ACK использует т
   const delivery = createDelivery({request: async command => {
     commands.push(command);
     if (commands.length === 1) throw Object.assign(new Error('lost'), {disconnected:true});
-  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:'original'})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
+  }, fetch: async (url, options) => { uploads.push(options.body); return {ok:true, json:async () => ({id:options.body.name})}; }, onChange: () => {}, revoke: () => {}, supportsReceipts: () => true});
   const id = crypto.randomUUID();
-  await delivery.send({id, sessionId:1, text:'задача', images:[{ready:Promise.resolve({file:{name:'a'}, frames:[]})}]});
+  const frames = Array.from({length:20}, (_, i) => ({type:'image/webp', data:String(i)}));
+  const images = frames.map(frame => ({ready:Promise.resolve({file:{name:frame.data}, frames:[frame]})}));
+  await delivery.send({id, sessionId:1, text:'задача', images});
   await delivery.retry(id);
   expect(commands).toHaveLength(2);
   expect(commands[0]).toEqual(commands[1]);
   expect(commands[0].clientMessageId).toBe(id);
-  expect(uploads).toHaveLength(1);
+  expect(uploads).toHaveLength(20);
+  expect(commands[0].images).toEqual(frames.map(frame => ({...frame, originalId:frame.data})));
 });
 
 test('голос и обычные сообщения проходят одну очередь отправки', async () => {
@@ -284,4 +287,18 @@ test('удалённый чат получает кадры без загруз�
     expect(command.images).toEqual(frames);
     expect(command.files).toEqual([]);
   }
+});
+
+test('слишком большой набор фото можно вернуть с подписью без отправки', async () => {
+  const commands = [];
+  let pending;
+  const delivery = createDelivery({request: command => commands.push(command), onChange: items => pending = items});
+  const data = 'A'.repeat(1600000);
+  const images = Array.from({length:20}, () => ({ready:Promise.resolve({frames:[{type:'image/webp', data}]})}));
+  await delivery.send({id:'big', sessionId:5, text:'подпись', images, remote:true});
+  expect(commands).toHaveLength(0);
+  expect(pending[0].error).toContain('29 МБ');
+  const draft = delivery.restore('big');
+  expect(draft.images).toHaveLength(20);
+  expect(draft.text).toBe('подпись');
 });

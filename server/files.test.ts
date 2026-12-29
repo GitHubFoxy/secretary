@@ -84,3 +84,18 @@ test('отдаёт сохранённый файл только по его uuid
     expect(await fileResponse(photo.id, '%E0%A4%A', false, root)).toBeNull();
   } finally { await rm(root, {recursive:true, force:true}); }
 });
+
+test('до 20 оригиналов только с соответствующими изображениями, смешанные вложения до четырёх', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'secretary-photos-'));
+  try {
+    const files = await Promise.all(Array.from({length:20}, (_, i) =>
+      saveFile(new Request('http://localhost/files?name=' + i, {method:'POST', headers:{'content-type':'image/jpeg'}, body:new Uint8Array([255,216,255,i])}), root)));
+    const photos = files.map((file, i) => ({type:'image/jpeg' as const, data:Buffer.from([255,216,255,i]).toString('base64'), originalId:file.id}));
+    expect(validateFiles(files, root, photos)).toEqual(files);
+    expect(() => validateFiles(files, root)).toThrow('4');
+    expect(() => validateFiles(files, root, photos.slice(1))).toThrow('4');
+    expect(() => validateFiles([...files, files[0]], root, photos)).toThrow('20');
+    expect(validateFiles(files.slice(0,4), root, photos.slice(0,3))).toHaveLength(4);
+    expect(() => validateFiles(files.slice(0,5), root, photos.slice(0,4))).toThrow('4');
+  } finally { await rm(root, {recursive:true, force:true}); }
+});

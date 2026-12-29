@@ -12,7 +12,7 @@ type Active = {
 };
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
-  last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
+  last:number; ready:boolean; maxImages?:number; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
@@ -137,8 +137,8 @@ export class Nodes {
     this.links.set(id,link);
   }
 
-  canSendImages(id:string) {
-    return this.links.get(id)?.codexImages===true;
+  canSendImages(id:string,count=1) {
+    return (this.links.get(id)?.maxImages ?? 0) >= count;
   }
 
   async prepareFolder(id:string,folder:string,maxNew=4096) {
@@ -192,7 +192,8 @@ export class Nodes {
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
-        link.codexImages=msg.codexImages===true;
+        // Первые Node с поддержкой фото принимали до четырёх.
+        link.maxImages=msg.codexImages===true ? (Number.isSafeInteger(msg.maxImages) ? msg.maxImages : 4) : 0;
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
@@ -258,7 +259,7 @@ export class Nodes {
       const link=this.links.get(nodeId);
       const node=this.list().find(n=>n.id===nodeId);
       if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if ((images.length && (!link.codexImages || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
+      if ((images.length && (!this.canSendImages(nodeId,images.length) || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const pictures=nodeImages(images,harness);
       const turnId=crypto.randomUUID();

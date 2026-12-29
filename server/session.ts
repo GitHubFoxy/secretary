@@ -163,7 +163,7 @@ export class Session {
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
-    private canSendImages: () => boolean = () => false,
+    private canSendImages: (count:number) => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
       row.node_id === null && row.status === 'interrupted');
@@ -547,7 +547,7 @@ export class Session {
       throw new Error('На Node можно отправить только изображения');
     }
     const images = this.row.node_id === null ? validateImages(input) : nodeImages(input,this.row.harness);
-    const files = validateFiles(inputFiles);
+    const files = validateFiles(inputFiles, undefined, images);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
     // Hash the request, never whether a turn happened to be running on the first attempt.
@@ -571,8 +571,8 @@ export class Session {
       return;
     }
     this.requireAccess();
-    if (images.length && this.row.node_id !== null && !this.canSendImages())
-      throw Error('Подключите Node с поддержкой изображений и повторите отправку');
+    if (images.length && this.row.node_id !== null && !this.canSendImages(images.length))
+      throw Error('Подключите или обновите Node для отправки такого количества изображений');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';

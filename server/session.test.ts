@@ -20,13 +20,14 @@ import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
-type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
+type Call = { images: Parameters<Turn>[2]; startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void, prepareLocalFolder?:typeof prepareFolder) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
-  const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
+  const turn: Turn = (options, text, images) => new Promise((resolve, reject) => calls.push({
+    images,
     text, options, startedAt: Date.now(),
     start() { options.onSessionId(options.resumeId ?? `thread-${calls.length}`); options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
@@ -4329,4 +4330,21 @@ test('Новая папка на Node до создания Specialist, отка
   await create({parentId:s.id,folder:'/Users/u/worker'});
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
+});
+
+test('повтор после потери подтверждения доставляет одну подпись и 20 фото по порядку', async () => {
+  const {create, calls} = setup();
+  const session = await create();
+  const id = crypto.randomUUID();
+  const photos = Array.from({length:20}, (_, i) => ({type:'image/jpeg', data:Buffer.from([255,216,255,i]).toString('base64')}));
+  expect(() => session.send('лишнее', [...photos, photos[0]])).toThrow('20');
+  const send = () => session.send('подпись', photos, false, false, undefined, [], id);
+  send();
+  calls[0].start();
+  send();
+  calls[0].answer('готово');
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe('подпись');
+  expect(calls[0].images).toEqual(photos);
 });

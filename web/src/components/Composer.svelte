@@ -2,6 +2,7 @@
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import { onMount, tick } from 'svelte';
+  import { maxFiles, maxPhotos, fileLimit, photoLimit } from '../../../server/attachment-limits.js';
   import Icon from './Icon.svelte';
   import { transientError } from '../transient-error.js';
   import { clipboardImages } from '../clipboard-images.js';
@@ -275,17 +276,28 @@
     if (!canAttach) return showError('Изображения на удалённой машине доступны только для Codex');
     if (remote && selected.some(file => !file.type.startsWith('image/'))) return showError('На удалённую машину можно отправить только изображения');
     showError();
-    if (images.length + selected.length > 4) { showError('Можно прикрепить не более 4 файлов'); return; }
+    const onlyPhotos = images.every(isPhoto) && selected.every(file => file.type.startsWith('image/'));
+    if (images.length + selected.length > (onlyPhotos ? maxPhotos : maxFiles)) {
+      showError(onlyPhotos ? photoLimit : fileLimit);
+      return;
+    }
     if ([...images, ...selected].filter(item => item.video || item.type?.startsWith('video/')).length > 1) { showError('Можно прикрепить одно видео'); return; }
     if (selected.some(file => file.size > 100 * 1024 * 1024)) { showError('Файл превышает 100 МБ'); return; }
     images = [...images, ...selected.map(attachment)];
     return true;
   }
+  // Не декодируем всю серию полноразмерных фото в памяти телефона одновременно.
+  let previousPhoto = Promise.resolve();
   function attachment(file) {
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
     const prepare = async () => {
-      try { return video ? await prepareVideo(file, interval, hostFetch) : {frames:[await prepareImage(file)], file}; }
+      try {
+        if (video) return await prepareVideo(file, interval, hostFetch);
+        const frame = previousPhoto.then(() => prepareImage(file));
+        previousPhoto = frame.then(() => {}, () => {});
+        return {frames:[await frame], file};
+      }
       catch (error) { return {error:error.message}; }
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});

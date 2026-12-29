@@ -1,8 +1,11 @@
+import { maxPhotos, photoLimit } from './attachment-limits.js';
+
 export type Image = { type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string; originalId?: string; video?: { seconds: number; time: number; note?: boolean } };
 
 export function validateImages(value: unknown): Image[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.length > 63) throw new Error('Можно прикрепить не более 63 изображений');
+  if (value.filter(image => !image?.video).length > maxPhotos) throw new Error(photoLimit);
   return value.map(image => {
     if (!image || typeof image.data !== 'string' || image.data.length > 7_000_000 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) throw new Error('Некорректное или слишком большое изображение (максимум 5 МБ)');
     const b = Buffer.from(image.data, 'base64');
@@ -19,8 +22,8 @@ export function validateImages(value: unknown): Image[] {
 // Node receives pixels in the authenticated start frame, never Host file references.
 export function nodeImages(input:unknown,harness:string) {
   if (input === undefined) return [];
-  if (!Array.isArray(input) || input.length>4 || (input.length && harness!=='codex'))
-    throw Error('На Node можно передать до четырёх изображений через Codex');
+  if (Array.isArray(input) && input.length && harness!=='codex')
+    throw Error('На Node изображения доступны только для Codex');
   const images=validateImages(input);
   if (images.some(image=>image.originalId || image.video)) throw Error('Видео и оригиналы файлов на Node не передаются');
   return images;

@@ -361,6 +361,12 @@ test('Node Codex: фото только в своём ходе, без копи�
   const run=nodes.turn(id,2,'codex');
   await expect(run(opts,'x',[image])).rejects.toThrow();
   nodes.disconnect(id,old.socket);
+
+  nodes.connect(id,old.socket);
+  nodes.receive(id,old.socket,JSON.stringify({type:'hello',platform:'linux',home:'/home/demo',harnesses:['codex'],codexImages:true}));
+  expect(nodes.canSendImages(id,4)).toBe(true);
+  expect(nodes.canSendImages(id,5)).toBe(false);
+  nodes.disconnect(id,old.socket);
   const socket={send(data:string){
     const frame=JSON.parse(data);
     if(frame.type==='start'){turns.receive(frame);turns.receive(frame)}
@@ -374,17 +380,18 @@ test('Node Codex: фото только в своём ходе, без копи�
     return true;
   }},key=>{if(seen.has(key))return false;seen.add(key);return true},frame=>nodes.receive(id,socket,JSON.stringify(frame)));
   nodes.connect(id,socket);
-  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true}));
+  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true,maxImages:20}));
   try {
     expect(nodes.canSendImages(id)).toBe(true);
-    for(const bad of [Array(5).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
+    for(const bad of [Array(21).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
       await expect(run(opts,'bad',bad)).rejects.toThrow();
-    expect(await run(opts,'снимки',[image,image])).toBe(true);
+    const photos=Array.from({length:20},(_,i)=>({...image,data:Buffer.from([137,80,78,71,13,10,26,10,i]).toString('base64')}));
+    expect(await run(opts,'снимки',photos)).toBe(true);
     expect(await nodes.turn(id,3,'codex')(opts,'текст',[])).toBe(true);
-    expect(calls).toEqual([{text:'снимки',images:[image,image]},{text:'текст',images:[]}]);
+    expect(calls).toEqual([{text:'снимки',images:photos},{text:'текст',images:[]}]);
     expect(events[0]).toBe('accepted');
     expect(events[1].params.turn).toEqual({status:'completed',items:[]});
-    expect(JSON.stringify(events)).not.toContain(image.data);
+    expect(JSON.stringify(events)).not.toContain(photos[0].data);
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
   expect(nodes.canSendImages(id)).toBe(false);
 });
