@@ -6,7 +6,16 @@
   let { phone, connected, onphone, onback } = $props();
   let scanning = $state(false);
   let edited = $state();
-  $effect(() => { if (!phone.ready) edited = undefined; });
+  let interrupted = $state();
+  $effect(() => {
+    if (interrupted && (!phone.scope || interrupted.scope !== phone.scope || interrupted.chat !== phone.chat))
+      interrupted = undefined;
+    if (!phone.ready && edited !== undefined) {
+      if (!connected && phone.scope && phone.main && edited.trim())
+        interrupted = {scope:phone.scope, chat:phone.chat, text:edited};
+      edited = undefined;
+    }
+  });
   const request = $derived(edited ?? (phone.request || (phone.screenshot ? 'Сравни цены и купоны на острое с сырным соусом без наггетсов. Не оформляй заказ.' : '')));
   let all = $state(false);
   const available = $derived(!scanning && connected && phone.host && phone.apk && phone.eligible);
@@ -30,7 +39,7 @@
     <button class="icon-btn" aria-label="Назад" onclick={onback}><Icon name="back" /></button>
     <h1 class="min-w-0 flex-1 font-medium text-neutral-100">Управление телефоном</h1>
     {#if phone.active || phone.pending}
-      <button class="min-h-11 rounded-xl bg-red-500/15 px-4 font-medium text-red-300" onclick={() => onphone('off')}>Стоп</button>
+      <button class="min-h-11 rounded-xl bg-red-500/15 px-4 font-medium text-red-300" onclick={() => { interrupted = undefined; onphone('off'); }}>Стоп</button>
     {/if}
   </header>
 
@@ -60,6 +69,17 @@
         </dl>
       </section>
 
+      {#if interrupted && phone.main}
+        <section class="space-y-2 rounded-xl bg-neutral-900 p-3">
+          <p>Связь прервалась. Просьба не отправлена. {phone.ready ? 'Проверьте адресата перед запуском.' : 'Для запуска снова подтвердите доступ.'}</p>
+          <blockquote class="max-h-24 overflow-y-auto whitespace-pre-wrap">{interrupted.text}</blockquote>
+          {#if phone.ready}
+            <button class="min-h-11 px-2 text-teal-300" onclick={() => { edited = interrupted.text; interrupted = undefined; }}>Вставить в форму</button>
+          {/if}
+          <button class="min-h-11 px-2" onclick={() => interrupted = undefined}>Убрать</button>
+        </section>
+      {/if}
+
       {#if phone.frames && phone.eligible && !phone.pending && !phone.active}
         <section class="space-y-3 rounded-2xl bg-neutral-900 p-4">
           <h2 class="font-medium">Меню Rostic’s</h2>
@@ -87,7 +107,7 @@
             <p>Укажите, что сделать в приложении. Подтверждать доступ сообщением не нужно.</p>
           {/if}
           <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
-            disabled={!available || !phoneLaunch(phone, request)} onclick={() => onphone('launch', request)}>Запустить на телефоне</button>
+            disabled={!available || !phoneLaunch(phone, request)} onclick={() => { onphone('launch', request); edited = interrupted = undefined; }}>Запустить на телефоне</button>
           <p class="text-xs text-neutral-400">Просьба появится в основном чате. Доступ на один запрос.</p>
         </section>
       {:else if phone.request && !phone.active}

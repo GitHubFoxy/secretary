@@ -167,8 +167,9 @@ export function androidActions(plugin, request, show, change = () => {}) {
         executions.set(id, {version, frame, result:screenshot ? null : result});
         reply = await result;
         if (version !== generation) return;
-        if (reply.reason) {
-          lastRefusal = refusal(reply.reason);
+        if (reply.status === 'blocked' || reply.status === 'unverified') {
+          lastRefusal = reply.reason ? refusal(reply.reason) : reply.status === 'unverified'
+            ? refusal('unverified') : 'Телефон отклонил действие и не указал причину.';
           show(lastRefusal);
         } else if (reply.status === 'verified' && lastRefusal) {
           lastRefusal = undefined;

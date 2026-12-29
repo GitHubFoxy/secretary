@@ -481,7 +481,7 @@
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
   $: phone = {...phoneState, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
-    main:!!current?.secretary, calling:voiceMode,
+    main:!!current?.secretary, calling:voiceMode, scope:hostChanged ? null : historyHost, chat:selected,
     canSwitch:connected && sessionsReceived && !hostChanged && !voiceMode && !recordingActive &&
       !switching && !shareBusy && !current?.secretary && !!secretarySession,
     request:current?.secretary ? message.trim() : '',

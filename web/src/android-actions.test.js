@@ -421,6 +421,7 @@ test('inspect передаёт только код отказа, без текс
   await inspect('1');
   reason = 'private';
   await inspect('2');
+  expect(notices.at(-1)).toContain('причину');
   reason = 'not_ready';
   await inspect('3');
   reason = 'expired';
