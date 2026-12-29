@@ -113,15 +113,15 @@ type Context = {
   at:number; dataset:boolean; question:string;
 };
 
-function previousAnswer(db:Database,client:string|undefined,now:number) {
+function previousAnswer(db:Database,client:string|undefined,now:number,callId?:string) {
   using rows = db.prepare<{json:string},[number]>('SELECT json FROM events WHERE session_id=? ORDER BY rowid DESC LIMIT 32');
   for (const {json} of rows.iterate(SECRETARY_ID)) {
     const event = JSON.parse(json);
-    if (event.type==='context_reset' || event.callId) return;
+    if (event.type==='context_reset' || (event.callId && event.callId!==callId)) return;
     const message = chatMessage(event);
     if (!message || message.kind==='skill') continue;
     const prior:Context|undefined = event.type==='owner_reply' ? event.knowledge : undefined;
-    if (prior?.token && prior.client===client && now>=prior.at && now-prior.at<600000) return prior;
+    if (prior?.token && event.callId===callId && prior.client===client && now>=prior.at && now-prior.at<600000) return prior;
     return;
   }
 }
@@ -151,9 +151,9 @@ export function knowledgeHint(db:Database,input:string) {
   if (owner) return 'Уточни актуальный ответ у специалиста №'+owner.id+' через send. Не отправляй вопрос повторно.';
 }
 
-export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:string) {
+export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:string,callId?:string) {
   if (!fastEnabled(db) || input.length>300) return;
-  const prior = previousAnswer(db,client,now);
+  const prior = previousAnswer(db,client,now,callId);
   const explain = sourceQuestion(input);
   if (explain && !prior) return;
   const question = explain ? prior!.question : normalize(input);

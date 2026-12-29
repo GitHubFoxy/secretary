@@ -99,7 +99,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
-    if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
+    if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(event.localOnly===true); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;

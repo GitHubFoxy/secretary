@@ -141,7 +141,7 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
-  private knowledgeClients = new WeakMap<import('./owner-memory').Peer,string>();
+  private knowledgeClients = new WeakMap<object,string>();
   clearKnowledgeContext() { this.knowledgeClients = new WeakMap(); }
   private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
@@ -533,6 +533,38 @@ export class Session {
     return { queueId, delivery } as const;
   }
 
+  private knowledgeClient(peer?:object) {
+    if (!peer) return crypto.randomUUID();
+    let client = this.knowledgeClients.get(peer);
+    if (!client) this.knowledgeClients.set(peer,client=crypto.randomUUID());
+    return client;
+  }
+
+  callKnowledge(stream:object,callId:string,clientMessageId:string,text:string) {
+    this.requireAccess();
+    if (this.deleted || this.id!==SECRETARY_ID || !text.trim()) return '';
+    const saved = this.db.transaction(()=>{
+      const receipt = prepareReceipt(this.db,this.id,clientMessageId,messageDigest(text,[],[],false,true,callId));
+      if (receipt.replay) return '';
+      const answer = this.row.node_id===null && !this.turn && !this.queue.length &&
+        knowledgeReply(this.db,text,Date.now(),this.knowledgeClient(stream),callId);
+      if (!answer) {
+        // Native conversation may never write a user event, e.g. after interruption.
+        this.knowledgeClients.delete(stream);
+        return null;
+      }
+      receipt.commit(null);
+      const events = [
+        {type:'user',callId,clientMessageId,knowledge:true,message:{role:'user',content:text}},
+        {type:'owner_reply',callId,...answer},
+      ].map(event=>({event,cursor:writeEvent(this.db,this.id,event)}));
+      return {events,text:answer.text};
+    })();
+    if (!saved) return saved;
+    for (const {event,cursor} of saved.events) this.publish(event,cursor);
+    return saved.text;
+  }
+
   sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:number,returnVoice?:(text:string)=>void) {
     this.requireAccess();
     const creation = typeof identity === 'object' ? identity : undefined;
@@ -608,13 +640,16 @@ export class Session {
         this.emit({type:'owner_reply',text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
-      if (peer && !this.knowledgeClients.has(peer)) this.knowledgeClients.set(peer,crypto.randomUUID());
+      // Voice notes share the chat transport. A typed caption plus transcript is a
+      // compound request and must be handled intact by Secretary.
+      const note = /^\[Голосовое [0-9]+:[0-5][0-9]\] ([^\r\n]+)$/u.exec(text);
+      const legacyCall = !!callId && voice && !!target?.signal && !target.localReply && !target.signal.aborted;
       let batch: ReturnType<typeof flushReplies> | undefined;
       const events = this.db.transaction(() => {
         const local = card?.message ?? geoRequest(this.db, clientMessageId, text);
-        const fast = !local && !this.turn && !this.queue.length && !voice && !callId && !parent &&
+        const fast = !local && !this.turn && !this.queue.length && ((!voice && !callId) || legacyCall) && !parent &&
           !delegated && !immediate && !independentVoice && !mode && this.row.node_id === null
-          ? knowledgeReply(this.db,text,Date.now(),peer ? this.knowledgeClients.get(peer) : crypto.randomUUID()) : undefined;
+          ? knowledgeReply(this.db,note?.[1] ?? text,Date.now(),this.knowledgeClient(peer),callId) : undefined;
         const answer = local ?? fast?.text;
         if (!answer) return;
         receipt!.commit(null);
@@ -623,7 +658,7 @@ export class Session {
           { type:'user', ...(fast && {knowledge:true}), message:{role:'user',content:card ? 'Личная память' : text}, clientMessageId, callId },
           ...(!card ? [{ type:'owner_reply', text:answer, callId, ...(fast && {knowledge:fast.knowledge}) }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
-        if (fast) batch = flushReplies(this.db,{cursor:saved[1].cursor,sessionId:this.id,seen:false});
+        if (fast && !callId) batch = flushReplies(this.db,{cursor:saved[1].cursor,sessionId:this.id,seen:false});
         return saved;
       })();
       if (events) {
@@ -632,7 +667,11 @@ export class Session {
         if (batch) this.onReplies?.(batch);
         if(card) direct!({type:'ownerMemory',callId,...card});
         else if(peer) this.facts.ownerMemory.rememberInput(peer,'');
-        if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
+        if (legacyCall && events[1]?.event.knowledge) {
+          this.publish({type:'speech_start',speechTarget:target,localOnly:true});
+          this.publish({type:'speech_event',event:events[1].event});
+          this.publish({type:'speech_end',interrupted:false});
+        } else if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
         return;
       }
     }
