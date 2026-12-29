@@ -25,3 +25,11 @@ export function nodeImages(input:unknown,harness:string) {
   if (images.some(image=>image.originalId || image.video)) throw Error('Видео и оригиналы файлов на Node не передаются');
   return images;
 }
+
+// The queue already stores the owner message. Codex may echo its data URLs in events.
+export function withoutImageEcho(event:any) {
+  if (event?.params?.item?.type==='userMessage') return;
+  const turn=event?.params?.turn;
+  if (!Array.isArray(turn?.items)) return event;
+  return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
+}

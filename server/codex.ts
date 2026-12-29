@@ -1,3 +1,4 @@
+import { withoutImageEcho } from './images';
 import { createHash } from 'node:crypto';
 import { visiblePreview } from './chat';
 import { prepareMcp } from './external-mcp';
@@ -74,6 +75,10 @@ export const codexTurn: Turn = async (options, text, images) => {
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
+      if (images.length) {
+        message=withoutImageEcho(message);
+        if (!message) return;
+      }
       if (message.method === 'turn/completed') {
         const { threadId: source, turn } = message.params;
         if (!dispatched || finished || (source != null && source !== threadId)) return;

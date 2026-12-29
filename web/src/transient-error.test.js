@@ -19,3 +19,15 @@ test('повтор той же ошибки продлевает показ, с�
     expect(shown.slice(3)).toEqual(['запись', '']);
   } finally { jest.useRealTimers(); }
 });
+
+test('ответ старого запроса не всплывает после возврата в чат или нового успеха', () => {
+  const shown = [];
+  const show = transientError(value => shown.push(value));
+  const first = show.pending();
+  show();
+  first('поздно');
+  const second = show.pending();
+  show.pending()();
+  second('поздно');
+  expect(shown).toEqual(['', '']);
+});

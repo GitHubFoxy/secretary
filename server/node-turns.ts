@@ -1,4 +1,4 @@
-import { nodeImages } from './images';
+import { nodeImages, withoutImageEcho } from './images';
 import { validNodeFolder } from './node-folder.js';
 import { hostPath, secretaryFolder } from './config';
 import type { Harness } from './harnesses';
@@ -89,13 +89,8 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
           onSessionId: id => emit({ type: 'sessionId', id }),
           onPreview: frame.preview === true ? text => emit({ type:'preview', text }) : undefined,
           onEvent: event => {
-            // Codex echoes user inputs. Do not copy data URLs back into Host events.
-            if (images.length && event?.params?.item?.type==='userMessage') return;
-            if (images.length && Array.isArray(event?.params?.turn?.items)) {
-              const {turn}=event.params;
-              event={...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
-            }
-            emit({ type: 'event', event });
+            if (images.length) event=withoutImageEcho(event);
+            if (event) emit({ type: 'event', event });
           },
         }, text, images);
       } catch (cause) {

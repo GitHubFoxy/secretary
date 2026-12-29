@@ -487,8 +487,8 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => {
-    const id = selected;
-    return connection.request(value).catch(err => { if (id === selected) showError(err.message); });
+    const finish = showError.pending();
+    return connection.request(value).then(() => finish(), err => finish(err.message));
   };
   async function queueCommand(type, messageId) {
     const id = selected, host = historyHost;
