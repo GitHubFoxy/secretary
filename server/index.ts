@@ -7,6 +7,7 @@ import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
+import { phoneCommand } from './android-command.js';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -272,6 +273,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
@@ -324,7 +326,7 @@ const server = Bun.serve({
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', androidControl:3, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

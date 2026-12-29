@@ -1,6 +1,8 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
+  import {phoneRequest, phoneRoute} from './phone-request.js';
+  import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -453,6 +455,7 @@
       connectionEpoch++;
       memoryCard = null;
       pendingNodes = undefined;
+      phoneHost = false;
       android.reset();
       geo.connect(null);
       clearTimeout(attemptTimer);
@@ -463,10 +466,21 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
-  let androidStatus = '';
+  let androidStatus = '', phoneHost = false, profilePhone = false;
+  let phoneState = {active:false, pending:false, apps:[], ready:false};
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
   const android = androidActions(androidPlugin,
-    connection.request, status => androidStatus = status);
+    connection.request, status => androidStatus = status, state => phoneState = state);
+  $: phone = {...phoneState, host:phoneHost, apk:!!androidPlugin, status:androidStatus,
+    request:current?.secretary && phoneRequest(message) ? message.trim() : '',
+    eligible:!!current?.secretary && !voiceMode && !readOnly};
+  function onphone(mode) {
+    if (mode === 'chat') { profileOpen = false; return; }
+    if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
+      androidStatus = '';
+      android.configure(mode);
+    }
+  }
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
   let loadDiagnostics = null;
@@ -680,6 +694,7 @@
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      phoneHost = msg.androidControl === 3;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
@@ -812,6 +827,15 @@
     const text = video ? '' : message.trim();
     if (!text && !attachments.length) return;
     showError();
+    const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
+      current.status === 'running' || !!queue.length);
+    if (route) {
+      if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
+      if (route === 'profile') { openProfile(false, null, true); return; }
+      onphone(route);
+      message = ''; scheduleDraft(''); drafts.save(selected);
+      return;
+    }
     if (attachments.length && !canAttach) {
       showError('Изображения на удалённой машине доступны только для Codex');
       return;
@@ -966,6 +990,11 @@
           }
           return false;
         }
+        if (phoneCommand(transcript)) {
+          discardVoice(item);
+          showError('Откройте «Управление телефоном» в профиле');
+          return false;
+        }
         if (!item.text && !item.images?.length && sessions.some(s => s.id === item.id && s.secretary) && android.handle(transcript, true)) {
           discardVoice(item);
           return false;
@@ -1033,7 +1062,7 @@
     await decisions.send(id, offer, decision);
   }
 
-  function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  function openProfile(machines = false, agentId = null, control = false) { profilePhone = control; profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1288,7 +1317,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen initialPhone={profilePhone} {phone} {onphone} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
@@ -1365,16 +1394,8 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current?.secretary && androidPlugin && connected && !voiceMode}
-        <section class="mb-4 rounded-xl bg-neutral-900 p-4">
-          <h3 class="font-semibold">Управление Android</h3>
-          <p class="mt-1 text-sm text-neutral-400">Включите «Действия Secretary» в специальных возможностях Android. Для одного текстового запроса выберите приложения. Остановить управление можно кнопкой СТОП поверх приложения.</p>
-          <div class="mt-3 flex flex-wrap gap-3">
-            <button class="rounded-lg bg-white px-3 py-2 text-sm text-black" onclick={() => { settingsOpen = false; android.handle('/android apps'); }}>Подключить приложения</button>
-            <button class="px-2 py-2 text-sm" onclick={() => { settingsOpen = false; android.handle('/android on'); }}>Жесты и Lab · до отключения</button>
-            <button class="px-2 py-2 text-sm text-red-300" onclick={() => { settingsOpen = false; android.handle('/android off'); }}>Отключить</button>
-          </div>
-        </section>
+      {#if current?.secretary && !voiceMode}
+        <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openProfile(false, null, true); }}>Управление телефоном →</button>
       {/if}
       {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
@@ -1445,7 +1466,7 @@
           {#if memoryCard && !voiceMode && current?.secretary}
             {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

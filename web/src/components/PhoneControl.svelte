@@ -1,4 +1,5 @@
 <script>
+  import {needsRostics} from '../phone-request.js';
   import Icon from './Icon.svelte';
 
   let { phone, connected, onphone, onback } = $props();
@@ -10,6 +11,7 @@
     : !phone.eligible ? 'Откройте основной чат вне звонка'
     : phone.pending ? 'Ждём подтверждения'
     : !phone.active ? 'Доступ выключен'
+    : phone.legacy ? 'Включён режим жестов и Lab'
     : phone.ready ? 'Доступ включён'
     : 'Разрешение использовано'
   );
@@ -32,7 +34,7 @@
           {#if phone.status}<p class="mt-1 text-neutral-300">{phone.status}</p>{/if}
         </div>
         {#if phone.active || phone.pending}
-          <p class="mt-2 text-xs text-neutral-400">«Стоп» отменяет запрос и отзывает доступ для этого соединения.</p>
+          <p class="mt-2 text-xs text-neutral-400">«Стоп» отзывает доступ. Уже начатое действие может завершиться.</p>
         {/if}
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-t border-neutral-800 pt-3 text-right text-xs">
           <dt class="text-left text-neutral-400">Связь</dt>
@@ -41,7 +43,7 @@
           <dt class="text-left text-neutral-400">Host</dt>
           <dd>{!connected ? 'Нет данных' : phone.host ? 'Совместим' : 'Требуется обновление'}</dd>
           <dt class="text-left text-neutral-400">APK</dt>
-          <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.active ? 'Совместим' : 'Проверка при выборе приложений'}</dd>
+          <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.active && !phone.legacy ? 'Совместим' : 'Проверка при выборе приложений'}</dd>
         </dl>
       </section>
 
@@ -49,6 +51,9 @@
         <section>
           <h2 class="mb-2 font-medium">Черновик в чате</h2>
           <blockquote class="max-h-28 overflow-y-auto border-l-2 border-teal-600 pl-3 whitespace-pre-wrap text-neutral-300">{phone.request}</blockquote>
+          {#if needsRostics(phone.request, phone.apps)}
+            <p class="mt-2 text-amber-200">Выберите официальный Rostic’s. Если его нет в списке или экран не распознан, проверить цены не получится.</p>
+          {/if}
           <p class="mt-2 text-xs text-neutral-400">Отправьте просьбу вручную после возврата в чат.</p>
         </section>
       {/if}

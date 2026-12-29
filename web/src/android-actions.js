@@ -1,7 +1,10 @@
 import {parseAndroid} from '../../server/android-command.js';
 
-export function androidActions(plugin, request, show) {
-  let enabled = false, generation = 0, token, registration, apps, nextMessage;
+export function androidActions(plugin, request, show, change = () => {}) {
+  let enabled = false, generation = 0, token, registration, apps, legacy, nextMessage;
+  function publish() {
+    change({active:enabled, pending:!!token && !enabled, legacy:!!legacy, apps:apps ?? legacy ?? [], ready:!!nextMessage});
+  }
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
@@ -25,7 +28,8 @@ export function androidActions(plugin, request, show) {
   function reset() {
     generation++;
     enabled = false;
-    token = registration = apps = nextMessage = undefined;
+    token = registration = apps = legacy = nextMessage = undefined;
+    publish();
     return plugin?.disable();
   }
   function report(error) { show(error.message); }
@@ -48,6 +52,7 @@ export function androidActions(plugin, request, show) {
     if (mode === 'off') return revoke('Действия отключены');
     const disabled = reset();
     token = crypto.randomUUID();
+    publish();
     const version = generation;
     try {
       await Promise.all([disabled, unregister(), listener]);
@@ -57,21 +62,26 @@ export function androidActions(plugin, request, show) {
       if (version !== generation) return;
       if (consent.token !== token || universal !== (consent.protocol === 3)) throw new Error('Обновите APK Secretary');
       const {installed, protocol} = consent;
+      if (universal && (!Array.isArray(installed) || !installed.length)) throw Error('Выберите приложения на телефоне');
       const state = await request({type:'androidState', installed, protocol}, 5000);
       if (version !== generation) return;
       registration = state?.registration;
       if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
       if (universal) { apps = installed; nextMessage = registration; }
+      else legacy = installed;
       enabled = true;
+      publish();
       show((apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
       if (version === generation) await revoke(error.message);
     }
   }
   return {
+    configure,
     takeMessageRegistration() {
       const grant = nextMessage;
       nextMessage = undefined;
+      publish();
       return grant;
     },
     revokedByHost(id) {
