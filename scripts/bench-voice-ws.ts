@@ -27,7 +27,8 @@ import { VAD } from '../web/src/voice-vad.js';
 const routes = ['Cascade', 'PAG', 'Native', 'Native Live'] as const;
 type Route = typeof routes[number];
 const phrase = 'Какая у меня завтра тренировка?';
-const answer = 'Лёгкая разминка и плавание.';
+const opening = 'Лёгкая разминка пять минут.';
+const answer = opening+' Затем три подхода по десять приседаний с минутой отдыха. В конце пять минут растяжки.';
 const source = 'Тестовый журнал Сапфир';
 const now = () => performance.now();
 const frameSamples = rate * VAD.window / 1000;
@@ -330,7 +331,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
     assert.deepEqual([secretary, mentor], fast ? [0,0] : [2,1]);
     assert.equal(starts, Number(fast));
     assert.equal(spoken.join(' '), full.replace(/\s+/g,' '));
-    assert(spoken[0].includes(answer), 'Первая порция не содержит полного предложения');
+    assert(spoken[0].includes(opening), 'Первая порция не содержит полного предложения');
     assert(first >= usefulRender && usefulRender >= readerStart && readerStart >= asrEnd);
     const audio = Buffer.concat(playback);
     assert(audio.equals(Buffer.concat(rendered)), 'PCM с WS отличается от полного результата Piper');
