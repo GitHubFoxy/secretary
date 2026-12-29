@@ -1,5 +1,5 @@
 import {pcmBytes,repeatedTurn} from './cascade';
-import {liveStart} from './live-bridge';
+import {TRANSCRIPTION_PROMPT} from './persona';
 import type {Submit} from './call-conversation';
 
 type Turn={id:string;pcm:Buffer};
@@ -76,7 +76,11 @@ export class LiveTurns {
       if(this.socket===ws)this.timer=setTimeout(tick,20);
     };
     this.timer=setTimeout(fail,15000);
-    ws.onopen=()=>write(liveStart(this.model));
+    // Gemini uses an internal adapter event. GPT-Live still requires client delegation on the wire.
+    ws.onopen=()=>write(this.model==='google/gemini-live-1'
+      ? {type:'transcription.start'}
+      : {type:'session.start',session:{model:this.model,store:false,delegation:{type:'client'},
+          audio:{format:{type:'audio/pcm',rate:24000}},instructions:TRANSCRIPTION_PROMPT}});
     ws.onclose=ws.onerror=fail;
     ws.onmessage=({data})=>{
       if(this.socket!==ws)return;
