@@ -49,7 +49,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       // An offline edit that never reached the socket is a fresh write, not a replay.
       if (err.dispatched) entry.retryRevision ??= base;
       else if (err.disconnected && pending.get(id) === entry && selected() === id && !entry.sent) saved = previous;
-      if (!err.disconnected) onError(`Не удалось сохранить черновик: ${err.message}`);
+      if (!err.disconnected && pending.get(id) === entry && selected() === id && !entry.sent) onError(`Не удалось сохранить черновик: ${err.message}`);
     });
   }
   function schedule(text) {
@@ -76,7 +76,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       saved = result.draftId ? result : undefined;
       visible = result.draftId;
       setText(result.text);
-    } catch (err) { if (!err.disconnected) onError(err.message); }
+    } catch (err) { if (!err.disconnected && selected() === id && current === token) onError(err.message); }
   }
   function apply(msg) {
     deferred = undefined;

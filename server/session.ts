@@ -26,7 +26,7 @@ import { outsideSummaryPilot } from './search';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
-import { validateImages } from './images';
+import { nodeImages, validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { TurnInbox } from './turn-inbox';
@@ -163,6 +163,7 @@ export class Session {
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
+    private canSendImages: () => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
       row.node_id === null && row.status === 'interrupted');
@@ -542,10 +543,10 @@ export class Session {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
-    if (this.row.node_id !== null && [input, inputFiles].some(value => Array.isArray(value) && value.length)) {
-      throw new Error('Файлы и изображения для Node пока не поддерживаются');
+    if (this.row.node_id !== null && Array.isArray(inputFiles) && inputFiles.length) {
+      throw new Error('На Node можно отправить только изображения');
     }
-    const images = validateImages(input);
+    const images = this.row.node_id === null ? validateImages(input) : nodeImages(input,this.row.harness);
     const files = validateFiles(inputFiles);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
@@ -570,6 +571,8 @@ export class Session {
       return;
     }
     this.requireAccess();
+    if (images.length && this.row.node_id !== null && !this.canSendImages())
+      throw Error('Подключите Node с поддержкой изображений и повторите отправку');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';

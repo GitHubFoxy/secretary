@@ -256,3 +256,20 @@ test('личная команда сразу после reconnect передаё
   drafts.take(1);
   expect(write.previousDraft).toEqual({draftId:base.draftId,revision:2});
 });
+
+test('поздняя ошибка загрузки или сохранения черновика не попадает в другой чат', async () => {
+  let selected = 1;
+  const errors = [];
+  const drafts = createDrafts({
+    selected: () => selected,
+    onError: message => errors.push(message),
+    request: async () => { throw Error('отказ'); },
+  });
+  drafts.select(1);
+  drafts.schedule('текст');
+  drafts.save(1);
+  selected = 2;
+  await Promise.resolve();
+  expect(errors).toEqual([]);
+  expect(drafts.busy).toBe(true);
+});

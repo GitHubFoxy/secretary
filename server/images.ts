@@ -15,3 +15,21 @@ export function validateImages(value: unknown): Image[] {
     return { type, data: image.data, ...(image.originalId ? {originalId:image.originalId} : {}), ...(image.video ? {video:{seconds:image.video.seconds, time:image.video.time, ...(image.video.note ? {note:true} : {})}} : {}) } as Image;
   });
 }
+
+// Node receives pixels in the authenticated start frame, never Host file references.
+export function nodeImages(input:unknown,harness:string) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length>4 || (input.length && harness!=='codex'))
+    throw Error('На Node можно передать до четырёх изображений через Codex');
+  const images=validateImages(input);
+  if (images.some(image=>image.originalId || image.video)) throw Error('Видео и оригиналы файлов на Node не передаются');
+  return images;
+}
+
+// The queue already stores the owner message. Codex may echo its data URLs in events.
+export function withoutImageEcho(event:any) {
+  if (event?.params?.item?.type==='userMessage') return;
+  const turn=event?.params?.turn;
+  if (!Array.isArray(turn?.items)) return event;
+  return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
+}

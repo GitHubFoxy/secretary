@@ -97,7 +97,7 @@
       </button>
     {/if}
     {#if thread.nodeId != null && !revoked}
-      <p class="text-xs text-neutral-400">Вложения и git worktree недоступны. Если машина не в сети, сообщения будут ждать на Host.</p>
+      <p class="text-xs text-neutral-400">Изображения можно отправлять только в Codex, когда удалённая машина в сети и Node обновлена. Остальные вложения и git worktree недоступны. Без связи текстовые сообщения подождут на Host.</p>
     {/if}
     <input class="rounded-xl border border-neutral-800 bg-transparent px-3.5 py-2.5 text-sm text-neutral-100 placeholder:text-neutral-600 focus:border-neutral-600 focus:outline-none" placeholder="Название (необязательно)" maxlength="100" bind:value={name} />
     {#if revoked}

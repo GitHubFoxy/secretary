@@ -77,7 +77,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     if (results.length) progress?.();
     const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
       const image = sent.images[index];
-      if (!file || image.uploaded) return;
+      if (sent.remote || !file || image.uploaded) return;
       try {
         const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:AbortSignal.timeout(180000)});
         if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
@@ -90,7 +90,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     }));
     const failure = attempts.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
-    const uploaded = sent.images.map(image => image.uploaded);
+    const uploaded = sent.remote ? [] : sent.images.map(image => image.uploaded);
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');

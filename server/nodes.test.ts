@@ -347,3 +347,44 @@ test('Старая Node не подтверждает создание ново�
   try {await expect(nodes.prepareFolder(id,'/home/demo/arg')).rejects.toThrow('обновите');}
   finally {nodes.disconnect(id,socket);}
 });
+
+test('Node Codex: фото только в своём ходе, без копий в событиях и повторного запуска', async()=>{
+  const {nodeTurns}=await import('./node-turns');
+  const {nodes,add,connect}=fixture();
+  const {id}=await add('Mac');
+  const old=connect(id);
+  const image={type:'image/png' as const,data:'iVBORw0KGgo='};
+  const calls:any[]=[],seen=new Set<string>(),events:any[]=[];
+  const opts={folder:'/home/demo',model:'test',reasoning:null,resumeId:null,
+    stop:new AbortController().signal,interrupt:new AbortController().signal,
+    onDispatching(){},onAccepted(){events.push('accepted')},onSessionId(){},onEvent(e:any){events.push(e)}};
+  const run=nodes.turn(id,2,'codex');
+  await expect(run(opts,'x',[image])).rejects.toThrow();
+  nodes.disconnect(id,old.socket);
+  const socket={send(data:string){
+    const frame=JSON.parse(data);
+    if(frame.type==='start'){turns.receive(frame);turns.receive(frame)}
+    return data.length;
+  },close(){}};
+  const turns=nodeTurns({codex:async(o,text,images)=>{
+    calls.push({text,images});
+    o.onAccepted();
+    o.onEvent({method:'item/started',params:{item:{type:'userMessage',images}}});
+    o.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{type:'userMessage',images}]}}});
+    return true;
+  }},key=>{if(seen.has(key))return false;seen.add(key);return true},frame=>nodes.receive(id,socket,JSON.stringify(frame)));
+  nodes.connect(id,socket);
+  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true}));
+  try {
+    expect(nodes.canSendImages(id)).toBe(true);
+    for(const bad of [Array(5).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
+      await expect(run(opts,'bad',bad)).rejects.toThrow();
+    expect(await run(opts,'снимки',[image,image])).toBe(true);
+    expect(await nodes.turn(id,3,'codex')(opts,'текст',[])).toBe(true);
+    expect(calls).toEqual([{text:'снимки',images:[image,image]},{text:'текст',images:[]}]);
+    expect(events[0]).toBe('accepted');
+    expect(events[1].params.turn).toEqual({status:'completed',items:[]});
+    expect(JSON.stringify(events)).not.toContain(image.data);
+  } finally {nodes.disconnect(id,socket);await turns.shutdown()}
+  expect(nodes.canSendImages(id)).toBe(false);
+});
