@@ -521,7 +521,7 @@ export class Session {
   }
 
   sendLegacy(text:string, immediate = false, parent?:number) {
-    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
+    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, immediate ? 'interrupt' : 'follow_up', false, parent);
   }
 
   clientReceipt(clientMessageId: string) {
@@ -703,7 +703,7 @@ export class Session {
   }
 
   private startOrInterrupt(urgent: boolean) {
-    if (this.retry && !urgent) { this.queue.publishQueue(); return; }
+    if (this.retry && !urgent && this.queue.peek()[0]?.retrying) { this.queue.publishQueue(); return; }
     if (!this.turn) { void this.next(); return; }
     this.queue.publishQueue();
     if (urgent) { this.clearCheckpoint(); this.turn.restarting = true; this.turn.interrupt.abort(); }
@@ -1383,7 +1383,8 @@ export class Session {
     }
     // The queue goes on once the turn's messages have left it, whichever way. A failure before dispatch keeps them queued,
     // so a broken launch does not loop; resumePending or the next message retries.
-    if (!this.stopped && !launchFailed && this.queue.length) void this.next();
+    if (!this.stopped && this.queue.length && !this.retry &&
+        (!launchFailed || this.queue.precedes(turn.items[0]))) void this.next();
     // The parent gets a short Russian hint; the raw failure stays in this Session's events for logs and MCP.
     if (errorReport || (!turn.replies && completed && !turn.userInterrupt && !turn.stop.signal.aborted && turn.items.length)) {
       try { this.onComplete?.(errorReport || turn.answer, turn.items[0]?.clientMessageId, turn.reportId, turn.items[0]?.speechTarget?.localReply); }

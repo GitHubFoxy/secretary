@@ -22,7 +22,9 @@ export function reportRoute(delegated: boolean, independentVoice: boolean) {
 
 function priority(item: Message) {
   if (item.urgent) return 0;
-  if (item.ownerPriority || item.ownerInput || (item.plainMessage && !item.mode)) return 1;
+  if (item.ownerPriority || item.ownerInput) return 1;
+  // Older chat uploads had no ownerInput flag. Delegation cannot supply attachments.
+  if (item.plainMessage && (item.images.length || item.files.length)) return 1;
   if (item.jobUntil) return 5;
   if (item.mode === 'steer') return item.plainMessage ? 2 : 4;
   return 3;
@@ -251,6 +253,11 @@ export class MessageQueue {
     item.isolated = true;
   }
 
+  precedes(item: Message) {
+    const first = this.peek()[0];
+    return first && priority(first) < priority(item);
+  }
+
   peek() {
     const available = this.available;
     const first = available[0];
@@ -260,7 +267,7 @@ export class MessageQueue {
     if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
-        const retry = available.find(item => item.id < first.id && retryDelay(this.launchState(item).failures) !== undefined);
+        const retry = available.find(item => item.id < first.id && priority(item) <= priority(first) && retryDelay(this.launchState(item).failures) !== undefined);
         if (retry) return [retry];
       }
       return available.slice(0, 1);

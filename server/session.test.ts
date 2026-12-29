@@ -3652,7 +3652,7 @@ test('браузер: отмена предыдущего сообщения н�
     received.push(text);
     return 'accepted';
   });
-  const blocker = remote.send('X');
+  const blocker = remote.send('X', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:false});
   for (const text of ['B','C']) remote.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {steer:true});
   await tick();
   expect(received).toEqual([]);
@@ -4411,4 +4411,43 @@ test('обрыв после передачи группы отчётов ост�
   expect(history(s)).toEqual(['user старт','delivery_uncertain A','delivery_uncertain B']);
   for (const item of [a,b]) expect(s.deliveryStatus(item.id)).toBe('uncertain');
   expect(s.queue.list()).toEqual([]);
+});
+
+for (const duringLaunch of [false,true]) test('фото Owner не ждёт повторного запуска отчёта, во время запуска='+duringLaunch, async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  const report = s.enqueueReport('отчёт');
+  const photo = () => s.send('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  if (duringLaunch) photo();
+  calls[0].fail(Error('EAGAIN'));
+  await tick();
+  const retryAt = s.queue.list().find(m => m.id === report.id)?.retry?.retryAt;
+  expect(retryAt).toBeNumber();
+  if (!duringLaunch) photo();
+  expect(calls[1]?.text).toBe('фото');
+  expect(s.queue.list().find(m => m.id === report.id)?.retry?.retryAt).toBe(retryAt);
+  calls[1].start();
+  calls[1].answer('ок');
+  await tick();
+  expect(s.queue.list()[0]).toMatchObject({retrying:true,text:'отчёт'});
+  s.stop();
+});
+
+test('поручение без режима не удерживает уточнение Owner', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const task = s.sendLegacy('поручение');
+  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.enqueueReport('отчёт');
+  await tick();
+  expect(seen).toEqual(['уточнение','отчёт']);
+  expect(s.deliveryStatus(task!)).toBe('queued');
 });
