@@ -294,7 +294,7 @@ export class MessageQueue {
     const row = this.db.query<{type:string}, [number,number]>(
       "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
     ).get(this.sessionId, id);
-    if (row?.type === 'user') return 'accepted';
+    if (row?.type === 'user' || row?.type === 'steer_accepted') return 'accepted';
     if (row?.type === 'delivery_uncertain') return 'uncertain';
     if (row?.type === 'cancelled') return 'cancelled';
   }
@@ -311,6 +311,24 @@ export class MessageQueue {
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
     const outcomeOf = typeof outcome === 'function' ? outcome : () => outcome;
     return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }), { afterCommit });
+  }
+
+  // A late protocol ACK proves receipt, not execution. Keep the original cursor
+  // and do not replay a user input through routing, learning or consent.
+  confirmLateSteer(item: Message) {
+    if (!item.ownerInput || !item.clientMessageId || item.mode !== 'steer' || item.isolated) return;
+    const original = this.db.transaction(() => {
+      const row = this.db.query(`SELECT rowid,json FROM events WHERE session_id=?
+        AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1`).get(this.sessionId,item.id) as {rowid:number;json:string}|null;
+      if (!row) return;
+      const event = JSON.parse(row.json);
+      if (event.type !== 'delivery_uncertain' || event.clientMessageId !== item.clientMessageId ||
+          !this.db.query('SELECT 1 FROM message_receipts WHERE session_id=? AND id=? AND pending_id=?')
+            .get(this.sessionId,item.clientMessageId,item.id)) return;
+      writeEvent(this.db,this.sessionId,{type:'steer_accepted',queueId:item.id,clientMessageId:item.clientMessageId});
+      return {event,cursor:row.rowid};
+    })();
+    if (original) this.publish(original.event,original.cursor);
   }
 
   uncertain(item: Message) {

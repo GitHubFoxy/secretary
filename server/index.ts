@@ -24,6 +24,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
+import { receivedQueueId } from './message-receipts';
 import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
@@ -135,7 +136,7 @@ const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => 
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount,undefined,sessions);
-const uploadOwners = new WeakMap<Client,string>();
+const connectionOwners = new WeakMap<Client,string>();
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
@@ -223,10 +224,21 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
+  messageReceipt: (cmd, send) => {
+    requireReplyHost(cmd);
+    const identity = connectionOwners.get(send);
+    if (!identity || !auth.active(identity) || auth.uploadScope(identity) !== cmd.uploadScope)
+      throw new Error('Нет доступа к квитанции');
+    const session = sessions.get(cmd.id);
+    session.requireAccess();
+    const id = cmd.clientMessageId;
+    if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Неверный ID сообщения');
+    return {received:receivedQueueId(db, session.id, id) !== undefined};
+  },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, cmd.refreshUncertain);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
     return {...page,queue: session.queue.list()};
   },
@@ -273,7 +285,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
     if (cmd.files?.length) {
-      const identity = uploadOwners.get(send);
+      const identity = connectionOwners.get(send);
       if (!identity || !auth.active(identity) || (cmd.uploadScope && cmd.uploadScope !== auth.uploadScope(identity)))
         throw new Error('Доступ к загрузке отозван');
     }
@@ -327,10 +339,10 @@ const server = Bun.serve({
       const {device,identity}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
-      uploadOwners.set(socket.data as Client,identity);
+      connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', receiptLookup:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

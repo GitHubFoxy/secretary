@@ -1,3 +1,4 @@
+import { receivedQueueId } from './message-receipts';
 import { cancelledPhotoRetry } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
@@ -12,7 +13,7 @@ export type ChatMessage =
   | { kind: 'artifact'; id:string; title:string; version:number }
   | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; hostReceived?:true; agentReceived?:true; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
   | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
@@ -270,10 +271,27 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
     if (!event.text && !images.length && !files.length) return null;
+    let hostReceived = false, agentReceived = false;
+    if (event.type === 'delivery_uncertain' && db && sessionId && typeof event.clientMessageId === 'string' && event.clientMessageId) {
+      // The matching acceptance may be outside the visible history page.
+      const id = event.clientMessageId;
+      const proof = db.query(`SELECT json_extract(json,'$.type') AS kind FROM events WHERE session_id=?
+          AND instr(json,'"clientMessageId"')>0 AND json_valid(json)
+          AND json_extract(json,'$.clientMessageId')=? AND json_extract(json,'$.internalAnswer') IS NOT 1
+          AND (json_extract(json,'$.type')='user' OR
+            (json_extract(json,'$.type')='steer_accepted' AND json_extract(json,'$.queueId')=?))
+          ORDER BY json_extract(json,'$.type')='user' DESC LIMIT 1`).get(sessionId,id,event.queueId ?? null) as {kind:string}|null;
+      if (proof?.kind === 'user') return null;
+      agentReceived = proof?.kind === 'steer_accepted';
+      const queueId = receivedQueueId(db,sessionId,id);
+      hostReceived = queueId !== undefined && (queueId === null || event.queueId == null || queueId === event.queueId);
+    }
     const report = chatReport(event, event.text);
     const retryPhotoId = db && sessionId && !report && cancelledPhotoRetry(db, sessionId, event);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...(agentReceived && {agentReceived:true as const}),
+      ...(hostReceived && {hostReceived:true as const}),
       ...(retryPhotoId ? {canRetryPhoto:true, retryPhotoId} : {}),
       ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
@@ -381,7 +399,21 @@ export function chatHistory(db: Database, sessionId: number, limit: number, afte
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, refreshUncertain?:unknown) {
+  const deliveryUpdates = [];
+  if (!before && Array.isArray(refreshUncertain)) {
+    for (const cursor of new Set(refreshUncertain.slice(-100))) {
+      if (!Number.isSafeInteger(cursor)) continue;
+      const row = db.query('SELECT json FROM events WHERE session_id=? AND rowid=?').get(sessionId,cursor) as {json:string}|null;
+      if (!row) continue;
+      const event = JSON.parse(row.json);
+      if (event.type !== 'delivery_uncertain' || !event.clientMessageId) continue;
+      const m = chatMessage(event,'',sessionId,db);
+      if (m && m.kind !== 'uncertain') continue;
+      deliveryUpdates.push({cursor,clientMessageId:event.clientMessageId,superseded:!m,
+        hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
+    }
+  }
   const messages = recentMessages(db, sessionId, 21, 'chat', before);
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
@@ -392,5 +424,5 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
+  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
 }

@@ -17,7 +17,7 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function run(text: string) {
+function run(text: string, late?:()=>void) {
   const folder = join(root, text);
   mkdirSync(folder);
   const interrupt = new AbortController();
@@ -40,7 +40,7 @@ function run(text: string) {
       events.push('ready');
       const veto = send('veto', () => { throw new Error('veto'); });
       void veto.catch(error => events.push(error.message));
-      delivery = send(text, () => events.push('dispatch')).catch(error => {
+      delivery = send(text, () => events.push('dispatch'), late).catch(error => {
         timeline.push(error.message);
         return 'uncertain';
       });
@@ -93,3 +93,18 @@ for (const status of ['completed', 'failed']) {
     expect(t.timeline).toEqual(['codex-thread/turn-1/' + status]);
   });
 }
+
+test('после таймаута и turn/completed признаётся только ACK нужного turn/steer',async()=>{
+  const saved=harnessTiming.steerDeadlineMs;
+  harnessTiming.steerDeadlineMs=50;
+  try {
+    for (const text of ['SLOW-ACK','SLOW-WRONG']) {
+      let late=0;
+      const t=run(text,()=>late++);
+      expect(await t.result).toBe(true);
+      expect(await t.delivery()).toBe('uncertain');
+      expect(t.requests()).toHaveLength(1);
+      expect(late).toBe(text==='SLOW-ACK'?1:0);
+    }
+  } finally { harnessTiming.steerDeadlineMs=saved; }
+});

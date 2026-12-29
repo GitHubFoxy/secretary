@@ -4330,3 +4330,34 @@ test('Новая папка на Node до создания Specialist, отка
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
 });
+
+test('поздний ACK steer после таймаута и завершения меняет только статус исходного сообщения', async()=>{
+  const saved = harnessTiming.remoteSteerDeadlineMs;
+  harnessTiming.remoteSteerDeadlineMs = 20;
+  try {
+    const {db,sessions,calls}=setup();
+    const s=sessions.get(1);
+    s.send('занятый ход'); calls[0].start();
+    const ack=Promise.withResolvers<'accepted'>();
+    let dispatched=0;
+    calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();dispatched++;return ack.promise;});
+    const key=crypto.randomUUID();
+    const id=s.send('уточнение',[],false,false,undefined,[],key,undefined,false,{steer:true});
+    await tick();
+    calls[0].answer('ответ на первый запрос');
+    await Bun.sleep(50);
+    expect(s.deliveryStatus(id)).toBe('uncertain');
+    const before=chatPage(db,1).messages.find(m=>m.kind==='uncertain');
+    expect(before).toMatchObject({hostReceived:true});
+    ack.resolve('accepted');
+    await tick();
+    expect(s.deliveryStatus(id)).toBe('accepted');
+    expect(calls.length).toBe(1);
+    expect(dispatched).toBe(1);
+    expect(history(s)).toEqual(['user занятый ход','delivery_uncertain уточнение']);
+    const restored=setup(Database.deserialize(db.serialize()));
+    expect(chatPage(restored.db,1).messages.filter(m=>m.cursor===before!.cursor))
+      .toMatchObject([{agentReceived:true,clientMessageId:key}]);
+    expect(restored.calls).toHaveLength(0);
+  } finally { harnessTiming.remoteSteerDeadlineMs=saved; }
+});

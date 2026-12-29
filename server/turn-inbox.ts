@@ -46,19 +46,29 @@ export class TurnInbox {
       this.queue.begin([item]);
       let result: 'accepted' | 'rejected' | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let expired = false;
+      const late = () => {
+        try { this.queue.confirmLateSteer(item); }
+        catch (error) { console.error('Late steer receipt failed', error); }
+      };
       try {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Нет подтверждения уточнения')), harnessTiming.remoteSteerDeadlineMs);
         });
-        result = await Promise.race([deadline, channel(item.text, () => {
+        const reply = channel(item.text, () => {
           if (this.closed || !this.queue.has(item) || this.channel !== channel || this.dispatched)
             throw new Error('Ход уже завершён');
           this.queue.inFlight([item]);
           this.dispatched = item;
+        }, item.ownerInput ? late : undefined);
+        result = await Promise.race([deadline, reply.then(status => {
+          if (expired && status === 'accepted') late();
+          return status;
         })]);
       } catch {
         if (this.dispatched) {
           this.queue.uncertain(item);
+          expired = true;
           this.closed = true;
           return;
         }

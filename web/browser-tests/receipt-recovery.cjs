@@ -1,0 +1,89 @@
+// node browser-tests/receipt-recovery.cjs DIST /path/to/chromium SHOTS
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const [, , dist, executablePath, shots] = process.argv;
+const origin='https://fixture.invalid';
+
+(async()=>{
+  fs.mkdirSync(shots,{recursive:true});
+  const browser=await chromium.launch({executablePath,args:['--disable-dev-shm-usage']});
+  const sent=[], checks=[], clients=new Map(), history=[];
+  const png=fs.readFileSync(path.join(dist,'icon-192.png'));
+  const emit=(ws,msg)=>ws.send(JSON.stringify(msg));
+  const publish=message=>{
+    for(const ws of clients.values()) emit(ws,{type:'message',sessionId:1,message});
+  };
+  async function client(name,width) {
+    const mobile=width<600;
+    const page=await browser.newPage({viewport:{width,height:820},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});
+    page.setDefaultTimeout(15000);
+    await page.route('**/*',route=>{
+      const req=route.request(), url=new URL(req.url());
+      if(url.origin!==origin) return route.abort();
+      if(url.pathname==='/files') {
+        if(req.method()==='HEAD') return route.fulfill({status:204});
+        return route.fulfill({json:{file:true,id:req.headers()['x-upload-id'],name:url.searchParams.get('name'),size:png.length,type:'image/png'}});
+      }
+      if(url.pathname.startsWith('/files/')) return route.fulfill({body:png,contentType:'image/png'});
+      const asset=path.join(dist,url.pathname==='/'?'index.html':url.pathname);
+      return fs.existsSync(asset)?route.fulfill({path:asset}):route.fulfill({json:{}});
+    });
+    await page.routeWebSocket('**/*',ws=>{
+      clients.set(name,ws);
+      ws.onMessage(data=>{
+        const cmd=JSON.parse(data);
+        if(cmd.type==='send'){
+          sent.push(cmd);
+          const m={kind:cmd.files.length?'user':'uncertain',clientMessageId:cmd.clientMessageId,
+            text:cmd.text,images:cmd.images,files:cmd.files,hostReceived:true,cursor:history.length+1};
+          history.push(m);
+          clients.delete(name);
+          publish(m);
+          return ws.close({code:1011});
+        }
+        if(cmd.type==='messageReceipt') checks.push(cmd.clientMessageId);
+        emit(ws,{type:'reply',requestId:cmd.requestId,...(cmd.type==='read'?{messages:history,queue:[],hasMore:false}:
+          cmd.type==='messageReceipt'?{received:history.some(m=>m.clientMessageId===cmd.clientMessageId)}:{text:''})});
+      });
+      emit(ws,{type:'hello',replyHost:'test',replyCursor:0,uploadScope:name,messageReceipts:1,receiptLookup:1,optimisticMessages:1});
+      emit(ws,{type:'sessions',sessions:[{id:1,secretary:true,name:'Тестовый чат',harness:'codex',status:'idle'}]});
+    });
+    await page.goto(origin);
+    await page.getByRole('button',{name:'Прикрепить',exact:true}).waitFor();
+    return page;
+  }
+  try {
+    const pc=await client('desktop',1240), phone=await client('mobile',390);
+    const input=page=>page.locator('textarea:visible').first();
+    const send=async(page,text)=>{
+      await input(page).fill(text);
+      await page.getByRole('button',{name:'Отправить',exact:true}).click();
+    };
+    await send(pc,'Добавь в план проверку уведомлений');
+    for(const page of [phone,pc]) await page.getByText(/Host принял/).waitFor();
+    await input(pc).fill('Черновик следующего сообщения');
+    await phone.getByRole('button',{name:'Прикрепить',exact:true}).tap();
+    await phone.locator('input[accept="image/*,video/*"]').setInputFiles([1,2,3].map(n=>({name:'test'+n+'.png',mimeType:'image/png',buffer:png})));
+    await send(phone,'Три тестовых изображения');
+    const capture=async(tag)=>{
+      for(const [key,page] of [['pc',pc],['phone',phone]]) {
+        await page.getByText('Три тестовых изображения',{exact:true}).waitFor();
+        await page.screenshot({path:path.join(shots,key+'-'+tag+'.png')});
+      }
+    };
+    await phone.waitForFunction(()=>!document.body.innerText.includes('Жду подтверждения'));
+    await capture('unknown');
+    history[0]={...history[0],agentReceived:true};
+    publish(history[0]);
+    for(const page of [phone,pc]) await page.getByText('Исполнитель подтвердил приём').waitFor();
+    await phone.reload();
+    await phone.getByText('Исполнитель подтвердил приём').waitFor();
+    await capture('late');
+    assert.equal(await input(pc).inputValue(),'Черновик следующего сообщения');
+    assert.deepEqual(sent.map(c=>c.files.length),[0,3]);
+    assert.deepEqual(checks,sent.map(c=>c.clientMessageId));
+    console.log('OK: 2 clients, 2 sends, 2 receipt checks, 3 PNG, draft retained');
+  } finally {await browser.close();}
+})();

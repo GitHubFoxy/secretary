@@ -2,7 +2,7 @@ export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
-export function createDelivery({ready = true, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
+export function createDelivery({ready = true, lookup, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
   function setReady(value) {
@@ -10,14 +10,22 @@ export function createDelivery({ready = true, uploadScope = () => undefined, req
     if (ready) {
       resume?.();
       resume = undefined;
+      if (lookup) for (const item of preparing) {
+        if (item.uncertain && !active.has(item.id)) reconcile(item);
+      }
     }
+  }
+  async function reconcile(item) {
+    try {
+      if (await lookup(item.sessionId, item.id) && preparing.includes(item)) discard(item.id);
+    } catch { /* Leave the message intact until the next connection. */ }
   }
   function untilReady() {
     if (!resume) waiting = new Promise(resolve => { resume = resolve; });
     return waiting;
   }
   function update(items) { preparing = items; onChange(items); }
-  async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false} = {}) {
+  async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false, reconciled} = {}) {
     if (active.has(key)) return false;
     active.add(key);
     const previous = deliveries.get(sessionId) ?? Promise.resolve();
@@ -33,9 +41,27 @@ export function createDelivery({ready = true, uploadScope = () => undefined, req
         command = {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
       }
       await previous;
+      let lost;
       for (;;) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
+        if (lookup && !live && uncertain.has(key)) {
+          let received;
+          try { received = await lookup(sessionId, key); }
+          catch (error) {
+            if (error.disconnected && !ready) continue;
+            throw Object.assign(new Error('Не удалось проверить квитанцию Host'), {uncertain:true});
+          }
+          if (cancelled()) return false;
+          if (received === true) {
+            forget(key);
+            reconciled?.();
+            return true;
+          }
+          // A negative lookup is not permission to automatically repeat an action.
+          if (lost) throw lost;
+          if (!ready) continue;
+        }
         if (command.uploadScope) {
           if (command.uploadScope !== uploadScope()) throw new Error('Изменился доступ к загрузке.');
           // A paired cookie can change while the original socket remains open.
@@ -55,6 +81,10 @@ export function createDelivery({ready = true, uploadScope = () => undefined, req
           break;
         } catch (error) {
           if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
+          if (lookup && !live && (error.disconnected || error.uncertain)) {
+            lost = error;
+            continue;
+          }
           if (live || !error.disconnected || !protectedSend || ready) throw error;
         }
       }
@@ -147,10 +177,11 @@ export function createDelivery({ready = true, uploadScope = () => undefined, req
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
+    let matched = false;
     const cancelled = () => !preparing.some(item => item.id === sent.id);
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, cancelled), beginDispatch, {cancelled})) return;
-      if (supportsOptimistic()) {
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, cancelled), beginDispatch, {cancelled, reconciled:() => { matched = true; }})) return;
+      if (!matched && supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
       }

@@ -390,8 +390,16 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  let uploadScope;
-  const delivery = createDelivery({ready:false, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let uploadScope, receiptLookup = false;
+  async function lookupReceipt(id, clientMessageId) {
+    if (!receiptLookup) return;
+    const replyHost = historyHost, epoch = connectionEpoch;
+    const result = await connection.request({type:'messageReceipt', replyHost, uploadScope, id, clientMessageId}, 15000);
+    if (replyHost !== historyHost || epoch !== connectionEpoch || !connected) throw new Error('Подключение изменилось');
+    if (result.received && selected === id) historyLoader.sync();
+    return result.received;
+  }
+  const delivery = createDelivery({ready:false, lookup:lookupReceipt, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -693,6 +701,7 @@
         lockHost();
         return;
       }
+      receiptLookup = msg.receiptLookup === 1;
       uploadScope = msg.uploadScope;
       hostChanged = false;
       experimentalMode = msg.experimentalMode === true;

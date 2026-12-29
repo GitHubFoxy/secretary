@@ -193,7 +193,7 @@
       {#if m.kind === 'cancelled' && m.canRetryPhoto && m.retryPhotoId && m.clientMessageId && !m.report && !voice}
         <RetryPhoto {sessionId} message={m} {connected} />
       {/if}
-      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.</span>{/if}
+      {#if m.kind === 'uncertain'}<span role="status" class="max-w-[90%] break-all text-right text-xs text-neutral-400">{m.agentReceived ? 'Исполнитель подтвердил приём' : m.hostReceived ? 'Host принял · приём исполнителем не подтверждён' : 'Доставка не подтверждена'}</span>{/if}
       {#if m.kind === 'preparing' && m.cancellable}
         <button class="btn-ghost text-xs" onclick={() => ondiscardPreparing(m.id)}>Отменить отправку</button>
       {/if}

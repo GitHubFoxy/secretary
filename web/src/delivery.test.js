@@ -360,3 +360,37 @@ test('потерянный ACK вложения не переходит к др�
   expect(row.uncertain).toBe(true);
   expect([sends,checks]).toEqual([1,1]);
 });
+
+for (const disconnect of [false,true]) test('после потери ACK только сверка Host, reconnect='+disconnect, async()=>{
+  const commands=[], lookups=[];
+  let rows;
+  const delivery=createDelivery({supportsReceipts:()=>true, supportsOptimistic:()=>true, onChange:r=>rows=r, revoke(){},
+    lookup:async(...args)=>{lookups.push(args);return true;},
+    request:async cmd=>{
+      commands.push(cmd);
+      if (disconnect) {
+        delivery.setReady(false);
+        setTimeout(()=>delivery.setReady(true),0);
+      }
+      throw Object.assign(Error(),disconnect?{disconnected:true}:{uncertain:true});
+    }});
+  await delivery.send({sessionId:1,id:'original',text:'не повторять',images:[]});
+  expect(commands).toHaveLength(1);
+  expect(lookups).toEqual([[1,'original']]);
+  expect(rows).toEqual([]);
+});
+
+test('нет квитанции — сохраняет сообщение и проверяет заново при reconnect без send',async()=>{
+  let received=false, sends=0, items;
+  const delivery=createDelivery({supportsReceipts:()=>true, onChange:rows=>items=rows, revoke(){},
+    lookup:async()=>received,
+    request:async()=>{sends++;throw Object.assign(Error(),{uncertain:true});}});
+  await delivery.send({sessionId:1,id:'original',text:'оставить',images:[]});
+  expect(items[0]).toMatchObject({uncertain:true,text:'оставить'});
+  received=true;
+  delivery.setReady(false);
+  delivery.setReady(true);
+  await Bun.sleep(0);
+  expect(items).toEqual([]);
+  expect(sends).toBe(1);
+});

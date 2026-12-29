@@ -62,6 +62,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     const ack = () => send({ id, result: { turnId: busy } });
     const steerDelay = Number(process.env.FAKE_CODEX_STEER_DELAY_MS ?? 0);
     if (steerDelay > 0) return setTimeout(() => { ack(); complete(); }, steerDelay);
+    if (text === 'SLOW-ACK' || text === 'SLOW-WRONG') {
+      complete();
+      return setTimeout(() => text === 'SLOW-ACK' ? ack() : send({id,result:{turnId:'other'}}), 350);
+    }
     if (text === 'STUCK') return setTimeout(complete, 800);
     if (text === 'FOREIGN') {
       send({ method: 'turn/completed', params: { threadId: 'other', turn: { id: busy, status: 'failed' } } });
