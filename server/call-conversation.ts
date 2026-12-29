@@ -104,7 +104,11 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
     if(control.signal.aborted || !text.trim() || /^стоп[.!?…]*$/iu.test(text.trim())) return;
     try {
       const session=sessions.get(SECRETARY_ID);
-      const target=Object.assign(calls.target(cmd,send),{localReply:reply,signal:control.signal});
+      // The agent may finish after a new utterance has already replaced playback.
+      current=id;
+      const generation=playback.signal;
+      const localReply=(answer:string)=>{if(!generation.aborted) reply(answer);};
+      const target=Object.assign(calls.target(cmd,send),{localReply,signal:control.signal});
       session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}
   };

@@ -505,3 +505,18 @@ for (const started of [false,true]) test('Отмена локальной озв
   expect(m.sources.every(s=>s.stopped)).toBe(true);
   m.call.stop();
 });
+
+test('При потере фокуса задержка измеряется один раз после фактического запуска PCM',()=>{
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.call.focus(false);
+  m.receive({kind:'done',turnId});
+  m.receive(localChunk(turnId));
+  m.receive(localChunk(turnId));
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(0);
+  m.call.focus(true);
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(1);
+  m.call.stop();
+});

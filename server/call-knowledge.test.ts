@@ -322,3 +322,17 @@ test('Native отбрасывает финал без регистрации tur
   expect(call.finalized.has(id)).toBe(false);
   expect([f.finals,f.heavy,f.spoken,f.voice.transcript(f.cmd).messages]).toEqual([[],[],[],[]]);
 });
+
+test('Перебитый обычный ответ не начинает озвучку в следующем быстром ходе',async()=>{
+  const f=await start('native');
+  await f.say('Как дела?');
+  const late=f.heavy[0][4].localReply;
+  const id=f.begin();
+  late('Устаревший ответ');
+  f.stream.commit(id);
+  f.receive('input_audio_buffer.committed',{item_id:id});
+  f.complete(id);
+  await flush();
+  expect(f.spoken.join(' ')).not.toContain('Устаревший ответ');
+  expect(f.events.filter(e=>e.kind==='secretaryAudio').map(e=>e.turnId)).toEqual([id]);
+});
