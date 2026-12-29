@@ -89,6 +89,12 @@ class MainActivity : Activity() {
         })
         val count = label(cartCount(), 20, ink)
         count.id = R.id.count
+        fun updateCount() {
+            count.text = cartCount()
+            count.contentDescription = quantities.mapIndexed { i, qty -> "№${i + 1}: $qty" }
+                .joinToString(", ", "${count.text}. ")
+        }
+        updateCount()
         val cards = column()
         val list = ScrollView(this).apply {
             id = R.id.list
@@ -116,7 +122,7 @@ class MainActivity : Activity() {
                     card.addView(button(coupon.addId, "Добавить №$number").apply {
                         setOnClickListener {
                             quantities[index]++
-                            count.text = cartCount()
+                            updateCount()
                         }
                     })
                 }

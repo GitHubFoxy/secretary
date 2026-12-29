@@ -651,6 +651,7 @@
         memoryCard = msg;
       return;
     }
+    if (msg.type === 'android_revoke') return android.revokedByHost(msg.registration);
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'toolResult') {

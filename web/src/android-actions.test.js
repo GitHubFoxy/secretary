@@ -244,7 +244,10 @@ test('v2 связывает результат с полным запросом 
       calls.push(args);
       return {status:'verified', screen, elements, extra:'private'};
     },
-  }, async cmd => commands.push(cmd), ready.resolve);
+  }, async cmd => {
+    commands.push(cmd);
+    return cmd.type === 'androidCheck' ? {allowed:true} : {registration:'test'};
+  }, ready.resolve);
   client.handle('/android on');
   await ready.promise;
   expect(commands.at(-1)).toEqual({type:'androidState', installed:['rostics_demo'], protocol:2});
@@ -286,4 +289,30 @@ test('смена чата до ответа Host не даёт начать но
   barrier.resolve();
   await Bun.sleep(0);
   expect(asked).toBe(0);
+});
+
+test('отзыв во время проверки хода не позволяет выполнить отложенную команду', async () => {
+  const ready = Promise.withResolvers(), check = Promise.withResolvers();
+  let calls = 0;
+  const replies = [];
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token, protocol:2, installed:['rostics_demo']}),
+    execute:async () => { calls++; return {status:'verified', screen:crypto.randomUUID()}; },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return calls ? check.promise : {allowed:true};
+    if (cmd.type === 'androidReply') replies.push(cmd.status);
+    return {registration:'current'};
+  }, ready.resolve);
+  client.handle('/android on');
+  await ready.promise;
+  const open = id => client.receive({id, target:'rostics_demo', action:'open', expires:Date.now()+5000});
+  client.revokedByHost('previous');
+  await open('first');
+  expect(replies).toEqual(['unverified']);
+  const pending = open('delayed');
+  client.revokedByHost('current');
+  check.resolve({allowed:true});
+  await pending;
+  expect(calls).toBe(1);
 });

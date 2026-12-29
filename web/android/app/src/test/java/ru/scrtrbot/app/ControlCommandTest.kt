@@ -7,7 +7,7 @@ import org.junit.Test
 class ControlCommandTest {
     private val add = ControlCommand("click", "screen", "add_1", null)
     private val search = ControlCommand("input", "screen", "search", "Острый соус")
-    private val catalog = CouponScreen(3, false, 0, "", emptyList(), emptyMap())
+    private val catalog = CouponScreen(3, false, listOf(0,0,0,0), "", emptyList(), emptyMap())
 
     @Test fun demoActionsAreBoundToSpecificControls() {
         assertTrue(add.valid(true))
@@ -33,10 +33,11 @@ class ControlCommandTest {
     }
 
     @Test fun addRequiresExactlyOneIncrementInTheSameCatalogWindow() {
-        val added = catalog.copy(count = 1)
+        val added = catalog.copy(quantities = listOf(1,0,0,0))
         assertTrue(catalog.verifies(add, added))
+        assertFalse(catalog.verifies(add, added.copy(quantities = listOf(0,1,0,0))))
         assertFalse(catalog.verifies(add, catalog))
-        assertFalse(catalog.verifies(add, added.copy(count = 2)))
+        assertFalse(catalog.verifies(add, added.copy(quantities = listOf(2,0,0,0))))
         assertFalse(catalog.verifies(add, added.copy(window = 4)))
         assertFalse(catalog.verifies(add, added.copy(cart = true)))
     }
@@ -52,6 +53,6 @@ class ControlCommandTest {
         assertTrue(catalog.verifies(show, cart))
         assertTrue(cart.verifies(back, catalog))
         assertFalse(cart.verifies(back, cart))
-        assertFalse(catalog.verifies(show, cart.copy(count = 1)))
+        assertFalse(catalog.verifies(show, cart.copy(quantities = listOf(1,0,0,0))))
     }
 }

@@ -84,6 +84,8 @@ class AndroidActionsPlugin : Plugin() {
     @PluginMethod
     fun enable(call: PluginCall) = activity.runOnUiThread {
         revoke()
+        if (call.getInt("protocol") != 2)
+            return@runOnUiThread call.reject("Обновите Host и интерфейс Secretary перед подключением")
         val active = ActionService.current
         val requestToken = call.getString("token")
         host = HostAddress.get(activity)

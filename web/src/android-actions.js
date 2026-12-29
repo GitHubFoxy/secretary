@@ -1,22 +1,30 @@
 import {parseAndroid} from '../../server/android-command.js';
 
 export function androidActions(plugin, request, show) {
-  let enabled = false, generation = 0, token;
+  let enabled = false, generation = 0, token, registration;
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
-  async function execute(frame) {
+  async function execute(frame, version) {
     try {
+      const demo = frame.target === 'rostics_demo';
+      if (demo) {
+        const check = await request({type:'androidCheck', id:frame.id}, 3000);
+        if (!check?.allowed || version !== generation || !enabled || Date.now() >= frame.expires)
+          return {status:'blocked'};
+      }
       const {status, screen, elements} = await plugin.execute({...frame, token});
-      if (frame.target === 'rostics_demo' && status === 'verified' && screen && Array.isArray(elements))
+      if (demo && status === 'verified') {
+        if (!screen || !Array.isArray(elements)) return {status:'unverified'};
         return {status, screen, elements:elements.map(({id, label, actions}) => ({id, label, actions}))};
+      }
       return {status};
     } catch { return {status:'unverified'}; }
   }
   function reset() {
     generation++;
     enabled = false;
-    token = undefined;
+    token = registration = undefined;
     return plugin?.disable();
   }
   function report(error) { show(error.message); }
@@ -43,12 +51,14 @@ export function androidActions(plugin, request, show) {
     try {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
-      const consent = await plugin.enable({token});
+      const consent = await plugin.enable({token, protocol:2});
       if (version !== generation) return;
       if (consent.token !== token) throw new Error('Обновите APK Secretary');
       const {installed, protocol} = consent;
-      await request({type:'androidState', installed, protocol}, 5000);
+      const state = await request({type:'androidState', installed, protocol}, 5000);
       if (version !== generation) return;
+      registration = state?.registration;
+      if (installed.includes('rostics_demo') && !registration) throw Error('Обновите Host Secretary');
       enabled = true;
       show('Действия включены · ' + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
@@ -56,6 +66,9 @@ export function androidActions(plugin, request, show) {
     }
   }
   return {
+    revokedByHost(id) {
+      if (registration && registration === id) revoke('Управление завершено');
+    },
     leaveSession() {
       if (token) revoke('Доступ отключён при смене чата');
     },
@@ -95,7 +108,7 @@ export function androidActions(plugin, request, show) {
         if (Object.keys(frame).some(key => frame[key] !== job.frame[key])) return;
         reply = await job.result;
       } else if (enabled && !job && typeof id === 'string' && id && Number.isFinite(expires) && expires >= Date.now()) {
-        const result = execute(frame);
+        const result = execute(frame, version);
         executions.set(id, {version, frame, result});
         reply = await result;
       }

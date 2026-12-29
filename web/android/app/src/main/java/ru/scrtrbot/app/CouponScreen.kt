@@ -9,7 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo as Node
 internal data class CouponScreen(
     val window: Int,
     val cart: Boolean,
-    val count: Int,
+    val quantities: List<Int>,
     val query: String,
     val elements: List<ControlElement>,
     val positions: Map<String, Rect>
@@ -17,11 +17,13 @@ internal data class CouponScreen(
     fun verifies(command: ControlCommand, after: CouponScreen): Boolean {
         if (window != after.window) return false
         return when (command.action) {
-            "click" -> if (command.element == "show_cart") !cart && after.cart && after.count == count
-                else !cart && !after.cart && after.count == count + 1
-            "back" -> cart && !after.cart && after.count == count
-            "input" -> !cart && !after.cart && after.count == count && after.query == command.text && query != after.query
-            "scroll_up", "scroll_down" -> cart == after.cart && count == after.count && query == after.query &&
+            "click" -> if (command.element == "show_cart") !cart && after.cart && after.quantities == quantities
+                else !cart && !after.cart && after.quantities == quantities.mapIndexed { index, qty ->
+                    if (command.element == "add_${index + 1}") qty + 1 else qty
+                }
+            "back" -> cart && !after.cart && after.quantities == quantities
+            "input" -> !cart && !after.cart && after.quantities == quantities && after.query == command.text && query != after.query
+            "scroll_up", "scroll_down" -> cart == after.cart && quantities == after.quantities && query == after.query &&
                 positions.any { (id, before) ->
                     val next = after.positions[id] ?: return@any false
                     id.startsWith("coupon_") && if (command.action == "scroll_down")
@@ -65,7 +67,12 @@ internal class CouponWindow(private val root: Node) {
         if (counter.className != "android.widget.TextView" || counter.isEditable) return null
         val label = counter.text?.toString() ?: return null
         val count = Regex("Корзина: ([0-9]{1,6})").matchEntire(label)?.groupValues?.get(1)?.toInt() ?: return null
-        add("count", counter, label)
+        val description = counter.contentDescription?.toString() ?: return null
+        val match = Regex("""Корзина: $count[.] №1: (\d{1,6}), №2: (\d{1,6}), №3: (\d{1,6}), №4: (\d{1,6})""")
+            .matchEntire(description) ?: return null
+        val quantities = match.groupValues.drop(1).map { it.toInt() }
+        if (quantities.sum() != count) return null
+        add("count", counter, description)
         var query = ""
         if (catalog) {
             val search = find("search") ?: return null
@@ -91,7 +98,7 @@ internal class CouponWindow(private val root: Node) {
         if (catalog) button("show_cart", "Открыть корзину")
         find("list")
         if (elements.isEmpty()) return null
-        return CouponScreen(root.windowId, !catalog, count, query, elements, positions)
+        return CouponScreen(root.windowId, !catalog, quantities, query, elements, positions)
     }
 
     fun perform(screen: CouponScreen, command: ControlCommand, back: () -> Boolean): Boolean {
