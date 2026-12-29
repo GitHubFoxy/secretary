@@ -2589,7 +2589,7 @@ test('Android v' + protocol + ' доступен только в принято�
   android.register(phone,[target],protocol);
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const start = () => {
-    main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
     calls.at(-1)!.start();
   };
   expect((await capabilities()).installed).toEqual([]);
@@ -2631,7 +2631,7 @@ for (const end of ['stop','interrupt','finish']) test('Android v' + protocol + '
     else revoked.push(event);
   };
   const {registration} = android.register(phone,[target],protocol)!;
-  main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
   calls[0].start();
   const info = await callTool(1,'android_action',{action:'capabilities'});
   expect(info.data.registration).toBe(registration);
@@ -2704,7 +2704,7 @@ test('Android v3 отзывает согласие после первого п�
   const phone = (event:object) => events.push(event);
   const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
   const start = () => {
-    main.send('Привет',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    main.send('Привет',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
     calls.at(-1)!.start();
   };
   start();
@@ -2725,7 +2725,7 @@ for (const late of ['до принятия','после принятия']) test
   const events:object[] = [];
   const phone = (event:object) => events.push(event);
   const target = 'ru.kfc.kfc_delivery';
-  const send = () => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  const send = () => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   android.register(phone,[target],3);
   send();
@@ -2757,7 +2757,7 @@ test('Android v3 сохраняет согласие до принятого т�
   calls[0].answer('Готово');
   await flush();
   expect(events).toEqual([]);
-  main.send('Открой приложение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  main.send('Открой приложение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
   calls[1].options.onDispatching();
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   expect(await capabilities()).toMatchObject({available:false,installed:[]});
@@ -2779,7 +2779,7 @@ for (const timing of ['active','late','pending']) test('Android v3 отзыва�
     events.push(event);
     if (event.type === 'android_action') sent.resolve(event.id);
   };
-  const send = (steer = false) => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer});
+  const send = (steer = false) => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer,peer:phone,androidRegistration:android.registrationFor(phone)});
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const register = () => android.register(phone,[target],3)!.registration;
   let registration = timing === 'active' ? register() : '';
@@ -2859,4 +2859,92 @@ test('Android v3 отзывает позднюю регистрацию при �
   const next = register();
   urgent();
   expect(android.registrationFor(phone)).toBe(next);
+});
+
+test('Android v3: два клиента, чужой сокет и MCP без сокета не получают согласие телефона', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const phone = (_:object) => {};
+  const tab = (_:object) => {};
+  const target = 'ru.kfc.kfc_delivery';
+  const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  for (const peer of [tab,undefined,phone]) {
+    const {registration} = android.register(phone,[target],3)!;
+    main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+      {peer,androidRegistration:peer === phone ? undefined : registration});
+    calls.at(-1)!.start();
+    expect(await info()).toMatchObject({available:false,installed:[]});
+    expect((await callTool(1,'android_action',{action:'open',target,registration})).isError).toBe(true);
+    calls.at(-1)!.answer('Отказ');
+    await flush();
+  }
+});
+
+test('Android v3: два телефона, переподключение до приёма, потерянный ACK и обычный текст', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:any[] = [];
+  const phone = (event:object) => events.push(event);
+  const other = (_:object) => {};
+  const target = 'org.example.catalog';
+  const register = (peer:typeof other) => android.register(peer,[target],3)!.registration;
+  const send = (peer:typeof other,androidRegistration:string,id=crypto.randomUUID()) =>
+    main.send('Проверь каталог',[],false,false,undefined,[],id,undefined,false,{peer,androidRegistration,steer:true});
+  const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const old = register(other);
+  const lost = crypto.randomUUID();
+  send(other,old,lost);
+  android.remove(other);
+  const registration = register(phone);
+  send(phone,registration,lost);
+  expect(calls).toHaveLength(1);
+  calls[0].start();
+  expect(await info()).toMatchObject({available:false,installed:[]});
+  calls[0].answer('Отказ');
+  await flush();
+  send(phone,old);
+  calls[1].start();
+  expect(await info()).toMatchObject({available:false});
+  calls[1].answer('Отказ');
+  await flush();
+  register(other);
+  send(other,registration);
+  android.remove(other);
+  calls[2].start();
+  expect(await info()).toMatchObject({available:false});
+  calls[2].answer('Отказ');
+  await flush();
+  const id = crypto.randomUUID();
+  send(phone,registration,id);
+  calls[3].start();
+  send(other,registration,id);
+  expect(await info()).toMatchObject({available:true,registration,installed:[target]});
+  expect(events).toHaveLength(0);
+  calls[3].answer('Готово');
+  await flush();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  expect(calls).toHaveLength(4);
+});
+
+test('Android v3: сообщение из очереди не получает согласие даже на том же сокете', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.send('Первый запрос');
+  calls[0].start();
+  const phone = (_:object) => {};
+  const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
+  main.send('Запрос в очередь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:register()});
+  expect(android.registrationFor(phone)).toBeUndefined();
+  const next = register();
+  calls[0].answer('Первый ответ');
+  await flush();
+  calls[1].start();
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  expect(android.registrationFor(phone)).toBe(next);
+  calls[1].answer('Второй ответ');
+  await flush();
 });

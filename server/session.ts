@@ -141,14 +141,14 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
-  private direct = new WeakSet<Message>();
+  private direct = new WeakMap<Message, ((turn:AbortSignal | undefined) => void) | undefined>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  prepareAndroidTurn?: () => ((turn:AbortSignal | undefined) => void) | undefined;
+  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'revokeControl'>;
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
@@ -230,8 +230,7 @@ export class Session {
 
   private revokeAndroidAccess() {
     this.turn?.android?.abort();
-    const pending = this.prepareAndroidTurn?.();
-    pending?.(undefined);
+    this.androidActions?.revokeControl();
   }
 
   // Harnesses discover tools before acceptance. Only androidTurn authorizes execution.
@@ -570,7 +569,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer; androidRegistration?:unknown} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -678,7 +677,13 @@ export class Session {
     if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
-        !voice && !callId && !independentVoice) this.direct.add(message);
+        !voice && !callId && !independentVoice) {
+      const reserve = direct && typeof ownerInput === 'object'
+        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+      this.direct.set(message,reserve);
+    } else if (peer && typeof ownerInput === 'object') {
+      this.androidActions?.prepareTurn(peer,ownerInput.androidRegistration)?.(undefined);
+    }
     if (cleared) this.publish({type:'draftChanged', ...cleared});
     if (resetContext) {
       this.clearResume();
@@ -1018,7 +1023,8 @@ export class Session {
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
-    const acceptAndroid = this.androidDiscovery ? this.prepareAndroidTurn?.() : undefined;
+    // Queue recovery and restart cannot recreate the socket capability.
+    const acceptAndroid = this.androidDiscovery && !claim.recovering ? this.direct.get(items[0]) : undefined;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -1256,6 +1262,7 @@ export class Session {
         } else completed = await run(options, text, images);
       } finally {
         turn.android?.abort();
+        acceptAndroid?.(undefined);
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {

@@ -95,6 +95,6 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
     },
   });
   const android = options.android;
-  if (android) secretary.prepareAndroidTurn = () => android.prepareTurn();
+  if (android) secretary.androidActions = android;
   return server;
 }

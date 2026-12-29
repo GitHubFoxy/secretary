@@ -16,7 +16,7 @@ function setup(protocol = 2) {
   const controller = new AbortController();
   const session:{androidTurn?:AbortSignal} = {androidTurn:controller.signal};
   host.register(phone,protocol === 3 ? [app,other] : [target,'telegram'],protocol);
-  host.prepareTurn()?.(controller.signal);
+  host.prepareTurn(phone,host.registrationFor(phone))?.(controller.signal);
   const capabilities = () => host.run({action:'capabilities'},undefined,session) as any;
   const {registration} = capabilities();
   const run = (action:string,fields = {}) => host.run({action,target:protocol === 3 ? app : target,registration,...fields},undefined,session);

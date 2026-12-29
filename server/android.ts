@@ -29,7 +29,7 @@ const packageSchema = {
   target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета из installed.'},
 };
 
-type Registration = {id:string; installed:string[]; protocol:number; control?:AndroidControl; release?:()=>void};
+type Registration = {id:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
 
 export class AndroidActions {
   private devices = new Map<Send, Registration>();
@@ -51,14 +51,21 @@ export class AndroidActions {
     return {registration};
   }
 
-  // Snapshot before dispatch. Only acceptance consumes consent, never tool discovery.
-  prepareTurn() {
-    const pending = [...this.devices].filter(([,registration]) => registration.protocol === 3);
-    if (!pending.length) return;
+  // Only the original WebSocket can reserve this registration, once, at message ingress.
+  prepareTurn(peer:Send, registration:unknown) {
+    const current = this.devices.get(peer);
+    if (current?.protocol !== 3 || current.id !== registration || current.reserved) return;
+    if (this.devices.size !== 1) return this.claim(peer,current,undefined);
+    current.reserved = true;
     return (turn:AbortSignal | undefined) => {
-      for (const [device,current] of pending)
-        if (this.devices.get(device) === current) this.claim(device,current,turn);
+      if (this.devices.get(peer) === current)
+        this.claim(peer,current,this.devices.size === 1 ? turn : undefined);
     };
+  }
+
+  revokeControl() {
+    for (const [peer,current] of this.devices)
+      if (current.protocol === 3) this.claim(peer,current,undefined);
   }
 
   private claim(device:Send, current:Registration, turn:AbortSignal | undefined) {

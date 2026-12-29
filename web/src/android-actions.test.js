@@ -333,6 +333,8 @@ test('выбранные пакеты требуют v3, проверку ход
   expect(client.handle('/android apps', true)).toBe(false);
   client.handle('/android apps');
   expect(await ready.promise).toContain(target);
+  expect(client.takeMessageRegistration()).toBe("test");
+  expect(client.takeMessageRegistration()).toBeUndefined();
   const open = (pkg = target) => client.receive({id:crypto.randomUUID(), target:pkg, action:'open', expires:Date.now()+5000});
   await open();
   allowed = true;

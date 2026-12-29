@@ -845,7 +845,9 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    await delivery.send(sent);
+    const grant = !video && current.secretary && !immediate && !attachments.length && connected
+      ? android.takeMessageRegistration() : undefined;
+    await delivery.send(sent, grant);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;

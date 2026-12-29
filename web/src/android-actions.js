@@ -1,7 +1,7 @@
 import {parseAndroid} from '../../server/android-command.js';
 
 export function androidActions(plugin, request, show) {
-  let enabled = false, generation = 0, token, registration, apps;
+  let enabled = false, generation = 0, token, registration, apps, nextMessage;
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
@@ -25,7 +25,7 @@ export function androidActions(plugin, request, show) {
   function reset() {
     generation++;
     enabled = false;
-    token = registration = apps = undefined;
+    token = registration = apps = nextMessage = undefined;
     return plugin?.disable();
   }
   function report(error) { show(error.message); }
@@ -61,7 +61,7 @@ export function androidActions(plugin, request, show) {
       if (version !== generation) return;
       registration = state?.registration;
       if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
-      if (universal) apps = installed;
+      if (universal) { apps = installed; nextMessage = registration; }
       enabled = true;
       show((apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
@@ -69,6 +69,11 @@ export function androidActions(plugin, request, show) {
     }
   }
   return {
+    takeMessageRegistration() {
+      const grant = nextMessage;
+      nextMessage = undefined;
+      return grant;
+    },
     revokedByHost(id) {
       if (registration && registration === id) revoke('Управление завершено');
     },
