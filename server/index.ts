@@ -145,7 +145,7 @@ function requireReplyHost(cmd:any) {
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 function ownerKnowledge(cmd:any) {
   requireReplyHost(cmd);
-  return knowledgeAccess(sessions,cmd);
+  return db.transaction(()=>knowledgeAccess(sessions,cmd))();
 }
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   knowledgeList: ownerKnowledge,

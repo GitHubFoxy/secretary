@@ -4337,8 +4337,9 @@ test('Знания специалиста доступны в чате один 
   const mentor = await create({name:'Ментор'});
   const main = sessions.get(1);
   const question = 'Какая у меня завтра тренировка?';
+  const peer = ()=>{};
   const ask = (text:string,id=crypto.randomUUID()) =>
-    main.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true});
+    main.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true,peer});
   const day = new Date(Date.now()+86400000).toISOString().slice(0,10);
   const answer = 'Разминка 10 минут.\n\nТри подхода по 12 приседаний, отдых 60 секунд.\n\nЗаминка 5 минут.';
   grantKnowledge(db,mentor.id,'plan','UTC',[question]);
@@ -4386,4 +4387,37 @@ test('Отсутствие публикации передаёт вопрос о
   expect(calls[0].options.systemPrompt).toContain('№'+specialist.id);
   calls[0].start(); calls[0].answer('Обычный ответ'); await tick();
   expect(pending(db)).toBe(0);
+});
+
+test('Датированные ответы изолированы по соединению и не попадают в обычный маршрут',async()=>{
+  const {grantDataset,publishKnowledge}=await import('./knowledge');
+  const {db,sessions,create,calls}=setup();
+  const specialist=await create();
+  const chat=sessions.get(1);
+  const a=()=>{},b=()=>{};
+  const send=(peer:()=>void,text:string)=>{
+    const uuid=crypto.randomUUID();
+    for(let i=0;i<2;i++) chat.send(text,[],false,false,undefined,[],uuid,undefined,false,{peer});
+  };
+  grantDataset(db,specialist.id,'trip','UTC',['поездка']);
+  publishKnowledge(db,specialist.id,{key:'trip',expected:0,validUntil:new Date(Date.now()+60000).toISOString(),
+    entries:[{day:new Date().toISOString().slice(0,10),answer:'Секретные заметки',source:'Локальный блокнот'}]});
+  sessions.setFastMode(true);
+  send(a,'Покажи поездки на сегодня');
+  send(a,'Какой источник?');
+  expect(calls).toHaveLength(0);
+  send(b,'Какой источник?');
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe('Какой источник?');
+  expect(calls[0].options.systemPrompt ?? '').not.toContain('блокнот');
+  calls[0].start();calls[0].answer('Уточните вопрос');await tick();
+  send(a,'А сегодня?');
+  expect(calls).toHaveLength(2);
+  calls[1].start();calls[1].answer('Уточните вопрос');await tick();
+  send(a,'Какие поездки сегодня?');
+  sessions.setFastMode(false);
+  sessions.setFastMode(true);
+  send(a,'Откуда?');
+  expect(calls).toHaveLength(3);
+  expect(chatTranscript(db,1)).not.toContain('блокнот');
 });

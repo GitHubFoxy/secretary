@@ -35,7 +35,7 @@ test('Owner WS checks Host, separates grants from legacy phrases and never lists
       ws!.send(JSON.stringify({type,requestId,replyHost:hello.replyHost,...fields}));
       return response;
     }
-    const grant={id:2,key:'lessons',zone:'UTC',labels:['уроки']};
+    const grant={epoch:(await request('knowledgeList')).epoch,id:2,key:'lessons',zone:'UTC',labels:['уроки']};
     expect((await request('knowledgeGrant',{...grant,replyHost:'other'})).type).toBe('error');
     expect((await request('knowledgeGrant',{...grant,id:1})).type).toBe('error');
     const before=await request('knowledgeList');
@@ -47,6 +47,7 @@ test('Owner WS checks Host, separates grants from legacy phrases and never lists
     expect(JSON.stringify(listed)).not.toContain('PRIVATE');
     expect((await request('knowledgeRevoke',{...grant,revision:0})).type).toBe('error');
     expect((await request('knowledgeRevoke',{...grant,revision:1})).grants).toHaveLength(1);
+    expect((await request('knowledgeGrant',grant)).type).toBe('error');
   } finally {
     ws?.close();
     host.kill(); await host.exited;

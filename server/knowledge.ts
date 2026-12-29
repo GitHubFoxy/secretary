@@ -1,31 +1,25 @@
 import type { Sessions } from './sessions';
 import type { Database } from 'bun:sqlite';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
+import { localDay, queryDay, shift, sourceQuestion } from './knowledge-query';
 import { chatMessage } from './chat';
 import { fastEnabled } from './fast-setting';
 
 type Entry = {day:string; answer:string; source:string};
 type Publication = {entries:Entry[]; published:number; expires:number; cursor:number; token:string};
-type Grant = {specialist:number; key:string; zone:string; questions:string; revision:number};
+type Grant = {labels:string|null;specialist:number; key:string; zone:string; questions:string; revision:number};
 const normalize = (text:string) => text.trim().toLowerCase().replace(/\s+/gu,' ').replace(/\?$/,'').trim();
-const followUp = 'откуда ты это знаешь';
+
 
 function specialist(db:Database, id:number) {
   const row = db.query<SessionRow,[number]>('SELECT * FROM sessions WHERE id=?').get(id);
-  if (row && isSpecialist(row) && !isInternal(row) && !row.hidden && !row.node_id && !row.group_lead)
+  const root = db.query<{folder:string},[number]>('SELECT folder FROM sessions WHERE id=?').get(SECRETARY_ID);
+  if (row && !row.folder.startsWith(root?.folder+'/call-') && isSpecialist(row) && !isInternal(row) && !row.hidden && !row.node_id && !row.group_lead)
     return row;
-}
-
-function tomorrow(zone:string, now:number) {
-  const local = new Intl.DateTimeFormat('sv-SE',{timeZone:zone}).format(now);
-  const date = new Date(local+'T00:00:00Z');
-  date.setUTCDate(date.getUTCDate()+1);
-  return date.toISOString().slice(0,10);
 }
 
 // Only the Host operator grants exact questions. A publisher cannot add routes.
 export function grantKnowledge(db:Database,id:number,key:string,zone:string,questions:string[]) {
-
   const routes = questions.map(normalize);
   if (!routes.length || routes.some(q=>q.length>300 || !q.split(' ').includes('завтра')))
     throw Error('Укажите полные вопросы на завтра');
@@ -44,7 +38,7 @@ function grant(db:Database,id:number,key:string,zone:string,questions:string[],l
   if (!Number.isSafeInteger(id) || !specialist(db,id) || typeof key!=='string' || !/^[a-z][a-z0-9_-]{0,47}$/.test(key))
     throw Error('Проверьте специалиста и ключ');
   if (typeof zone!=='string' || !zone) throw Error('Укажите часовой пояс');
-  try { tomorrow(zone,Date.now()); } catch { throw Error('Неизвестный часовой пояс'); }
+  try { localDay(zone,Date.now()); } catch { throw Error('Неизвестный часовой пояс'); }
   const granted = db.query<{revision:number},[number,string,string,string,string|null]>(`
     INSERT INTO knowledge_grants(specialist,key,zone,questions,labels) VALUES(?,?,?,?,?)
     ON CONFLICT(specialist,key) DO UPDATE SET zone=excluded.zone,questions=excluded.questions,labels=excluded.labels
@@ -61,9 +55,11 @@ export function revokeKnowledge(db:Database,id:number,key:string,revision?:numbe
 
 export function knowledgeAccess(sessions:Sessions,cmd:any) {
   const db = sessions.db;
+  const epoch = () => db.query('SELECT version FROM knowledge_epoch').values()[0][0];
   const specialists = sessions.list().filter(row=>specialist(db,row.id) && !sessions.get(row.id).callTask)
     .map(({id,name})=>({id,name:name || 'Специалист №'+id}));
   if (cmd.type==='knowledgeGrant') {
+    if (cmd.epoch!==epoch()) throw Error('Разрешения изменились. Обновите список');
     if (!specialists.some(s=>s.id===cmd.id)) throw Error('Специалист недоступен');
     sessions.get(cmd.id).requireAccess();
     grantDataset(db,cmd.id,cmd.key,cmd.zone,cmd.labels);
@@ -78,7 +74,7 @@ export function knowledgeAccess(sessions:Sessions,cmd:any) {
       return publisher ? [{...publisher,key:g.key,zone:g.zone,revision:g.revision,expires:g.expires,
         labels:g.labels && JSON.parse(g.labels),questions:g.labels ? null : JSON.parse(g.questions)}] : [];
     });
-  return {specialists,grants};
+  return {specialists,grants,epoch:epoch()};
 }
 
 function validDay(value:unknown) {
@@ -112,53 +108,70 @@ export function publishKnowledge(db:Database,id:number,args:unknown) {
   })();
 }
 
-function route(db:Database,question:string) {
-  const matches = db.query<Grant,[]>('SELECT specialist,key,zone,questions,revision FROM knowledge_grants WHERE questions IS NOT NULL').all()
-    .filter(g=>JSON.parse(g.questions).includes(question));
-  if (matches.length!==1) return;
-  const grant = matches[0];
-  const owner = specialist(db,grant.specialist);
-  if (owner) return {grant,owner};
+type Context = {
+  token:string; day:string; today:string; key:string; specialist:number; client?:string;
+  at:number; dataset:boolean; question:string;
+};
+
+function previousAnswer(db:Database,client:string|undefined,now:number) {
+  using rows = db.prepare<{json:string},[number]>('SELECT json FROM events WHERE session_id=? ORDER BY rowid DESC LIMIT 32');
+  for (const {json} of rows.iterate(SECRETARY_ID)) {
+    const event = JSON.parse(json);
+    if (event.type==='context_reset' || event.callId) return;
+    const message = chatMessage(event);
+    if (!message || message.kind==='skill') continue;
+    const prior:Context|undefined = event.type==='owner_reply' ? event.knowledge : undefined;
+    if (prior?.token && prior.client===client && now>=prior.at && now-prior.at<600000) return prior;
+    return;
+  }
 }
 
-// A miss stays on the normal delivery path. Give Secretary a destination,
-// never a stale answer or a second dispatch.
+function routes(db:Database,question:string,now:number,prior?:Context) {
+  const grants = db.query<Grant,[]>(`SELECT specialist,key,zone,questions,labels,revision
+    FROM knowledge_grants WHERE questions IS NOT NULL`).all();
+  return grants.flatMap(grant=>{
+    const today = localDay(grant.zone,now);
+    const same = prior && prior.specialist===grant.specialist && prior.key===grant.key && prior.today===today;
+    if (!grant.labels) {
+      if (!JSON.parse(grant.questions).includes(question)) return [];
+      return [{grant,today,day:shift(today,1),topic:true}];
+    }
+    const match = queryDay(question,JSON.parse(grant.labels),today,!!same);
+    return match ? [{grant,today,...match}] : [];
+  });
+}
+
 export function knowledgeHint(db:Database,input:string) {
   if (input.length>300 || !fastEnabled(db)) return;
-  const match = route(db,normalize(input));
-  if (match) return 'Уточни актуальный ответ у специалиста №'+match.owner.id+' через send. Не отправляй вопрос повторно.';
+  if (sourceQuestion(input) || queryDay(input,[],localDay('UTC',Date.now()),true))
+    return 'Если уточнение относится к локальному ответу, его содержимое и источник недоступны. Попроси повторить полный вопрос, не угадывай.';
+  const matches = routes(db,normalize(input),Date.now());
+  if (matches.length!==1) return;
+  const owner = specialist(db,matches[0].grant.specialist);
+  if (owner) return 'Уточни актуальный ответ у специалиста №'+owner.id+' через send. Не отправляй вопрос повторно.';
 }
 
-export function knowledgeReply(db:Database,input:string,now=Date.now()) {
+export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:string) {
   if (!fastEnabled(db) || input.length>300) return;
-  let question = normalize(input);
-  const explain = question===followUp;
-  const unavailable = explain ? {
+  const prior = previousAnswer(db,client,now);
+  const explain = sourceQuestion(input);
+  if (explain && !prior) return;
+  const question = explain ? prior!.question : normalize(input);
+  const matches = routes(db,question,now,prior);
+  // Keep the original warning for legacy exact grants.
+  const unavailable = explain && prior && !prior.dataset ? {
     text:'Источник прежнего ответа больше не подтверждён. Задайте исходный вопрос ещё раз.',
-    knowledge:{unavailable:true},
+    knowledge:prior,
   } : undefined;
-  let previous: {question:string;day:string;token:string} | undefined;
-  if (explain) {
-    using rows = db.prepare<{json:string},[number]>('SELECT json FROM events WHERE session_id=? ORDER BY rowid DESC');
-    for (const {json} of rows.iterate(SECRETARY_ID)) {
-      const event = JSON.parse(json);
-      if (event.type==='context_reset' || event.callId) return;
-      const message = chatMessage(event);
-      if (!message || message.kind==='skill') continue;
-      if (event.type==='owner_reply') {
-        if (event.knowledge?.unavailable) return unavailable;
-        previous = event.knowledge;
-      }
-      break;
-    }
-    if (!previous?.token) return;
-    question = previous.question;
-  }
-  // The ordinary harness cannot see local answers. Do not let it attribute
-  // a previous local result to an unrelated turn when the source has changed.
-  const match = route(db,question);
-  if (!match || match.owner.status!=='idle') return unavailable;
-  const {grant,owner} = match;
+  if (matches.length!==1) return unavailable;
+  const {grant,today,topic} = matches[0];
+  const day = explain ? prior!.day : matches[0].day;
+  const owner = specialist(db,grant.specialist);
+  if (!owner || owner.status!=='idle') return unavailable;
+  const previous = explain || !topic ? prior : undefined;
+  if (!topic && previous && routes(db,previous.question,now).length!==1) return;
+  if (previous && (previous.today!==today || previous.key!==grant.key || previous.specialist!==owner.id))
+    return unavailable;
   const stored = db.query<{publication:string|null},[number,string]>(
     'SELECT publication FROM knowledge_grants WHERE specialist=? AND key=?').get(owner.id,grant.key);
   if (!stored?.publication) return unavailable;
@@ -169,12 +182,12 @@ export function knowledgeReply(db:Database,input:string,now=Date.now()) {
       db.query(`SELECT 1 FROM events WHERE session_id=? AND rowid>? AND
         (json_extract(json,'$.type') IN ('context_reset','delivery_uncertain') OR
         (json_extract(json,'$.type')='user' AND json_extract(json,'$.queueId') IS NOT NULL)) LIMIT 1`).get(owner.id,record.cursor)) return unavailable;
-  const day = tomorrow(grant.zone,now);
   const entry = record.entries.find(e=>e.day===day);
-  if (!entry || (previous && previous.day!==day)) return unavailable;
+  if (!entry) return unavailable;
   const source = (owner.name || 'Специалист №'+owner.id)+' · '+entry.source+' · версия '+grant.revision;
   const time = new Intl.DateTimeFormat('ru-RU',{timeZone:grant.zone,day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
   const text = explain ? 'Источник ответа на '+day+' — '+source+'.\n\nОпубликовано '+time.format(record.published)+'.'
-    : 'Завтра, '+day+'\n\n'+entry.answer+'\n\nИсточник — '+source;
-  return {text,knowledge:{question,day,token:record.token}};
+    : day+'\n\n'+entry.answer+'\n\nИсточник — '+source;
+  return {text,knowledge:{question:topic ? question : prior!.question,day,today,token:record.token,
+    specialist:owner.id,key:grant.key,dataset:!!grant.labels,client,at:now}};
 }

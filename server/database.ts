@@ -83,6 +83,12 @@ export function openDatabase(path: string) {
     revision INTEGER NOT NULL DEFAULT 0, publication TEXT, PRIMARY KEY(specialist,key)
   )`);
   addColumn('knowledge_grants','labels TEXT');
+  db.run('CREATE TABLE IF NOT EXISTS knowledge_epoch (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO knowledge_epoch VALUES (1,0)');
+  for (const action of ['INSERT','UPDATE OF questions','DELETE']) {
+    db.run(`CREATE TRIGGER IF NOT EXISTS knowledge_version_${action.split(' ')[0]} AFTER ${action} ON knowledge_grants
+      BEGIN UPDATE knowledge_epoch SET version=version+1; END`);
+  }
   db.run(`CREATE TRIGGER IF NOT EXISTS clear_knowledge_labels AFTER UPDATE OF questions ON knowledge_grants
     WHEN NEW.questions IS NULL BEGIN
       UPDATE knowledge_grants SET labels=NULL WHERE specialist=NEW.specialist AND key=NEW.key;

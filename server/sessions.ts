@@ -76,7 +76,10 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
-  setFastMode(enabled: unknown) { this.setPreference('fastMode', enabled); }
+  setFastMode(enabled: unknown) {
+    this.setPreference('fastMode', enabled);
+    if (!enabled) this.get(SECRETARY_ID).clearKnowledgeContext();
+  }
   setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 

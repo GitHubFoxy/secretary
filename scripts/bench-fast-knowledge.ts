@@ -80,13 +80,14 @@ async function bench(home: string) {
       publishKnowledge(db, specialist.id, { key, expected: 0, entries: [entry], validUntil });
       sessions.setFastMode(enabled);
 
+      const peer = ()=>{};
       for (const row of rows[Number(enabled)]) {
         secretary = mentor = reports = 0;
         replies = [];
         const session = sessions.get(1);
         const id = crypto.randomUUID();
         const start = performance.now();
-        session.send(row.question, [], false, false, undefined, [], id, undefined, false, { peer() {} });
+        session.send(row.question, [], false, false, undefined, [], id, undefined, false, { peer });
         // Дать завершиться цепочке микрозадач Session. Конец замера уже записан при публикации.
         await new Promise<void>(resolve => setImmediate(resolve));
         if (warmup) continue;

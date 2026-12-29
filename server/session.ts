@@ -141,6 +141,8 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
+  private knowledgeClients = new WeakMap<import('./owner-memory').Peer,string>();
+  clearKnowledgeContext() { this.knowledgeClients = new WeakMap(); }
   private direct = new WeakSet<Message>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -606,12 +608,13 @@ export class Session {
         this.emit({type:'owner_reply',text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
+      if (peer && !this.knowledgeClients.has(peer)) this.knowledgeClients.set(peer,crypto.randomUUID());
       let batch: ReturnType<typeof flushReplies> | undefined;
       const events = this.db.transaction(() => {
         const local = card?.message ?? geoRequest(this.db, clientMessageId, text);
         const fast = !local && !this.turn && !this.queue.length && !voice && !callId && !parent &&
           !delegated && !immediate && !independentVoice && !mode && this.row.node_id === null
-          ? knowledgeReply(this.db,text) : undefined;
+          ? knowledgeReply(this.db,text,Date.now(),peer ? this.knowledgeClients.get(peer) : crypto.randomUUID()) : undefined;
         const answer = local ?? fast?.text;
         if (!answer) return;
         receipt!.commit(null);
