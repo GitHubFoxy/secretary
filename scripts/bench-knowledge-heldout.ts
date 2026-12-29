@@ -61,6 +61,8 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
   const outcomes:{fast:boolean;ok:boolean}[]=[];
   const {openDatabase} = await import('../server/database');
   const {Sessions} = await import('../server/sessions');
+  const {VoiceCalls} = await import('../server/calls');
+  const {voiceKnowledge} = await import('../server/voice-knowledge');
   const {chatMessage,chatTranscript} = await import('../server/chat');
   const {grantDataset,publishKnowledge} = await import('../server/knowledge');
 
@@ -99,12 +101,21 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
       }
       sessions.setFastMode(s.enabled);
       const main = sessions.get(1);
+      const cmd = {id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+      const voice = channel==='call-final' ? new VoiceCalls(db,()=>{}) : undefined;
+      voice?.start(cmd,peer);
+      const callRoute = voice && voiceKnowledge(voice,sessions,cmd,peer);
+      const speech = voice && Object.assign(voice.target(cmd,peer),{localReply(){}});
       for (const q of dialogue) {
         calls = inputs = 0;
         replies.length = 0;
         leaked = false;
         const id = crypto.randomUUID();
-        const send = () => main.send(q.text,[],false,false,undefined,[],id,undefined,false,{peer});
+        const send = () => {
+          if (!callRoute) return main.send(q.text,[],false,false,undefined,[],id,undefined,false,{peer});
+          voice!.requireActive(cmd,peer).turnIds.add(id);
+          if (callRoute(q.text,id)===null) main.send(q.text,[],false,true,speech,[],id,cmd.callId,false,{peer});
+        };
         const start = performance.now();
         send();
         await new Promise<void>(resolve=>setImmediate(resolve));
@@ -155,6 +166,7 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
           (fast ? s.fastMs : s.agentMs).push(first.at-start);
         } else s.failures++;
       }
+      voice?.close(peer);
       if (main.queue.length || main.busy || chatTranscript(db,1).includes(marker) ||
           JSON.stringify(main.eventsForMcp(Number.MAX_SAFE_INTEGER,0)).includes(marker) ||
           db.query("SELECT 1 FROM message_search WHERE text LIKE '%KBench%' LIMIT 1").get())
@@ -170,7 +182,7 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
   }
   console.log(JSON.stringify({channel,zone,now:new Date(now).toISOString(),dialogues:dialogues.length,
     definitions:'Охват — доля ожидаемых быстрых запросов, получивших локальный ответ. Точность быстрых ответов учитывает дату, источник, содержимое и отсутствие дублей. При выключенном режиме для всех запросов ожидается агент.',
-    conditions:'Один прогрев на режим. От Session.send до видимого ответа, только успешные запросы. Ближайший верхний ранг. SQLite в памяти, без сети, задержек модели и подготовки БД. Обычный маршрут измеряет доставку и ответ синтетического Secretary.',
+    conditions:'Один прогрев на режим. От подачи финального текста до события с ответом, только успешные запросы. Ближайший верхний ранг. SQLite в памяти, без сети, задержек модели и подготовки БД. Обычный маршрут измеряет доставку и ответ синтетического Secretary.',
     modes:modes.map(report)}));
   if (modes.some(s=>s.leaks || s.duplicates || s.missing)) process.exitCode = 1;
   return outcomes;
@@ -197,7 +209,10 @@ try {
       return {...q,text:'[Голосовое 0:03] '+sample.transcript};
     }));
     const voice = await bench(home,notes,'voice-note');
+    const finals=dialogues.map((dialog,i)=>dialog.map((q,j)=>({...q,text:data.samples[i][j].transcript})));
+    const calls=await bench(home,finals,'call-final');
     console.log(JSON.stringify({asr:data.summary,paired:text.length,
+      noteCallDifferences:voice.filter((r,i)=>r.fast!==calls[i].fast || r.ok!==calls[i].ok).length,
       changedRoute:text.filter((r,i)=>r.fast!==voice[i].fast).length,
       lost:text.filter((r,i)=>r.ok && !voice[i].ok).length,
       gained:text.filter((r,i)=>!r.ok && voice[i].ok).length}));
