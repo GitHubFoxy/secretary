@@ -2841,3 +2841,22 @@ test('Android v3 отзывает доступ при локальном отв�
   expect(calls).toHaveLength(0);
   expect(events).toEqual([{type:'android_revoke',registration}]);
 });
+
+test('Android v3 отзывает позднюю регистрацию при срочном тексте и не расходует новую на дубле', () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  calls[0].start();
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
+  const registration = register();
+  const id = crypto.randomUUID();
+  const urgent = () => main.send('Прерви задачу',[],true,false,undefined,[],id,undefined,false,true);
+  urgent();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  const next = register();
+  urgent();
+  expect(android.registrationFor(phone)).toBe(next);
+});

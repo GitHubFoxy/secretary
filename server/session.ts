@@ -608,7 +608,8 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
-    if (mode === 'steer' && ownerInput) this.revokeAndroidAccess();
+    if (ownerInput && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
+      this.revokeAndroidAccess();
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
     if(ownerInput){
