@@ -1,4 +1,4 @@
-import { recoverDevices } from './device-actions';
+import { DeviceActions, recoverDevices } from './device-actions';
 import {recordNotice} from './notification-log';
 import {posix, win32} from 'node:path';
 import { Jobs } from './jobs';
@@ -32,6 +32,8 @@ export type NewSession = SessionSettings & { groupLead?: boolean; folder: string
 type OwnerPreference = 'experimentalMode' | 'intermediateReports' | 'fastMode';
 
 type Options = {
+  devices?:DeviceActions;
+  deviceAccess?:(peer:object)=>boolean;
   prepareLocalFolder?(folder:string,maxNew:number):void;
   textRoot?:string;
   subscriptions?: Subscriptions;
@@ -566,7 +568,9 @@ export class Sessions {
       }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
-    () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id));
+    () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id),
+    row.id!==SECRETARY_ID ? undefined : process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : this.options.devices,
+    this.options.deviceAccess);
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];

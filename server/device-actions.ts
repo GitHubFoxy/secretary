@@ -1,3 +1,4 @@
+import type {ProtocolDevices} from './protocol-devices';
 import {VirtualDevices,VirtualRoom,type Action} from './virtual-devices';
 
 import type {Database} from 'bun:sqlite';
@@ -10,7 +11,7 @@ export function recoverDevices(db:Database) {
   if(!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_device_actions'").get()) return;
   for(const [id,callId] of db.query('SELECT id,call_id FROM pending_device_actions').values() as [string,string|null][]) {
     const cursor=writeEvent(db,SECRETARY_ID,{type:'owner_reply',knowledge:true,callId:callId??undefined,
-      actionId:id,text:'Имитация прервана перезапуском. Результат неизвестен. Команду не повторял.'});
+      actionId:id,text:'Проверка устройств прервана перезапуском. Результат неизвестен. Команду не повторял.'});
     if(!callId) flushReplies(db,{cursor,sessionId:SECRETARY_ID,seen:false});
   }
   db.run('DELETE FROM pending_device_actions');
@@ -56,9 +57,12 @@ export function virtualRoom() {
 
 export class DeviceActions {
   private pending?: {peer:object; callId?:string; stop:AbortController};
-  private devices:VirtualDevices;
+  private devices:VirtualDevices|ProtocolDevices;
+  private prefix:string;
   private lastCall=new WeakMap<object,{callId:string; result:Promise<string>}>();
-  constructor(){
+  constructor(real?:ProtocolDevices){
+    this.prefix=real ? '' : 'Имитация. ';
+    if(real){ this.devices=real; return; }
     const allowed=(process.env.SECRETARY_FAST_ALLOW ?? '').split(',');
     this.devices=new VirtualDevices(allowed.every((x):x is Action=>x==='video'||x==='cool') ? allowed : [],virtualRoom());
   }
@@ -75,14 +79,14 @@ export class DeviceActions {
     if(request==='interrupted'){
       const previous=this.lastCall.get(peer);
       this.lastCall.delete(peer);
-      return previous && previous.callId===callId ? previous.result : 'Имитация. Результат отмены не подтверждён.';
+      return previous && previous.callId===callId ? previous.result : this.prefix+'Результат отмены не подтверждён.';
     }
-    if(request==='refuse') return 'Имитация. Команда неоднозначна или содержит ограничение. Ничего не включено.';
+    if(request==='refuse') return this.prefix+'Команда неоднозначна или содержит ограничение. Ничего не включено.';
     if(request==='cancel'){
       this.cancel(peer);
-      return 'Имитация. Запрошена отмена. Уже выполненные действия не откатываются.';
+      return this.prefix+'Запрошена отмена. Уже выполненные действия не откатываются.';
     }
-    if(this.pending) return 'Имитация. Предыдущая проверка ещё идёт. Новую команду не запускал.';
+    if(this.pending) return this.prefix+'Предыдущая проверка ещё идёт. Новую команду не запускал.';
     const stop=new AbortController();
     this.pending={peer,stop,callId};
     const signal=lifetime ? AbortSignal.any([lifetime,stop.signal]) : stop.signal;
@@ -91,7 +95,7 @@ export class DeviceActions {
       if(callId) this.lastCall.set(peer,{callId,result});
       return await result;
     } catch {
-      return 'Имитация. Не удалось подтвердить результат. Автоматического повтора не будет.';
+      return this.prefix+'Не удалось подтвердить результат. Автоматического повтора не будет.';
     } finally { this.pending=undefined; }
   }
 }

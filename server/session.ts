@@ -176,6 +176,8 @@ export class Session {
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
     private canSendImages: () => boolean = () => false,
+    private readonly devices?:DeviceActions,
+    private readonly deviceAccess:(peer:object)=>boolean=()=>true,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
       row.node_id === null && row.status === 'interrupted');
@@ -549,7 +551,6 @@ export class Session {
     return client;
   }
 
-  private readonly devices = process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : undefined;
 
   private actionLifetime=new AbortController();
   cancelDevices(peer?:object) {
@@ -578,7 +579,7 @@ export class Session {
     })();
     this.facts.ownerMemory.rememberInput(peer,'');
     const lifetime=this.actionLifetime.signal;
-    const authorized=()=>!lifetime.aborted && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
+    const authorized=()=>!lifetime.aborted && this.deviceAccess(peer) && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
       (!voice || (!voice.signal.aborted && voice.active()));
     voice?.pending?.();
     const result=this.devices.execute(request,peer,authorized,voice?.signal,callId);
@@ -598,7 +599,7 @@ export class Session {
       else voice?.end?.();
     }).catch(()=>{
       voice?.end?.();
-      console.error('Не удалось сохранить результат имитации устройств');
+      console.error('Не удалось сохранить результат управления устройствами');
     });
     return true;
   }

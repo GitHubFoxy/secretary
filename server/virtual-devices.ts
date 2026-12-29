@@ -36,7 +36,7 @@ function fresh(video: Snapshot | null): video is Snapshot {
     Number.isFinite(video.capturedAt) && age >= 0 && age <= maxAgeMs;
 }
 
-function validated(input: Action[]): Action[] {
+export function validated(input: Action[]): Action[] {
   if (!Array.isArray(input) || input.length > 2) return [];
   const actions = Array.from(input);
   if (!actions.every(a => a === 'video' || a === 'cool')) return [];

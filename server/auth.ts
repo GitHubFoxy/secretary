@@ -49,7 +49,8 @@ export function openAuth(folder: string) {
     const row=db.query('SELECT rowid AS id FROM devices WHERE token = ?').get(hash(token)) as {id:number}|null;
     return row ? 'device-'+row.id : undefined;
   }
-  return {identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
+  const stillPaired=(identity:string)=>!!db.query('SELECT 1 FROM devices WHERE token = ?').get(identity);
+  return {stillPaired, identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;

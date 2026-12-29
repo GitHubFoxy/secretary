@@ -1,3 +1,5 @@
+import {ProtocolDevices} from './protocol-devices';
+import {DeviceActions} from './device-actions';
 import { knowledgeAccess } from './knowledge';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
@@ -85,7 +87,15 @@ const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
   if (connectedId) sessions.resumePending(connectedId);
 });
+const pairedPeers=new WeakMap<object,string>();
 const sessions = new Sessions(db, {
+  devices:process.env.SECRETARY_FAST_REAL==='1' && !process.env.SECRETARY_FAST_VIRTUAL &&
+    !process.env.SECRETARY_FAST_SCENARIO && !process.env.SECRETARY_TEST_LOCAL_AUDIO
+    ? new DeviceActions(new ProtocolDevices(secretaryFolder+'/fast-devices.json',nodes)) : undefined,
+  deviceAccess:peer=>{
+    const identity=pairedPeers.get(peer);
+    return !!identity && auth.stillPaired(identity);
+  },
   prepareLocalFolder: prepareFolder,
   textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
@@ -336,9 +346,10 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const device=socket.data.device;
+      const {device,identity}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
+      pairedPeers.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
       socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
@@ -349,6 +360,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      pairedPeers.delete(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);
@@ -539,7 +551,7 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') return server.upgrade(request,{data:{device,identity:auth.identity(request)}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
     if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {
