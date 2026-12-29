@@ -123,3 +123,14 @@ test('без тестовой комнаты доступны оба дейст�
   expect(result).toContain('воспроизведение с позиции Helium подтверждено');
   expect(result).toContain('охлаждение подтверждено');
 });
+
+test('Смена видео или перемотка до отправки не запускает LG',async()=>{
+  for (const change of [{id:'another'},{seconds:90},{active:false}]) {
+    const {room,run}=setup();
+    room.helium={id:'first',seconds:42,active:true,capturedAt:Date.now()};
+    const result=run(['video']);
+    Object.assign(room.helium,change);
+    expect(await result).toContain('изменился');
+    expect(room.lg).toBeNull();
+  }
+});

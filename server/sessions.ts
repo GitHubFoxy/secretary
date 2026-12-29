@@ -79,6 +79,7 @@ export class Sessions {
   setFastMode(enabled: unknown) {
     this.setPreference('fastMode', enabled);
     if (!enabled) this.get(SECRETARY_ID).clearKnowledgeContext();
+    if (!enabled) this.get(SECRETARY_ID).cancelDevices();
   }
   setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }

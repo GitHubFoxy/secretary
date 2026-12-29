@@ -354,6 +354,7 @@ const server = Bun.serve({
       stopRecognition(send);
       realtime.close(send);
       calls.close(send);
+      sessions.get(SECRETARY_ID).cancelDevices(send);
     },
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);

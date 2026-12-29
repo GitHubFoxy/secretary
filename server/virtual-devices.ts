@@ -76,6 +76,11 @@ export class VirtualDevices {
         if (stopped) return stopped;
         if (action === 'video') {
           if (!fresh(video)) return 'нет свежих данных об активном видео Helium';
+          const current = room.readHelium();
+          if (!fresh(current) || current.id !== video.id || current.seconds !== video.seconds)
+            return 'контекст Helium изменился, видео не запускалось';
+          const revoked = permission();
+          if (revoked) return revoked;
           room.play({ id: video.id, seconds: video.seconds });
           const state = room.lg;
           return state?.playing === true && state.id === video.id && state.seconds === video.seconds
