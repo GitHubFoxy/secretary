@@ -312,6 +312,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let knowledgeHost;
   let fastMode = false;
   let experimentalMode = false;
   let todoOpen = false, todoRevision = 0;
@@ -452,6 +453,7 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
+      knowledgeHost = undefined;
       memoryCard = null;
       pendingNodes = undefined;
       android.reset();
@@ -691,6 +693,7 @@
         return;
       }
       hostChanged = false;
+      knowledgeHost = msg.knowledgeAccess === true && typeof msg.replyHost === 'string' ? msg.replyHost : undefined;
       fastMode = msg.fastMode === true;
       experimentalMode = msg.experimentalMode === true;
       intermediateReports = msg.intermediateReports !== false;
@@ -1290,7 +1293,8 @@
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
-    request={value => connection.request(value)}
+    {knowledgeHost}
+    request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}

@@ -6,6 +6,7 @@
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
   import { Capacitor } from '@capacitor/core';
   import CallSettings from './CallSettings.svelte';
+  import KnowledgeAccess from './KnowledgeAccess.svelte';
   import Icon from './Icon.svelte';
   import SchedulesScreen from './SchedulesScreen.svelte';
   import AgentView from './AgentView.svelte';
@@ -34,6 +35,7 @@
     onownerchange,
     intermediateReports,
     onreportschange,
+    knowledgeHost,
     fastMode,
     onfastchange,
     experimentalMode,
@@ -64,6 +66,9 @@
     event.target.checked = browserNotifications;
   }
   let screen = $state('main');
+  $effect(() => {
+    if (screen === 'knowledge' && connected && !knowledgeHost) screen = 'main';
+  });
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
   if (initialMachines) screen = 'nodes';
   let specialistModel = $state(undefined);
@@ -113,6 +118,10 @@
 {#if screen === 'switch' || initialAgent != null}
   {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
     <SwitchSettings pair={currentAgent} {request} {connected} onback={() => initialAgent != null ? onback() : (screen = 'main')} />
+  {/key}
+{:else if screen === 'knowledge' && (knowledgeHost || !connected)}
+  {#key knowledgeHost}
+    <KnowledgeAccess replyHost={knowledgeHost} {request} onback={() => (screen = 'main')} />
   {/key}
 {:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
@@ -167,6 +176,11 @@
               onfastchange(!fastMode);
             }} />
         </label>
+        {#if knowledgeHost}
+          <div class="rounded-xl border border-neutral-800 bg-neutral-900/50">
+            {@render row('Разрешения специалистов', 'Данные для быстрых ответов в чате', () => (screen = 'knowledge'))}
+          </div>
+        {/if}
         <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
           <span>Промежуточные отчёты
             <span class="mt-1 block text-xs text-neutral-400">Со следующего хода Secretary кратко сообщает о важном прогрессе. Итог и вопросы, требующие вашего решения, приходят всегда.</span>
