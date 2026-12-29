@@ -370,6 +370,7 @@ test('Node Codex: фото только в своём ходе, без копи�
     calls.push({text,images});
     o.onAccepted();
     o.onEvent({method:'item/started',params:{item:{type:'userMessage',images}}});
+    o.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{type:'userMessage',images}]}}});
     return true;
   }},key=>{if(seen.has(key))return false;seen.add(key);return true},frame=>nodes.receive(id,socket,JSON.stringify(frame)));
   nodes.connect(id,socket);
@@ -382,6 +383,7 @@ test('Node Codex: фото только в своём ходе, без копи�
     expect(await nodes.turn(id,3,'codex')(opts,'текст',[])).toBe(true);
     expect(calls).toEqual([{text:'снимки',images:[image,image]},{text:'текст',images:[]}]);
     expect(events[0]).toBe('accepted');
+    expect(events[1].params.turn).toEqual({status:'completed',items:[]});
     expect(JSON.stringify(events)).not.toContain(image.data);
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
   expect(nodes.canSendImages(id)).toBe(false);

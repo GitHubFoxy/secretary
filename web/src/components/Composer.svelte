@@ -279,6 +279,7 @@
     if ([...images, ...selected].filter(item => item.video || item.type?.startsWith('video/')).length > 1) { showError('Можно прикрепить одно видео'); return; }
     if (selected.some(file => file.size > 100 * 1024 * 1024)) { showError('Файл превышает 100 МБ'); return; }
     images = [...images, ...selected.map(attachment)];
+    return true;
   }
   function attachment(file) {
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
@@ -357,14 +358,15 @@
         e.target.isContentEditable || e.target.closest?.('input, textarea, select, [role="textbox"]') ||
         document.querySelector('dialog[open], [aria-modal="true"]'))) return;
     const files = clipboardImages(e.clipboardData);
-    if (outside) {
-      if (!files.length) return;
-      area.focus();
-    }
+    if (outside && !files.length) return;
     const text = e.clipboardData?.getData('text/plain');
     if (files.length) {
       e.preventDefault();
-      add(files);
+      if (!add(files)) return;
+      if (outside) {
+        area.focus();
+        area.setSelectionRange(area.value.length,area.value.length);
+      }
       if (!text) return;
     }
     const empty = !value.slice(0, area.selectionStart).trim() && !value.slice(area.selectionEnd).trim();

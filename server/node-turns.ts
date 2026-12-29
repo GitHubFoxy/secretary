@@ -91,6 +91,10 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
           onEvent: event => {
             // Codex echoes user inputs. Do not copy data URLs back into Host events.
             if (images.length && event?.params?.item?.type==='userMessage') return;
+            if (images.length && Array.isArray(event?.params?.turn?.items)) {
+              const {turn}=event.params;
+              event={...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
+            }
             emit({ type: 'event', event });
           },
         }, text, images);
