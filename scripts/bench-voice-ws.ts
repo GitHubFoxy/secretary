@@ -1,6 +1,7 @@
 // В изолированном audiobox: bun scripts/bench-voice-ws.ts [N=3 | --smoke]
 // --smoke проверяет только обычный маршрут, по одному звонку на канал.
-// Loopback от Web VAD до приёма слышимого PCM клиентом. Нет микрофона, динамика,
+// total в мс от конца речи до первого слышимого окна с учётом тишины в очереди.
+// packet — до получения пакета с этим окном. Воспроизведение моделируется на частоте PCM. Нет микрофона, динамика,
 // внешней сети, времени реальной модели или HTTP MCP. Native Live сам задаёт темп повторной передачи.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -74,7 +75,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
   const spoken: string[] = [];
   let transcript = '', asrStart = 0, asrEnd = 0, readerStart = 0;
   let secretary = 0, mentor = 0, cloud = 0, recognitions = 0, connections = 0;
-  let inputBytes = 0, receivedBytes = 0;
+  let inputBytes = 0, receivedBytes = 0, committed = false;
   const turn: Turn = async (options, text) => {
     try {
       options.onSessionId(options.resumeId ?? crypto.randomUUID());
@@ -123,6 +124,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
         local.audio(data);
       },
       async finish() {
+        assert(committed, 'ASR до commit');
         assert.equal(++recognitions, 1);
         asrStart = now();
         transcript = await local.finish();
@@ -163,7 +165,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
         if (event.type === (live ? 'session.input_audio.append' : 'input_audio_buffer.append')) {
           input.audio(event.audio);
           // Live дополняет последний блок нулями и затем отправляет тишину.
-          if (!live || receivedBytes < inputBytes || recognitions) return;
+          if (!live || !committed || receivedBytes < inputBytes || recognitions) return;
         } else if (live || event.type !== 'input_audio_buffer.commit') forbidden();
         const item_id = crypto.randomUUID();
         if (!live) receive('input_audio_buffer.committed', {item_id});
@@ -200,7 +202,10 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
             case 'callStart': calls.start(m, owner); break;
             case 'realtimeStart': await rt.start(m, owner); break;
             case 'realtimeAudio': rt.stream(m, owner).audio(m.audio, m.turnId); break;
-            case 'realtimeCommit': rt.stream(m, owner).commit(m.turnId); break;
+            case 'realtimeCommit':
+              committed = true;
+              rt.stream(m, owner).commit(m.turnId);
+              break;
             case 'callEnd':
               calls.end(m, owner);
               rt.close(owner);
@@ -217,6 +222,8 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
   const send = (type:string, data = {}) => ws.send(JSON.stringify({type, id, callId, streamId, ...data}));
   const output = new Set<string>();
   let first = 0, leading = 0, ends = 0, done = 0, commit = 0, speechEnd = 0;
+  let starts = 0, audibleAt = 0, queuedUntil = 0;
+  const inputId = crypto.randomUUID();
   const started = now();
   const timer = setTimeout(() => fail(Error('Таймаут звонка')), 30000);
   ws.onerror = () => fail(Error('Ошибка loopback'));
@@ -233,14 +240,24 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
           if (live) assert(e.utterances);
           ready.resolve();
           break;
+        case 'secretaryStart':
+          assert(fast && !done && e.turnId === inputId);
+          starts++;
+          break;
         case 'thinking': break;
         case 'done': done++; break;
         case 'secretaryAudio': {
+          if (fast) assert(starts === 1 && e.turnId === inputId);
           output.add(e.turnId);
           const bytes = Buffer.from(e.audio, 'base64');
           if (!first) {
             const offset = audible(bytes);
-            if (offset >= 0) first = at;
+            const play = Math.max(at, queuedUntil);
+            if (offset >= 0) {
+              first = at;
+              audibleAt = play + offset * 1000 / rate;
+            }
+            queuedUntil = play + bytes.length * 500 / rate;
             leading += (offset < 0 ? bytes.length / 2 : offset) * 1000 / rate;
           }
           break;
@@ -265,7 +282,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
       },
     }, {
       cascade: () => cascade, speaking: () => false, onLevel() {}, pause() {},
-      overflow() { throw Error('Переполнение VAD'); }, begin: () => crypto.randomUUID(),
+      overflow() { throw Error('Переполнение VAD'); }, begin: () => inputId,
       commit(_:number, turnId:string) {
         commit = now();
         send('realtimeCommit', {turnId});
@@ -291,13 +308,14 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
     const wire = Buffer.concat(received);
     assert(wire.subarray(0,inputBytes).equals(Buffer.concat(sent)) && wire.subarray(inputBytes).every(x=>x===0));
     assert.deepEqual([secretary, mentor], fast ? [0,0] : [2,1]);
+    assert.equal(starts, Number(fast));
     assert.equal(spoken.length, 1);
     assert(spoken[0].includes(answer) && first > commit);
     assert(!sessions.get(1).busy && !specialist.busy);
     assert.equal(sessions.get(1).queue.length + specialist.queue.length, 0);
     return {route, fast, transcript, vad:commit-speechEnd, asr:asrEnd-asrStart,
       beforeAsr:asrStart-commit, dispatch:readerStart-asrEnd, ttsWs:first-readerStart,
-      leading, total:first-speechEnd, secretary, mentor, cloud, responses:ends};
+      leading, packet:first-speechEnd, total:audibleAt-speechEnd, secretary, mentor, cloud, responses:ends};
   } finally {
     clearTimeout(timer);
     ws.close();
