@@ -1,4 +1,5 @@
-import { DeviceActions, type ActionVoice } from './device-actions';
+import type { VoiceActions } from './voice-knowledge';
+import { DeviceActions } from './device-actions';
 import { fastEnabled } from './fast-setting';
 import { knowledgeHint, knowledgeReply } from './knowledge';
 import {memoryRequest} from './owner-memory';
@@ -555,37 +556,46 @@ export class Session {
   // Reserve the existing delivery ID before any asynchronous work. A lost
   // acknowledgement must never recreate an action, even after a restart.
   private deviceAction(peer:import('./owner-memory').Peer,text:string,id:string,
-    receipt:Extract<ReturnType<typeof prepareReceipt>,{replay:false}>,callId?:string,voice?:ActionVoice,draftId?:string) {
+    receipt:Extract<ReturnType<typeof prepareReceipt>,{replay:false}>,callId?:string,voice?:VoiceActions,draftId?:string) {
     if (!this.devices || this.id!==SECRETARY_ID || this.row.node_id!==null || !fastEnabled(this.db)) return false;
+    if(memoryRequest(text)) return false;
     const request=this.devices.parse(callId ? text : knowledgeInput(text),peer);
     if (!request) return false;
     const input={type:'user',knowledge:true,clientMessageId:id,callId,message:{role:'user',content:text}};
     const {cursor,cleared}=this.db.transaction(()=>{
       receipt.commit(null);
+      this.db.run('CREATE TABLE IF NOT EXISTS pending_device_actions(id TEXT PRIMARY KEY,call_id TEXT)');
+      this.db.run('INSERT INTO pending_device_actions VALUES (?,?)',[id,callId??null]);
       const cleared=draftId ? acceptDraft(this.db,this.id,draftId) : undefined;
       return {cursor:writeEvent(this.db,this.id,input),cleared};
     })();
     this.facts.ownerMemory.rememberInput(peer,'');
     const authorized=()=> !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
       (!voice || (!voice.signal.aborted && voice.active()));
+    voice?.pending?.();
     const result=this.devices.execute(request,peer,authorized,voice?.signal);
     if(cleared) this.publish({type:'draftChanged',...cleared});
     this.publish(input,cursor);
     void result.then(text=>{
-      const event={type:'owner_reply',text,knowledge:true,callId};
+      const event={type:'owner_reply',text,knowledge:true,callId,actionId:id};
       const {cursor,batch}=this.db.transaction(()=>{
         const cursor=writeEvent(this.db,this.id,event);
+        this.db.run('DELETE FROM pending_device_actions WHERE id=?',[id]);
         const batch=callId ? undefined : flushReplies(this.db,{cursor,sessionId:this.id,seen:false});
         return {cursor,batch};
       })();
       this.publish(event,cursor);
       if(batch) this.onReplies?.(batch);
       if(voice && authorized()) voice.reply(text);
-    }).catch(()=>console.error('Не удалось сохранить результат имитации устройств'));
+      else voice?.end?.();
+    }).catch(()=>{
+      voice?.end?.();
+      console.error('Не удалось сохранить результат имитации устройств');
+    });
     return true;
   }
 
-  callKnowledge(stream:{peer:import('./owner-memory').Peer},callId:string,clientMessageId:string,text:string,actions?:ActionVoice) {
+  callKnowledge(stream:{peer:import('./owner-memory').Peer},callId:string,clientMessageId:string,text:string,actions?:VoiceActions) {
     this.requireAccess();
     if (this.deleted || this.id!==SECRETARY_ID) return '';
     if (!text.trim()) {
@@ -695,7 +705,7 @@ export class Session {
     if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
       const target=speechTarget as import('./queue').SpeechTarget | undefined;
       if(direct && !immediate && !mode && typeof ownerInput==='object') {
-        const legacy:ActionVoice|undefined=voice && callId && target?.signal && !target.localReply ? {
+        const legacy:VoiceActions|undefined=voice && callId && target?.signal && !target.localReply ? {
           signal:target.signal,active:()=>!target.signal!.aborted,
           reply:text=>{
             this.publish({type:'speech_start',speechTarget:target,localOnly:true});

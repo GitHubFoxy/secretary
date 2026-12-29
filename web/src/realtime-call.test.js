@@ -659,3 +659,18 @@ test('Два готовых отчёта одного поручения сох�
   expect(m.sources.map(s=>s.at)).toEqual([0,0.1]);
   m.call.stop();
 });
+
+test('Отмена отложенного действия после done до первого PCM сохраняет адрес реплики',()=>{
+  const m=mock({mode:'cascade'});
+  m.feed(speech,16);
+  m.feed(silence,32);
+  const [turnId]=m.turns;
+  m.receive({kind:'devicePending',turnId});
+  m.receive({kind:'done',turnId});
+  m.call.cancel();
+  expect(m.cancelled).toHaveLength(1);
+  m.receive({kind:'secretaryStart',turnId});
+  m.receive(localChunk(turnId));
+  expect(m.sources).toHaveLength(0);
+  m.call.stop();
+});

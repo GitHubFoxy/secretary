@@ -1,3 +1,4 @@
+import { recoverDevices } from './device-actions';
 import {recordNotice} from './notification-log';
 import {posix, win32} from 'node:path';
 import { Jobs } from './jobs';
@@ -218,6 +219,7 @@ export class Sessions {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
       recoverVoice(this.db);
+      recoverDevices(this.db);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {

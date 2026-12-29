@@ -1,6 +1,21 @@
 import {VirtualDevices,VirtualRoom,type Action} from './virtual-devices';
 
-export type ActionVoice = {signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
+import type {Database} from 'bun:sqlite';
+import {writeEvent} from './database';
+import {flushReplies} from './replies';
+import {SECRETARY_ID} from './session-id';
+
+// A receipt is durable, the simulated room is not. Never retry a write on startup.
+export function recoverDevices(db:Database) {
+  if(!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_device_actions'").get()) return;
+  for(const [id,callId] of db.query('SELECT id,call_id FROM pending_device_actions').values() as [string,string|null][]) {
+    const cursor=writeEvent(db,SECRETARY_ID,{type:'owner_reply',knowledge:true,callId:callId??undefined,
+      actionId:id,text:'Имитация прервана перезапуском. Результат неизвестен. Команду не повторял.'});
+    if(!callId) flushReplies(db,{cursor,sessionId:SECRETARY_ID,seen:false});
+  }
+  db.run('DELETE FROM pending_device_actions');
+}
+
 type Request = Action[] | 'cancel' | 'refuse';
 
 // Only positive imperatives in the closed grammar can produce actions.
@@ -8,7 +23,7 @@ type Request = Action[] | 'cancel' | 'refuse';
 export function deviceRequest(input:string):Request|undefined {
   const text=input.trim().toLowerCase().replaceAll('ё','е').replace(/\s+/gu,' ').replace(/[.!]$/u,'');
   if (/^(?:отмени|останови|отмена)(?: (?:команду|действие|включение|управление устройствами))?$/.test(text)) return 'cancel';
-  if (!/(?:кондиционер|телевизор|на тв(?: |$)|на lg|с мака|с mac)/u.test(text)) return;
+  if (!/(?:кондиционер|телевизор|на тв(?: |$)|на lg|с ?мака|с mac)/u.test(text)) return;
   if (!/(?:включ|запуст|покаж|вывед|продолж|перенес|транслиру|охлад|выключ|отмен|постав)/u.test(text)) return;
   if (input.length>240 || /[\r\n]/.test(input)) return 'refuse';
   const clauses=text.replace(/^пожалуйста,? /,'').replace(/,? (?:а то жарко|пожалуйста)$/,'').split(/,? и /);
@@ -20,7 +35,7 @@ export function deviceRequest(input:string):Request|undefined {
     const command=verb?.[1] ?? inherited;
     const target=clause.slice(verb?.[0].length ?? 0);
     if(!command) return 'refuse';
-    if(/^(?:(?:вот )?(?:это|текущее|активное) )?(?:видео|ролик)(?: (?:с мака|с mac|из helium))? на (?:телевизоре?|тв|lg)$/.test(target))
+    if(/^(?:(?:вот )?(?:это|текущее|активное) )?(?:видео|ролик)(?: (?:с ?мака|с mac|из helium))? на (?:телевизоре?|тв|lg)$/.test(target))
       plan.push('video');
     else if(['включи','запусти'].includes(command) && /^кондиционер(?: на охлаждение)?$/.test(target))
       plan.push('cool');
@@ -30,17 +45,21 @@ export function deviceRequest(input:string):Request|undefined {
   return new Set(plan).size===plan.length ? plan : 'refuse';
 }
 
+export function virtualRoom() {
+  const room=new VirtualRoom();
+  room.delayMs.video=process.env.SECRETARY_FAST_SCENARIO==='slow' ? 3500 : 60;
+  room.delayMs.cool=40;
+  if(process.env.SECRETARY_FAST_SCENARIO==='stale')
+    room.helium={id:'demo',seconds:42,active:true,capturedAt:Date.now()-6000};
+  return room;
+}
+
 export class DeviceActions {
   private pending?: {peer:object; stop:AbortController};
   private devices:VirtualDevices;
   constructor(){
     const allowed=(process.env.SECRETARY_FAST_ALLOW ?? '').split(',');
-    const room=new VirtualRoom();
-    room.delayMs.video=process.env.SECRETARY_FAST_SCENARIO==='slow' ? 3500 : 60;
-    room.delayMs.cool=40;
-    if(process.env.SECRETARY_FAST_SCENARIO==='stale')
-      room.helium={id:'demo',seconds:42,active:true,capturedAt:Date.now()-6000};
-    this.devices=new VirtualDevices(allowed.every((x):x is Action=>x==='video'||x==='cool') ? allowed : [],room);
+    this.devices=new VirtualDevices(allowed.every((x):x is Action=>x==='video'||x==='cool') ? allowed : [],virtualRoom());
   }
   parse(text:string,peer:object){
     const request=deviceRequest(text);

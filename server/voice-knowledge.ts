@@ -2,7 +2,7 @@ import type {VoiceCalls} from './calls';
 import {SECRETARY_ID} from './session-id';
 
 type Send = (event:object)=>void;
-export type VoiceActions = {signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
+export type VoiceActions = {pending?:()=>void; end?:()=>void; signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
 type VoiceSession = {
   callKnowledge(context:{peer:Send},callId:string,id:string,text:string,actions?:VoiceActions):string|null;
 };
@@ -50,7 +50,11 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
       speak(answer,turnId);
     };
     try {
-      const result=session.callKnowledge(context,cmd.callId,turnId,text,{signal,active:current,reply});
+      const status=(kind:string)=>{
+        if(current()) send({type:'realtime',kind,callId:cmd.callId,streamId:cmd.streamId,turnId});
+      };
+      const result=session.callKnowledge(context,cmd.callId,turnId,text,{signal,active:current,reply,
+        pending:()=>status('devicePending'),end:()=>status('secretaryEnd')});
       accepted=result==='';
       if (!accepted && pending===action) pending=undefined;
       return result;

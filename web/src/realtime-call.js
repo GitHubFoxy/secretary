@@ -111,8 +111,11 @@ export function realtimeCall(api, context, update, fail) {
     if (closed) return;
     if (kind === 'ready' && utterances) live = gemini = false;
     if (parentTurnId && (parentTurnId !== turnId || closedLocal.has(parentTurnId))) return;
-    if (kind === 'secretaryStart') {
-      if (id && id === turnId && pending && !closedLocal.has(id)) localTurn = id;
+    if (kind === 'devicePending' || kind === 'secretaryStart') {
+      if (id && id === turnId && !closedLocal.has(id)) {
+        localTurn = id;
+        state();
+      }
       return;
     }
     if (kind === 'secretaryEnd') {
