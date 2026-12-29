@@ -169,10 +169,16 @@
     pinned = distance() <= 32;
   }
 
+  let availableHeight;
   function layout() {
     if (!scroller || !content) return;
     content.style.paddingBottom = (bottomInset + 24) + 'px';
     if (loading || flight) return;
+    // WebView может уменьшить окно или перекрыть его клавиатурой.
+    // Если читали конец ленты, при сжатии важнее сохранить его, чем верх вопроса.
+    const height = scroller.clientHeight - bottomInset;
+    if (outgoing && pinned && height < availableHeight) releaseAnchor();
+    availableHeight = height;
     if (outgoing && !replyAnchor?.isConnected) replyAnchor = content.querySelector(`[data-message="${CSS.escape(outgoing)}"]`);
     if (replyAnchor?.isConnected) alignReply();
     else if (pinned) scroller.scrollTop = scroller.scrollHeight;
