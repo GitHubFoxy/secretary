@@ -3042,3 +3042,32 @@ test('Android кадры — обычный harness не получает дос
   expect(android.registrationFor(peer)).toBeUndefined();
   expect(calls.length).toBe(0);
 });
+
+for (const mode of [true,false]) test('Кадры меню изолированы от записи через инструменты, experimental='+mode, async () => {
+  const {sessions,android,calls,server,db,callTool,rpc} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.configure('codex','test',null);
+  const original = main.context.mcpToken;
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  main.send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  calls[0].start();
+  const token = calls[0].options.mcpToken;
+  const marker = Buffer.from('synthetic-menu-no-storage-'.repeat(8)).toString('base64');
+  const reply = await callTool(1,'reply_to_user',{text:marker});
+  expect(db.query('SELECT count(*) FROM events WHERE instr(json, ?) > 0').values(marker)).toEqual([[0]]);
+  expect(reply.isError).toBe(true);
+  expect((await callTool(1,'send_file',{path:marker})).isError).toBe(true);
+  expect((await rpc(1,'tools/list')).body.result.tools.map((v:any)=>v.name)).toEqual(['android_action']);
+  expect(calls[0].options.todoKey).toBeUndefined();
+  expect(token).not.toBe(original);
+  expect(sessions.authorizeMcp(1,'Bearer '+original)).toBe(false);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽'}}});
+  calls[0].options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
+  calls[0].end(true);
+  await flush();
+  expect(sessions.authorizeMcp(1,'Bearer '+token)).toBe(false);
+  expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
+});

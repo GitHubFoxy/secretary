@@ -573,6 +573,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       : isSecretary ? [...new Set([...sessions.harnesses, ...nodes.flatMap(n => n.harnesses)])] : sessions.harnesses;
     const textControl = transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.androidDiscovery;
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead, textControl ? android.textSchema : undefined);
+    if (transport !== 'internal' && isSecretary && secretary.frameToken)
+      return textControl ? tools.filter(tool => tool.name === 'android_action') : [];
     if (transport !== 'internal' && nodeId === null && !lead && !sessions.recallWorker(caller) &&
         (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
       for (const tool of jobTools) tools.push({ ...tool, call: async ({resolveTarget}: ToolContext, args: Record<string,unknown>) => {
