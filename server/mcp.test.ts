@@ -2828,3 +2828,16 @@ test('Android v3 не выдаёт управление уточнению, ко
   calls[1].answer('Готово');
   await flush();
 });
+
+test('Android v3 отзывает доступ при локальном ответе без запуска агента', () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  const events:object[] = [], cards:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const {registration} = android.register(phone,['org.example.catalog'],3)!;
+  sessions.get(1).send('Сразу обновляй, запомни это',[],false,false,undefined,[],crypto.randomUUID(),
+    undefined,false,{peer:event => cards.push(event)});
+  expect(cards[0]).toMatchObject({type:'ownerMemory'});
+  expect(calls).toHaveLength(0);
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+});

@@ -170,7 +170,7 @@ export class Session {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => {
       // Consent can arrive while a clarification is waiting for its receipt.
       if ('mode' in event && event.mode === 'steer' && 'plainMessage' in event && event.plainMessage)
-        this.revokeAndroidForSteer();
+        this.revokeAndroidAccess();
       this.publish(event, cursor);
     }, row.node_id === null && row.status === 'interrupted');
   }
@@ -228,7 +228,7 @@ export class Session {
     return page;
   }
 
-  private revokeAndroidForSteer() {
+  private revokeAndroidAccess() {
     this.turn?.android?.abort();
     const pending = this.prepareAndroidTurn?.();
     pending?.(undefined);
@@ -608,7 +608,7 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
-    if (mode === 'steer' && ownerInput) this.revokeAndroidForSteer();
+    if (mode === 'steer' && ownerInput) this.revokeAndroidAccess();
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
     if(ownerInput){
@@ -648,6 +648,7 @@ export class Session {
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
       })();
       if (events) {
+        if (ownerInput && !voice && !callId) this.revokeAndroidAccess();
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
         if(card) direct!({type:'ownerMemory',callId,...card});
