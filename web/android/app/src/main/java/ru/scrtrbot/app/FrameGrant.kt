@@ -1,0 +1,25 @@
+package ru.scrtrbot.app
+
+/** One grant, one launch and at most ten distinct owner-approved frames. */
+internal class FrameGrant {
+    private var next: String? = "open"
+    private val seen = mutableSetOf<String>()
+
+    fun begin(action: String, keys: Set<String>): Boolean {
+        if (action != next || !envelope.containsAll(keys)) return false
+        next = null // reserve before dispatch, including on failure or timeout
+        return true
+    }
+
+    fun opened() { next = "screenshot" }
+    fun distinct(digest: String) = seen.add(digest)
+    fun approved(forward: Boolean): Boolean {
+        if (!forward || seen.size >= 10) return false
+        next = "screenshot_next"
+        return true
+    }
+
+    companion object {
+        private val envelope = setOf("action", "target", "token", "expires", "id")
+    }
+}
