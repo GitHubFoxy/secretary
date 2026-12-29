@@ -1,3 +1,4 @@
+import type { Sessions } from './sessions';
 import type { Database } from 'bun:sqlite';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
 import { chatMessage } from './chat';
@@ -24,22 +25,60 @@ function tomorrow(zone:string, now:number) {
 
 // Only the Host operator grants exact questions. A publisher cannot add routes.
 export function grantKnowledge(db:Database,id:number,key:string,zone:string,questions:string[]) {
-  if (!specialist(db,id) || !/^[a-z][a-z0-9_-]{0,47}$/.test(key)) throw Error('Проверьте специалиста и ключ');
-  tomorrow(zone,Date.now());
+
   const routes = questions.map(normalize);
   if (!routes.length || routes.some(q=>q.length>300 || !q.split(' ').includes('завтра')))
     throw Error('Укажите полные вопросы на завтра');
-  const granted = db.query<{revision:number},[number,string,string,string]>(`
-    INSERT INTO knowledge_grants(specialist,key,zone,questions) VALUES(?,?,?,?)
-    ON CONFLICT(specialist,key) DO UPDATE SET zone=excluded.zone,questions=excluded.questions
-    WHERE questions IS NULL RETURNING revision`).get(id,key,zone,JSON.stringify(routes));
+  return grant(db,id,key,zone,routes,null);
+}
+
+export function grantDataset(db:Database,id:number,key:string,zone:string,labels:string[]) {
+  if (!Array.isArray(labels) || !labels.length || labels.length>8 ||
+      !labels.every(l=>typeof l==='string' && l.length<=64 && /^[а-яё]{3,}(?: [а-яё]{2,}){0,4}$/iu.test(l.trim())))
+    throw Error('Укажите от 1 до 8 коротких названий данных на русском языке');
+  return grant(db,id,key,zone,[],JSON.stringify([...new Set(labels.map(normalize))]));
+}
+
+// Old readers only see an empty list of exact questions for a dataset.
+function grant(db:Database,id:number,key:string,zone:string,questions:string[],labels:string|null) {
+  if (!Number.isSafeInteger(id) || !specialist(db,id) || typeof key!=='string' || !/^[a-z][a-z0-9_-]{0,47}$/.test(key))
+    throw Error('Проверьте специалиста и ключ');
+  if (typeof zone!=='string' || !zone) throw Error('Укажите часовой пояс');
+  try { tomorrow(zone,Date.now()); } catch { throw Error('Неизвестный часовой пояс'); }
+  const granted = db.query<{revision:number},[number,string,string,string,string|null]>(`
+    INSERT INTO knowledge_grants(specialist,key,zone,questions,labels) VALUES(?,?,?,?,?)
+    ON CONFLICT(specialist,key) DO UPDATE SET zone=excluded.zone,questions=excluded.questions,labels=excluded.labels
+    WHERE questions IS NULL RETURNING revision`).get(id,key,zone,JSON.stringify(questions),labels);
   if (!granted) throw Error('Сначала отзовите прежнее разрешение');
   return granted.revision;
 }
 
-export function revokeKnowledge(db:Database,id:number,key:string) {
+export function revokeKnowledge(db:Database,id:number,key:string,revision?:number) {
   return db.query(`UPDATE knowledge_grants SET questions=NULL,publication=NULL,revision=revision+1
-    WHERE specialist=? AND key=? AND questions IS NOT NULL`).run(id,key).changes;
+    WHERE specialist=? AND key=? AND questions IS NOT NULL AND revision=coalesce(?,revision)`)
+    .run(id,key,revision ?? null).changes;
+}
+
+export function knowledgeAccess(sessions:Sessions,cmd:any) {
+  const db = sessions.db;
+  const specialists = sessions.list().filter(row=>specialist(db,row.id) && !sessions.get(row.id).callTask)
+    .map(({id,name})=>({id,name:name || 'Специалист №'+id}));
+  if (cmd.type==='knowledgeGrant') {
+    if (!specialists.some(s=>s.id===cmd.id)) throw Error('Специалист недоступен');
+    sessions.get(cmd.id).requireAccess();
+    grantDataset(db,cmd.id,cmd.key,cmd.zone,cmd.labels);
+  } else if (cmd.type==='knowledgeRevoke') {
+    if (!Number.isSafeInteger(cmd.id) || typeof cmd.key!=='string' || !Number.isSafeInteger(cmd.revision) ||
+        !revokeKnowledge(db,cmd.id,cmd.key,cmd.revision)) throw Error('Доступ изменился. Обновите список');
+  }
+  const grants = db.query<Grant & {labels:string|null;expires:number|null},[]>(`
+    SELECT specialist,key,zone,questions,labels,revision,json_extract(publication,'$.expires') AS expires
+    FROM knowledge_grants WHERE questions IS NOT NULL`).all().flatMap(g=>{
+      const publisher = specialists.find(s=>s.id===g.specialist);
+      return publisher ? [{...publisher,key:g.key,zone:g.zone,revision:g.revision,expires:g.expires,
+        labels:g.labels && JSON.parse(g.labels),questions:g.labels ? null : JSON.parse(g.questions)}] : [];
+    });
+  return {specialists,grants};
 }
 
 function validDay(value:unknown) {

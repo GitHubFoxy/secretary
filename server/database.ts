@@ -82,6 +82,11 @@ export function openDatabase(path: string) {
     specialist INTEGER NOT NULL, key TEXT NOT NULL, zone TEXT NOT NULL, questions TEXT,
     revision INTEGER NOT NULL DEFAULT 0, publication TEXT, PRIMARY KEY(specialist,key)
   )`);
+  addColumn('knowledge_grants','labels TEXT');
+  db.run(`CREATE TRIGGER IF NOT EXISTS clear_knowledge_labels AFTER UPDATE OF questions ON knowledge_grants
+    WHEN NEW.questions IS NULL BEGIN
+      UPDATE knowledge_grants SET labels=NULL WHERE specialist=NEW.specialist AND key=NEW.key;
+    END`);
   db.run(`CREATE TRIGGER IF NOT EXISTS drop_knowledge AFTER DELETE ON sessions BEGIN
     DELETE FROM knowledge_grants WHERE specialist=OLD.id;
   END`);

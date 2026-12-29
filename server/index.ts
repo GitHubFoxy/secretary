@@ -1,3 +1,4 @@
+import { knowledgeAccess } from './knowledge';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
@@ -142,7 +143,14 @@ function requireReplyHost(cmd:any) {
 }
 // A tab can turn its own ordinary draft into a private command by adding a suffix.
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
+function ownerKnowledge(cmd:any) {
+  requireReplyHost(cmd);
+  return knowledgeAccess(sessions,cmd);
+}
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  knowledgeList: ownerKnowledge,
+  knowledgeGrant: ownerKnowledge,
+  knowledgeRevoke: ownerKnowledge,
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
@@ -325,7 +333,7 @@ const server = Bun.serve({
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
