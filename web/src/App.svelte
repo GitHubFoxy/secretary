@@ -834,8 +834,8 @@
       return;
     }
     const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
+    if (!immediate) sent.mode = 'steer';
     if (!video) {
-      if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
       message = '';
       images = [];

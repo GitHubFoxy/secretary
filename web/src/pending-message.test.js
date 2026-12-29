@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { splitQueue, queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
+import { deliveryCaption, splitQueue, queuedCaption, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
 
 test('обычное сообщение при ходе честно показывает, что ждёт конца ответа', () => {
   expect(queuedCaption(false)).toBe('Ждёт завершения хода');
@@ -125,4 +125,32 @@ test('отметка сохранения доступна в очереди т�
   ],'running');
   expect(waiting[0]).toMatchObject({acknowledged:true,receivedAt:100});
   expect(waiting[1].acknowledged).toBeFalsy();
+});
+
+test('очередь считает оригинал один раз, включая несколько кадров видео', () => {
+  const files = [{id:1,name:'a'}, {id:2,name:'b'}];
+  const frames = [{originalId:1}, {originalId:1}];
+  const waiting = (images,files) => splitQueue([{id:7,images,files}], 'running').waiting[0].images;
+  expect(waiting(frames, files.slice(0,1))).toEqual(files.slice(0,1));
+  expect(waiting([...frames,{originalId:2}],files)).toEqual(files);
+  expect(waiting([{originalId:3}],files)).toHaveLength(3);
+});
+
+test('вложения остаются в ленте от очереди до передачи, ошибки доступны в панели', () => {
+  const item = {id:7,clientMessageId:'photo',images:[{originalId:1}],files:[{id:1,file:true}],text:''};
+  for (const mode of [undefined, 'steer']) {
+    const {inline,waiting} = splitQueue([{...item,mode}], 'running');
+    expect(waiting).toHaveLength(0);
+    expect(inline[0]).toMatchObject({key:'photo',deliveryLabel:'В очереди',images:[...item.images,...item.files]});
+  }
+  expect(splitQueue([item],'interrupted').waiting[0].retry).toBe(true);
+  expect(splitQueue([item],'running',new Set(),true).waiting).toHaveLength(1);
+});
+
+test('загрузка оригиналов не означает сохранение на Host', () => {
+  const item = {images:[{},{}], uploadedCount:1};
+  expect(deliveryCaption(item, true)).toBe('Загрузка · 1/2');
+  expect(deliveryCaption({...item,uploadedCount:2}, true)).toBe('Ожидает отправки…');
+  expect(deliveryCaption({...item,dispatching:true}, true)).toBe('Жду подтверждения…');
+  expect(deliveryCaption({...item,error:'Отказ Host'}, true)).toBe('Отказ Host');
 });
