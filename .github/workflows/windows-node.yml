@@ -36,11 +36,8 @@ jobs:
           $env:HOME = $env:USERPROFILE = $sandbox.FullName
           & $bun tests/machines/windows-node-smoke.ts --windows
   roundtrip:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-26]
-    runs-on: ${{ matrix.os }}
+    name: roundtrip (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4

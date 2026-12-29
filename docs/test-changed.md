@@ -26,7 +26,9 @@ bun run test:changed --base refs/remotes/origin/main
 Для последовательной сверки из корня выполните
 `(cd server && bun test --timeout 10000) && bun run test:web && bun run check:build`.
 
-Каждый процесс получает временные HOME и TMPDIR. Родительское окружение
+Каждый процесс получает временные HOME и TMPDIR. На Linux нужны Python 3 и
+/proc. При отмене проверки Python забирает осиротевшие процессы тестов
+через PR_SET_CHILD_SUBREAPER и завершает их, в том числе после setsid. Родительское окружение
 ограничено PATH, LANG, TZ, CI и флагами профильных тестов. Исходники и сеть
 остаются общими. Для недоверенного кода используйте GitHub-hosted CI.
 Если локальный диск медленно синхронизирует SQLite, на Linux можно указать

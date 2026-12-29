@@ -50,33 +50,35 @@ test('verify запускает каждый файл один раз, ждёт 
   }
 });
 
-test('SIGTERM останавливает тест и удаляет временные каталоги', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'verify-stop-'));
-  try {
-    mkdirSync(join(root, 'server'));
-    writeFileSync(join(root, 'server/wait.test.ts'), `
-      import { test } from 'bun:test';
-      test('wait', async () => {
-        // Отдельная группа держит stderr открытым, пока её не остановит verify.
-        Bun.spawn(['/bin/sleep', '10'], {detached:true, stderr:'inherit'});
-        await Bun.write('ready.tmp', process.env.TMPDIR);
-        require('node:fs').renameSync('ready.tmp', 'ready');
-        await Bun.sleep(20000);
-      });
-    `);
-    const child = Bun.spawn([process.execPath, join(import.meta.dir, 'verify.ts'), 'server'], {cwd:root});
-    const ready = join(root, 'server/ready');
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  test.skipIf(process.platform !== 'linux')(signal + ' останавливает сироту setsid и удаляет временные каталоги', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'verify-stop-'));
     try {
-      while (!existsSync(ready) && child.exitCode === null) await Bun.sleep(10);
-      const dir = await Bun.file(ready).text();
-      process.kill(child.pid, 'SIGTERM');
-      expect(await child.exited).toBe(143);
-      expect(dir.length).toBeGreaterThan(0);
-      expect(existsSync(dir)).toBe(false);
+      mkdirSync(join(root, 'server'));
+      writeFileSync(join(root, 'server/wait.test.ts'), `
+        import { test } from 'bun:test';
+        test('wait', async () => {
+          // Отдельная группа держит stderr открытым, пока её не остановит verify.
+          await Bun.spawn(['setsid', 'sh', '-c', "trap '' INT TERM; sleep 10 &"], {stderr:'inherit'}).exited;
+          await Bun.write('ready.tmp', process.env.TMPDIR);
+          require('node:fs').renameSync('ready.tmp', 'ready');
+          await Bun.sleep(20000);
+        });
+      `);
+      const child = Bun.spawn([process.execPath, join(import.meta.dir, 'verify.ts'), 'server'], {cwd:root});
+      const ready = join(root, 'server/ready');
+      try {
+        while (!existsSync(ready) && child.exitCode === null) await Bun.sleep(10);
+        const dir = await Bun.file(ready).text();
+        process.kill(child.pid, signal);
+        expect(await child.exited).toBe(signal === 'SIGINT' ? 130 : 143);
+        expect(dir.length).toBeGreaterThan(0);
+        expect(existsSync(dir)).toBe(false);
+      } finally {
+        if (child.exitCode === null) child.kill();
+      }
     } finally {
-      if (child.exitCode === null) child.kill();
+      rmSync(root, {recursive:true, force:true});
     }
-  } finally {
-    rmSync(root, {recursive:true, force:true});
-  }
-});
+  });
+}
