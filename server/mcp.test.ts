@@ -2948,3 +2948,26 @@ test('Android v3: сообщение из очереди не получает �
   calls[1].answer('Второй ответ');
   await flush();
 });
+
+test('Android v3: ожидание выбора модели отзывает резерв до повторного запуска', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const phone = (_:object) => {};
+  const {registration} = android.register(phone,['org.example.catalog'],3)!;
+  let waiting = true;
+  const policy = main['switches']!;
+  policy.requiresRoute = () => waiting;
+  policy.check = async () => ({delay:0});
+  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:registration});
+  await flush();
+  expect(calls).toHaveLength(0);
+  expect(android.registrationFor(phone)).toBeUndefined();
+  waiting = false;
+  main.resumePending();
+  calls[0].start();
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  calls[0].answer('Отказ');
+  await flush();
+});

@@ -95,6 +95,8 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
+type AndroidGrant = (turn:AbortSignal | undefined) => void;
+
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
@@ -141,7 +143,7 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
-  private direct = new WeakMap<Message, ((turn:AbortSignal | undefined) => void) | undefined>();
+  private direct = new WeakMap<Message, AndroidGrant | undefined>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
@@ -932,38 +934,46 @@ export class Session {
     const token = ++this.checking;
     const pending = this.switchOffer;
     const { items, delay } = this.queue.select(pending ? 'next' : mode, pending?.queueId);
-    if (delay) return this.scheduleRetry(items, delay);
-    if (!items.length) {
-      if (!this.queue.length) return;
-      if (this.info.status !== 'interrupted') this.setStatus('interrupted');
-      return;
-    }
-    const source = this.switches?.source(this.row);
-    if (!this.switches || this.row.node_id !== null || (!source && !pending && !this.switches.requiresRoute(this.row))) return this.runTurn(items,false);
-    const item = items[0];
-    const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
-      !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&
-      this.switches?.source(this.row) === source;
-    const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
-      !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
-      !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
-    this.probing = true;
-    const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
-    if (token === this.checking) this.probing = false;
-    if (!result) return;
-    if (!valid()) {
-      if ('release' in result) result.release();
-      return;
-    }
-    if ('delay' in result) {
-      this.setStatus('interrupted');
-      if (result.delay) this.scheduleRetry([item],result.delay);
-      else this.queue.publishQueue();
-      return;
-    }
+    // Take the reservation before any asynchronous model check. A later selection
+    // of the same queue item must not inherit the original socket's authority.
+    const grant = items.length === 1 ? this.direct.get(items[0]) : undefined;
+    if (grant) this.direct.set(items[0],undefined);
     try {
-      await this.runTurn([item],false,result);
-    } finally { result.release(); }
+      if (delay) return this.scheduleRetry(items, delay);
+      if (!items.length) {
+        if (!this.queue.length) return;
+        if (this.info.status !== 'interrupted') this.setStatus('interrupted');
+        return;
+      }
+      const source = this.switches?.source(this.row);
+      if (!this.switches || this.row.node_id !== null || (!source && !pending && !this.switches.requiresRoute(this.row))) return await this.runTurn(items,false,undefined,grant);
+      const item = items[0];
+      const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
+        !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&
+        this.switches?.source(this.row) === source;
+      const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
+        !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
+        !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
+      this.probing = true;
+      const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
+      if (token === this.checking) this.probing = false;
+      if (!result) return;
+      if (!valid()) {
+        if ('release' in result) result.release();
+        return;
+      }
+      if ('delay' in result) {
+        this.setStatus('interrupted');
+        if (result.delay) this.scheduleRetry([item],result.delay);
+        else this.queue.publishQueue();
+        return;
+      }
+      try {
+        await this.runTurn([item],false,result,grant);
+      } finally { result.release(); }
+    } finally {
+      grant?.(undefined);
+    }
   }
 
   private isolatedPilot(item: Message | undefined, run:Turn, direct:boolean, startedAt: number) {
@@ -1000,7 +1010,7 @@ export class Session {
   }
 
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
-  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}) {
+  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}, grant?:AndroidGrant) {
     const substitute = selection?.substitute;
     const target = substitute ? {
       ...this.row, harness:selection.route.harness, model:selection.route.model,
@@ -1024,7 +1034,7 @@ export class Session {
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
-    const acceptAndroid = this.androidDiscovery && !claim.recovering ? this.direct.get(items[0]) : undefined;
+    const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -1262,7 +1272,6 @@ export class Session {
         } else completed = await run(options, text, images);
       } finally {
         turn.android?.abort();
-        acceptAndroid?.(undefined);
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
