@@ -87,8 +87,9 @@ export class AndroidControl {
         return {status,screen,elements};
       }
     }
-    if (status === 'blocked') {
+    if (status === 'blocked' || status === 'unverified') {
       const reason = action === 'inspect' && turn === this.owner && this.available(turn) && inspectionReason(data?.reason);
+      if (status === 'unverified') this.uncertain = true;
       return reason ? {status, reason} : {status};
     }
     this.uncertain = true;

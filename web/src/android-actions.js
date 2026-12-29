@@ -18,7 +18,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
           return {status:'blocked'};
       }
       const {status, screen, elements, reason} = await plugin.execute({...frame, token});
-      if (scoped && frame.action === 'inspect' && status === 'blocked' && inspectionReason(reason))
+      if (scoped && frame.action === 'inspect' && (status === 'blocked' || status === 'unverified') && inspectionReason(reason))
         return {status, reason};
       if (scoped && status === 'verified') {
         if (!screen || !Array.isArray(elements)) return {status:'unverified'};

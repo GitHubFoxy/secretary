@@ -409,7 +409,7 @@ test('inspect передаёт только код отказа, без текс
   const client = androidActions({
     addListener:async () => ({remove(){}}), disable:async () => {},
     enable:async ({token}) => ({token,protocol:4,installed:[],allApps:true}),
-    execute:async () => ({status:'blocked',reason,raw:'private',elements:['private']}),
+    execute:async () => ({status:reason==='expired'?'unverified':'blocked',reason,raw:'private',elements:['private']}),
   }, async cmd => {
     if (cmd.type === 'androidCheck') return {allowed:true};
     if (cmd.type === 'androidState') return {registration:'once'};
@@ -420,8 +420,14 @@ test('inspect передаёт только код отказа, без текс
   await inspect('1');
   reason = 'private';
   await inspect('2');
+  reason = 'not_ready';
+  await inspect('3');
+  reason = 'expired';
+  await inspect('4');
   expect(replies).toEqual([
     {type:'androidReply',id:'1',status:'blocked',reason:'screen_changed'},
     {type:'androidReply',id:'2',status:'blocked'},
+    {type:'androidReply',id:'3',status:'blocked',reason:'not_ready'},
+    {type:'androidReply',id:'4',status:'unverified',reason:'expired'},
   ]);
 });
