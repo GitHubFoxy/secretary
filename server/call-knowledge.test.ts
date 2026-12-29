@@ -45,7 +45,7 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     if(text==='Длинный') return 'Начало. '+'Хвост. '.repeat(60);
     if(text==='Повтор') return '';
     if(text==='Ошибка') throw Error('Приватная ошибка');
-    return lookup(stream,callId,id,text);
+    return lookup(stream,callId,id,text,action);
   });
   const llm=route==='pag'?'voice-pag/sample':'dialogue';
   let transcript:Promise<string>=Promise.resolve(question);

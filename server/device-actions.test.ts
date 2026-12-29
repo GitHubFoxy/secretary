@@ -22,7 +22,7 @@ test('Только однозначные действия, без подста�
   expect(deviceRequest('Какой кондиционер купить?')).toBeUndefined();
 });
 
-function fixture(scenario='',allow='video,cool'){
+function fixture(scenario='',allow='video,cool',gate?:Promise<void>){
   const dir=mkdtempSync(join(tmpdir(),'virtual-actions-'));
   const db=openDatabase(':memory:');
   const sent:string[]=[],answers:string[]=[];
@@ -31,6 +31,7 @@ function fixture(scenario='',allow='video,cool'){
     sent.push(text);
     options.onDispatching();
     options.onAccepted();
+    if(gate) await gate;
     options.onEvent({type:'result',result:'Штатный ответ'});
     return true;
   }},onEvent(_,event){
@@ -149,4 +150,63 @@ test('Отмена от исходного клиента не откатыва�
   expect(f.answers.join(' ')).toContain('охлаждение подтверждено');
   expect(f.answers.join(' ')).toContain('LG — отменено');
   expect(f.sent).toHaveLength(0);
+});
+
+test('После голосового перебивания отмена относится к действию, не к задаче агента',async()=>{
+  using f=fixture('slow');
+  const {VoiceCalls}=await import('./calls');
+  const {voiceKnowledge}=await import('./voice-knowledge');
+  const calls=new VoiceCalls(f.db,()=>{});
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID()};
+  calls.start(cmd,f.peer);
+  const call=calls.requireActive(cmd,f.peer);
+  const spoken:string[]=[];
+  const route=voiceKnowledge(calls,f.sessions,cmd,f.peer,text=>spoken.push(text));
+  function say(text:string){
+    const id=crypto.randomUUID();
+    call.turnIds.add(id);
+    return route(text,id);
+  }
+  const done=f.answer();
+  expect(say(request)).toBe('');
+  await Bun.sleep(70);
+  route.cancel();
+  expect(await done).toContain('отменено');
+  const cancel=f.answer();
+  expect(say('Отмени')).toBe('');
+  expect(await cancel).toContain('LG — отменено');
+  expect(await cancel).toContain('охлаждение подтверждено');
+  expect(spoken).toHaveLength(1);
+  expect(say('Отмени')).toBeNull();
+  calls.close(f.peer);
+});
+
+test('Отмена устройства через steer не направляется занятому агенту',async()=>{
+  const gate=Promise.withResolvers<void>();
+  using f=fixture('slow','video,cool',gate.promise);
+  f.send();
+  f.send('Сочини сказку');
+  await Bun.sleep(0);
+  expect(f.main.busy).toBeTrue();
+  const result=f.answer();
+  f.main.send('Отмени',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:f.peer,steer:true});
+  await result;
+  await Bun.sleep(5);
+  expect(f.answers.join(' ')).toContain('LG — отменено');
+  expect(f.main.queue.length).toBe(0);
+  gate.resolve();
+  await Bun.sleep(5);
+  expect(f.sent).toHaveLength(1);
+});
+
+test('Остановка сессии до завершения не запускает отложенную озвучку',async()=>{
+  using f=fixture('slow');
+  const spoken:string[]=[];
+  const result=f.answer();
+  f.main.callKnowledge({peer:f.peer},crypto.randomUUID(),crypto.randomUUID(),request,{
+    signal:new AbortController().signal,active:()=>true,reply:text=>spoken.push(text),
+  });
+  f.sessions.stop(1);
+  expect(await result).toContain('отменено');
+  expect(spoken).toHaveLength(0);
 });

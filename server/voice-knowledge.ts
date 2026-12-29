@@ -2,7 +2,7 @@ import type {VoiceCalls} from './calls';
 import {SECRETARY_ID} from './session-id';
 
 type Send = (event:object)=>void;
-export type VoiceActions = {pending?:()=>void; end?:()=>void; signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
+export type VoiceActions = {interrupted?:boolean; pending?:()=>void; end?:()=>void; signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
 type VoiceSession = {
   callKnowledge(context:{peer:Send},callId:string,id:string,text:string,actions?:VoiceActions):string|null;
 };
@@ -19,11 +19,15 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
   let context = {peer:send};
   let last:string|undefined;
   let pending:AbortController|undefined;
+  // A new microphone turn interrupts before its transcript arrives.
+  let interrupted=false, running=false;
 
   function cancel(id?:string) {
     if (id!==undefined && last!==id) return;
     // A new microphone turn preserves completed answers for follow-up questions.
     if (pending || id!==undefined) context={peer:send};
+    if(running) interrupted=true;
+    running=false;
     pending?.abort();
     pending=undefined;
   }
@@ -34,6 +38,8 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
     active.finalized.add(turnId);
     cancel();
     last=turnId;
+    const previous=interrupted;
+    interrupted=false;
     const session=sessions.get(SECRETARY_ID);
     if (!speak || !text.trim()) return session.callKnowledge(context,cmd.callId,turnId,text);
 
@@ -46,6 +52,7 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
     let accepted=false;
     const reply=(answer:string)=>{
       if (!accepted || !current() || !answer.trim()) return;
+      running=false;
       pending=undefined;
       speak(answer,turnId);
     };
@@ -54,7 +61,9 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
         if(current()) send({type:'realtime',kind,callId:cmd.callId,streamId:cmd.streamId,turnId});
       };
       const result=session.callKnowledge(context,cmd.callId,turnId,text,{signal,active:current,reply,
-        pending:()=>status('devicePending'),end:()=>status('secretaryEnd')});
+        interrupted:previous,
+        pending:()=>{running=true;status('devicePending');},
+        end:()=>{if(current()){running=false;status('secretaryEnd');pending=undefined;}}});
       accepted=result==='';
       if (!accepted && pending===action) pending=undefined;
       return result;

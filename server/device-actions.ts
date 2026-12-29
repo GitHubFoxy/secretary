@@ -16,7 +16,7 @@ export function recoverDevices(db:Database) {
   db.run('DELETE FROM pending_device_actions');
 }
 
-type Request = Action[] | 'cancel' | 'refuse';
+type Request = Action[] | 'cancel' | 'refuse' | 'interrupted';
 
 // Only positive imperatives in the closed grammar can produce actions.
 // Unparsed clauses (including a negation in either half) invalidate the whole plan.
@@ -55,20 +55,28 @@ export function virtualRoom() {
 }
 
 export class DeviceActions {
-  private pending?: {peer:object; stop:AbortController};
+  private pending?: {peer:object; callId?:string; stop:AbortController};
   private devices:VirtualDevices;
+  private lastCall=new WeakMap<object,{callId:string; result:Promise<string>}>();
   constructor(){
     const allowed=(process.env.SECRETARY_FAST_ALLOW ?? '').split(',');
     this.devices=new VirtualDevices(allowed.every((x):x is Action=>x==='video'||x==='cool') ? allowed : [],virtualRoom());
   }
-  parse(text:string,peer:object){
+  parse(text:string,peer:object,callId?:string,interrupted=false){
     const request=deviceRequest(text);
-    if(request!=='cancel' || this.pending?.peer===peer) return request;
+    if(request!=='cancel') return request;
+    if(interrupted) return 'interrupted';
+    if(this.pending?.peer===peer && this.pending.callId===callId) return request;
   }
   cancel(peer?:object){
     if(!peer || peer===this.pending?.peer) this.pending?.stop.abort();
   }
-  async execute(request:Request,peer:object,authorized:()=>boolean,lifetime?:AbortSignal) {
+  async execute(request:Request,peer:object,authorized:()=>boolean,lifetime?:AbortSignal,callId?:string) {
+    if(request==='interrupted'){
+      const previous=this.lastCall.get(peer);
+      this.lastCall.delete(peer);
+      return previous && previous.callId===callId ? previous.result : 'Имитация. Результат отмены не подтверждён.';
+    }
     if(request==='refuse') return 'Имитация. Команда неоднозначна или содержит ограничение. Ничего не включено.';
     if(request==='cancel'){
       this.cancel(peer);
@@ -76,10 +84,12 @@ export class DeviceActions {
     }
     if(this.pending) return 'Имитация. Предыдущая проверка ещё идёт. Новую команду не запускал.';
     const stop=new AbortController();
-    this.pending={peer,stop};
+    this.pending={peer,stop,callId};
     const signal=lifetime ? AbortSignal.any([lifetime,stop.signal]) : stop.signal;
     try {
-      return await this.devices.run(request,signal,authorized);
+      const result=this.devices.run(request,signal,authorized);
+      if(callId) this.lastCall.set(peer,{callId,result});
+      return await result;
     } catch {
       return 'Имитация. Не удалось подтвердить результат. Автоматического повтора не будет.';
     } finally { this.pending=undefined; }

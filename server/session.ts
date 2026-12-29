@@ -551,7 +551,11 @@ export class Session {
 
   private readonly devices = process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : undefined;
 
-  cancelDevices(peer?:object) { this.devices?.cancel(peer); }
+  private actionGeneration=0;
+  cancelDevices(peer?:object) {
+    if(!peer) this.actionGeneration++;
+    this.devices?.cancel(peer);
+  }
 
   // Reserve the existing delivery ID before any asynchronous work. A lost
   // acknowledgement must never recreate an action, even after a restart.
@@ -559,7 +563,7 @@ export class Session {
     receipt:Extract<ReturnType<typeof prepareReceipt>,{replay:false}>,callId?:string,voice?:VoiceActions,draftId?:string) {
     if (!this.devices || this.id!==SECRETARY_ID || this.row.node_id!==null || !fastEnabled(this.db)) return false;
     if(memoryRequest(text)) return false;
-    const request=this.devices.parse(callId ? text : knowledgeInput(text),peer);
+    const request=this.devices.parse(callId ? text : knowledgeInput(text),peer,callId,voice?.interrupted);
     if (!request) return false;
     const input={type:'user',knowledge:true,clientMessageId:id,callId,message:{role:'user',content:text}};
     const {cursor,cleared}=this.db.transaction(()=>{
@@ -570,10 +574,11 @@ export class Session {
       return {cursor:writeEvent(this.db,this.id,input),cleared};
     })();
     this.facts.ownerMemory.rememberInput(peer,'');
-    const authorized=()=> !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
+    const generation=this.actionGeneration;
+    const authorized=()=>generation===this.actionGeneration && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
       (!voice || (!voice.signal.aborted && voice.active()));
     voice?.pending?.();
-    const result=this.devices.execute(request,peer,authorized,voice?.signal);
+    const result=this.devices.execute(request,peer,authorized,voice?.signal,callId);
     if(cleared) this.publish({type:'draftChanged',...cleared});
     this.publish(input,cursor);
     void result.then(text=>{
@@ -704,7 +709,7 @@ export class Session {
     let cleared: ReturnType<typeof acceptDraft>;
     if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
       const target=speechTarget as import('./queue').SpeechTarget | undefined;
-      if(direct && !immediate && !mode && typeof ownerInput==='object') {
+      if(direct && (!mode || chatSteer) && typeof ownerInput==='object') {
         const legacy:VoiceActions|undefined=voice && callId && target?.signal && !target.localReply ? {
           signal:target.signal,active:()=>!target.signal!.aborted,
           reply:text=>{
