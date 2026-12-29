@@ -7,7 +7,7 @@ models=${1:?Укажите каталог с подкаталогами asr и t
 output=$(mktemp -d /tmp/secretary-audio.XXXXXXXX)
 echo "Результаты в $output"
 mkdir "$output/code"
-git archive HEAD server web/src scripts tests/voice-heldout.{json,sha256} | tar -xf - -C "$output/code"
+git archive HEAD server web/src scripts tests/voice{,4}-heldout.{json,sha256} | tar -xf - -C "$output/code"
 git rev-parse HEAD > "$output/revision"
 printf '127.0.0.1 localhost\n' > "$output/hosts"
 printf 'test:x:%s:%s:test:/tmp/home:/bin/bash\n' "$(id -u)" "$(id -g)" > "$output/passwd"
@@ -25,7 +25,22 @@ audio() {
     --ro-bind "$(command -v bun)" /tools/bun --setenv SECRETARY_TEST_LOCAL_AUDIO 1 \
     --setenv HOME /tmp/home --setenv PATH /tools:/usr/bin --chdir /project bun "$@"
 }
-(cd "$output/code" && sha256sum -c tests/voice-heldout.sha256)
+(cd "$output/code" && sha256sum -c tests/voice{,4}-heldout.sha256)
+if [[ ${3:-} == paired ]]; then
+  mkdir "$output/base"
+  git archive 839f3c29a686d723b1ca3ec7586845f667a4804c server web/src scripts | tar -xf - -C "$output/base"
+  cp "$output/code/scripts/bench-voice-ws.ts" "$output/base/scripts/"
+  for corpus in voice voice4; do
+    file="tests/$corpus-heldout.json"
+    audio scripts/voice-samples.ts "$file" "/run/$corpus"
+    for variant in base code; do
+      audio "/run/$variant/scripts/bench-knowledge-heldout.ts" "$file" "/run/$corpus/results.json" |
+        tee "$output/$corpus-$variant.jsonl"
+    done
+  done
+  audio scripts/bench-voice-ws.ts --paired /run/base /run/paired "${2:-30}"
+  exit
+fi
 audio scripts/voice-samples.ts tests/voice-heldout.json /run/samples
 audio scripts/bench-knowledge-heldout.ts tests/voice-heldout.json /run/samples/results.json | tee "$output/paired.jsonl"
 audio scripts/bench-voice-ws.ts "${2:-3}" /run | tee "$output/channels.jsonl"
