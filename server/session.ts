@@ -1,3 +1,4 @@
+import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
 import {CALL_RESULT_PROMPT, CONVERSATION_PROMPT} from './persona';
@@ -598,7 +599,9 @@ export class Session {
     let cleared: ReturnType<typeof acceptDraft>;
     if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
       const target=speechTarget as import('./queue').SpeechTarget | undefined;
-      const card=direct && this.facts.ownerMemory.preview(direct,text,callId,message=>{
+      const shortcut=direct && ownerShortcut(text);
+      if (shortcut) this.facts.ownerMemory.rememberInput(direct!, '');
+      const card=shortcut ? {message:'Показываю кнопку «'+shortcut.label+'».'} : direct && this.facts.ownerMemory.preview(direct,text,callId,message=>{
         this.emit({type:'owner_reply',text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
@@ -608,14 +611,15 @@ export class Session {
         receipt!.commit(null);
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
         return [
-          { type:'user', message:{role:'user',content:card ? 'Личная память' : text}, clientMessageId, callId },
+          { type:'user', message:{role:'user',content:card && !shortcut ? 'Личная память' : text}, clientMessageId, callId },
           ...(!card ? [{ type:'owner_reply', text:answer, callId }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
       })();
       if (events) {
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
-        if(card) direct!({type:'ownerMemory',callId,...card});
+        if(shortcut) direct!({type:'ownerShortcut',callId,...shortcut});
+        else if(card) direct!({type:'ownerMemory',callId,...card});
         else if(peer) this.facts.ownerMemory.rememberInput(peer,'');
         if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
         return;

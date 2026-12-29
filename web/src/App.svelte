@@ -30,7 +30,7 @@
   import { createGeo } from './geo.svelte.js';
   import GeoCards from './components/GeoCards.svelte';
   import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
-  import OwnerMemory from './components/OwnerMemory.svelte';
+  import OwnerCard from './components/OwnerCard.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
   import { createVoiceDelivery } from './voice-delivery.js';
@@ -637,7 +637,7 @@
       if (msg.type === 'nodes') pendingNodes = msg;
       return;
     }
-    if (msg.type === 'ownerMemory') {
+    if (msg.type === 'ownerMemory' || msg.type === 'ownerShortcut') {
       if (!hostChanged && connected && (msg.callId ? activeCall?.callId===msg.callId : current?.secretary && !activeCall))
         memoryCard = msg;
       return;
@@ -1012,7 +1012,18 @@
     await decisions.send(id, offer, decision);
   }
 
-  function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  let profileStart = 'main';
+  function openShortcut(destination) {
+    if (!connected || hostChanged || !current?.secretary || profileOpen || settingsOpen || notesOpen || notesBusy ||
+        machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen) return;
+    memoryCard = null;
+    if (voiceMode) setCallView(destination === 'calls' ? 'full' : 'ball');
+    if (destination === 'notes') notesOpen = true;
+    if (destination === 'chats') drawerOpen = true;
+    if (destination === 'chat' && !voiceMode) openSettings();
+    if (destination === 'schedules' || (destination === 'calls' && !voiceMode)) openProfile(false, null, destination);
+  }
+  function openProfile(machines = false, agentId = null, start = 'main') { profileStart = start; profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1230,7 +1241,7 @@
     <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode}
       resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal || memoryCard)}>
       {#if memoryCard && !toolResult && !chatAction && !proposal}
-        {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
+        {#key memoryCard}<OwnerCard onopen={openShortcut} card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
       {/if}
       {#if toolResult}
         <section aria-label="Ответ инструмента" class="grid w-[min(86vw,350px)] min-w-0 gap-1 rounded-2xl bg-neutral-800 p-3 text-left text-sm text-white">
@@ -1264,7 +1275,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
@@ -1408,7 +1419,7 @@
             {/key}
           {/if}
           {#if memoryCard && !voiceMode && current?.secretary}
-            {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
+            {#key memoryCard}<OwnerCard onopen={openShortcut} card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
           <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}

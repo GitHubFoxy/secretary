@@ -2493,6 +2493,18 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       sessions.facts.ownerMemory.decide(owner,cards[0].token,true,new (await import('./memory')).Memory('/nonexistent'));
       await flush();
       expect(spoken.at(-1)).toBe('Запомнил.');
+      const open=crypto.randomUUID();
+      transcript='Открой заметки';
+      stream.audio(Buffer.alloc(9600).toString('base64'),open);
+      stream.commit(open);stream.commit(open);
+      if(route==='Native'){
+        receive('input_audio_buffer.committed',{item_id:open});
+        receive('conversation.item.input_audio_transcription.completed',{item_id:open,transcript});
+      }
+      await flush();
+      expect(output.filter(m=>m.type==='ownerShortcut')).toMatchObject([{destination:'notes'}]);
+      expect(spoken.at(-1)).toContain('Открыть заметки');
+      expect(JSON.stringify(prompts)).not.toContain('Открой заметки');
       expect(sessions.facts.ownerFacts().facts).toHaveLength(1);
     }
   }finally{rt.close(owner);voice.close(owner);}
