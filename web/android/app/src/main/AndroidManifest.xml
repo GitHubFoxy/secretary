@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <queries>
+        <package android:name="ru.scrtrbot.coupons" />
         <package android:name="org.telegram.messenger" />
         <package android:name="com.google.android.youtube" />
         <intent>
