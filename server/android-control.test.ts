@@ -233,6 +233,7 @@ test('v3 не раскрывает ответ без проверки, при с
   for (const reason of ['unchecked','second','empty','tree','private','duplicate']) {
     const {host,phone,events,run,reply} = setup(3);
     const first = snapshot();
+    first.elements.push({id:'back',label:'Назад',actions:['back']});
     const open = run('open');
     expect(host.check(phone,events[0].id).allowed).toBe(true);
     reply(first);
@@ -270,10 +271,58 @@ test('v3 передаёт только параметры шага и после
       expect(() => run(action,fields)).toThrow();
     } else {
       const next = snapshot();
+      next.elements.push({id:'back',label:'Назад',actions:['back']},
+        {id:'list',label:'Список',actions:['scroll_up','scroll_down']});
       reply(next);
       expect(await job).toMatchObject({status:'verified',...next});
       screen = next.screen;
     }
   }
   expect(events).toHaveLength(6);
+});
+
+test('v3 принимает карточку PublicWindow и навигацию с пустыми или явными actions', async () => {
+  for (const explicit of [true,false]) {
+    const {host,phone,events,run,reply} = setup(3);
+    const elements = [
+      {id:'title',label:'Купоны',actions:[]},
+      {id:'back',label:'Назад',actions:explicit ? ['back'] : []},
+      {id:'list',label:'Список',actions:explicit ? ['scroll_down','scroll_up'] : []},
+      {id:'item_1',label:'Острые крылья 5 шт., картофель фри, сырный соус · 249 ₽',actions:[]},
+    ];
+    let screen = '';
+    for (const action of ['inspect','scroll_down','scroll_up','back']) {
+      const job = run(action,screen ? {screen} : {});
+      const frame = events.at(-1);
+      expect(frame).not.toHaveProperty('element');
+      expect(host.check(phone,frame.id).allowed).toBe(true);
+      screen = crypto.randomUUID();
+      reply({screen,elements});
+      expect(await job).toMatchObject({status:'verified',screen,elements});
+      expect(() => run('click',{screen,element:'back'})).toThrow();
+    }
+  }
+});
+
+test('v3 не расширяет действия v2 и не принимает навигацию на товаре или дубли направлений', async () => {
+  for (const [protocol,id,actions] of [[2,'back',['back']],[3,'item_1',['back']],
+    [3,'list',['scroll_down','scroll_down']],[3,'list',['scroll_up','click']]] as const) {
+    const {host,phone,events,run,reply} = setup(protocol);
+    const job = run('inspect');
+    expect(host.check(phone,events[0].id).allowed).toBe(true);
+    reply({screen:crypto.randomUUID(),elements:[{id,label:'Список',actions}]});
+    expect(await job).toMatchObject({status:'unverified'});
+  }
+});
+
+test('v3 учитывает явно указанное направление прокрутки и отсутствие кнопки назад', async () => {
+  const {host,phone,events,run,reply} = setup(3);
+  const job = run('inspect');
+  expect(host.check(phone,events[0].id).allowed).toBe(true);
+  const screen = crypto.randomUUID();
+  reply({screen,elements:[{id:'list',label:'Список',actions:['scroll_down']}]});
+  expect(await job).toMatchObject({status:'verified'});
+  expect(() => run('scroll_up',{screen})).toThrow();
+  expect(() => run('back',{screen})).toThrow();
+  expect(events).toHaveLength(1);
 });

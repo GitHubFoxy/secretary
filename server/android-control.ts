@@ -9,17 +9,23 @@ type Screen = {screen:string; elements:Element[]};
 
 // Only Android can establish that a label comes from a public control or catalog.
 function publicFormat(label:string) {
-  return /^[\p{L}0-9 .,:!?'’"«»()%+&₽№×/–—-]+$/u.test(label) &&
+  return /^[\p{L}0-9 ·.,:!?'’"«»()%+&₽№×/–—-]+$/u.test(label) &&
     !/(?:[0-9][ .()-]*){6}|\/\//u.test(label) &&
     !/парол|оплат|плат[её]ж|разрешить|оформить заказ|код подтверждения|password|checkout|permission|\b(?:pay|otp|pin|cvv)\b/iu.test(label);
 }
 
-function validElement(value:any): value is Element {
+function validActions({id,label,actions}:Element, v3:boolean) {
+  if (v3 && id === 'back') return label === 'Назад' && actions.every(a => a === 'back');
+  if (v3 && id === 'list') return label === 'Список' && actions.every(a => a === 'scroll_down' || a === 'scroll_up');
+  return actions.every(a => a === 'click' || a === 'input');
+}
+
+function validElement(value:any, v3:boolean): value is Element {
   return value && typeof value.id === 'string' && elementId.test(value.id) &&
     typeof value.label === 'string' && value.label.length <= 120 && !!value.label.trim() &&
     !/[\p{C}\p{Zl}\p{Zp}]/u.test(value.label) && Object.keys(value).length === 3 &&
     Array.isArray(value.actions) && value.actions.length <= 2 &&
-    value.actions.every((a:unknown) => a === 'click' || a === 'input') &&
+    validActions(value,v3) &&
     new Set(value.actions).size === value.actions.length;
 }
 
@@ -57,6 +63,11 @@ export class AndroidControl {
         (targeted && !this.snapshot?.elements.some(e => e.id === element && e.actions.includes(action))) ||
         (action === 'input' && (typeof text !== 'string' || !search.test(text))))
       throw Error('Недопустимые параметры Android или устаревший экран');
+    if (target !== demoTarget && mutation && !targeted) {
+      const nav = this.snapshot?.elements.find(e => e.id === (action === 'back' ? 'back' : 'list'));
+      // PublicWindow can leave navigation actions implicit and check them locally.
+      if (!nav || (nav.actions.length && !nav.actions.includes(action))) throw Error('Навигация недоступна');
+    }
     return {...(mutation && {screen}), ...(targeted && {element}), ...(action === 'input' && {text})};
   }
 
@@ -65,7 +76,7 @@ export class AndroidControl {
       const {screen,elements} = data;
       if (Object.keys(data).length === 2 && typeof screen === 'string' && uuid.test(screen) &&
           this.seen.size < 1024 && !this.seen.has(screen.toLowerCase()) &&
-          Array.isArray(elements) && elements.length <= 100 && elements.every(validElement) &&
+          Array.isArray(elements) && elements.length <= 100 && elements.every((e:unknown) => validElement(e,target !== demoTarget)) &&
           (target === demoTarget || ((action === 'open' || elements.length > 0) &&
             elements.every((e:Element) => publicFormat(e.label)))) &&
           new Set(elements.map((e:Element) => e.id)).size === elements.length) {
