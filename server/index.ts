@@ -7,6 +7,7 @@ import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
+import { phoneCommand } from './android-command.js';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -179,9 +180,10 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps),
+  androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
-  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
+  androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -290,6 +292,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
         throw new Error('Доступ к отправке отозван');
     }
+    if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
@@ -301,7 +304,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send,androidRegistration:cmd.androidRegistration});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -343,7 +346,7 @@ const server = Bun.serve({
       connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', androidControl:3, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

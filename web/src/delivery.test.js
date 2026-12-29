@@ -748,3 +748,31 @@ test('удаление голосового комментария во врем
   expect(posts).toHaveLength(1);
   expect(commands).toHaveLength(0);
 },1500);
+
+test('Android v3 не переносит согласие в повтор после потери ACK и в очередь отправки', async () => {
+  const frames = [];
+  const delivery = createDelivery({onChange(){}, supportsReceipts:()=>true, request:async frame => {
+    frames.push(frame);
+    if (frames.length === 1) {
+      delivery.setReady(false);
+      setTimeout(() => delivery.setReady(true), 0);
+      throw Object.assign(Error('offline'), {disconnected:true});
+    }
+  }});
+  const send = id => delivery.send({id,sessionId:1,text:'Каталог',images:[]}, 'original');
+  await Promise.all([send('a'), send('b')]);
+  expect(frames.map(f => [f.clientMessageId,f.androidRegistration])).toEqual([
+    ['a','original'], ['a',undefined], ['b',undefined],
+  ]);
+});
+
+test('Android v4 не переносит согласие на новый сокет при переподключении до записи текста',async()=>{
+  const frames=[];
+  const delivery=createDelivery({onChange(){},supportsReceipts:()=>true,request:async frame=>frames.push(frame)});
+  const first=delivery.send({id:'first',sessionId:1,text:'Текст',images:[]},'phone');
+  delivery.setReady(false);
+  delivery.setReady(true);
+  await first;
+  await delivery.send({id:'direct',sessionId:1,text:'Задача',images:[]},'fresh');
+  expect(frames.map(f=>[f.clientMessageId,f.androidRegistration])).toEqual([['first',undefined],['direct','fresh']]);
+});

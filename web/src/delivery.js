@@ -65,10 +65,14 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     update(preparing.filter(row=>row!==item));
     item.images.forEach(image=>{ if (image.url) revoke(image.url); });
   }
+  let connectionEpoch = 0;
   function setReady(value) {
     if (!value) {
+      connectionEpoch++;
       for (const item of preparing) {
-        if (!canReplay(item) || !checks.has(item.id) || interrupted.has(item.id) ||
+        // Without a lookup endpoint, submit itself retries the protected write.
+        const inlineRetry = !lookup && supportsReceipts() && active.has(item.id);
+        if (!canReplay(item) || !(checks.has(item.id) || inlineRetry) || interrupted.has(item.id) ||
             !(item.dispatching || item.checking)) continue;
         let resolve;
         const promise = new Promise(done => { resolve = done; });
@@ -97,9 +101,12 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     return waiting;
   }
   function update(items) { preparing = items; onChange(items); }
-  async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false, reconciled} = {}) {
+  async function submit(sessionId, key, prepare, beginDispatch, {live = false, androidRegistration, cancelled = () => false, reconciled} = {}) {
     if (active.has(key)) return false;
     active.add(key);
+    // A grant belongs to the first live dispatch only. Never cache it with the retry payload.
+    if (!ready || deliveries.has(sessionId) || prepared.has(key)) androidRegistration = undefined;
+    const socket = connectionEpoch;
     const controller = new AbortController();
     uploads.set(key, controller);
     const replay = interrupted.has(key);
@@ -170,7 +177,9 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
         release(key);
         prepared.set(key, {command, host});
         try {
-          await request(command, 30000, checks.has(key) ? () => {
+          const frame = androidRegistration && socket === connectionEpoch ? {...command, androidRegistration} : command;
+          androidRegistration = undefined;
+          await request(frame, 30000, checks.has(key) ? () => {
             confirm(sessionId,key);
             void lookup(sessionId,key).catch(()=>{});
           } : undefined);
@@ -286,7 +295,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
     return {...(files.length && scope ? {uploadScope:scope} : {}), ...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
-  async function send(sent) {
+  async function send(sent, androidRegistration) {
     if (active.has(sent.id)) return;
     const pending = {...sent, checking:false, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
@@ -304,7 +313,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     let matched = false;
     const cancelled = () => !preparing.some(item => item.id === sent.id);
     try {
-      if (!await submit(sent.sessionId, sent.id, signal => prepareAttachments(pending, progress, cancelled, signal), beginDispatch, {cancelled, reconciled:() => { matched = true; }})) return;
+      if (!await submit(sent.sessionId, sent.id, signal => prepareAttachments(pending, progress, cancelled, signal), beginDispatch, {androidRegistration, cancelled, reconciled:() => { matched = true; }})) return;
       if (cancelled()) return;
       if (!matched && supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));

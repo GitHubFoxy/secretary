@@ -1,3 +1,4 @@
+import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
 import {localModel,type Submit} from './call-conversation';
 import { VoiceRequest, assignment, salutation, handoffPrompt, ordinaryAssignment } from './voice-command';
@@ -235,7 +236,7 @@ export class Cascade {
     const suggested = this.tools?.suggest(user)?.name;
     const command = user.replace(salutation,'');
     const direct = this.submit
-      ? this.model.asr===localModel || memoryRequest(user) || this.chat?.awaitingReminder() || sensitive(command) || !!suggested || this.bridge.isDictation(user)
+      ? this.model.asr===localModel || memoryRequest(user) || !!ownerShortcut(user) || this.chat?.awaitingReminder() || sensitive(command) || !!suggested || this.bridge.isDictation(user)
         || /(?:^|\s)напомни(?:те)?(?=[ ,.!?]|$)/iu.test(command) || assignment.test(command) || personalReference(command,this.delegated)
       : suggested === 'android_action' || suggested === 'delivery' || suggested === 'send';
     const instructions = this.submit ? conversationPrompt +
