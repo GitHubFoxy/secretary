@@ -119,7 +119,7 @@ export function realtimeCall(api, context, update, fail) {
       if (!id) return;
       openLocal.delete(id);
       closedLocal.add(id);
-      if (id === localTurn && !output.playing && !deferred.length) {
+      if (id === localTurn && (parentTurnId || (!output.playing && !deferred.length))) {
         localTurn = undefined;
         state();
       }

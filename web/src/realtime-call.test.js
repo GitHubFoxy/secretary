@@ -645,3 +645,17 @@ test('Отброшенное отражение не смещает время �
   for(let i=0;i<11;i++) input.frame(silence);
   expect(end).toBeLessThanOrEqual(beforeGap);
 });
+
+test('Два готовых отчёта одного поручения сохраняют порядок до окончания первого звука',()=>{
+  const m=mock({mode:'cascade'});
+  m.feed(speech,16);
+  m.feed(silence,32);
+  const [parentTurnId]=m.turns;
+  m.receive({kind:'done',turnId:parentTurnId});
+  for(const id of ['one','two']){
+    m.receive({...localChunk(id),parentTurnId});
+    m.receive({...localEnd(id),parentTurnId});
+  }
+  expect(m.sources.map(s=>s.at)).toEqual([0,0.1]);
+  m.call.stop();
+});
