@@ -1,84 +1,179 @@
 package ru.scrtrbot.app
 
 import android.app.AlertDialog
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.webkit.WebView
+import android.widget.TextView
 import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.WebViewListener
 import com.getcapacitor.annotation.CapacitorPlugin
+
+internal const val DEMO = "ru.scrtrbot.coupons"
+
+private data class Target(val key: String, val pkg: String, val title: String, val app: SelectedApp? = null)
+
+private val legacy = listOf(
+    Target("telegram", "org.telegram.messenger", "Telegram · открытие и жесты"),
+    Target("youtube", "com.google.android.youtube", "YouTube · открытие и жесты"),
+    Target("rostics_demo", DEMO, "Тестовые купоны · чтение каталога и корзины, поиск, добавление и навигация")
+)
 
 @CapacitorPlugin(name = "AndroidActions")
 class AndroidActionsPlugin : Plugin() {
-    private val packages = mapOf("telegram" to "org.telegram.messenger", "youtube" to "com.google.android.youtube")
-    private var enabled: ActionService? = null
-
-    private var generation = 0L
     private var dialog: AlertDialog? = null
     private var pending: PluginCall? = null
-    private var observed: ActionService? = null
-    private val disconnected: () -> Unit = {
-        val token = this.token
-        revoke()
-        if (token != null) notifyListeners("revoked", JSObject().put("token", token))
-    }
+    private var service: ActionService? = null
     private var token: String? = null
+    private var host: String? = null
+    private var allowed = emptyList<Target>()
+    private var allApps: ControlledApps<SelectedApp>? = null
+    private val consumed = mutableSetOf<String>()
+    private val navigation = object : WebViewListener() {
+        override fun onPageStarted(webView: WebView) { disconnected() }
+    }
+    private val preferences = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == "url" || key == null) disconnected()
+    }
+    private val disconnected: () -> Unit = {
+        val old = token
+        revoke()
+        if (old != null) notifyListeners("revoked", JSObject().put("token", old))
+    }
 
     private fun revoke() {
-        generation++
-        observed?.disconnectListeners?.remove(disconnected)
-        observed = null
+        val active = service ?: return
+        service = null
+        token = null
+        host = null
+        allowed = emptyList()
+        allApps = null
+        consumed.clear()
+        activity.getSharedPreferences("host", 0).unregisterOnSharedPreferenceChangeListener(preferences)
+        active.stopControl()
         dialog?.dismiss()
         dialog = null
         pending?.reject("Отменено")
         pending = null
-        token = null
-        enabled?.onInterrupt()
-        enabled = null
+    }
+
+    override fun handleOnPause() {
+        // The socket lives in the background WebView while the selected app is in front.
+        if (pending != null) revoke()
+        super.handleOnPause()
     }
 
     override fun handleOnDestroy() {
         revoke()
+        bridge.removeWebViewListener(navigation)
         super.handleOnDestroy()
     }
 
     private fun trusted(): Boolean {
         val page = Uri.parse(bridge.webView.url ?: return false)
-        val host = HostAddress.get(activity) ?: return false
-        return "${page.scheme}://${page.authority}" == host
+        return host != null && host == HostAddress.get(activity) && "${page.scheme}://${page.authority}" == host
+    }
+
+    private fun available(target: Target): Boolean = with(activity.packageManager) {
+        if (target.app != null) return SelectedApp.resolve(activity, target.pkg) == target.app
+        (target.pkg != DEMO || BuildConfig.CONTROL_LAB &&
+            checkSignatures(activity.packageName, DEMO) == PackageManager.SIGNATURE_MATCH) &&
+            getLaunchIntentForPackage(target.pkg)?.component?.packageName == target.pkg
+    }
+
+    @PluginMethod
+    fun controlInfo(call: PluginCall) {
+        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28))
     }
 
     @PluginMethod
     fun enable(call: PluginCall) = activity.runOnUiThread {
         revoke()
-        val version = generation
-        val service = ActionService.current
-        if (!trusted() || MainActivity.resumed !== activity || service == null) {
-            call.reject("Включите «Действия Secretary» в специальных возможностях Android")
-            return@runOnUiThread
+        val protocol = call.getInt("protocol")
+        if (protocol == 4 && Build.VERSION.SDK_INT < 28)
+            return@runOnUiThread call.reject("Для всех приложений нужен Android 9 или новее")
+        if (protocol != 2 && protocol != 3 && protocol != 4)
+            return@runOnUiThread call.reject("Обновите Host и интерфейс Secretary перед подключением")
+        val active = ActionService.current
+        val requestToken = call.getString("token")
+        host = HostAddress.get(activity)
+        if (!trusted() || MainActivity.resumed !== activity || active == null || !active.unlocked() || requestToken.isNullOrBlank()) {
+            return@runOnUiThread call.reject("Разблокируйте устройство и включите «Действия Secretary» в специальных возможностях Android")
         }
-        val requestToken = call.getString("token") ?: return@runOnUiThread call.reject("Обновите интерфейс Secretary")
-        token = requestToken
-        observed = service
-        service.disconnectListeners.add(disconnected)
+        val choices = when (protocol) {
+            4 -> emptyList()
+            3 -> SelectedApp.choices(activity).map { app ->
+                val pkg = app.component.packageName
+                Target(pkg, pkg, if (pkg == SelectedApp.ROSTICS) "Rostic’s · $pkg" else pkg, app)
+            }
+            else -> legacy.filter(::available)
+        }
+        if (protocol != 4 && choices.isEmpty()) return@runOnUiThread call.reject("Нет доступных приложений")
+        if (!active.beginConsent(disconnected)) return@runOnUiThread call.reject("Служба занята")
+        service = active
+        bridge.removeWebViewListener(navigation)
+        bridge.addWebViewListener(navigation)
+        activity.getSharedPreferences("host", 0).registerOnSharedPreferenceChangeListener(preferences)
         pending = call
-        dialog = AlertDialog.Builder(activity)
-            .setMessage("Разрешить этому Host открывать Telegram и YouTube и выполнять вертикальные жесты до отключения? Android даёт службе доступ к окнам. Secretary проверяет пакет и границы, не читает текст.")
-            .setNegativeButton("Отмена") { _, _ -> if (version == generation) revoke() }
-            .setOnCancelListener { if (version == generation) revoke() }
-            .setPositiveButton("Разрешить") { _, _ ->
-                if (version != generation || pending !== call) return@setPositiveButton
-                if (!trusted() || MainActivity.resumed !== activity || service !== ActionService.current) {
+        val checked = BooleanArray(choices.size)
+        val builder = AlertDialog.Builder(activity)
+        if (protocol == 4) {
+            builder.setTitle("Все приложения")
+                .setMessage("Разрешить Host $host управлять телефоном через специальные возможности на один запрос?\n\n" +
+                    "Доступ распространяется на все разрешённые приложения, включая те, которые вы установите после подтверждения. " +
+                    "Один пакет на запрос. Host сможет открыть приложение, нажимать кнопки навигации, прокручивать экран и вводить текст поиска. " +
+                    "Он получит распознанные кнопки и данные каталога. Список приложений не передаётся.\n\n" +
+                    "Секреты, платежи, системные приложения и разрешения исключены. " +
+                    "Чтобы отозвать доступ раньше, нажмите СТОП поверх приложения.")
+        } else {
+            builder
+                .setCustomTitle(TextView(activity).apply {
+                    val inset = (20 * resources.displayMetrics.density).toInt()
+                    setPadding(inset, inset, inset, inset / 2)
+                    textSize = 17f
+                    text = "Разрешить управление через специальные возможности?\n$host\n" +
+                        if (protocol == 3) "На один запрос. Host получит выбранные пакеты, кнопки и данные каталога. " +
+                            "Разрешаете открытие, навигацию и поиск? Отзыв кнопкой СТОП."
+                        else "Выберите приложения для текущего соединения. Чтобы отозвать доступ, нажмите СТОП."
+                })
+                .setMultiChoiceItems(choices.map { it.title }.toTypedArray(), checked) { d, _, _ ->
+                    (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = checked.any { it }
+                }
+        }
+        dialog = builder
+            .setNegativeButton("Отмена") { _, _ -> if (pending === call) revoke() }
+            .setOnCancelListener { if (pending === call) revoke() }
+            .setPositiveButton(if (protocol == 4) "Разрешить все" else "Разрешить") { _, _ ->
+                if (pending !== call) return@setPositiveButton
+                val selected = choices.filterIndexed { index, _ -> checked[index] }
+                if (!trusted() || MainActivity.resumed !== activity || (protocol != 4 && selected.isEmpty()) ||
+                    !selected.all(::available) || !active.showStop()) {
                     revoke()
                     return@setPositiveButton
                 }
                 dialog = null
                 pending = null
-                enabled = service
-                val installed = packages.filterValues { activity.packageManager.getLaunchIntentForPackage(it) != null }
-                call.resolve(JSObject().put("token", requestToken).put("installed", JSArray(installed.keys.toList())))
-            }.show()
+                token = requestToken
+                allowed = selected
+                val result = JSObject().put("token", requestToken).put("protocol", protocol)
+                    .put("installed", JSArray(selected.map { it.key }))
+                if (protocol == 4) {
+                    allApps = ControlledApps { pkg -> SelectedApp.resolve(activity, pkg) }
+                    result.put("allApps", true)
+                }
+                call.resolve(result)
+            }.show().also {
+                it.getButton(AlertDialog.BUTTON_POSITIVE).apply {
+                    isEnabled = protocol == 4
+                    filterTouchesWhenObscured = true
+                }
+            }
     }
 
     @PluginMethod
@@ -89,10 +184,39 @@ class AndroidActionsPlugin : Plugin() {
 
     @PluginMethod
     fun execute(call: PluginCall) = activity.runOnUiThread {
-        val service = enabled
-        val pkg = packages[call.getString("target")]
-        fun result(status: String) = call.resolve(JSObject().put("status", status))
-        if (!trusted() || pkg == null || service == null || token != call.getString("token") || service !== ActionService.current) result("blocked")
-        else service.execute(activity as MainActivity, pkg, call.getString("action").orEmpty(), ::result)
+        val active = service
+        val grant = token
+        val id = call.getString("id")
+        val expires = call.getLong("expires")
+        val command = ControlCommand(call.getString("action").orEmpty(), call.getString("screen"),
+            call.getString("element"), call.getString("text"))
+        fun blocked() = call.resolve(JSObject().put("status", "blocked"))
+        val key = call.getString("target") ?: return@runOnUiThread blocked()
+        if (active == null || grant == null || grant != call.getString("token") || !trusted() ||
+            id.isNullOrBlank() || id.length > 128 || expires == null || consumed.size >= 4096 ||
+            !consumed.add(id) || expires <= System.currentTimeMillis()) return@runOnUiThread blocked()
+
+        val apps = allApps
+        val target = if (apps == null) {
+            allowed.singleOrNull { it.key == key } ?: return@runOnUiThread blocked()
+        } else {
+            val app = apps.pin(key) ?: return@runOnUiThread blocked()
+            Target(key, key, key, app)
+        }
+        if (!command.valid(target.pkg == DEMO, target.app != null)) return@runOnUiThread blocked()
+        fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
+        fun canLeave(pkg: String): Boolean = pkg == activity.packageName ||
+            (apps?.canLeave(pkg) ?: allowed.any { it.pkg == pkg && available(it) })
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements ->
+            if (status == "verified") apps?.verified(key)
+            val result = JSObject().put("status", status)
+            if (screen != null) {
+                result.put("screen", screen)
+                result.put("elements", JSArray(elements.map {
+                    JSObject().put("id", it.id).put("label", it.label).put("actions", JSArray(it.actions))
+                }))
+            }
+            call.resolve(result)
+        }
     }
 }

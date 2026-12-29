@@ -50,6 +50,8 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const reauthorize = () => {
+        if (msg.params?.name === 'android_action' && sessions.get(callerId).jobItem !== turnItem)
+          throw Error('Ход изменился');
         if (['job_start','job_read'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
           throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
@@ -69,6 +71,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
           reauthorize();
           if (record && delegation) secretary.beginDelegation();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
+          if (msg.params.name === 'android_action') reauthorize();
           if (record && delegation) {
             const { id, status, delivery, queueId } = result;
             // An old UUID receipt can lack a queue id. Another message may own the current thread status.
@@ -91,5 +94,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
     },
   });
+  const android = options.android;
+  if (android) secretary.androidActions = android;
   return server;
 }

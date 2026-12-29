@@ -4,7 +4,9 @@ apply plugin: 'org.jetbrains.kotlin.android'
 android {
     namespace = "ru.scrtrbot.app"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures { buildConfig = true }
     defaultConfig {
+        buildConfigField "boolean", "CONTROL_LAB", "false"
         applicationId "ru.scrtrbot.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
@@ -18,6 +20,13 @@ android {
         }
     }
     buildTypes {
+        controlLab {
+            applicationIdSuffix ".lab"
+            versionNameSuffix "-control"
+            buildConfigField "boolean", "CONTROL_LAB", "true"
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'

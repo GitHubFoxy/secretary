@@ -90,7 +90,7 @@ export class OwnerMemory {
     const value=forget ? undefined : (named ? pair[2] : body).trim();
     if(!key || [...key].length>60 || value==='') return notice('Укажите короткую тему, например «Запомни цвет: синий».');
     const matches=facts.filter(f=>norm(f.key)===norm(key) || (forget && norm(f.value)===norm(key)));
-    if(matches.length>1) return notice('Есть несколько похожих названий. Уточните запись в профиле.');
+    if(matches.length>1) return notice('Есть несколько похожих названий. Скажите «Покажи память» и уточните название записи.');
     const current=matches[0];
     if(!current && (edit || forget)) return notice('Не нашёл эту тему. Скажите «Покажи память», чтобы проверить название.');
     if(value && facts.some(f=>norm(f.value)===norm(value))) return notice('Такой факт уже есть в памяти.');

@@ -21,3 +21,12 @@ test('для /improve показывает первое совпадение к�
   const commands = [skill, {...skill, path:'/user/SKILL.md'}, other, skill];
   expect(filterCommands(commands, 'Проверь /improve')).toEqual([skill, other]);
 });
+
+test('в основном чате /androi доступен без ответа Host и не дублирует его команды', () => {
+  const names = ['android apps', 'android off', 'android on'];
+  for (const commands of [[], [{name:'android apps'}, {name:'android off'}]]) {
+    expect(filterCommands(commands, '/androi', true).map(c => c.name)).toEqual(names);
+  }
+  expect(filterCommands([], '/androi', false)).toEqual([]);
+  expect(filterCommands([], 'текст /androi', true)).toEqual([]);
+});
