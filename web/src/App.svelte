@@ -475,6 +475,11 @@
   $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     request:current?.secretary && phoneRequest(message) ? message.trim() : '',
     eligible:!!current?.secretary && !voiceMode && !readOnly};
+  $: if (!profileOpen) profilePhone = false;
+  function openPhone() {
+    profilePhone = true;
+    openProfile();
+  }
   function onphone(mode) {
     if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
@@ -834,7 +839,7 @@
       current.status === 'running' || !!queue.length);
     if (route) {
       if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
-      if (route === 'profile') { openProfile(false, null, true); return; }
+      if (route === 'profile') { openPhone(); return; }
       onphone(route);
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
@@ -1064,7 +1069,7 @@
     await decisions.send(id, offer, decision);
   }
 
-  function openProfile(machines = false, agentId = null, control = false) { profilePhone = control; profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  function openProfile(machines = false, agentId = null) { profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1319,9 +1324,10 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen initialPhone={profilePhone} {phone} {onphone} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
+    initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}
@@ -1397,7 +1403,7 @@
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
       {#if current?.secretary && !voiceMode}
-        <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openProfile(false, null, true); }}>Управление телефоном →</button>
+        <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openPhone(); }}>Управление телефоном →</button>
       {/if}
       {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
