@@ -356,3 +356,136 @@ test('Локальный ответ ждёт конца реплики, пере
   expect(m.sources.length).toBe(2);
   m.call.stop();
 });
+
+const localChunk = (turnId, audio = btoa('\0\x10'.repeat(2400))) => ({kind:'secretaryAudio', turnId, audio});
+const localEnd = turnId => ({kind:'secretaryEnd', turnId});
+
+for (const model of ['gpt-realtime-mini', 'openai/gpt-live-1', 'google/gemini-live-1',
+  {mode:'cascade', llm:'voice-pag/qwen3.8-flash'}]) {
+  test(`Локальная речь: конец не обрезает PCM, поздние события не возвращают хвост, ${model.llm ?? model}`, () => {
+    const m = mock(model);
+    m.receive({kind:'ready', utterances:true});
+    m.feed(speech,12);
+    m.feed(silence,31);
+    expect(m.commits).toBe(0);
+    m.feed(silence,1);
+    expect(m.commits).toBe(1);
+    const [turnId] = m.turns;
+    m.receive(localChunk('one'));
+    m.receive(localChunk('one'));
+    m.receive(localEnd('one'));
+    expect(m.sources).toHaveLength(0);
+    m.receive({kind:'done',turnId});
+    m.receive(localEnd('one'));
+    m.receive(localChunk('one'));
+    expect(m.sources.map(s=>s.at)).toEqual([0,0.1]);
+    expect(m.sources.some(s=>s.stopped)).toBe(false);
+    m.feed(speech,10);
+    expect(m.sources.every(s=>s.stopped)).toBe(true);
+    m.receive(localChunk('one'));
+    m.feed(silence,32);
+    m.receive({kind:'done',turnId:m.turns[1]});
+    expect(m.sources).toHaveLength(2);
+    expect(m.played).toEqual([]);
+    expect(m.cancelled).toEqual([]);
+    m.call.stop();
+  });
+}
+
+test('Отмена отбрасывает отложенные блоки и запоздалые ответы нескольких реплик', () => {
+  const m = mock();
+  for (const id of ['one','two']) {
+    m.feed(speech,12);
+    m.feed(silence,32);
+    m.receive(localChunk(id));
+    m.call.cancel();
+  }
+  m.feed(speech,12);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns.at(-1)});
+  for (const id of ['one','two',...m.turns.slice(0,2)]) m.receive(localChunk(id));
+  expect(m.sources).toHaveLength(0);
+  m.receive(localChunk('next'));
+  expect(m.sources).toHaveLength(1);
+  m.call.stop();
+});
+
+test('Перебивание между блоками местного синтеза и повтор answer не возобновляют ответ', () => {
+  const m = mock();
+  m.receive(localChunk('one'));
+  m.sources[0].onended();
+  m.feed(speech,16);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[0]});
+  m.receive(localChunk('one'));
+  expect(m.sources).toHaveLength(1);
+  const event = {kind:'answer',turnId:'answer'};
+  expect(m.receive(event)).toBe(true);
+  m.receive({kind:'done',turnId:event.turnId});
+  expect(m.receive(event)).toBe(false);
+  m.call.stop();
+});
+
+test('Задержка до звука учитывает тихий блок и смещение первого сигнала внутри следующего', () => {
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive({kind:'audio',turnId,audio:btoa('\0\0'.repeat(2400))});
+  expect(m.updates.some(u=>u.latency)).toBe(false);
+  m.receive({kind:'audio',turnId,audio:btoa('\0\0'.repeat(1200)+'\0\x10')});
+  expect(m.updates.find(u=>u.latency).latency[1]).toBeGreaterThanOrEqual(150);
+  m.call.stop();
+});
+
+test('После done новая речь блокирует запоздалый синтез для предыдущего turnId', () => {
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[0]});
+  m.feed(speech,12);
+  m.receive(localChunk(m.turns[0]));
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[1]});
+  expect(m.sources).toHaveLength(0);
+  m.receive(localChunk(m.turns[1]));
+  expect(m.sources).toHaveLength(1);
+  m.call.stop();
+});
+
+test('Локальный звук не задерживает played облачного ответа и не повторяет его квитанцию', () => {
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive({...localChunk(turnId),kind:'audio'});
+  m.receive(localChunk('local'));
+  m.receive(localEnd('local'));
+  m.receive({kind:'done',turnId});
+  expect(m.sources).toHaveLength(1);
+  m.sources[0].onended();
+  expect(m.played).toEqual([turnId]);
+  expect(m.sources).toHaveLength(2);
+  m.sources[1].onended();
+  m.receive(localChunk('local'));
+  expect(m.sources).toHaveLength(2);
+  expect(m.played).toEqual([turnId]);
+  m.call.stop();
+});
+
+test('Локальный замер после done пропускает тихое начало и не повторяется на следующих блоках', () => {
+  const m = mock('voice-vercel/openai/gpt-live-1');
+  m.receive({kind:'ready',utterances:true});
+  m.feed(speech,12);
+  m.feed(silence,32);
+  m.receive({kind:'done',turnId:m.turns[0]});
+  m.receive(localChunk('local',btoa('\0\0'.repeat(2400))));
+  expect(m.updates.some(u=>u.latency)).toBe(false);
+  m.receive(localChunk('local'));
+  m.receive(localChunk('local'));
+  m.receive(localEnd('local'));
+  const timings = m.updates.filter(u=>u.latency);
+  expect(timings).toHaveLength(1);
+  expect(timings[0].latency[1]).toBeGreaterThanOrEqual(100);
+  m.call.stop();
+});
