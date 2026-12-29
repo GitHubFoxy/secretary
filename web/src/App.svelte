@@ -30,6 +30,7 @@
   import { createGeo } from './geo.svelte.js';
   import GeoCards from './components/GeoCards.svelte';
   import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
+  import OwnerMemory from './components/OwnerMemory.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
   import { createVoiceDelivery } from './voice-delivery.js';
@@ -96,6 +97,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
+  let memoryCard = null;
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
@@ -150,6 +152,7 @@
     });
     voiceOpenedAt = performance.now();
     activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
+    memoryCard = null;
   }
   function finishCall() {
     if (!activeCall) return;
@@ -161,6 +164,7 @@
     seenProposals.clear();
     realtime.stop();
     activeCall = null;
+    memoryCard = null;
     controller.abort(connected ? 'closed' : 'offline');
     // On disconnect the server closes this UUID. Never replay callEnd on another socket.
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
@@ -330,6 +334,7 @@
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
+    memoryCard = null;
     pendingNodes = undefined;
     connection.disconnect();
   }
@@ -406,7 +411,7 @@
     if (!cacheChat) return null;
     const position = messageList.readingPosition();
     return {
-      selected, sessions, replyHost:historyHost, queue, draft:message, position,
+      selected, sessions, replyHost:historyHost, queue, draft:current?.secretary && /запомни|забудь|памят/iu.test(message) ? '' : message, position,
       history:cacheHistory(position ? history : history.slice(-30)),
       hasMore:historyHasMore || (!position && history.length > 30),
       reports:[...reportState],
@@ -444,6 +449,7 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
+      memoryCard = null;
       pendingNodes = undefined;
       android.reset();
       geo.connect(null);
@@ -567,6 +573,7 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      memoryCard = null;
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
@@ -628,6 +635,11 @@
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
+      return;
+    }
+    if (msg.type === 'ownerMemory') {
+      if (!hostChanged && connected && (msg.callId ? activeCall?.callId===msg.callId : current?.secretary && !activeCall))
+        memoryCard = msg;
       return;
     }
     if (msg.type === 'android_action') return android.receive(msg);
@@ -789,6 +801,10 @@
     const attachments = remote ? [] : images;
     const text = video ? '' : message.trim();
     if (!video && !text && !attachments.length) return;
+    if (current.secretary && attachments.length && /^(?:секретарь[, ]+)?(?:запомни|забудь|(?:исправь|поправь|измени|сохрани) в памяти)|[,;.!—]\s*(?:и )?запомни/iu.test(text)) {
+      error = 'Отправьте команду памяти отдельно, без вложений.';
+      return;
+    }
     if (text === '/compact') {
       if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
       if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
@@ -1212,7 +1228,10 @@
 {#if voiceMode}
   {#key routeHost}
     <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode}
-      resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal)}>
+      resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal || memoryCard)}>
+      {#if memoryCard && !toolResult && !chatAction && !proposal}
+        {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
+      {/if}
       {#if toolResult}
         <section aria-label="Ответ инструмента" class="grid w-[min(86vw,350px)] min-w-0 gap-1 rounded-2xl bg-neutral-800 p-3 text-left text-sm text-white">
           <div class="flex items-center justify-between">
@@ -1387,6 +1406,9 @@
             {#key selected}
               <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
+          {/if}
+          {#if memoryCard && !voiceMode && current?.secretary}
+            {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
           <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}

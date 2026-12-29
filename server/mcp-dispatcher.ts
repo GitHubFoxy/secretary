@@ -123,7 +123,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       'commitments', 'Просьбы владельца за последние 7 суток и цепочки доставки. before — курсор следующей страницы.', {before:{type:'integer',minimum:1}}, [],
       async ({sessions}:ToolContext, args:any) => sessions.get(SECRETARY_ID).commitments(args.before),
     ]] : []),
-    ['memory_search', 'Поиск подтверждённых фактов в своей области памяти. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
+    ['memory_search', 'Только чтение подтверждённых фактов своей области. Личные факты владелец меняет в основном чате, звонке или профиле. Факты проекта — в профиле. Возвращает до пяти записей.', { query: { type:'string' } }, ['query'],
       async ({sessions, callerId}: ToolContext, args: any) => {
         if (typeof args.query !== 'string') throw new Error('Укажите query');
         return sessions.get(callerId).searchMemory(args.query);

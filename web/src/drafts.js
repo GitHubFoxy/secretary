@@ -26,7 +26,16 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     if (previous && previous.draftId !== entry.draftId) saved = undefined;
     const retryRevision = entry.retryRevision;
     const base = revisions.get(id) ?? 0;
-    request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision}).then(result => {
+    const previousDraft = entry.previousDraft;
+    request({type:'draftSave', id, text:entry.text, from, draftId:entry.draftId, retryRevision, previousDraft}).then(result => {
+      if (result?.localOnly && pending.get(id) === entry) {
+        if (entry.sent) clear(id);
+        else {
+          entry.saving = false;
+          if (selected() === id) saved = previous;
+        }
+        return;
+      }
       const current = observe(id, result);
       if (pending.get(id) !== entry) return;
       clear(id);
@@ -51,6 +60,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
     // Edits undone before debounce still refer to the displayed version.
     const same = saved?.text === text;
     const entry = same ? {text, draftId:saved.draftId, retryRevision:saved.revision} : {text, draftId:crypto.randomUUID()};
+    if (saved) entry.previousDraft = {draftId:saved.draftId,revision:saved.revision};
     visible = entry.draftId;
     pending.set(id, entry);
     onBusy?.(true);

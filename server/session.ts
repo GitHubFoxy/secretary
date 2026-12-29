@@ -1,3 +1,4 @@
+import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
 import {CALL_RESULT_PROMPT, CONVERSATION_PROMPT} from './persona';
 import type { Jobs } from './jobs';
@@ -537,7 +538,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -587,22 +588,36 @@ export class Session {
     if (correction && (this.turn || this.queue.length || mode || immediate || !clientMessageId || parent ||
         delegated || resetContext || voice || callId || independentVoice || images.length || files.length || this.row.node_id !== null))
       throw Error('Отправьте поправку отдельным текстом после завершения задачи');
+    const peer=this.id===SECRETARY_ID && !parent && !delegated && !independentVoice && !resetContext &&
+      typeof ownerInput==='object' ? ownerInput.peer : undefined;
+    const direct=peer && !control && !correction && !images.length && !files.length && clientMessageId ? peer : undefined;
+    if(peer && !direct) {
+      this.facts.ownerMemory.rememberInput(peer,'');
+      if(memoryRequest(text)) throw Error('Отправьте команду памяти отдельно, без вложений.');
+    }
     let cleared: ReturnType<typeof acceptDraft>;
     if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
+      const target=speechTarget as import('./queue').SpeechTarget | undefined;
+      const card=direct && this.facts.ownerMemory.preview(direct,text,callId,message=>{
+        this.emit({type:'owner_reply',text:message,callId});
+        target?.localReply?.(message);
+      },target?.signal);
       const events = this.db.transaction(() => {
-        const answer = geoRequest(this.db, clientMessageId, text);
+        const answer = card?.message ?? geoRequest(this.db, clientMessageId, text);
         if (!answer) return;
         receipt!.commit(null);
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
         return [
-          { type:'user', message:{role:'user',content:text}, clientMessageId, callId },
-          { type:'owner_reply', text:answer, callId },
+          { type:'user', message:{role:'user',content:card ? 'Личная память' : text}, clientMessageId, callId },
+          ...(!card ? [{ type:'owner_reply', text:answer, callId }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
       })();
       if (events) {
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
-        if (voice) speechTarget?.localReply?.(events[1].event.text);
+        if(card) direct!({type:'ownerMemory',callId,...card});
+        else if(peer) this.facts.ownerMemory.rememberInput(peer,'');
+        if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
         return;
       }
     }
@@ -622,6 +637,7 @@ export class Session {
         receipt.commit(pendingId);
       },
     });
+    if(direct) this.facts.ownerMemory.rememberInput(direct,text,callId);
     if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&

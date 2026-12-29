@@ -1,3 +1,4 @@
+import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
 import { VoiceProviders } from './voice-providers';
 import { homedir } from 'node:os';
@@ -136,6 +137,8 @@ const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
 }
+// A tab can turn its own ordinary draft into a private command by adding a suffix.
+const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
@@ -160,6 +163,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
+  memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
@@ -193,10 +197,21 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   sudoApprove: cmd => sessions.approvals.sudo.approve(cmd.sudoId, cmd.password),
   sudoReject: cmd => sessions.approvals.sudo.reject(cmd.sudoId),
   draft: cmd => draftState(db, sessions.get(cmd.id).id),
-  draftSave: cmd => {
+  draftSave: (cmd,send) => {
     const session = sessions.get(cmd.id);
     if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки');
+    // A personal command must never be mirrored as a draft to other tabs.
+    if(session.id===SECRETARY_ID && typeof cmd.text==='string' && memoryRequest(cmd.text)) {
+      if(cmd.previousDraft) {
+        const {draftId,revision}=draftState(db,session.id);
+        if(draftId===cmd.previousDraft.draftId && revision===cmd.previousDraft.revision)
+          ownerDrafts.set(send,{draftId,revision});
+      }
+      return {localOnly:true};
+    }
     const state = saveDraft(db, session.id, cmd.text, cmd.draftId, cmd.retryRevision);
+    if(session.id===SECRETARY_ID && !('unchanged' in state))
+      ownerDrafts.set(send,{draftId:state.draftId,revision:state.revision});
     if (!('unchanged' in state)) publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
     return state;
   },
@@ -258,7 +273,14 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId:cmd.draftId, steer:cmd.mode === 'steer'});
+    let draftId=cmd.draftId;
+    const own=ownerDrafts.get(send);
+    if(own && draftId && cmd.id===SECRETARY_ID && typeof cmd.text==='string' && memoryRequest(cmd.text)) {
+      const current=draftState(db,SECRETARY_ID);
+      if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
+        draftId=current.draftId;
+    }
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];

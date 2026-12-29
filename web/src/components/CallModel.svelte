@@ -70,7 +70,7 @@
     <CallPicker {label} {options} {value} {disabled} voice={kind === 'voice'} onchoose={id => select(kind, id)} />
   {:else}
     <label>
-      <span>Модель</span>
+      <span>{kind === 'asr' || kind === 'tts' || kind === 'voice' ? label : 'Модель'}</span>
       <select aria-label={label} disabled={disabled || !options.length} value={value}
         onchange={e => {
           const id = e.currentTarget.value;
@@ -78,6 +78,7 @@
           select(kind, id);
         }}>
         {#if !options.some(o => o.id === value)}<option {value} disabled>Недоступно</option>{/if}
+        {#if !options.some(item=>item.id===value)}<option disabled value={value}>Недоступно</option>{/if}
         {#each options as item}
           <option value={item.id}>{kind === "voice" ? item.id : callLabel(item)}</option>
         {/each}
@@ -95,7 +96,7 @@
         onclick={() => enableMode(true)}>Cascade</button>
     </div>
     {#if missing && (compact || (cascade ? direct.length : canCascade))}
-      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Проверьте их в профиле.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
+      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Текущий режим сохранён. Другой вариант можно выбрать после звонка.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
     {/if}
     {#if cascade && missing && !compact && direct.length}
       {@render selector('Модель Native', 'direct', direct, '')}
@@ -119,6 +120,11 @@
       <p>В разговоре работают выбранные LLM и TTS. Ответы Secretary озвучивает Host локально.</p>
     {:else}
       <p>{model === 'secretary-local' ? 'Host распознаёт речь локально.' : 'Native используется для распознавания. Выбранный голос не озвучивает ответы.'} Отвечает Secretary, озвучивает Host.</p>
+    {/if}
+    {#if compact && !available && cascade}
+      {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
+      {@render selector('Озвучка (TTS)', 'tts', cloud.tts, model.tts)}
+      {#if engine}{@render selector('Голос', 'voice', voices(engine), voice)}{/if}
     {/if}
     {#if !compact && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
