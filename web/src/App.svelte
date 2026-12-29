@@ -1,7 +1,7 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {phoneRequest, phoneRoute} from './phone-request.js';
+  import {phoneLaunch, phoneRoute} from './phone-request.js';
   import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
@@ -476,14 +476,32 @@
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
   $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
-    request:current?.secretary && phoneRequest(message) ? message.trim() : '',
+    request:current?.secretary ? message.trim() : '',
+    busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};
   $: if (!profileOpen) profilePhone = false;
   function openPhone() {
     profilePhone = true;
     openProfile();
   }
-  function onphone(mode) {
+  function onphone(mode, text) {
+    if (mode === 'launch') {
+      if (!profileOpen || !connected || !current?.secretary || readOnly || voiceMode) return;
+      const request = phoneLaunch(phone, text);
+      if (!request) return;
+      const grant = android.takeMessageRegistration();
+      if (!grant) return;
+      const id = crypto.randomUUID();
+      const sent = {id, sessionId:selected, text:request, images:[], immediate:false};
+      if (message.trim() === text.trim()) {
+        sent.draftId = drafts.take(selected);
+        message = '';
+      }
+      profileOpen = false;
+      scrollRequest = id;
+      void delivery.send(sent, grant);
+      return;
+    }
     if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
     if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
@@ -843,6 +861,10 @@
     const text = video ? '' : message.trim();
     if (!text && !attachments.length) return;
     showError();
+    if (phone.ready && phone.eligible && !attachments.length && !text.startsWith('/')) {
+      openPhone();
+      return;
+    }
     const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
       current.status === 'running' || !!queue.length);
     if (route) {
@@ -885,9 +907,7 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    const grant = !video && current.secretary && !immediate && !attachments.length && connected
-      ? android.takeMessageRegistration() : undefined;
-    await delivery.send(sent, grant);
+    await delivery.send(sent);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
