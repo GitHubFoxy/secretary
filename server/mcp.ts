@@ -1,15 +1,33 @@
 import { mcpPort } from './config';
 import { dispatcherFor, remoteTools, type McpOptions } from './mcp-dispatcher';
+import { modelDetails } from './models';
+import { specialistDelivery } from './persona';
 import { isSpecialist, SECRETARY_ID } from './session';
 import type { Sessions } from './sessions';
 
 export { createDispatcher, issueUrl, toolsFor } from './mcp-dispatcher';
+
+// A slow harness may keep warming the shared model cache after list returns.
+function boundedCatalog(load: NonNullable<McpOptions['listModels']>): NonNullable<McpOptions['listModels']> {
+  return async harness => {
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Каталог моделей не готов')), 500);
+    });
+    try {
+      return await Promise.race([load(harness), deadline]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  };
+}
 
 export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFrame'> & {
   todo?: ReturnType<typeof import('./todos').todoAccess>;
   cameraFrame?: (owner:(message:object)=>void)=>Promise<string>;
 } = {}) {
   const secretary = sessions.get(SECRETARY_ID);
+  const listCatalog = boundedCatalog(options.listModels ?? modelDetails);
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: options.port ?? mcpPort,
@@ -60,9 +78,17 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const owner = source?.speechTarget?.owner;
       const {cameraFrame, ...rest} = options;
       const dispatcher = dispatcherFor(sessions, callerId, {
-        ...rest, device: owner, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
+        ...rest, listModels: msg.params?.name === 'list' ? listCatalog : rest.listModels,
+        device: owner, cameraFrame: owner && cameraFrame ? () => cameraFrame(owner) : undefined,
       }, { reauthorize });
-      if (msg.method === 'tools/list') return ok({ tools: changed() ? [] : dispatcher.schemas() });
+      if (msg.method === 'tools/list') {
+        const tools = changed() ? [] : dispatcher.schemas();
+        if (isSecretary && !restricted && !source && !secretary.localCallDiscovery) {
+          const send = tools.find(tool => tool.name === 'send');
+          if (send) send.description = specialistDelivery;
+        }
+        return ok({ tools });
+      }
       if (msg.method === 'tools/call') {
         const delegation = msg.params?.name === 'send' || msg.params?.name === 'delegate';
         try {

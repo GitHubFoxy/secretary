@@ -15,7 +15,7 @@ import { Sessions } from './sessions';
 
 type Call = { fail(error: Error): void; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void };
 
-function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:') {
+function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () => void, emit?: (event: any) => void, machines: Sessions["nodes"] = [], cameraFrame?: (owner:(message:object)=>void)=>Promise<string>, database = ':memory:', listModels?: NonNullable<Parameters<typeof serveMcp>[1]>['listModels']) {
   const calls: Call[] = [];
   const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
     fail: reject,
@@ -42,10 +42,10 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
     root,
     previewBase,
     onAppsChanged,
-    listModels: async harness => {
+    listModels: listModels ?? (async harness => {
       if (harness === 'codex') throw new Error('codex not installed');
       return [{ id: 'opus', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }] }];
-    },
+    }),
   });
   const rpc = async (callerId: number, method: string, params: unknown = {}) => {
     const res = await fetch(`${server.url}mcp/${callerId}`, {
@@ -2571,4 +2571,49 @@ test('#234 подтверждённая диктовка в основной ч�
   await flush();
   expect(calls).toHaveLength(0);
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+});
+test('параллельные list возвращают сессии и готовые модели, пока один каталог недоступен', async () => {
+  const catalog = Promise.withResolvers<never[]>();
+  const { server, sessions, callTool } = setup(undefined, undefined, undefined, undefined, [], undefined, ':memory:', async harness =>
+    harness === 'codex' ? catalog.promise : [{ id: harness, supportedReasoningEfforts: [] }]);
+  servers.push(server);
+  const target = await sessions.create({folder:'/tmp', harness:'claude', model:'opus', reasoning:null});
+  try {
+    const results = await Promise.all(Array.from({length:8}, () => callTool(1,'list')));
+    for (const {data} of results) {
+      expect(data.sessions.map((s:any) => s.id)).toEqual([target.id]);
+      expect(data.models.claude).toEqual([{id:'claude', reasoning:[]}]);
+      expect(data.models.codex).toBeUndefined();
+    }
+  } finally {
+    catalog.resolve([]);
+  }
+  expect((await callTool(1,'list')).data.models.codex).toEqual([]);
+});
+
+test('Secretary передаёт продолжение в активный ход, независимые поручения ждут', async () => {
+  const {server,calls,callTool,rpc} = setup();
+  servers.push(server);
+  const tools = (await rpc(1,'tools/list')).body.result.tools;
+  const send = tools.find((tool:any) => tool.name === 'send');
+  expect(send.description).toContain('steer');
+  expect(send.description).toContain('follow_up');
+  const {id} = (await callTool(1,'send',creationRequest())).data;
+  calls[0].start();
+  const live:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    return 'accepted';
+  });
+  const args = {id, mode:'steer', message:'уточнение', clientMessageId:crypto.randomUUID()};
+  const first = await callTool(1,'send',args);
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect((await callTool(1,'send',args)).data.queueId).toBe(first.data.queueId);
+  expect((await callTool(1,'send',{id,message:'отдельно',mode:'follow_up'})).data.delivery).toBe('queued');
+  expect((await callTool(1,'send',{id,message:'после',immediate:false})).data.status).toBe('queued');
+  await flush();
+  expect(live).toEqual(['уточнение']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
 });
