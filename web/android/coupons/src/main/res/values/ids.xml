@@ -1,0 +1,17 @@
+<resources>
+    <item type="id" name="catalog"/>
+    <item type="id" name="cart"/>
+    <item type="id" name="search"/>
+    <item type="id" name="list"/>
+    <item type="id" name="coupon_1"/>
+    <item type="id" name="coupon_2"/>
+    <item type="id" name="coupon_3"/>
+    <item type="id" name="coupon_4"/>
+    <item type="id" name="add_1"/>
+    <item type="id" name="add_2"/>
+    <item type="id" name="add_3"/>
+    <item type="id" name="add_4"/>
+    <item type="id" name="count"/>
+    <item type="id" name="show_cart"/>
+    <item type="id" name="checkout"/>
+</resources>
