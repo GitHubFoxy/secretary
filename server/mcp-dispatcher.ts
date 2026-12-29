@@ -159,7 +159,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       { hidden: { type: 'boolean', description: 'Показать только скрытые владельцем' } },
       [],
       async ({ sessions, callerId, allowed, availableModels }: ToolContext, args: any) => {
-        const all = sessions.list().filter(s => (isSecretary ? s.id !== callerId && allowed.includes(s.id) : s.parent_id === callerId) && !!s.hidden === (args.hidden === true));
+        const visible = new Set(allowed);
+        const rows = sessions.rows(isSecretary ? undefined : callerId);
+        const all = sessions.list(rows.filter(s => (!isSecretary || (s.id !== callerId && visible.has(s.id))) &&
+          !!s.hidden === (args.hidden === true)));
         for (const row of all) {
           const session = sessions.get(row.id);
           if (session.nextModel) Object.assign(row,{nextModel:session.nextModel});
@@ -611,8 +614,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const folder = secretary.info.folder;
     // CallTasks creates private sessions under the Secretary folder, also on custom Hosts.
     const voiceSchedule = name.startsWith('schedule_') && (transport === 'internal' || !!secretary.callSource);
-    const allowed = isSecretary ? sessions.list()
-      .filter(s => s.id === SECRETARY_ID || ((!voiceSchedule || !s.hidden) && isSpecialist(s) && !s.internal && !s.folder.startsWith(folder + '/call-')))
+    const allowed = isSecretary ? sessions.rows()
+      .filter(s => s.id === SECRETARY_ID || ((!voiceSchedule || !s.hidden) && isSpecialist(s) && !isInternal(s) && !s.folder.startsWith(folder + '/call-')))
       .map(s => s.id) : [callerId, SECRETARY_ID];
 
     function resolveTarget(id: unknown, allowSelf = false) {

@@ -288,7 +288,20 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, switchOffer:s.switchOffer, harnessRetry:s.harnessRetry, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  rows(parentId?: number) {
+    const rows = parentId === undefined
+      ? this.db.query('SELECT * FROM sessions ORDER BY id').all()
+      : this.db.query('SELECT * FROM sessions WHERE parent_id=? ORDER BY id').all(parentId);
+    return (rows as SessionRow[]).filter(row => this.all.has(row.id));
+  }
+
+  list(rows = this.rows()) {
+    return rows.map(info => {
+      const session = this.get(info.id);
+      return { ...info, switchOffer:session.switchOffer, harnessRetry:session.harnessRetry,
+        runningSince:session.runningSince, internal:isInternal(info), secretary:info.id === SECRETARY_ID };
+    });
+  }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
