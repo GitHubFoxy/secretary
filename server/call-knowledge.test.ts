@@ -8,6 +8,7 @@ import {Realtime} from './realtime';
 import {grantDataset,publishKnowledge} from './knowledge';
 import type {Providers} from './cascade';
 import {Sessions} from './sessions';
+import type {VoiceActions} from './voice-knowledge';
 
 const pcm=Buffer.alloc(4800,12).toString('base64');
 const question='Какая завтра тренировка?';
@@ -33,9 +34,14 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     entries:[{day,answer:'**Прогулка**.',source:'Маяк'}]});
   const session=sessions.get(1);
   spyOn(session,'send').mockImplementation((...args)=>{heavy.push(args);return undefined;});
+  const actions:VoiceActions[]=[];
   const lookup=session.callKnowledge.bind(session);
-  spyOn(session,'callKnowledge').mockImplementation((stream,callId,id,text)=>{
+  spyOn(session,'callKnowledge').mockImplementation((stream,callId,id,text,action?:VoiceActions)=>{
     finals.push([text,id]);
+    if(text==='Действие' && action) {
+      actions.push(action);
+      return '';
+    }
     if(text==='Длинный') return 'Начало. '+'Хвост. '.repeat(60);
     if(text==='Повтор') return '';
     if(text==='Ошибка') throw Error('Приватная ошибка');
@@ -98,7 +104,7 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     await flush();
     return id;
   }
-  return {events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,rt,day,cmd,voice,sessions,owner,llm};
+  return {actions,events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,rt,day,cmd,voice,sessions,owner,llm};
 }
 
 for(const route of ['native','cascade','pag'] as const){
@@ -345,5 +351,87 @@ for(const route of ['native','cascade','pag'] as const) test(route+' пусто�
   expect(f.heavy.length+f.prompts.length).toBe(0);
   await f.say('Откуда ты это знаешь?');
   expect(f.heavy.length+f.prompts.length).toBe(1);
+  expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
+});
+
+for(const route of ['native','live','cascade','pag'] as const){
+  test(route+' виртуальное действие отвечает один раз после финала по исходному turnId',async()=>{
+    const f=await start(route);
+    const id=await f.say('Действие');
+    if(route==='live'){
+      f.sockets[0].onopen();
+      f.receive('session.started');
+      f.receive('session.input_transcript.delta',{delta:'Дей'});
+      expect(f.actions).toHaveLength(0);
+      f.receive('session.input_transcript.delta',{delta:'ствие'});
+      const deadline=performance.now()+4000;
+      while(!f.finals.length && performance.now()<deadline) await Bun.sleep(20);
+    }
+    expect(f.finals).toEqual([['Действие',id]]);
+    expect(f.actions).toHaveLength(1);
+    expect(f.spoken).toEqual([]);
+    const [action]=f.actions;
+    f.stream.cancel(0,crypto.randomUUID());
+    expect(action.active()).toBe(true);
+    action.reply('Готово локально.');
+    action.reply('Дубликат');
+    await flush();
+    expect(action.active()).toBe(false);
+    expect(f.spoken).toEqual(['Готово локально.']);
+    expect(f.events.filter(e=>e.turnId===id && e.kind!=='thinking').map(e=>e.kind))
+      .toEqual(['done','secretaryStart','secretaryAudio','secretaryEnd']);
+    expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
+    expect(JSON.stringify([f.sent,f.events])).not.toContain('Готово локально');
+  },6000);
+}
+
+for(const mode of ['cancel','audio','stop','end','disconnect']) test('Поздний результат действия подавлен после '+mode,async()=>{
+  const f=await start(mode==='disconnect'?'native':'cascade');
+  const id=await f.say('Действие');
+  const [action]=f.actions;
+  expect(action.active()).toBe(true);
+  action.signal.addEventListener('abort',()=>action.reply('Устарело'));
+  if(mode==='cancel') f.stream.cancel(0,id);
+  if(mode==='audio') f.begin();
+  if(mode==='stop') f.rt.close(f.owner);
+  if(mode==='end') f.voice.close(f.owner);
+  if(mode==='disconnect') f.sockets[0].onclose();
+  expect(action.signal.aborted).toBe(true);
+  expect(action.active()).toBe(false);
+  action.reply('Поздно');
+  await flush();
+  expect([f.spoken,f.heavy,f.prompts,f.tts]).toEqual([[],[],[],[]]);
+  expect(f.events.some(e=>e.kind.startsWith('secretary'))).toBe(false);
+});
+
+test('Отмена старого действия не закрывает новое, отмена во время Piper гасит хвост',async()=>{
+  const pending=Promise.withResolvers<Buffer>();
+  let reading:AbortSignal|undefined;
+  const f=await start('pag',async signal=>{reading=signal;return pending.promise;});
+  const old=await f.say('Действие');
+  const id=await f.say('Действие');
+  const [a,b]=f.actions;
+  f.stream.cancel(0,old);
+  expect(a.signal.aborted).toBe(true);
+  expect(b.active()).toBe(true);
+  a.reply('Старое');
+  b.reply('Новое');
+  await flush();
+  expect(f.spoken).toEqual(['Новое']);
+  f.stream.cancel(0,id);
+  expect(reading?.aborted).toBe(true);
+  pending.resolve(Buffer.alloc(2400));
+  await flush();
+  expect(f.events.some(e=>['secretaryAudio','secretaryEnd'].includes(e.kind))).toBe(false);
+});
+
+test('Прерванное действие отделяет контекст следующего вопроса от старой публикации',async()=>{
+  const f=await start('native');
+  await f.say();
+  await f.say('Действие');
+  const next=await f.say('Откуда ты это знаешь?');
+  expect(f.actions[0].signal.aborted).toBe(true);
+  expect(f.heavy).toHaveLength(1);
+  expect(f.heavy[0][6]).toBe(next);
   expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
 });

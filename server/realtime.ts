@@ -199,10 +199,11 @@ export class Realtime {
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
     },cmd.callId);
     let link:ReturnType<typeof conversation>|undefined;
+    let closeKnowledge:(()=>void)|undefined;
     const release=()=>{
       if(this.active!==stream) return;
       this.active=undefined;
-      if(submit) call.knowledgeStream=undefined;
+      closeKnowledge?.();
       link?.close();
     };
     const owner=()=>{
@@ -212,10 +213,11 @@ export class Realtime {
     const submit:Submit|undefined=this.sessions ? (text,id)=>owner()?.submit(text,id) : undefined;
     const activate=()=>{
       if(!submit || !this.sessions){this.active=stream;return;}
-      const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send);
+      const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send,(text,id)=>owner()?.reply(text,id));
+      closeKnowledge=lookup.close;
       this.active=stream;
       submit.interrupt=id=>{
-        if(id) lookup.cancel(id);
+        lookup.cancel(id);
         link?.interrupt(id);
       };
       submit.fast=(text,id)=>{

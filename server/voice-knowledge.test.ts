@@ -7,7 +7,7 @@ import {Sessions} from './sessions';
 import {VoiceCalls} from './calls';
 import {VoiceContext} from './voice-context';
 import {chatTranscript} from './chat';
-import {voiceKnowledge} from './voice-knowledge';
+import {voiceKnowledge,type VoiceActions} from './voice-knowledge';
 import {grantDataset,publishKnowledge,revokeKnowledge} from './knowledge';
 
 const question='Какая у меня завтра тренировка?';
@@ -143,4 +143,48 @@ test('После смены маршрута только явная ссылк�
   expect(f.ask('Объясни радугу')).toBeNull();
   revokeKnowledge(f.db,2,'plan');
   expect(f.ask(explicit)).toBeNull();
+});
+
+test('Только принятое действие текущего потока может вернуть отложенный ответ',async()=>{
+  using f=await fixture();
+  const call=f.calls.requireActive(f.cmd,f.peer);
+  const spoken:string[]=[];
+  const actions:VoiceActions[]=[];
+  const sessions={get:()=>({
+    callKnowledge(_context:object,_call:string,_id:string,text:string,action?:VoiceActions){
+      actions.push(action!);
+      if(text==='ошибка') throw Error('ошибка');
+      return text==='действие'?'':text==='обычный'?null:'сразу';
+    }
+  })};
+  const open=()=>voiceKnowledge(f.calls,sessions,{...f.cmd,streamId:crypto.randomUUID()},f.peer,text=>spoken.push(text));
+  const first=open();
+  function ask(text:string){
+    const id=crypto.randomUUID();
+    call.turnIds.add(id);
+    return first(text,id);
+  }
+  expect(ask('обычный')).toBeNull();
+  expect(actions[0].active()).toBe(false);
+  expect(ask('ответ')).toBe('сразу');
+  expect(actions[1].active()).toBe(false);
+  expect(()=>ask('ошибка')).toThrow();
+  expect(actions[2].signal.aborted).toBe(true);
+  const id=crypto.randomUUID();
+  call.turnIds.add(id);
+  expect(first('действие',id)).toBe('');
+  first('действие',id);
+  expect(actions).toHaveLength(4);
+  expect(actions[3].active()).toBe(true);
+  const second=open();
+  expect(actions[3].signal.aborted).toBe(true);
+  first.close();
+  for(const action of actions) action.reply('Поздний ответ');
+  expect(spoken).toEqual([]);
+  const next=crypto.randomUUID();
+  call.turnIds.add(next);
+  second('действие',next);
+  actions[4].reply('Новый ответ');
+  expect(spoken).toEqual(['Новый ответ']);
+  second.close();
 });
