@@ -29,7 +29,7 @@ aapt2 compile --dir res -o res.zip
 aapt2 link -I "$jar" --manifest AndroidManifest.xml --java . -o sample.apk res.zip
 javac -source 8 -target 8 -classpath "$jar" -d out "$src/MainActivity.java" sample/catalog/R.java
 d8 --min-api 28 --lib "$jar" --output dex out/sample/catalog/*.class
-for pkg in sample.catalog sample.help sample.blocked; do
+for pkg in sample.catalog sample.help sample.blocked sample.unknown; do
   aapt2 link --rename-manifest-package "$pkg" --rename-resources-package "$pkg" \
     -I "$jar" --manifest AndroidManifest.xml -o tmp.apk res.zip
   zip -j tmp.apk dex/classes.dex
