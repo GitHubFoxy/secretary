@@ -727,3 +727,24 @@ test('отказ в доступе запрещает и ожидающий по
   expect(posts.map(p=>p.name)).toEqual(['a','b']);
   expect(commands).toHaveLength(0);
 });
+
+test('удаление голосового комментария во время 503 прерывает ожидание фото даже при reconnect',async()=>{
+  const started=Promise.withResolvers();
+  let cancelled=false;
+  const {delivery,posts,commands}=uploadFixture(()=>{
+    started.resolve();
+    return new Response(null,{status:503,headers:{'Retry-After':'4'}});
+  });
+  const sent={text:'голос',images:[{ready:Promise.resolve({file:new File(['png'],'photo'),frames:[]})}]};
+  const result=delivery.submit(1,'voice',signal=>
+    delivery.prepareAttachments(sent,undefined,()=>cancelled,signal),undefined,{cancelled:()=>cancelled});
+  await started.promise;
+  await Bun.sleep(10);
+  delivery.setReady(false);
+  delivery.forget('voice');
+  cancelled=true;
+  delivery.setReady(true);
+  expect(await result).toBe(false);
+  expect(posts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+},1500);

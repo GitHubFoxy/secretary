@@ -100,6 +100,8 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
   async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false, reconciled} = {}) {
     if (active.has(key)) return false;
     active.add(key);
+    const controller = new AbortController();
+    uploads.set(key, controller);
     const replay = interrupted.has(key);
     const previous = replay ? Promise.resolve() : deliveries.get(sessionId) ?? Promise.resolve();
     let finish;
@@ -113,7 +115,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
       if (!command) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
-        command = {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
+        command = {...await prepare(controller.signal), type:'send', id:sessionId, clientMessageId:key};
         if (reconciled && recoveryScope?.() && supportsReceipts()) command.receiptScope = uploadScope();
       }
       await previous;
@@ -192,6 +194,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     } finally {
       await previous;
       finish();
+      uploads.delete(key);
       active.delete(key);
       if (deliveries.get(sessionId) === delivery) deliveries.delete(sessionId);
     }
@@ -298,12 +301,10 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
-    const controller = new AbortController();
-    uploads.set(sent.id,controller);
     let matched = false;
     const cancelled = () => !preparing.some(item => item.id === sent.id);
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, cancelled, controller.signal), beginDispatch, {cancelled, reconciled:() => { matched = true; }})) return;
+      if (!await submit(sent.sessionId, sent.id, signal => prepareAttachments(pending, progress, cancelled, signal), beginDispatch, {cancelled, reconciled:() => { matched = true; }})) return;
       if (cancelled()) return;
       if (!matched && supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
@@ -322,11 +323,9 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
       release(sent.id);
       checks.forget(sent.id);
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
-    } finally {
-      uploads.delete(sent.id);
     }
   }
-  function forget(key) { release(key); checks.forget(key); prepared.delete(key); uncertain.delete(key); }
+  function forget(key) { uploads.get(key)?.abort(); release(key); checks.forget(key); prepared.delete(key); uncertain.delete(key); }
   function restore(id) {
     const item = preparing.find(entry => entry.id === id);
     if (item && !item.uncertain && !active.has(id)) { forget(id); update(preparing.filter(entry => entry.id !== id)); return item; }
@@ -334,7 +333,6 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
   function discard(id) {
     const item = preparing.find(entry => entry.id === id);
     if (!item || (active.has(id) && !item.cancellable)) return;
-    uploads.get(id)?.abort();
     forget(id);
     update(preparing.filter(entry => entry.id !== id));
     item.images.forEach(image => { if (image.url) revoke(image.url); });

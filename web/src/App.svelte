@@ -931,11 +931,12 @@
       }
       voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
+    const cancelled = () => !voiceMessages.some(v => v.key === item.key);
     let transcript = item.transcript;
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
-      const delivered = await delivery.submit(item.id, item.key, async () => {
-        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
+      const delivered = await delivery.submit(item.id, item.key, async cancelledSignal => {
+        const signal = AbortSignal.any([AbortSignal.timeout(180000), cancelledSignal, item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
         if (!transcript) {
@@ -954,7 +955,7 @@
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            }, undefined, signal);
+            }, cancelled, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;
@@ -987,7 +988,7 @@
         if (item.timing) voiceTimings.set(item.key, item.timing);
         update({dispatching:true});
         return true;
-      }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
+      }, {live:!!call, cancelled});
       if (!delivered) return;
       if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
       else update({acknowledged:true});
