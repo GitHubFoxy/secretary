@@ -2572,3 +2572,39 @@ test('#234 подтверждённая диктовка в основной ч�
   expect(calls).toHaveLength(0);
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
 });
+
+test('Android v2 доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
+  const {sessions,android,callTool,calls,server,rpc} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:any[] = [];
+  const screen = crypto.randomUUID();
+  const phone = (event:any) => {
+    events.push(event);
+    android.reply(phone,event.id,'verified',{screen,elements:[]});
+  };
+  android.register(phone,['rostics_demo'],2);
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const start = () => {
+    main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+    calls.at(-1)!.start();
+  };
+  expect((await capabilities()).installed).toEqual([]);
+  start();
+  const tools = (await rpc(1,'tools/list')).body.result.tools;
+  expect(tools.find((t:any) => t.name === 'android_action').inputSchema.properties.target.enum).toContain('rostics_demo');
+  const internal = createDispatcher(sessions,{android,device:phone});
+  expect(JSON.stringify(internal.schemas())).not.toContain('rostics_demo');
+  const info = await capabilities();
+  expect(info).toMatchObject({protocol:2,installed:['rostics_demo']});
+  const args = {target:'rostics_demo',registration:info.registration,action:'inspect'};
+  expect((await callTool(1,'android_action',args)).data).toMatchObject({status:'verified',screen,elements:[]});
+  calls[0].answer('готово');
+  await flush();
+  start();
+  expect((await callTool(1,'android_action',{...args,action:'back',screen})).isError).toBe(true);
+  expect((await callTool(1,'android_action',args)).isError).toBe(true);
+  expect(events).toHaveLength(1);
+  calls[1].answer('готово');
+  await flush();
+});

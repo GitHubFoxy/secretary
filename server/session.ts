@@ -222,6 +222,18 @@ export class Session {
     return page;
   }
 
+  // Harnesses discover tools before acceptance. Only androidTurn authorizes execution.
+  get androidDiscovery() {
+    const turn = this.turn;
+    return !!turn && !turn.voice && turn.items.length === 1 && !!turn.items[0].ownerInput;
+  }
+
+  get androidTurn() {
+    const item = this.acceptedItem;
+    if (this.id === SECRETARY_ID && item?.ownerInput && this.requestSource === item.id && !this.turn?.userInterrupt)
+      return this.turn?.stop.signal;
+  }
+
   get requestSource() {
     const item = this.acceptedItem;
     if (item && !this.inPilot && !item.callId && !item.voice) return this.turn?.inbox.latest ?? item.id;
