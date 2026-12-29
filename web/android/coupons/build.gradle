@@ -4,6 +4,10 @@ apply plugin: 'org.jetbrains.kotlin.android'
 android {
     namespace = "ru.scrtrbot.coupons"
     compileSdk = rootProject.ext.compileSdkVersion
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
 
     defaultConfig {
         applicationId "ru.scrtrbot.coupons"
