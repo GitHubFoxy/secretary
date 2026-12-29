@@ -38,7 +38,7 @@ test('Голос и текст используют одно действие т
   expect(commands.filter(c => c.type === 'androidReply').map(c => c.status)).toEqual(['blocked','verified','blocked']);
 });
 
-function phone() {
+function phone(onNotice = () => {}) {
   const host = new AndroidActions(), send = () => {}, replies = [];
   const dialog = Promise.withResolvers(), gesture = Promise.withResolvers();
   const opened = Promise.withResolvers();
@@ -59,7 +59,7 @@ function phone() {
   const client = androidActions(plugin, async cmd => {
     if (cmd.type === 'androidState') host.register(send, cmd.installed);
     if (cmd.type === 'androidReply') replies.push(cmd);
-  }, message => status.resolve(message));
+  }, message => { onNotice(message); status.resolve(message); });
   return {client, dialog, gesture, replies, opened,
     get status() { return status.promise; },
     get revoke() { const previous = token; return () => revoke?.({token:previous}); },
@@ -78,6 +78,16 @@ test('повторное включение снимает регистраци�
   p.dialog.reject(new Error('Отменено'));
   await p.status;
   expect([during,p.devices()]).toEqual([0,0]);
+});
+
+test('нативный Стоп сообщает об отзыве доступа без предположений о состоянии Accessibility', async () => {
+  const revoked = Promise.withResolvers();
+  const p = phone(message => {
+    if (!p.devices()) revoked.resolve(message);
+  });
+  await p.on();
+  p.revoke();
+  expect(await revoked.promise).toBe('Доступ к телефону отозван');
 });
 
 test('отключение службы снимает регистрацию MCP и выключает быстрые команды', async () => {

@@ -62,7 +62,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   function report(error) { show(error.message); }
   const listener = plugin?.addListener('revoked', event => {
     if (!token || event.token !== token) return;
-    revoke('Служба Android отключена');
+    revoke('Доступ к телефону отозван');
   });
   async function revoke(message) {
     const disabled = reset();
