@@ -1,7 +1,7 @@
 import {expect,test} from 'bun:test';
 import {openDatabase, writeEvent} from './database';
 import {grantDataset,grantKnowledge,knowledgeReply,publishKnowledge,revokeKnowledge} from './knowledge';
-import {localDay,queryDay,shift} from './knowledge-query';
+import {localDay,queryDay,shift,sourceQuestion} from './knowledge-query';
 
 test('Местный календарь, переходы DST и календарные границы',()=>{
   const now=Date.parse('2028-03-26T22:30Z');
@@ -87,4 +87,14 @@ test('Ссылка на день и смена темы требуют дейс�
   expect(ask('А лекции на этот день?')).toBeUndefined();
   expect(ask('Источник быстрого ответа?')).toBeUndefined();
   db.close();
+});
+
+test('Совет, разрешение, обрывок фразы и знакомство не являются запросами к публикации',()=>{
+  const ask=(q:string)=>queryDay(q,['лекция'],'2028-03-01',true)?.day;
+  for (const q of ['Нужна ли мне завтра лекция?', 'Могу я завтра на лекцию?', 'Я завтра'])
+    expect(ask(q)).toBeUndefined();
+  expect(sourceQuestion('Откуда ты его знаешь?')).toBeFalse();
+  expect(sourceQuestion('Откуда ты это знаешь?')).toBeTrue();
+  expect(ask('Лекция на третье марта')).toBe('2028-03-03');
+  expect(ask('Нет, я имела в виду третьего марта')).toBe('2028-03-03');
 });
