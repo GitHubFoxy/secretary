@@ -1,3 +1,4 @@
+import { macReader } from './node-video';
 import { prepareFolder } from './new-folder';
 import { Database } from 'bun:sqlite';
 import { lstatSync, linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -83,9 +84,11 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   const disconnected = Promise.withResolvers<void>();
   let ready = false, closed = false, deadline = Date.now() + timeout;
   let timer = setTimeout(close, timeout);
+  const video = macReader(send);
   function close() {
     if (closed) return;
     closed = true;
+    video?.cancel();
     clearTimeout(timer);
     disconnected.resolve();
     ws.terminate();
@@ -97,7 +100,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   }
   const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', readVideo:!!video, prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
@@ -115,7 +118,9 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
         let ok=false;
         try { prepareFolder(frame.folder,frame.maxNew); ok=true; } catch {}
         send({type:'folderReady',requestId:frame.requestId,ok});
-      } else turns.receive(frame);
+      } else if (frame.type === 'readVideo') void video?.read(frame.requestId);
+      else if (frame.type === 'cancelVideoRead' && typeof frame.requestId==='string') video?.cancel(frame.requestId);
+      else turns.receive(frame);
     } catch { close(); }
   };
   await disconnected.promise;

@@ -1,3 +1,4 @@
+import { videoLink, type NodeVideo } from './node-video';
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
@@ -11,10 +12,13 @@ type Active = {
   finish(ok:boolean, error?:string):void;
 };
 type Link = {
+  video?:ReturnType<typeof videoLink>;
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
   last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
+const heartbeatLimit = 13000;
+const videoEnabled = (id:string) => id===process.env.SECRETARY_FAST_MAC && process.env.SECRETARY_FAST_VIRTUAL!=='1';
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
 const clean = (value:unknown, max:number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
@@ -131,10 +135,19 @@ export class Nodes {
     // A second process may still be running a harness. Do not evict a healthy link.
     if (this.links.has(id) || !this.list().some(n=>n.id===id)) return socket.close(1008);
     const link:Link = {id,socket,ready:false,last:Date.now(),active:new Map(),timer:setInterval(()=>{
-      if (Date.now()-link.last>13000) this.close(link);
+      if (Date.now()-link.last>heartbeatLimit) this.close(link);
       else if (link.ready) this.write(link,{type:'ping'});
     },4000)};
     this.links.set(id,link);
+  }
+
+  async readVideo(nodeId:string,signal:AbortSignal):Promise<NodeVideo|undefined> {
+    const link=this.links.get(nodeId);
+    if (!link?.ready || !link.video || !videoEnabled(nodeId) || Date.now()-link.last>heartbeatLimit) return;
+    const result=await link.video.read(signal);
+    if (!result || signal.aborted || result.connection.aborted || !videoEnabled(nodeId) ||
+        this.links.get(nodeId)!==link || Date.now()-link.last>heartbeatLimit) return;
+    return result;
   }
 
   canSendImages(id:string) {
@@ -169,6 +182,7 @@ export class Nodes {
     if (this.links.get(link.id)!==link) return;
     this.links.delete(link.id);
     clearInterval(link.timer);
+    link.video?.close();
     for (const finish of link.folders?.values() ?? []) finish(false);
     for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
     link.socket.close();
@@ -193,12 +207,15 @@ export class Nodes {
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
         link.codexImages=msg.codexImages===true;
+        if (msg.platform==='darwin' && msg.readVideo===true && videoEnabled(id))
+          link.video=videoLink(frame=>this.write(link,frame));
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
+      if (msg.type==='videoSample') return link.video?.receive(msg.requestId,msg.sample);
       if (msg.type==='folderReady') return link.folders?.get(msg.requestId)?.(msg.ok===true);
       const turn=link.active.get(msg.turnId);
       if (!turn) return;
