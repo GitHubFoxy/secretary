@@ -1,0 +1,333 @@
+// В изолированном audiobox: bun scripts/bench-voice-ws.ts [N=3 | --smoke]
+// --smoke проверяет только обычный маршрут, по одному звонку на канал.
+// Loopback от Web VAD до приёма слышимого PCM клиентом. Нет микрофона, динамика,
+// внешней сети, времени реальной модели или HTTP MCP. Native Live сам задаёт темп повторной передачи.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { VoiceCalls } from '../server/calls';
+import { localInput } from '../server/call-conversation';
+import type { Providers } from '../server/cascade';
+import { openDatabase } from '../server/database';
+import type { Turn } from '../server/harness';
+import { grantDataset, publishKnowledge } from '../server/knowledge';
+import { LiveChat } from '../server/live-chat';
+import { LiveTasks } from '../server/live-tasks';
+import { dispatcherFor } from '../server/mcp-dispatcher';
+import { TRANSCRIPTION_PROMPT } from '../server/persona';
+import { Realtime } from '../server/realtime';
+import { Sessions } from '../server/sessions';
+import { piperReport } from '../server/speech';
+import { voiceModel } from '../server/voice';
+import { voiceInput, rate } from '../web/src/realtime-call.js';
+import { VAD } from '../web/src/voice-vad.js';
+
+const routes = ['Cascade', 'PAG', 'Native', 'Native Live'] as const;
+type Route = typeof routes[number];
+const phrase = 'Какая у меня завтра тренировка?';
+const answer = 'Лёгкая разминка и плавание.';
+const source = 'Тестовый журнал Сапфир';
+const now = () => performance.now();
+const frameSamples = rate * VAD.window / 1000;
+const block = rate * 5 / 1000;
+const rmsFloor = 0.004;
+
+function inputPcm() {
+  const tts = process.env.HOME + '/.secretary/tts';
+  const wav = Bun.spawnSync([tts + '/piper/piper', '-m', tts + '/ru_RU-dmitri-medium.onnx',
+    '--noise_scale', '0', '--noise_w', '0', '-f', '-'], {stdin: Buffer.from(phrase + '\n')});
+  assert.equal(wav.exitCode, 0);
+  const raw = Bun.spawnSync(['ffmpeg', '-v', 'error', '-i', 'pipe:0', '-ac', '1',
+    '-ar', String(rate), '-f', 's16le', 'pipe:1'], {stdin: wav.stdout});
+  assert.equal(raw.exitCode, 0);
+  return raw.stdout;
+}
+
+// Одинаковые независимые от решения VAD окна RMS по 5 мс на входе и выходе.
+function audible(pcm: Buffer, last = false) {
+  let index = -1;
+  for (let i = 0; i < pcm.length / 2; i += block) {
+    const end = Math.min(i + block, pcm.length / 2);
+    let sum = 0;
+    for (let j = i; j < end; j++) sum += (pcm.readInt16LE(2*j) / 32768) ** 2;
+    if (sum > rmsFloor ** 2 * (end - i)) {
+      if (!last) return i;
+      index = end;
+    }
+  }
+  return index;
+}
+
+async function trial(route: Route, fast: boolean, pcm: Buffer) {
+  const root = mkdtempSync('/tmp/ws-call-');
+  const db = openDatabase(':memory:');
+  const live = route === 'Native Live';
+  const cascade = route === 'Cascade' || route === 'PAG';
+  const llm = route === 'PAG' ? 'voice-pag/sample' : 'sample';
+  const model = live ? 'openai/gpt-live-1' : 'gpt-realtime';
+  const cmd = {id: 1, callId: crypto.randomUUID(), streamId: crypto.randomUUID(),
+    model: cascade ? {mode:'cascade', asr:'mic', llm, tts:'out'} : model, voice: live ? 'default' : 'marin'};
+  const ready = Promise.withResolvers<void>();
+  const ended = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<never>();
+  const fail = (error: unknown) => failure.reject(error);
+  const sent: Buffer[] = [], received: Buffer[] = [];
+  const spoken: string[] = [];
+  let transcript = '', asrStart = 0, asrEnd = 0, readerStart = 0;
+  let secretary = 0, mentor = 0, cloud = 0, recognitions = 0, connections = 0;
+  let inputBytes = 0, receivedBytes = 0;
+  const turn: Turn = async (options, text) => {
+    try {
+      options.onSessionId(options.resumeId ?? crypto.randomUUID());
+      options.onDispatching();
+      options.onAccepted();
+      let result = answer;
+      if (options.mcpRole === 'specialist') {
+        mentor++;
+        assert.equal(text, transcript);
+      } else if (++secretary === 1) {
+        assert(text.includes(transcript));
+        const reauthorize = () => assert(sessions.authorizeMcp(1, 'Bearer ' + options.mcpToken));
+        reauthorize();
+        await dispatcherFor(sessions, 1, {}, {reauthorize}).execute('send', {
+          id: specialist.id, mode: 'follow_up', clientMessageId: crypto.randomUUID(), message: transcript,
+        });
+        result = 'NO_REPLY';
+      } else {
+        assert(text.includes('[report #' + specialist.id + ' ') && text.includes(answer));
+      }
+      options.onEvent({type:'result', result});
+      return true;
+    } catch (e) { fail(e); return false; }
+  };
+  const sessions = new Sessions(db, {
+    turns: {claude: turn}, checkModel: async () => {}, onChange() {},
+    onEvent(session, event) { if (event.type === 'status') rt.progress(session.id, event.status); },
+  });
+  sessions.load(root);
+  const specialist = await sessions.create({folder: root + '/mentor', name: 'Mentor', harness:'claude', model:'opus', reasoning:null});
+  const day = new Date(Date.now() + 86400000).toISOString().slice(0,10);
+  const key = 'plan';
+  const expected = grantDataset(db, specialist.id, key, 'UTC', ['тренировка']);
+  publishKnowledge(db, specialist.id, {key, expected, entries:[{day, answer, source}],
+    validUntil:new Date(Date.now()+3600000).toISOString()});
+  sessions.setFastMode(fast);
+
+  function asr() {
+    const local = localInput.openAsr('secretary-local');
+    return {
+      ...local,
+      audio(data: string) {
+        const bytes = Buffer.from(data, 'base64');
+        received.push(bytes);
+        receivedBytes += bytes.length;
+        local.audio(data);
+      },
+      async finish() {
+        assert.equal(++recognitions, 1);
+        asrStart = now();
+        transcript = await local.finish();
+        asrEnd = now();
+        assert.equal(transcript.toLowerCase().replace(/[.?!]/g, ''), phrase.toLowerCase().slice(0,-1));
+        return transcript;
+      },
+    };
+  }
+  function forbidden(): never {
+    cloud++;
+    const error = Error('Лишний вызов облачного ответа');
+    fail(error);
+    throw error;
+  }
+  const providers: Providers = {
+    catalog: () => ({asr:[{id:'mic', name:'GigaAM'}], llm:[{id:llm, name:llm}],
+      tts:[{id:'out', name:'stub', voices:['marin']}]}),
+    openAsr: asr, generateCloud: forbidden, speakCloud: forbidden,
+  };
+
+  // Вместо сетевого ASR принимаем только служебные кадры и микрофонный PCM.
+  function connect() {
+    assert(!cascade && ++connections === 1);
+    const input = asr();
+    const receive = (type:string, fields = {}) =>
+      socket.onmessage!(new MessageEvent('message', {data: JSON.stringify({type, ...fields})}));
+    const socket = {
+      readyState: 1, bufferedAmount: 0, close() {},
+      send(raw:string) {
+        const event = JSON.parse(raw);
+        if ([answer, source, 'Mentor'].some(value => raw.includes(value))) forbidden();
+        if (event.type === (live ? 'session.start' : 'session.update')) {
+          if (event.session?.instructions !== TRANSCRIPTION_PROMPT || event.session.tools) forbidden();
+          queueMicrotask(() => receive(live ? 'session.started' : 'session.updated'));
+          return;
+        }
+        if (event.type === (live ? 'session.input_audio.append' : 'input_audio_buffer.append')) {
+          input.audio(event.audio);
+          // Live дополняет последний блок нулями и затем отправляет тишину.
+          if (!live || receivedBytes < inputBytes || recognitions) return;
+        } else if (live || event.type !== 'input_audio_buffer.commit') forbidden();
+        const item_id = crypto.randomUUID();
+        if (!live) receive('input_audio_buffer.committed', {item_id});
+        input.finish().then(text => {
+          if (live) receive('session.input_transcript.delta', {delta:text});
+          else receive('conversation.item.input_audio_transcription.completed', {item_id, transcript:text});
+        }).catch(fail);
+      },
+    } as unknown as WebSocket;
+    queueMicrotask(() => socket.onopen!(new Event('open')));
+    return socket;
+  }
+  const calls = new VoiceCalls(db, () => {});
+  const rt = new Realtime(calls, event => sessions.get(1).emit(event), {
+    SECRETARY_REALTIME_MODEL:model, SECRETARY_REALTIME_KEY:'synthetic',
+    SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/realtime',
+  }, connect, new LiveTasks(sessions, db), new LiveChat(sessions, db), providers, undefined, undefined,
+  (text, signal) => {
+    readerStart ||= now();
+    spoken.push(text);
+    return piperReport(text, signal);
+  }, sessions);
+
+  let owner: (event:object) => void;
+  const server = Bun.serve({
+    hostname:'127.0.0.1', port:0,
+    fetch(req, server) { if (!server.upgrade(req)) return new Response(null, {status:400}); },
+    websocket: {
+      open(ws) { owner = event => { ws.send(JSON.stringify(event)); }; },
+      async message(_, raw) {
+        try {
+          const m = JSON.parse(String(raw));
+          switch (m.type) {
+            case 'callStart': calls.start(m, owner); break;
+            case 'realtimeStart': await rt.start(m, owner); break;
+            case 'realtimeAudio': rt.stream(m, owner).audio(m.audio, m.turnId); break;
+            case 'realtimeCommit': rt.stream(m, owner).commit(m.turnId); break;
+            case 'callEnd':
+              calls.end(m, owner);
+              rt.close(owner);
+              owner({type:'ended'});
+              break;
+            default: throw Error('Неизвестный кадр');
+          }
+        } catch (e) { fail(e); }
+      },
+    },
+  });
+  const ws = new WebSocket('ws://127.0.0.1:' + server.port);
+  const {id, callId, streamId} = cmd;
+  const send = (type:string, data = {}) => ws.send(JSON.stringify({type, id, callId, streamId, ...data}));
+  const output = new Set<string>();
+  let first = 0, leading = 0, ends = 0, done = 0, commit = 0, speechEnd = 0;
+  const started = now();
+  const timer = setTimeout(() => fail(Error('Таймаут звонка')), 30000);
+  ws.onerror = () => fail(Error('Ошибка loopback'));
+  ws.onopen = () => { send('callStart'); send('realtimeStart', cmd); };
+  ws.onmessage = ({data}) => {
+    const at = now();
+    try {
+      const e = JSON.parse(data);
+      if (e.type === 'ended') return ended.resolve();
+      assert.equal(e.callId, cmd.callId);
+      assert.equal(e.streamId, cmd.streamId);
+      switch (e.kind) {
+        case 'ready':
+          if (live) assert(e.utterances);
+          ready.resolve();
+          break;
+        case 'thinking': break;
+        case 'done': done++; break;
+        case 'secretaryAudio': {
+          output.add(e.turnId);
+          const bytes = Buffer.from(e.audio, 'base64');
+          if (!first) {
+            const offset = audible(bytes);
+            if (offset >= 0) first = at;
+            leading += (offset < 0 ? bytes.length / 2 : offset) * 1000 / rate;
+          }
+          break;
+        }
+        case 'secretaryEnd':
+          assert(output.has(e.turnId));
+          ends++;
+          send('callEnd', {durationMs:Math.round(now() - started)});
+          break;
+        default: throw Error('Неожиданный ответ ' + e.kind + ' ' + (e.message ?? ''));
+      }
+    } catch (e) { fail(e); }
+  };
+  try {
+    await Promise.race([ready.promise, failure.promise]);
+    const input = voiceInput({
+      audio(audio:string, turnId:string) {
+        const bytes = Buffer.from(audio,'base64');
+        sent.push(bytes);
+        inputBytes += bytes.length;
+        send('realtimeAudio', {audio, turnId});
+      },
+    }, {
+      cascade: () => cascade, speaking: () => false, onLevel() {}, pause() {},
+      overflow() { throw Error('Переполнение VAD'); }, begin: () => crypto.randomUUID(),
+      commit(_:number, turnId:string) {
+        commit = now();
+        send('realtimeCommit', {turnId});
+      },
+    });
+    const last = audible(pcm, true);
+    assert(last > 0);
+    const start = now();
+    for (let pos = 0; !commit; pos += frameSamples) {
+      assert(pos < pcm.length / 2 + 2 * rate, 'VAD не завершил реплику');
+      const frame = new Float32Array(frameSamples);
+      for (let j=0; j<frame.length && (pos+j)*2<pcm.length; j++)
+        frame[j] = pcm.readInt16LE(2*(pos+j)) / 32768;
+      const end = pos + frame.length;
+      const wait = start + end * 1000 / rate - now();
+      if (wait > 0) await Bun.sleep(wait);
+      if (pos < last && last <= end) speechEnd = now() - (end-last)*1000/rate;
+      input.frame(frame);
+    }
+    assert(speechEnd > 0, 'VAD обрезал речь');
+    await Promise.race([ended.promise, failure.promise]);
+    assert.deepEqual([recognitions, connections, cloud, done, output.size, ends], [1, cascade ? 0 : 1, 0, 1, 1, 1]);
+    const wire = Buffer.concat(received);
+    assert(wire.subarray(0,inputBytes).equals(Buffer.concat(sent)) && wire.subarray(inputBytes).every(x=>x===0));
+    assert.deepEqual([secretary, mentor], fast ? [0,0] : [2,1]);
+    assert.equal(spoken.length, 1);
+    assert(spoken[0].includes(answer) && first > commit);
+    assert(!sessions.get(1).busy && !specialist.busy);
+    assert.equal(sessions.get(1).queue.length + specialist.queue.length, 0);
+    return {route, fast, transcript, vad:commit-speechEnd, asr:asrEnd-asrStart,
+      beforeAsr:asrStart-commit, dispatch:readerStart-asrEnd, ttsWs:first-readerStart,
+      leading, total:first-speechEnd, secretary, mentor, cloud, responses:ends};
+  } finally {
+    clearTimeout(timer);
+    ws.close();
+    rt.close(owner!);
+    calls.close(owner!);
+    server.stop(true);
+    db.close();
+    rmSync(root, {recursive:true, force:true});
+  }
+}
+
+assert.equal(process.env.SECRETARY_TEST_LOCAL_AUDIO, '1', 'Запустите внутри audiobox');
+assert.equal(await voiceModel(), 'gigaam');
+const smoke = Bun.argv[2] === '--smoke';
+const n = smoke ? 1 : Number(Bun.argv[2] ?? 3);
+assert(Number.isSafeInteger(n) && (smoke || n >= 3));
+const pcm = inputPcm();
+const results = [];
+for (let i=0; i<n; i++) {
+  for (const route of routes) {
+    for (const fast of smoke ? [false] : i%2 ? [true,false] : [false,true]) {
+      const row = await trial(route, fast, pcm);
+      results.push(row);
+      console.log(JSON.stringify(row));
+    }
+  }
+}
+for (const route of routes) {
+  for (const fast of smoke ? [false] : [false,true]) {
+    const ms = results.filter(r => r.route===route && r.fast===fast).map(r=>r.total).sort((a,b)=>a-b);
+    console.log(JSON.stringify({route,fast,n:ms.length,p50_ms:ms[Math.ceil(n*.5)-1],p95_ms:ms[Math.ceil(n*.95)-1]}));
+  }
+}
