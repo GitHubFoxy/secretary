@@ -267,7 +267,7 @@ def main():
             (deny network-outbound)(allow network-outbound (remote ip "localhost:*"))
             (deny file-read* file-write* (subpath (param "PRIVATE_HOME")))
             (allow file-read* (subpath (param "SDK")))'''
-        command = SSH + ['exec /usr/bin/sandbox-exec -D PRIVATE_HOME="$HOME" '
+        command = SSH + ['cd /private/tmp && exec /usr/bin/sandbox-exec -D PRIVATE_HOME="$HOME" '
                          '-D SDK="$HOME/Library/Android/sdk" -p ' + shlex.quote(policy)
                          + ' /usr/bin/python3 -I -c ' + shlex.quote(source)]
     else:
