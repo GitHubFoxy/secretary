@@ -487,6 +487,7 @@
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
   const command = value => {
+    if (value.type === 'voiceTiming' || value.type === 'speechStop') return connection.request(value).catch(() => {});
     const finish = showError.pending();
     return connection.request(value).then(() => finish(), err => finish(err.message));
   };
