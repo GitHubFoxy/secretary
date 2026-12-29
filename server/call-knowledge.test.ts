@@ -1,0 +1,256 @@
+import {afterEach,expect,spyOn,test} from 'bun:test';
+import {openDatabase} from './database';
+import {VoiceCalls} from './calls';
+import {Realtime} from './realtime';
+import * as knowledge from './voice-knowledge';
+import type {Providers} from './cascade';
+import type {Sessions} from './sessions';
+
+const pcm=Buffer.alloc(4800,12).toString('base64');
+const question='Какая завтра тренировка?';
+const answer='**Прогулка**. Источник Маяк.';
+const flush=()=>Bun.sleep(0);
+const cleanup:Array<()=>void>=[];
+afterEach(()=>{while(cleanup.length) cleanup.pop()!();});
+
+async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:AbortSignal)=>Buffer.alloc(2400)){
+  const db=openDatabase(':memory:');
+  const voice=new VoiceCalls(db,()=>{});
+  const events:any[]=[],sent:any[]=[],spoken:string[]=[],heavy:any[]=[],prompts:any[]=[],tts:string[]=[];
+  const finals:string[][]=[],sockets:any[]=[];
+  const owner=(e:object)=>events.push(e);
+  const sessions={db,get:()=>({send:(...args:any[])=>heavy.push(args)})} as unknown as Sessions;
+  const factory=spyOn(knowledge,'voiceKnowledge').mockImplementation(()=> (text,id)=>{
+    finals.push([text,id]);
+    if(text==='Длинный') return 'Начало. '+'Хвост. '.repeat(60);
+    if(text==='Повтор') return '';
+    if(text==='Ошибка') throw Error('Приватная ошибка');
+    return text===question ? answer : null;
+  });
+  const llm=route==='pag'?'voice-pag/sample':'dialogue';
+  let transcript:Promise<string>=Promise.resolve(question);
+  const cloud:Providers={
+    catalog:()=>({asr:[{id:'mic',name:'mic'}],llm:[{id:llm,name:llm}],tts:[{id:'out',name:'out',voices:['marin']}]}),
+    openAsr(id){
+      expect(id).toBe('mic');
+      const final=transcript;
+      return {ready:Promise.resolve(),audio(){},stop(){},finish:()=>final};
+    },
+    async generateCloud(id,messages,_,delta){
+      prompts.push({id,messages});
+      delta('Общий ответ');
+      return messages.at(-1)?.content==='Уточнение'?'delegate':'answer';
+    },
+    async speakCloud(ttsId,voice,text,_,emit){tts.push([ttsId,voice,text].join('/'));emit('AAA=');},
+  };
+  const native=route==='live'?'gpt-live-1':'gpt-realtime';
+  const rt=new Realtime(voice,e=>events.push(e),{
+    SECRETARY_REALTIME_MODEL:native,SECRETARY_REALTIME_KEY:'test',
+    SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',
+  },()=>{
+    const socket:any={readyState:1,bufferedAmount:0,close(){},send(data:string){sent.push(JSON.parse(data));}};
+    sockets.push(socket);
+    return socket;
+  },{list:()=>[]} as any,undefined,cloud,undefined,undefined,async(text,signal)=>{
+    spoken.push(text);
+    return read(signal);
+  },sessions);
+  const model=route==='native'||route==='live'?native:{mode:'cascade' as const,asr:'mic',tts:'out',llm};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:route==='live'?'default':'marin'};
+  voice.start(cmd,owner);
+  const close=()=>{rt.close(owner);voice.close(owner);};
+  cleanup.push(()=>{close();factory.mockRestore();db.close();});
+  const receive=(type:string,data={},ws=sockets.at(-1))=>ws.onmessage({data:JSON.stringify({type,...data})});
+  const ready=rt.start(cmd,owner);
+  if(route==='native'){sockets[0].onopen();receive('session.updated');}
+  await ready;
+  const stream=rt.stream(cmd,owner);
+  function begin(text:string|Promise<string>=question) {
+    const id=crypto.randomUUID();
+    transcript=Promise.resolve(text);
+    stream.audio(pcm,id);
+    return id;
+  }
+  const complete=(id:string,text=question)=>receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:text});
+  async function say(text=question){
+    const id=begin(text);
+    stream.commit(id);
+    stream.commit(id);
+    if(route==='native'){
+      receive('input_audio_buffer.committed',{item_id:id});
+      receive('conversation.item.input_audio_transcription.delta',{item_id:id,delta:'Черновик'});
+      complete(id,text);complete(id,text);
+    }
+    await flush();
+    return id;
+  }
+  return {events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,factory,cmd,voice,sessions,owner,llm};
+}
+
+for(const route of ['native','cascade','pag'] as const){
+  test(route+' проверяет финал один раз, читает локально и не передаёт ответ в следующий ход',async()=>{
+    const f=await start(route);
+    const id=await f.say();
+    expect(f.factory).toHaveBeenCalledTimes(1);
+    expect(f.factory.mock.calls[0][0]).toBe(f.voice);
+    expect(f.factory.mock.calls[0][1]).toBe(f.sessions);
+    expect(f.factory.mock.calls[0][3]).toBe(f.owner);
+    expect(f.finals).toEqual([[question,id]]);
+    expect(f.events.filter(e=>e.turnId===id).map(e=>e.kind).filter(k=>k!=='thinking'))
+      .toEqual(['done','secretaryAudio','secretaryEnd']);
+    expect(f.spoken).toEqual(['Прогулка. Источник Маяк.']);
+    expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
+    const next=await f.say('Почему небо голубое?');
+    if(route==='native'){
+      expect(f.heavy).toHaveLength(1);
+      expect(f.heavy[0][6]).toBe(next);
+      expect(f.sent.some(e=>e.type==='response.create')).toBe(false);
+    }else{
+      expect(f.prompts.map(p=>p.id)).toEqual([f.llm]);
+      expect(f.tts).toEqual(['out/marin/Общий ответ']);
+      f.stream.played(next);
+      const delegated=await f.say('Уточнение');
+      expect(f.heavy).toHaveLength(1);
+      expect(f.heavy[0][6]).toBe(delegated);
+      expect(f.finals.map(x=>x[1])).toEqual([id,next,delegated]);
+    }
+    expect(f.factory).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify([f.sent,f.prompts,f.tts,f.events])).not.toMatch(/Маяк|Прогулка|тренировка/);
+  });
+
+  test(route+' повтор и ошибка проверки не разрешают обычную доставку',async()=>{
+    const f=await start(route);
+    await f.say('Повтор');
+    await f.say('Ошибка');
+    expect(f.finals).toHaveLength(2);
+    expect([f.heavy,f.prompts,f.tts,f.spoken]).toEqual([[],[],[],[]]);
+    expect(f.events.filter(e=>e.kind==='task')).toHaveLength(1);
+    expect(JSON.stringify(f.events)).not.toContain('Приватная');
+  });
+
+  for(const action of ['cancel','audio','close']) test(route+' прерывает Piper без хвоста при '+action,async()=>{
+    const pending=Promise.withResolvers<Buffer>();
+    let reading:AbortSignal|undefined;
+    const f=await start(route,async signal=>{reading=signal;return pending.promise;});
+    const id=await f.say();
+    f.stream.cancel(0,crypto.randomUUID());
+    expect(reading?.aborted).toBe(false);
+    if(action==='audio') f.begin();
+    else if(action==='cancel') f.stream.cancel(0,id);
+    else f.close();
+    expect(reading?.aborted).toBe(true);
+    pending.resolve(Buffer.alloc(2400));
+    await flush();
+    expect(f.events.some(e=>['secretaryAudio','secretaryEnd','task'].includes(e.kind))).toBe(false);
+  });
+}
+
+test('Native не присваивает позднее подтверждение отменённой реплики соседней',async()=>{
+  const f=await start('native');
+  const old=f.begin();
+  f.stream.commit(old);
+  f.stream.cancel(0,old);
+  const id=f.begin();
+  f.stream.commit(id);
+  for(const item_id of [old,id]) f.receive('input_audio_buffer.committed',{item_id});
+  f.complete(old,'Устарело');f.complete(id);
+  await flush();
+  expect(f.finals).toEqual([[question,id]]);
+  expect(f.heavy).toHaveLength(0);
+});
+
+test('Cascade игнорирует запоздалый результат ASR после перебивания',async()=>{
+  const f=await start('cascade');
+  const late=Promise.withResolvers<string>();
+  const old=f.begin(late.promise);
+  f.stream.commit(old);
+  await flush();
+  const id=await f.say();
+  late.resolve('Устарело');
+  await flush();
+  expect(f.finals).toEqual([[question,id]]);
+  expect(f.prompts).toHaveLength(0);
+});
+
+test('Live передаёт PCM до commit один раз, отбрасывает отменённый сокет и ждёт финала',async()=>{
+  const f=await start('live');
+  const open=()=>{f.sockets.at(-1).onopen();f.receive('session.started');};
+  const delta=(delta:string,ws?:any)=>f.receive('session.input_transcript.delta',{delta},ws);
+  const old=f.begin();
+  open();
+  delta('Устарело');
+  f.stream.commit(old);
+  f.stream.cancel(0,old);
+  const id=f.begin();
+  open();
+  delta('Ещё',f.sockets[0]);
+  delta('Какая завтра ');
+  expect(f.sent.filter(e=>e.type==='session.input_audio.append')).toHaveLength(2);
+  expect(f.finals).toEqual([]);
+  f.stream.commit(id);f.stream.commit(id);
+  delta('тренировка?');
+  const deadline=performance.now()+4000;
+  while(!f.spoken.length && performance.now()<deadline) await Bun.sleep(20);
+  delta('Лишнее');
+  expect(f.finals).toEqual([[question,id]]);
+  expect(f.spoken).toEqual(['Прогулка. Источник Маяк.']);
+  expect(f.heavy).toHaveLength(0);
+  expect(f.sent.filter(e=>e.audio && Buffer.from(e.audio,'base64').some(Boolean))).toHaveLength(6);
+},5000);
+
+test('Отмена между частями Piper не блокирует следующий ответ и не выпускает хвост',async()=>{
+  const tail=Promise.withResolvers<Buffer>();
+  let count=0;
+  const f=await start('native',async()=>++count===2 ? tail.promise : Buffer.alloc(2400));
+  const first=await f.say('Длинный');
+  expect(count).toBe(2);
+  f.stream.cancel(0,first);
+  const next=await f.say();
+  expect(f.events.filter(e=>e.kind==='secretaryEnd').map(e=>e.turnId)).toEqual([next]);
+  tail.resolve(Buffer.alloc(2400));
+  await flush();
+  expect(f.events.filter(e=>e.kind==='secretaryAudio').map(e=>e.turnId)).toEqual([first,next]);
+});
+
+test('Обрыв Native во время синтеза гасит звук и закрывает приём расшифровок',async()=>{
+  const pending=Promise.withResolvers<Buffer>();
+  const f=await start('native',()=>pending.promise);
+  const id=await f.say();
+  f.sockets[0].onclose();
+  f.complete(id);
+  pending.resolve(Buffer.alloc(2400));
+  await flush();
+  expect(f.finals).toEqual([[question,id]]);
+  expect(f.events.some(e=>e.kind==='secretaryAudio')).toBe(false);
+  expect(f.events.some(e=>e.kind==='error' && e.closed)).toBe(true);
+});
+
+test('Сбой Piper не отправляет сохранённый ответ в облако и не запускает агента',async()=>{
+  const f=await start('pag',async()=>Buffer.alloc(0));
+  await f.say();
+  expect(f.events.filter(e=>e.kind==='task').map(e=>e.message)).toEqual(['Не удалось озвучить ответ. Он сохранён в истории.']);
+  expect([f.heavy,f.tts,f.prompts]).toEqual([[],[],[]]);
+});
+
+for(const route of ['native','cascade','live'] as const) test(route+' отмена до commit исключает повтор входа',async()=>{
+  const f=await start(route);
+  const id=f.begin();
+  f.stream.cancel(0,id);
+  f.stream.audio(pcm,id);
+  f.stream.commit(id);
+  await flush();
+  expect(f.finals).toHaveLength(0);
+  expect(f.voice.requireActive(f.cmd,f.owner).turnIds.has(id)).toBe(true);
+});
+
+test('После завершения звонка опоздавший финал не уходит ни в Fast, ни в облако',async()=>{
+  const f=await start('cascade');
+  const late=Promise.withResolvers<string>();
+  const id=f.begin(late.promise);
+  f.stream.commit(id);
+  await flush();
+  f.voice.close(f.owner);
+  late.resolve(question);
+  await flush();
+  expect([f.finals,f.spoken,f.heavy,f.prompts,f.tts]).toEqual([[],[],[],[],[]]);
+});

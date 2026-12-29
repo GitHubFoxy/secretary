@@ -135,7 +135,7 @@ export class Cascade {
   private inputId?:string;
 
   audio(data:string,id?:string) {
-    if (id !== undefined && repeatedTurn(this.ids,id)) return;
+    if (this.closed || (id !== undefined && repeatedTurn(this.ids,id))) return;
     try {
       if (this.response && this.input) {
         this.cancelResponse();
@@ -164,6 +164,7 @@ export class Cascade {
     if (this.discardUntilCommit) return;
     if (!this.input) {
       this.cancelResponse();
+      this.submit?.interrupt?.();
       this.bridge.interruptAndroid();
       const input = this.input = this.providers.openAsr(this.model.asr);
       this.inputDeadline = setTimeout(()=>this.tooLong(),asrLimitMs);
@@ -230,6 +231,11 @@ export class Cascade {
         this.done(r);
         return this.bridge.offerRequest(r.id,user);
       }
+    }
+    if (this.submit?.fast?.(user,r.id)) {
+      this.recent=[];
+      this.delegated=true;
+      return this.done(r);
     }
     if (/^(стоп|stop|замолчи)[.!?,…\s]*$/iu.test(user)) return this.done(r);
     const suggested = this.tools?.suggest(user)?.name;
@@ -322,6 +328,8 @@ export class Cascade {
   }
 
   cancel(_ms:number,id?:string) {
+    if(id) this.submit?.interrupt?.(id);
+    if(id && !this.response && this.inputId===id && this.input) return this.discardInput(id);
     if (this.response && id === this.response.id) {
       this.cancelResponse();
       this.resetInput();

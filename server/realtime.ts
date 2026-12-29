@@ -1,5 +1,6 @@
 import {LiveTurns} from './live-turns';
-import {conversation,localInput,localModel,type Submit} from './call-conversation';
+import {voiceKnowledge} from './voice-knowledge';
+import {conversation,localInput,localModel,submitFinal,type Submit} from './call-conversation';
 import type {Sessions} from './sessions';
 import {existsSync} from 'node:fs';
 import {secretaryFolder} from './config';
@@ -199,11 +200,27 @@ export class Realtime {
     },cmd.callId);
     let link:ReturnType<typeof conversation>|undefined;
     const release=()=>{link?.close();this.active=undefined;};
-    const submit:Submit|undefined=this.sessions ? (text,id)=>{
+    const owner=()=>{
       if(this.active!==stream) return;
-      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined);
-      link.submit(text,id);
-    } : undefined;
+      return link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined);
+    };
+    const submit:Submit|undefined=this.sessions ? (text,id)=>owner()?.submit(text,id) : undefined;
+    if(submit && this.sessions){
+      const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send);
+      submit.interrupt=id=>link?.interrupt(id);
+      submit.fast=(text,id)=>{
+        if(this.active!==stream || call.lifetime.signal.aborted) return true;
+        try {
+          const answer=lookup(text,id);
+          if(answer===null) return false;
+          if(answer) owner()?.reply(answer,id);
+        } catch {
+          send({type:'realtime',kind:'task',callId:cmd.callId,streamId:cmd.streamId,
+            message:'Не удалось подтвердить обработку реплики. Проверьте историю.'});
+        }
+        return true;
+      };
+    }
     const local=cmd.model===localModel && !!submit && !!this.reader;
     const pipeline=local ? {mode:'cascade' as const,asr:localModel,llm:localModel,tts:localModel} : cmd.model;
     if (typeof pipeline === 'object' && pipeline?.mode === 'cascade') {
@@ -313,7 +330,7 @@ class Stream {
     clearTimeout(this.transcriptTimer);
     this.waitingInput=false;
     if(this.submit){
-      if(text) this.submit(text,turn.turnId);
+      submitFinal(this.submit,text,turn.turnId);
       turn.user='';
       turn.done=turn.completed=true;
       this.event('done',{turnId:turn.turnId});
@@ -537,6 +554,10 @@ class Stream {
       catch { this.close('Переполнение буфера GPT-Live'); }
       return;
     }
+    if (!this.buffered && this.submit) {
+      this.submit.interrupt?.();
+      if(this.waitingInput) this.cancel(0,this.current?.turnId);
+    }
     this.buffered += size;
     this.write({type:'input_audio_buffer.append', audio});
   }
@@ -659,11 +680,20 @@ class Stream {
   cancel(playedMs: number, turnId?: string) {
     if(this.live?.model==='google/gemini-live-1' && this.started) return this.write({type:'session.interrupt'});
     if (!Number.isSafeInteger(playedMs) || playedMs < 0) throw new Error('Некорректная длительность');
+    if(turnId && this.submit) {
+      this.submit.interrupt?.(turnId);
+      if(this.buffered && this.inputId===turnId) {
+        this.turnIds.add(turnId);
+        this.buffered=0;
+        this.write({type:'input_audio_buffer.clear'});
+        return;
+      }
+    }
     const turn = this.current;
     if (!turn || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     this.request.reset();
     turn.cancelled = true;
-    if(this.waitingInput) turn.user ??= missingTranscript;
+    if(this.waitingInput) turn.user ??= this.submit ? '' : missingTranscript;
     if (turn.toolId && this.review) this.write({type:'conversation.item.create',item:{
       type:'function_call_output',call_id:turn.toolId,output:'Подтверждения нет. Не повторять.',
     }});
@@ -687,7 +717,7 @@ class Stream {
     while (this.turns.length) {
       const turn = this.turns[0];
       if (!final && turn.user === undefined) return;
-      if (turn.user === undefined) turn.user = missingTranscript;
+      if (turn.user === undefined) turn.user = this.submit ? '' : missingTranscript;
       if (turn.user) {
         this.emit({type:'user', callId:this.callId, liveTranscript:true, message:{content:turn.user}});
         turn.user = '';

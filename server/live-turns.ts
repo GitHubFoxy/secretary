@@ -1,17 +1,14 @@
 import {pcmBytes,repeatedTurn} from './cascade';
 import {TRANSCRIPTION_PROMPT} from './persona';
-import type {Submit} from './call-conversation';
+import {submitFinal,type Submit} from './call-conversation';
 
-type Turn={id:string;pcm:Buffer};
+type Turn={id:string;frames:Buffer[];size:number;committed:boolean};
 type Send=(event:object)=>void;
 
 // Continuous Live deltas have no reliable cross-provider utterance identifier.
-// A socket sees exactly one committed microphone turn. Never replay a failed turn.
+// Stream one microphone turn per socket. Only the client commit permits finalization.
 export class LiveTurns {
   private socket?:WebSocket;
-  private frames:Buffer[]=[];
-  private size=0;
-  private input?:string;
   private pending:Turn[]=[];
   private timer?:ReturnType<typeof setTimeout>;
   private closed=false;
@@ -23,28 +20,33 @@ export class LiveTurns {
     this.send({type:'realtime',callId:this.callId,streamId:this.streamId,...data});
   }
   audio(data:string,id:string){
-    if(repeatedTurn(this.ids,id)) return;
-    if(this.input && this.input!==id) throw Error('Другая реплика');
+    if(this.closed || repeatedTurn(this.ids,id)) return;
     const frame=pcmBytes(data);
-    if(frame.length<240 || this.size+frame.length>48000*60) throw Error('Недопустимый размер звука');
-    this.input=id;
-    this.frames.push(frame);
-    this.size+=frame.length;
-  }
-  commit(id:string){
-    if(repeatedTurn(this.ids,id)) return;
-    if(id!==this.input || this.size<4800 || this.pending.length>=3 || this.ids.size>=120)
-      throw Error('Не удалось принять реплику');
-    this.ids.add(id);
-    this.pending.push({id,pcm:Buffer.concat(this.frames)});
-    this.frames=[];
-    this.size=0;
-    this.input=undefined;
+    if(frame.length<240) throw Error('Недопустимый размер звука');
+    let turn=this.pending.at(-1);
+    if(!turn || turn.committed){
+      if(this.pending.length>=4 || this.ids.size>=120) throw Error('Превышен лимит реплик');
+      this.submit.interrupt?.();
+      turn={id,frames:[],size:0,committed:false};
+      this.pending.push(turn);
+    }
+    if(turn.id!==id) throw Error('Другая реплика');
+    if(turn.size+frame.length>48000*60) throw Error('Недопустимый размер звука');
+    turn.frames.push(frame);
+    turn.size+=frame.length;
     this.next();
   }
+  commit(id:string){
+    if(this.closed || repeatedTurn(this.ids,id)) return;
+    const turn=this.pending.at(-1);
+    if(!turn || id!==turn.id || turn.size<4800) throw Error('Не удалось принять реплику');
+    this.ids.add(id);
+    turn.committed=true;
+  }
   private next(){
-    if(this.closed || this.socket || !this.pending.length) return;
-    const {id,pcm}=this.pending.shift()!;
+    const turn=this.pending[0];
+    if(this.closed || this.socket || !turn || turn.size<4800) return;
+    const {id,frames}=turn;
     let ws:WebSocket;
     try{ws=this.socket=this.connect();}catch{this.close('Не удалось подключить Live');return;}
     const deadline=performance.now()+80000;
@@ -60,19 +62,35 @@ export class LiveTurns {
     const tick=()=>{
       if(performance.now()>deadline)return fail();
       if(this.socket!==ws)return;
-      if(offset>=pcm.length && (quiet>=250 || (text.trim() && quiet>=100))){
+      if(turn.committed && offset===turn.size && (quiet>=250 || (text.trim() && quiet>=100))){
+        this.pending.shift();
         this.socket=undefined;
         try{ws.close();}catch{}
-        if(text.trim()) this.submit(text.trim(),id);
+        if(text.trim()){
+          submitFinal(this.submit,text.trim(),id);
+          // A newer microphone turn may already be queued while Live drains this one.
+          if(this.pending.length) this.submit.interrupt?.(id);
+        }
         else this.event({kind:'task',message:'Не удалось распознать речь.'});
         this.event({kind:'done',turnId:id});
         this.next();
         return;
       }
-      const frame=Buffer.alloc(960);
-      if(offset<pcm.length) offset+=pcm.copy(frame,0,offset,offset+960);
-      else quiet++;
-      write({type:'session.input_audio.append',audio:frame.toString('base64')});
+      // Never pad a temporary gap while the microphone is still open.
+      if(turn.committed || turn.size-offset>=960){
+        const frame=Buffer.alloc(960);
+        let used=0;
+        while(frames.length && used<frame.length){
+          const chunk=frames[0];
+          const n=chunk.copy(frame,used);
+          if(n===chunk.length) frames.shift();
+          else frames[0]=chunk.subarray(n);
+          used+=n;
+        }
+        offset+=used;
+        if(!used) quiet++;
+        write({type:'session.input_audio.append',audio:frame.toString('base64')});
+      }
       if(this.socket===ws)this.timer=setTimeout(tick,20);
     };
     this.timer=setTimeout(fail,15000);
@@ -102,7 +120,21 @@ export class LiveTurns {
   }
   progress(){}
   played(){}
-  cancel(){} // Barge-in stops playback, never reassigns an already committed turn.
+  cancel(_ms:number,id?:string){
+    if(!id || this.closed) return;
+    this.submit.interrupt?.(id);
+    const index=this.pending.findIndex(turn=>turn.id===id);
+    if(index<0) return;
+    this.ids.add(id);
+    this.pending.splice(index,1);
+    if(index===0){
+      clearTimeout(this.timer);
+      const socket=this.socket;
+      this.socket=undefined;
+      socket?.close();
+      this.next();
+    }
+  }
   decision(){throw Error('Нет ожидающего подтверждения');}
   close(message?:string){
     if(this.closed)return;
@@ -111,7 +143,6 @@ export class LiveTurns {
     const socket=this.socket;
     this.socket=undefined;
     this.pending=[];
-    this.frames=[];
     this.release();
     try{socket?.close();}catch{}
     if(message)this.event({kind:'error',closed:true,message});

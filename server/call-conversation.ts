@@ -6,7 +6,16 @@ import {transcribe} from './voice';
 import type {Providers} from './cascade';
 
 type Send=(message:object)=>void;
-export type Submit=(text:string,id?:string)=>void;
+export type Submit = {
+  (text:string,id?:string):void;
+  fast?(text:string,id:string):boolean;
+  interrupt?(id?:string):void;
+};
+
+// Native and Live have no dialogue model between transcription and Secretary.
+export function submitFinal(submit:Submit,text:string,id?:string) {
+  if (text && !(id && submit.fast?.(text,id))) submit(text,id);
+}
 type Reader=(text:string,signal:AbortSignal)=>Promise<Buffer>;
 
 // Piper reads raw Markdown aloud. Keep the saved chat and the next turn's context intact.
@@ -52,27 +61,41 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
     if(!control.signal.aborted) send({type:'realtime',callId:cmd.callId,streamId:cmd.streamId,...data});
   };
   let tail=Promise.resolve();
-  function reply(text:string) {
-    if(control.signal.aborted || !text.trim()) return;
+  let playback=new AbortController();
+  let current:string|undefined;
+  function interrupt(id?:string) {
+    if(id!==undefined && current!==id) return;
+    playback.abort();
+    playback=new AbortController();
+    current=undefined;
+    tail=Promise.resolve();
+  }
+  function reply(text:string,turnId?:string) {
+    const signal=AbortSignal.any([control.signal,playback.signal]);
+    if(signal.aborted || !text.trim()) return;
+    if(turnId) current=turnId;
     tail=tail.then(async()=>{
-      if(control.signal.aborted) return;
+      if(signal.aborted) return;
       if(!reader) throw Error();
-      const id=crypto.randomUUID();
+      const id=turnId ?? crypto.randomUUID();
       let sent=false;
       try {
         for(const chunk of spokenParts(text)) {
-          if(control.signal.aborted) return;
-          const signal=AbortSignal.any([control.signal,AbortSignal.timeout(20000)]);
-          const pcm=await reader(chunk,signal);
-          if(signal.aborted || !pcm.length) throw Error();
-          for(let i=0;i<pcm.length;i+=24000)
+          if(signal.aborted) return;
+          const deadline=AbortSignal.any([signal,AbortSignal.timeout(20000)]);
+          const pcm=await reader(chunk,deadline);
+          if(deadline.aborted || !pcm.length || pcm.length%2) throw Error();
+          for(let i=0;i<pcm.length && !signal.aborted;i+=24000)
             event({kind:'secretaryAudio',turnId:id,audio:pcm.subarray(i,i+24000).toString('base64')});
           sent=true;
         }
+        if(!sent) throw Error();
       } finally {
-        if(sent) event({kind:'secretaryEnd',turnId:id});
+        if(sent && !signal.aborted) event({kind:'secretaryEnd',turnId:id});
       }
-    }).catch(()=>event({kind:'task',message:'Не удалось озвучить ответ. Он сохранён в истории.'}));
+    }).catch(()=>{
+      if(!signal.aborted) event({kind:'task',message:'Не удалось озвучить ответ. Он сохранён в истории.'});
+    });
   }
   const submit:Submit=(text,id=crypto.randomUUID())=>{
     if(control.signal.aborted || !text.trim() || /^стоп[.!?…]*$/iu.test(text.trim())) return;
@@ -82,7 +105,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
       session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}
   };
-  return {submit,close(){active.lifetime.signal.removeEventListener('abort',close);close();}};
+  return {submit,reply,interrupt,close(){active.lifetime.signal.removeEventListener('abort',close);close();}};
 }
 
 // The local input uses the same VAD, queue and reply path without a cloud connection.
