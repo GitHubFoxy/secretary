@@ -1,4 +1,4 @@
-// Run in a disposable network namespace. The keyboard replaces the model only.
+import {shop} from './agent';
 import { realpathSync } from 'node:fs';
 import { networkInterfaces, homedir } from 'node:os';
 
@@ -13,31 +13,30 @@ Object.assign(process.env, {
 });
 const {adapters} = await import('../../server/adapters');
 const {createCode} = await import('../../server/auth');
-let active = false;
 for (const name of Object.keys(adapters) as (keyof typeof adapters)[]) {
-  adapters[name] = async options => {
-    if (active || !options.secretary || !options.mcpUrl || !options.mcpToken) return false;
-    active = true;
+  adapters[name] = async (options,text,images) => {
+    const {mcpUrl,mcpToken,interrupt,stop} = options;
+    if (!options.secretary || !mcpUrl || !mcpToken || images.length) return false;
+    const signal = AbortSignal.any([interrupt,stop]);
     options.onDispatching();
     options.onAccepted();
-    console.log('Введите JSON для android_action, пустая строка завершит ход');
-    try {
-      for await (const line of console) {
-        if (!line || options.interrupt.aborted || options.stop.aborted) break;
-        try {
-          const args = JSON.parse(line);
-          if (args.action !== 'capabilities' && args.target !== 'rostics_demo') throw Error('Только демо');
-          const response = await fetch(options.mcpUrl, {
-            method:'POST', headers:{authorization:'Bearer ' + options.mcpToken, 'content-type':'application/json'},
-            body:JSON.stringify({jsonrpc:'2.0', id:crypto.randomUUID(), method:'tools/call',
-              params:{name:'android_action', arguments:args}}),
-          });
-          if (!response.ok) throw Error('MCP HTTP ' + response.status);
-          console.log((await response.json()).result.content[0].text);
-        } catch (error) { console.error(String(error)); }
-      }
-      return true;
-    } finally { active = false; }
+    const answer = await shop(text, async args => {
+      signal.throwIfAborted();
+      const response = await fetch(mcpUrl, {
+        method:'POST', signal, headers:{authorization:'Bearer ' + mcpToken, 'content-type':'application/json'},
+        body:JSON.stringify({jsonrpc:'2.0', id:crypto.randomUUID(), method:'tools/call',
+          params:{name:'android_action', arguments:args}}),
+      });
+      if (!response.ok) throw Error('MCP HTTP ' + response.status);
+      const {result} = await response.json();
+      const data = result.isError ? {status:'error'} : JSON.parse(result.content[0].text);
+      const {registration,screen,...observed} = data;
+      console.log(JSON.stringify({action:args.action,element:args.element,observed}));
+      return data;
+    });
+    if (signal.aborted) return false;
+    options.onEvent({type:'result',result:'Демо Lab · '+answer});
+    return true;
   };
 }
 await import('../../server/index');
