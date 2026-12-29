@@ -1,4 +1,4 @@
-import {parseAndroid} from '../../server/android-command.js';
+import {parseAndroid, inspectionReason} from '../../server/android-command.js';
 
 export function androidActions(plugin, request, show, change = () => {}) {
   let enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
@@ -17,7 +17,9 @@ export function androidActions(plugin, request, show, change = () => {}) {
         if (!check?.allowed || version !== generation || !enabled || Date.now() >= frame.expires)
           return {status:'blocked'};
       }
-      const {status, screen, elements} = await plugin.execute({...frame, token});
+      const {status, screen, elements, reason} = await plugin.execute({...frame, token});
+      if (scoped && frame.action === 'inspect' && status === 'blocked' && inspectionReason(reason))
+        return {status, reason};
       if (scoped && status === 'verified') {
         if (!screen || !Array.isArray(elements)) return {status:'unverified'};
         return {status, screen, elements:elements.map(({id, label, actions}) => ({id, label, actions}))};

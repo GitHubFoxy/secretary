@@ -435,3 +435,15 @@ test('причина отключения видна только тому хо�
     expect(query(new AbortController().signal)).not.toHaveProperty('reason');
   }
 });
+
+test('inspect сохраняет регистрацию после отказа и выдаёт только известные причины', async () => {
+  const {host,phone,events,run,reply,capabilities} = setup(3);
+  for (const reason of ['screen_changed', 'unsupported_layout', 'private payload']) {
+    const job = run('inspect');
+    expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
+    reply({reason,raw:'sensitive text'},'blocked');
+    expect(await job).toEqual({status:'blocked',elapsedMs:expect.any(Number),
+      ...(reason === 'private payload' ? {} : {reason})});
+    expect(capabilities().available).toBe(true);
+  }
+});

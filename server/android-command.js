@@ -10,3 +10,15 @@ export function phoneCommand(text) {
   if (typeof text !== 'string' || !/^\s*(?:\[Голосовое \d+:\d\d\]\s*)?\/androi(?:d)?(?=$|[^a-z])/im.test(text.trim())) return;
   return /^\/android[ \t]+(apps|on|off)$/i.exec(text.trim())?.[1].toLowerCase() ?? 'invalid';
 }
+
+// Never forward arbitrary Accessibility data, exception text or URLs as diagnostics.
+const inspectionReasons = new Set([
+  'screen_changed', 'window_changed', 'no_root', 'wrong_package', 'not_foreground',
+  'unsupported_window', 'unsupported_layout', 'unsupported_node', 'webview',
+  'sensitive', 'protected', 'empty', 'timeout', 'access_revoked', 'invalid_target',
+  'expired', 'locked', 'check_denied', 'unknown_screen'
+]);
+
+export function inspectionReason(value) {
+  return inspectionReasons.has(value) ? value : undefined;
+}

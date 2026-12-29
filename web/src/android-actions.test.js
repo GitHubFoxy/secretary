@@ -402,3 +402,26 @@ test('все приложения требуют отдельного согла
   await client.configure('all');
   expect(registrations).toHaveLength(2);
 });
+
+test('inspect передаёт только код отказа, без текста и дерева экрана', async () => {
+  const replies = [];
+  let reason = 'screen_changed';
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,protocol:4,installed:[],allApps:true}),
+    execute:async () => ({status:'blocked',reason,raw:'private',elements:['private']}),
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed:true};
+    if (cmd.type === 'androidState') return {registration:'once'};
+    if (cmd.type === 'androidReply') replies.push(cmd);
+  }, () => {});
+  await client.configure('all');
+  const inspect = id => client.receive({id,target:'org.example.catalog',action:'inspect',expires:Date.now()+5000});
+  await inspect('1');
+  reason = 'private';
+  await inspect('2');
+  expect(replies).toEqual([
+    {type:'androidReply',id:'1',status:'blocked',reason:'screen_changed'},
+    {type:'androidReply',id:'2',status:'blocked'},
+  ]);
+});

@@ -4,6 +4,7 @@
 
   let { phone, connected, onphone, onback } = $props();
   let edited = $state();
+  $effect(() => { if (!phone.ready) edited = undefined; });
   const request = $derived(edited ?? phone.request);
   let all = $state(false);
   const available = $derived(connected && phone.host && phone.apk && phone.eligible);
@@ -52,7 +53,7 @@
 
       {#if phone.ready}
         <section class="space-y-3 rounded-2xl bg-neutral-900 p-4">
-          <h2 class="font-medium">Secretary → {phoneTarget(phone)}</h2>
+          <h2 class="font-medium">Secretary → {phoneTarget(phone, request)}</h2>
           <label class="block">Просьба
             <textarea class="mt-2 block w-full rounded-xl bg-neutral-950 p-3 text-base" rows="3"
               value={request} oninput={event => edited = event.currentTarget.value}

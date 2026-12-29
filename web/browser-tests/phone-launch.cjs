@@ -1,0 +1,66 @@
+// node browser-tests/phone-launch.cjs DIST [screenshot]
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+(async()=>{
+  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block',hasTouch:true});
+    const requests = [];
+    let registrations = 0;
+    await page.route('**/*', route=>{
+      const {pathname} = new URL(route.request().url());
+      return pathname === '/' || pathname.startsWith('/assets/') || pathname === '/build-version.json'
+        ? route.fulfill({path:path.join(process.argv[2], pathname === '/' ? 'index.html' : pathname)})
+        : route.fulfill({json:{}});
+    });
+    await page.routeWebSocket('**/*', socket=>{
+      const emit = event=>socket.send(JSON.stringify(event));
+      socket.onMessage(data=>{
+        const msg=JSON.parse(data);
+        if (msg.type==='send') requests.push(msg);
+        const grant=msg.type==='androidState' && msg.installed ? {registration:'test-'+ ++registrations} : {};
+        emit({type:'reply',requestId:msg.requestId,messages:[],queue:[],...grant});
+      });
+      emit({type:'hello',androidControl:3,androidAllApps:true});
+      emit({type:'sessions',sessions:[{id:1,secretary:true,internal:true,name:'Secretary',status:'idle',harness:'codex'}]});
+    });
+    await page.addInitScript(()=>{
+      window.androidBridge={};
+      const methods=['controlInfo','disable','enable','addListener'].map(name=>({name,rtype:'promise'}));
+      window.Capacitor={PluginHeaders:[{name:'AndroidActions',methods}],nativeCallback:()=>1,
+        async nativePromise(_,method,options) {
+          if(method==='controlInfo') return {allApps:true};
+          if(method==='enable') return {protocol:3,installed:['ru.kfc.kfc_delivery'],token:options.token};
+        }};
+    });
+    await page.goto('http://localhost/');
+    await page.locator('#message').fill('посмотри цены');
+    await page.getByLabel('Список сессий').click();
+    await page.getByTitle('Настройки',{exact:true}).click();
+    await page.getByText('Управление телефоном',{exact:true}).click();
+    const choose=page.getByRole('button',{name:'Выбрать приложения'});
+    await choose.click();
+    const field=page.getByRole('textbox',{name:'Просьба'});
+    await field.waitFor();
+    assert.equal(await field.inputValue(),'посмотри цены');
+    const start=page.getByRole('button',{name:'Запустить на телефоне'});
+    await field.fill('дал');
+    assert(await start.isDisabled());
+    await field.fill('старая просьба');
+    await page.getByRole('button',{name:'Стоп',exact:true}).click();
+    await choose.click();
+    await field.waitFor();
+    assert.equal(await field.inputValue(),'посмотри цены');
+    assert.equal(requests.length,0);
+    await start.scrollIntoViewIfNeeded();
+    if(process.argv[3]) await page.screenshot({path:process.argv[3]});
+    await start.evaluate(button=>{button.click();button.click();});
+    await page.locator('#message').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(requests.length,1);
+    assert.equal(requests[0].androidRegistration,'test-2');
+    assert.equal(requests[0].text,'На моём телефоне · Rostic’s (ru.kfc.kfc_delivery)\nпосмотри цены');
+    console.log('phone launch OK');
+  } finally {await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});
