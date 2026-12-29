@@ -1,3 +1,5 @@
+import {homedir} from 'node:os';
+import {existsSync,rmSync} from 'node:fs';
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { connect as connectAgent } from './node-agent';
@@ -234,6 +236,13 @@ test('steer через WebSocket выполняется один раз и по�
   }},String(host.url).replace('http:', 'ws:'),token,'test',()=>true,controller.signal);
   try {
     await online.promise;
+    const folder=homedir()+"/arg-"+crypto.randomUUID();
+    try {
+      await nodes.prepareFolder(id,folder);
+      expect(existsSync(folder)).toBe(true);
+      await nodes.prepareFolder(id,folder);
+      await expect(nodes.prepareFolder(id,folder+"/../blocked")).rejects.toThrow();
+    } finally { rmSync(folder,{recursive:true,force:true}); }
     const changes:(Steer|null)[]=[];
     const turn=start(id,send=>{
       changes.push(send);
@@ -329,4 +338,12 @@ test('Node передаёт снимки ответа только для при
   expect(await promise).toBe(true);
   expect(events).toEqual(['dispatch','accepted','ответ',null]);
   nodes.revoke(a.id);
+});
+
+test('Старая Node не подтверждает создание новой папки',async()=>{
+  const {nodes,connect,add}=fixture();
+  const {id}=await add('Old');
+  const {socket}=connect(id);
+  try {await expect(nodes.prepareFolder(id,'/home/demo/arg')).rejects.toThrow('обновите');}
+  finally {nodes.disconnect(id,socket);}
 });

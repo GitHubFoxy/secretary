@@ -113,7 +113,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
         if (frame.type === 'ping') send({ type: 'pong' });
       } else if (frame.type === 'prepareFolder') {
         let ok=false;
-        try { prepareFolder(frame.folder); ok=true; } catch {}
+        try { prepareFolder(frame.folder,frame.create===true); ok=true; } catch {}
         send({type:'folderReady',requestId:frame.requestId,ok});
       } else turns.receive(frame);
     } catch { close(); }

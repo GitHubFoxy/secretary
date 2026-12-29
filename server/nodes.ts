@@ -136,11 +136,11 @@ export class Nodes {
     this.links.set(id,link);
   }
 
-  async prepareFolder(id:string,folder:string) {
+  async prepareFolder(id:string,folder:string,create=true) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
     const pending=link.folders;
-    if (!pending) return; // Older agents support existing directories only.
+    if (!pending) throw Error('Для создания Specialist обновите Secretary Node на целевой машине');
     const requestId=crypto.randomUUID();
     await new Promise<void>((resolve,reject)=>{
       const finish=(ok:boolean)=>{
@@ -151,7 +151,7 @@ export class Nodes {
       };
       const timer=setTimeout(()=>finish(false),10000);
       pending.set(requestId,finish);
-      this.write(link,{type:'prepareFolder',requestId,folder});
+      this.write(link,{type:'prepareFolder',requestId,folder,create});
     });
   }
 

@@ -1,13 +1,11 @@
-import {homedir} from 'node:os';
-import {sep} from 'node:path';
 import {recordNotice} from './notification-log';
+import {posix, win32} from 'node:path';
 import { Jobs } from './jobs';
 import { SwitchPolicy } from './switch';
 import { subscriptions, type Subscriptions } from './subscriptions';
 import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
-import { prepareFolder } from './new-folder';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
@@ -31,10 +29,11 @@ export type SessionSettings = { harness: string; model: string; reasoning: strin
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
 type Options = {
+  prepareLocalFolder?(folder:string,create:boolean):void;
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
-    prepareFolder?(id:string,folder:string):Promise<void>;
+    prepareFolder?(id:string,folder:string,create:boolean):Promise<void>;
     onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
@@ -355,12 +354,18 @@ export class Sessions {
         folder = settings.folder;
       }
       if (!parent || parent.id === SECRETARY_ID) {
+        const platform=nodeId===null ? process.platform : this.requireNode(nodeId).platform;
+        const paths=platform==='win32' ? win32 : posix;
+        const canonical=(s:string)=>paths.resolve(s).normalize('NFC');
+        const key=(s:string)=>platform==='linux' ? canonical(s) : canonical(s).toLowerCase();
+        const previous=this.db.query('SELECT DISTINCT folder FROM sessions WHERE node_id IS ?').all(nodeId) as {folder:string}[];
+        const create=!previous.some(row=>key(row.folder)===key(folder));
         if (nodeId !== null) {
-          await this.options.nodes?.prepareFolder?.(nodeId,folder);
+          await this.options.nodes?.prepareFolder?.(nodeId,folder,create);
           reservation?.check();
           this.requireNode(nodeId);
           parent && this.get(parent.id).requireAccess();
-        } else if (folder.startsWith(homedir() + sep)) prepareFolder(folder);
+        } else this.options.prepareLocalFolder?.(folder,create);
       }
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
