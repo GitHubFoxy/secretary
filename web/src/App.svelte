@@ -47,6 +47,7 @@
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
+  import { createDownloads } from './downloads.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -351,6 +352,8 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const downloads = setContext('downloads', createDownloads(hostFetch,
+    Capacitor.isNativePlatform() ? registerPlugin('Downloads') : null, () => { downloadsOpen = true; }));
   const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
@@ -402,7 +405,7 @@
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
     if (overlay || notesBusy || notesOpen || machineOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
-        appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
+        appsOpen || downloadsOpen || downloads.busy() || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
@@ -1198,6 +1201,7 @@
     }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
+    window.addEventListener('pagehide', downloads.cancelAll);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
@@ -1212,7 +1216,7 @@
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
-      if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+      if (downloads.busy() || voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -1238,6 +1242,7 @@
         window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
         window.removeEventListener('pagehide', cancelPowerLaunch);
       }
+      window.removeEventListener('pagehide', downloads.cancelAll); downloads.cancelAll();
       window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
