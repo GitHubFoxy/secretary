@@ -227,11 +227,12 @@ class AndroidActionsPlugin : Plugin() {
         val expires = call.getLong("expires")
         val command = ControlCommand(call.getString("action").orEmpty(), call.getString("screen"),
             call.getString("element"), call.getString("text"))
-        fun blocked() = call.resolve(JSObject().put("status", "blocked"))
+        fun blocked(reason: String = "authorization") = call.resolve(JSObject().put("status", "blocked").put("reason", reason))
         val key = call.getString("target") ?: return@runOnUiThread blocked()
         if (active == null || grant == null || grant != call.getString("token") || !trusted() ||
             id.isNullOrBlank() || id.length > 128 || expires == null || consumed.size >= 4096 ||
-            !consumed.add(id) || expires <= System.currentTimeMillis()) return@runOnUiThread blocked()
+            !consumed.add(id)) return@runOnUiThread blocked()
+        if (expires <= System.currentTimeMillis()) return@runOnUiThread blocked("expired")
 
         val apps = allApps
         val target = if (apps == null) {
@@ -244,9 +245,10 @@ class AndroidActionsPlugin : Plugin() {
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
         fun canLeave(pkg: String): Boolean = pkg == activity.packageName ||
             (apps?.canLeave(pkg) ?: allowed.any { it.pkg == pkg && available(it) })
-        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements ->
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements, reason ->
             if (status == "verified") apps?.verified(key)
             val result = JSObject().put("status", status)
+            if (reason != null) result.put("reason", reason)
             if (screen != null) {
                 result.put("screen", screen)
                 result.put("elements", JSArray(elements.map {

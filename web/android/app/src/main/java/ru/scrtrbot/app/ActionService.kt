@@ -157,30 +157,40 @@ class ActionService : AccessibilityService() {
     internal fun execute(
         activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
         authorized: () -> Boolean, canLeave: (String) -> Boolean,
-        reply: (String, String?, List<ControlElement>) -> Unit
+        reply: (String, String?, List<ControlElement>, String?) -> Unit
     ) {
-        fun valid() = unlocked() && stop?.isShown == true && authorized() && System.currentTimeMillis() < expires
-        if (finish != null || !valid()) return reply("blocked", null, emptyList())
+        val deadline = ActionDeadline(expires, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        fun inTime() = deadline.live(System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        fun valid() = unlocked() && stop?.isShown == true && authorized() && inTime()
+        if (finish != null || !valid()) return reply("blocked", null, emptyList(), if (inTime()) "authorization" else "expired")
         val previous = snapshot
         snapshot = null
         val version = windowVersion
         val cancelled = AtomicBoolean()
-        fun done(status: String, screen: Snapshot? = null) {
+        fun done(status: String, screen: Snapshot? = null, reason: String? = null) {
             if (cancelled.getAndSet(true)) return
             handler.removeCallbacksAndMessages(null)
             pending = null
             finish = null
             if (current === this && stop != null && serviceInfo.eventTypes != AccessibilityEvent.TYPE_WINDOWS_CHANGED)
                 serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
+            if (!inTime()) return reply("unverified", null, emptyList(), "expired")
             if (screen != null) snapshot = UUID.randomUUID().toString() to screen
-            reply(status, snapshot?.first, screen?.elements.orEmpty())
+            val cause = when {
+                status == "verified" -> null
+                reason != null -> reason
+                version != windowVersion -> "window_changed"
+                status == "blocked" -> "authorization"
+                else -> "unverified"
+            }
+            reply(status, snapshot?.first, screen?.elements.orEmpty(), cause)
         }
         finish = { done(it) }
-        handler.postDelayed({ done("unverified") }, (expires - System.currentTimeMillis()).coerceIn(1, 4500))
+        handler.postDelayed({ done("unverified", reason = "expired") }, deadline.timeout)
 
         // A slow accessibility provider must never queue STOP behind a tree traversal.
-        fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit) {
-            fun live() = !cancelled.get() && System.currentTimeMillis() < expires
+        fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit): Unit {
+            fun live() = !cancelled.get() && inTime()
             reader.execute {
                 if (!live()) return@execute
                 try {
@@ -197,7 +207,24 @@ class ActionService : AccessibilityService() {
                     if (!live()) return@execute
                     val current = screen?.takeIf { root(pkg)?.windowId == it.window }
                     handler.post {
-                        if (!cancelled.get()) guarded { consume(current, catalog, demo) }
+                        if (cancelled.get()) return@post
+                        guarded {
+                            if (command.action == "inspect" && app != null && current == null) {
+                                val reason = when {
+                                    !inTime() -> "expired"
+                                    !valid() -> "authorization"
+                                    version != windowVersion || root == null || screen != null -> "window_changed"
+                                    else -> catalog?.reason ?: "unsupported_layout"
+                                }
+                                if (deadline.canSettle(command.action, reason, SystemClock.elapsedRealtime())) {
+                                    handler.postDelayed({ guarded retry@{
+                                        if (cancelled.get()) return@retry
+                                        if (!valid() || version != windowVersion) done("blocked")
+                                        else read(consume)
+                                    } }, 150)
+                                } else done("blocked", reason = reason)
+                            } else consume(current, catalog, demo)
+                        }
                     }
                 } catch (_: RuntimeException) {
                     handler.post { done("unverified") }
@@ -269,11 +296,11 @@ class ActionService : AccessibilityService() {
                 }
                 else -> {
                     if (command.action != "inspect" && (previous == null || previous.first != command.screen))
-                        return@guarded done("blocked")
+                        return@guarded done("blocked", reason = "screen_changed")
                     read { screen, catalog, demo ->
                         if (screen == null || version != windowVersion || !valid()) return@read done("blocked")
                         if (command.action == "inspect") return@read done("verified", screen)
-                        if (screen != previous?.second) return@read done("blocked")
+                        if (screen != previous?.second) return@read done("blocked", reason = "screen_changed")
                         if (screen.catalog != null && catalog != null && app != null) {
                             val host = HostAddress.get(activity) ?: return@read done("blocked")
                             reader.execute {
@@ -282,7 +309,7 @@ class ActionService : AccessibilityService() {
                                         !cancelled.get() && root(pkg)?.windowId == screen.window &&
                                             SelectedApp.resolve(activity, pkg) == app && unlocked() &&
                                             HostAddress.get(activity) == host && version == windowVersion &&
-                                            System.currentTimeMillis() < expires && !cancelled.get()
+                                            inTime() && !cancelled.get()
                                     }
                                 } catch (_: RuntimeException) { null }
                                 handler.post {
