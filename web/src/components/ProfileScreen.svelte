@@ -23,7 +23,7 @@
     connected = false,
     initialPhone = false, phone, onphone,
     realtime,
-    callActive = false,
+    initialScreen = 'main', callActive = false,
     showProgress, onchangeprogress,
     videoInterval = '1',
     voiceStatus = '',
@@ -64,6 +64,7 @@
   }
   let screen = $state('main');
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
+  screen = initialScreen;
   if (initialMachines) screen = 'nodes';
   let specialistModel = $state(undefined);
   let editedOwner = $state(ownerName);
@@ -119,8 +120,14 @@
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
+{:else if screen === 'calls'}
+  <div class="h-full overflow-y-auto p-4 text-neutral-100">
+    <button class="mb-3 min-h-11" onclick={onback}>← Назад</button>
+    <h1 class="mb-3 font-medium">Звонки</h1>
+    <CallSettings {routeHost} {connected} {realtime} {callActive} />
+  </div>
 {:else if screen === 'schedules'}
-  <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
+  <SchedulesScreen {request} {sessions} onback={() => initialScreen === 'schedules' ? onback() : (screen = 'main')} />
 {:else if screen === 'agent-view'}
   <AgentView onback={() => (screen = 'main')} />
 {:else if screen === 'mcp'}
