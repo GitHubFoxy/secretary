@@ -576,7 +576,7 @@ export class Session {
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     // Keep legacy receipt digests stable when default routing changes.
     if (mode === 'auto') mode = this.turn ? 'steer' : 'follow_up';
-    if (typeof ownerInput === 'object' && ownerInput.steer !== false && clientMessageId &&
+    if ((dictation || (typeof ownerInput === 'object' && ownerInput.steer !== false)) && clientMessageId &&
         !immediate && !voice && !callId && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }

@@ -4451,3 +4451,25 @@ test('поручение без режима не удерживает уточ�
   expect(seen).toEqual(['уточнение','отчёт']);
   expect(s.deliveryStatus(task!)).toBe('queued');
 });
+
+test('подтверждённая диктовка в Specialist опережает поручение без дополнительных прав', async () => {
+  const {LiveChat} = await import('./live-chat');
+  const {sessions,db,calls,create} = setup();
+  const s = await create({parentId:1});
+  s.send('старт');
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  s.sendDelegated('задача','steer');
+  const chat = new LiveChat(sessions, db);
+  chat.send('диктовка','ключ',s.id);
+  expect(s.queue.list().find(m => m.text === 'диктовка')?.ownerInput).toBe(false);
+  await tick();
+  chat.send('диктовка','ключ',s.id);
+  expect(seen).toEqual(['диктовка','задача']);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
