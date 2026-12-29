@@ -470,7 +470,7 @@
   let phoneState = {active:false, pending:false, apps:[], ready:false};
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
   const android = androidActions(androidPlugin,
-    connection.request, status => androidStatus = status, state => phoneState = state);
+    connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
   $: phone = {...phoneState, host:phoneHost, apk:!!androidPlugin, status:androidStatus,
     request:current?.secretary && phoneRequest(message) ? message.trim() : '',
     eligible:!!current?.secretary && !voiceMode && !readOnly};
@@ -945,6 +945,7 @@
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
+        if (phoneCommand(item.text)) throw Error('Откройте «Управление телефоном» в профиле');
         const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
@@ -956,6 +957,9 @@
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
+        }
+        if (phoneCommand(transcript)) {
+          throw Error('Откройте «Управление телефоном» в профиле');
         }
         if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
@@ -988,11 +992,6 @@
             open.text = [open.text, transcript].filter(Boolean).join(' ');
             if (open === chatAction) chatAction = open;
           }
-          return false;
-        }
-        if (phoneCommand(transcript)) {
-          discardVoice(item);
-          showError('Откройте «Управление телефоном» в профиле');
           return false;
         }
         if (!item.text && !item.images?.length && sessions.some(s => s.id === item.id && s.secretary) && android.handle(transcript, true)) {

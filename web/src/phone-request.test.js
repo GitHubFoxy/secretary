@@ -30,3 +30,10 @@ test('управляющие команды остаются локальным�
     expect(phoneRoute(text,phone)).toBe('blocked');
   expect(phoneCommand('Объясни /android apps')).toBeUndefined();
 });
+
+test('покупка телефона и описание команды не запускают управление', () => {
+  for (const text of ['Сравни цены на телефоны','Узнай цену на телефон','Покажи цены на телефонные карты'])
+    expect(phoneRoute(text,{...phone,ready:false})).toBeUndefined();
+  for (const text of ['[Голосовое 1:05] /android apps\n\nкомментарий','Фото\n /android on','[Голосовое 0:05] /android off'])
+    expect(phoneRoute(text,phone)).toBe('blocked');
+});

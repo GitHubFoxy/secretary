@@ -7,6 +7,6 @@ export function parseAndroid(text) {
 
 // Reserved local controls must never become prompts, even from an older web client.
 export function phoneCommand(text) {
-  if (typeof text !== 'string' || !/^\/androi(?:d)?(?=$|[^a-z])/i.test(text.trim())) return;
+  if (typeof text !== 'string' || !/^\s*(?:\[Голосовое \d+:\d\d\]\s*)?\/androi(?:d)?(?=$|[^a-z])/im.test(text.trim())) return;
   return /^\/android[ \t]+(apps|on|off)$/i.exec(text.trim())?.[1].toLowerCase() ?? 'invalid';
 }
