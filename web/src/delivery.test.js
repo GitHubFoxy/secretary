@@ -289,13 +289,13 @@ test('удалённый чат получает кадры без загруз�
   }
 });
 
-test('слишком большой набор фото можно вернуть с подписью без отправки', async () => {
+for (const remote of [false, true]) test(`слишком большой набор фото можно вернуть с подписью без загрузок (remote=${remote})`, async () => {
   const commands = [];
   let pending;
-  const delivery = createDelivery({request: command => commands.push(command), onChange: items => pending = items});
+  const delivery = createDelivery({fetch: url => commands.push(url), request: command => commands.push(command), onChange: items => pending = items});
   const data = 'A'.repeat(1600000);
-  const images = Array.from({length:20}, () => ({ready:Promise.resolve({frames:[{type:'image/webp', data}]})}));
-  await delivery.send({id:'big', sessionId:5, text:'подпись', images, remote:true});
+  const images = Array.from({length:20}, () => ({ready:Promise.resolve({file:{name:'a.png'}, frames:[{type:'image/webp', data}]})}));
+  await delivery.send({id:'big', sessionId:5, text:'подпись', images, remote});
   expect(commands).toHaveLength(0);
   expect(pending[0].error).toContain('29 МБ');
   const draft = delivery.restore('big');

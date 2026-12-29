@@ -59,13 +59,14 @@ export function validateFiles(value: unknown, root = secretaryFolder, images: Im
   if (!Array.isArray(value) || value.length > maxPhotos) throw new Error(photoLimit);
   const photos = images.filter(image => !image.video);
   const originals = new Set(photos.map(image => image.originalId).filter(Boolean));
-  let others = 0;
+  // Кадры одного видео считаются одним вложением, даже без оригинала.
+  const videos = new Set(images.filter(image => image.video).map(image => image.originalId));
+  let others = videos.size;
   for (const file of value) {
+    if (file?.id && videos.delete(file.id)) continue;
     if (typeof file?.type === 'string' && file.type.startsWith('image/') && originals.delete(file.id)) continue;
     others++;
   }
-  // Кадры одного видео считаются одним вложением, даже без оригинала.
-  if (!others && photos.length !== images.length) others = 1;
   if (others && photos.length + others > maxFiles) throw new Error(fileLimit);
   return value.map(file => {
     if (!file || file.file !== true || typeof file.id !== 'string' || !fileIdPattern.test(file.id) || typeof file.name !== 'string' || safeName(file.name) !== file.name || typeof file.type !== 'string' || file.type.length > 255 || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxSize) throw new Error('Некорректное вложение');

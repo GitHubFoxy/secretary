@@ -291,16 +291,17 @@
   function attachment(file) {
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
+    let removed = false;
     const prepare = async () => {
       try {
         if (video) return await prepareVideo(file, interval, hostFetch);
-        const frame = previousPhoto.then(() => prepareImage(file));
+        const frame = previousPhoto.then(() => removed ? null : prepareImage(file));
         previousPhoto = frame.then(() => {}, () => {});
         return {frames:[await frame], file};
       }
       catch (error) { return {error:error.message}; }
     };
-    return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});
+    return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare, cancel:() => { removed = true; }});
   }
   async function saveEdit(file) {
     const edit = editing;
@@ -341,6 +342,7 @@
   let failed = $derived(images.some(image => image.error));
   function remove(image) {
     showError();
+    image.cancel?.();
     if (image.url) URL.revokeObjectURL(image.url);
     images = images.filter(item => item !== image);
   }
