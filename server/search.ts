@@ -41,7 +41,7 @@ export function recall(db: Database, sessionId: number, query: string, after = 0
     FROM message_search JOIN events ON events.rowid = message_search.rowid
     WHERE message_search MATCH ? AND message_search.session_id = ? AND message_search.rowid > ?
       AND ${outsideSummaryPilot}
-      AND (? IS NULL OR coalesce(json_extract(events.json,'$.personalChat'),0)=?)
+      AND (? IS NULL OR json_extract(events.json,'$.personalChat')=?)
     ORDER BY rank LIMIT 10
   `).all(words.map(word => `"${word}"`).join(' AND '), sessionId, after, personal == null ? null : Number(personal), Number(!!personal));
 }

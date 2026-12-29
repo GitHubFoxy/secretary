@@ -403,7 +403,7 @@ export class Session {
   groupRequirements(after: number) {
     return this.db.query(`
       SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') IS NOT 1
+      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') = 0
         AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
         AND json_extract(json,'$.queueId') IS NOT NULL
       ORDER BY rowid
@@ -415,7 +415,7 @@ export class Session {
   eventsForMcp(limit: number, after: number) {
     const rows = this.db.query<{json:string}, [number, number, number]>(`
       SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') IS NOT 1
+      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') = 0
       ORDER BY rowid DESC LIMIT ?
     `).all(this.id, after, limit);
     return rows.reverse().map(row => JSON.parse(row.json));
@@ -676,7 +676,7 @@ export class Session {
 
   showFiles(files: FileAttachment[], text: string) {
     if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
-    this.emit({ type: 'agent_files', text, files });
+    this.emit({ type: 'agent_files', text, files, personalChat:this.personalChat });
   }
 
   get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
@@ -843,7 +843,7 @@ export class Session {
     const {result,event,cursor} = this.db.transaction(() => {
       const result = editArtifact(this.db,this.id,root,args,file);
       if (Array.isArray(result) || args.action === 'checkout') return {result};
-      const event = {type:'html_document',...result};
+      const event = {type:'html_document',...result,personalChat:this.personalChat};
       return {result,event,cursor:writeEvent(this.db,this.id,event)};
     })();
     if (event) this.publish(event,cursor);
@@ -999,12 +999,11 @@ export class Session {
     // A harness thread contains previous prompts and replies. Routing only the
     // output cannot protect a private turn from a subsequent delegated prompt.
     const personal = personalRoute(route);
-    const threads = this.id !== SECRETARY_ID && !compact
-      ? this.db.query<{personal:number;thread:string|null},[number]>('SELECT personal,thread FROM chat_threads WHERE session_id=?').all(this.id)
-      : [];
-    const separate = this.id !== SECRETARY_ID && !compact && (personal || threads.length > 0 || route === ReportRoute.Secretary ||
-      (route === ReportRoute.Parent && this.row.parent_id === SECRETARY_ID));
-    const resumeId = separate ? threads.find(t=>t.personal===Number(personal))?.thread ?? null : target.harness_session_id;
+    const separate = this.id !== SECRETARY_ID && !compact;
+    const resumeId = separate
+      ? this.db.query<{thread:string|null},[number,number]>('SELECT thread FROM chat_threads WHERE session_id=? AND personal=?')
+          .get(this.id,Number(personal))?.thread ?? null
+      : target.harness_session_id;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);

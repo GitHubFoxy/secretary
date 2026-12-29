@@ -330,7 +330,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
-      if (personal !== undefined && (view === 'context' ? event.personalChat !== personal : !!event.personalChat !== personal)) continue;
+      if (personal !== undefined && event.personalChat !== personal) continue;
       if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);

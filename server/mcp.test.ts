@@ -2622,8 +2622,10 @@ test('read, raw и recall поручения не раскрывают личн�
   const {sessions,calls,callTool,server}=setup();
   servers.push(server);
   const s=await sessions.create({folder:'/tmp',parentId:1,harness:'claude',model:'test',reasoning:null});
+  s.emit({type:'user',message:{role:'user',content:'PRIVATELEGACY'}});
   s.send('PRIVATEINPUT',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
   calls[0].start();
+  s.showFiles([], 'PRIVATEFILE');
   calls[0].answer('PRIVATEANSWER');
   await flush();
   sessions.sendToSpecialist(s.id,'TASKMARKER',{delegated:true});
@@ -2633,6 +2635,7 @@ test('read, raw и recall поручения не раскрывают личн�
     expect(JSON.stringify(read.data)).toContain('TASKMARKER');
     expect(JSON.stringify(read.data)).not.toContain('PRIVATE');
   }
+  expect((await callTool(s.id,'recall',{query:'PRIVATELEGACY'})).data).toEqual([]);
   expect((await callTool(s.id,'recall',{query:'PRIVATEINPUT'})).data).toEqual([]);
   expect((await callTool(s.id,'recall',{query:'PRIVATEANSWER'})).data).toEqual([]);
   expect(JSON.stringify((await callTool(s.id,'recall',{query:'TASKMARKER'})).data)).toContain('TASKMARKER');

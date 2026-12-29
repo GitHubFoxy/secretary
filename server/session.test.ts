@@ -4678,3 +4678,15 @@ test('устаревший checkpoint Worker без адресата не пер
   await tick();
   expect(next.calls).toHaveLength(1);
 });
+
+test('новое поручение Worker не возобновляет старый контекст без маршрута', async()=>{
+  const {db,create}=setup();
+  const parent=await create();
+  const worker=await create({parentId:parent.id});
+  db.run("UPDATE sessions SET harness_session_id='unclassified' WHERE id=?",[worker.id]);
+  worker.emit({type:'user',message:{role:'user',content:'PRIVATE-LEGACY'}});
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.get(worker.id).sendLegacy('TASK-NEW');
+  expect(next.calls[0].options.resumeId).toBeNull();
+  expect(next.calls[0].text).toBe('TASK-NEW');
+});

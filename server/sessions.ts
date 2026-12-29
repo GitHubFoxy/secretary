@@ -313,7 +313,7 @@ export class Sessions {
         AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
       if (reset) after = reset.rowid;
     }
-    return recall(this.db, id, query, after, this.get(id).personalChat);
+    return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
   }
   chatHistory(id: unknown, limit: number, personal?:boolean) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), personal); }
 
