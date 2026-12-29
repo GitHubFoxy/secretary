@@ -15,7 +15,7 @@ export async function checkVoiceAccount() {
     if (cmd.type === 'voiceAccount') return new Promise((resolve,reject) => pending.push({cmd,resolve,reject}));
     if (cmd.type === 'realtimeModels') return {models:hostConfigured ? [{id:'host',voices:['a']}] : active ? [{id:'native',voices:['a','b']}] : []};
     if (cmd.type === 'cascadeCatalog') return {
-      asr:[{id:'host-asr'}], llm:[{id:'one'},{id:'two'}], tts:active ? [{id:'tts',voices:['c','d']}] : [],
+      asr:[{id:'host-asr'}], llm:hostConfigured ? [{id:'voice-pag/one'}] : [{id:'one'},{id:'two'}], tts:active ? [{id:'tts',voices:['c','d']}] : [],
     };
     throw Error('Unexpected request');
   });
@@ -50,6 +50,7 @@ export async function checkVoiceAccount() {
   const original = window.confirm;
   try {
     await frame();
+    check(!button('PAG') && !visible('PAG · через Host'),'Нет формы PAG без моделей');
     await click('OpenAI API');
     await answer(take('status'),false,'a');
     check(visible('озвучка с голосом') && !visible('Выберите режим'), 'Неполный каталог');
@@ -117,6 +118,7 @@ export async function checkVoiceAccount() {
     window.confirm=()=>true;
     await click('Отключить');
     await answer(take('disconnect','replaced'),false,'f');
+    check(!button('PAG') && visible('PAG · через Host'),'PAG доступен только через Host');
     check(button('Native').disabled && button('Cascade').disabled,'Нет автоматической замены недоступного маршрута');
     check(savedRoute(host).other.id==='native','Сохранённый Native остаётся до ручной замены');
     await select('Модель Native','host');
