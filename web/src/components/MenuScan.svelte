@@ -1,8 +1,10 @@
 <script>
   import {onDestroy} from 'svelte';
+  import {spicyPrices} from '../menu-prices.js';
   let {reader, scanning = $bindable(false)} = $props();
   let items = $state([]);
   let status = $state('');
+  const offers = $derived(spicyPrices(items));
   const messages = {
     end:'Достигнут конец списка.',
     unchanged:'После прокрутки позиции не изменились.',
@@ -44,7 +46,16 @@
   {/if}
   <p role="status">{status}</p>
   {#if items.length}
-    <p class="text-xs text-neutral-400">Распознано на телефоне. Проверьте цены в приложении.</p>
+    <p class="text-xs text-neutral-400">Показаны только распознанные строки. Проверьте цены и состав в приложении.</p>
+    {#if offers.length}
+      <details class="rounded-xl bg-neutral-800 p-3">
+        <summary class="cursor-pointer">Острое с сырным соусом от {offers[0].price} ₽</summary>
+        <p class="my-2 text-xs text-neutral-300">Расчёт по названиям. Позиции с упоминанием наггетсов исключены.</p>
+        {#each offers as offer}
+          <p class="py-1">{offer.name}{offer.extra ? ' + соус за ' + offer.extra + ' ₽' : ''} — <b>{offer.price} ₽</b></p>
+        {/each}
+      </details>
+    {/if}
     <ul class="divide-y divide-neutral-700">
       {#each items as item}
         <li class="flex justify-between gap-3 py-2"><span>{item.name}</span><strong class="whitespace-nowrap">{item.price} ₽</strong></li>

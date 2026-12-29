@@ -49,6 +49,7 @@ const path = require('node:path');
     await scan.evaluate(button=>{button.click();button.click();});
     await page.getByText('Достигнут конец списка.').waitFor();
     assert.equal(await page.evaluate(()=>window.scans),1);
+    await page.getByText('Острое с сырным соусом от 288 ₽').waitFor();
     await page.getByText('249 ₽').waitFor();
     await page.getByText('Сырный соус').scrollIntoViewIfNeeded();
     if(process.argv[4]) await page.screenshot({path:process.argv[4]});
