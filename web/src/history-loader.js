@@ -51,8 +51,12 @@ export function createHistoryLoader({selected, history, target, request, setQueu
     const read = (options = {}) => request({type:'read', id, ...options,
       ...(!options.before && {deltas:1, pageVersion:previous?.version ?? ''})}, 15000);
     function firstPage(page) {
-      if (page.unchanged && previous && previous.version === page.version) {
-        return {...previous, queue:page.queue};
+      if (page.unchanged) {
+        if (!previous || previous.version !== page.version) {
+          if (current()) pagesBySession.delete(id);
+          throw Error('Нужна полная история');
+        }
+        page = {...previous, queue:page.queue};
       }
       if (page.base) {
         if (!previous || previous.version !== page.base || !Number.isInteger(page.keep) ||

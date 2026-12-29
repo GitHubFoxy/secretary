@@ -402,7 +402,7 @@ const digest = (json:string) => new Bun.CryptoHasher('sha256').update(json).dige
 export function validatePage(page: ReturnType<typeof chatPage>, known: unknown, session?: number) {
   if (typeof known !== 'string') return page;
   const json = JSON.stringify(page);
-  if (json.length < 1024) return page;
+  if (json.length < 1024 || json.length > 1024 * 1024) return page;
   const version = digest(json);
   if (known === version) return {unchanged:true, version};
   if (session !== undefined) {

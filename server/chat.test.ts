@@ -294,3 +294,8 @@ test('only an exact overlapping suffix can replace a full history window', () =>
   next.messages[1].text += '!';
   expect(validatePage(next, first.version, 9)).toMatchObject(next);
 });
+
+test('oversized history stays outside the cross-thread cache', () => {
+  const page = {messages:[{kind:'user' as const, text:'x'.repeat(1024 * 1024), cursor:9}], hasMore:false};
+  expect(validatePage(page, '', 5)).toBe(page);
+});

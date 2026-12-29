@@ -281,10 +281,16 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
-  rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
+  rename: (cmd, send) => {
+    sessions.get(cmd.id).setName(cmd.name);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
   ping: () => ({}),
   refreshSessions: (_, send) => { feed.full(send, sessions.list()); },
-  visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
+  visibility: (cmd, send) => {
+    sessions.get(cmd.id).setHidden(cmd.hidden);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
   delete: cmd => { sessions.delete(cmd.id); },
   create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
   settings: cmd => sessions.configure(cmd.id, { harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null }),
@@ -307,7 +313,11 @@ const server = Bun.serve({
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
       const device=socket.data.device;
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      socket.data = (message: object) => {
+        if (socket.readyState !== 1) return;
+        // A dropped frame breaks the revision chain. A new socket starts with a full snapshot.
+        if (socket.send(JSON.stringify(message)) === 0) socket.close(1013, 'resync');
+      };
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));

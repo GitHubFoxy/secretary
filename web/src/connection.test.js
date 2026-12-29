@@ -15,7 +15,7 @@ test('reconnects with backoff, refreshes on open and never resends a command', a
   c.connect(); await expect(c.request({type:'send'})).rejects.toMatchObject({disconnected:true});
   sockets[0].open(); c.request({type:'send', text:'hello', requestId:'s'}).catch(() => {});
   sockets[0].close(); expect(timers[0].delay).toBe(0);
-  timers[0].fn(); sockets[1].close(); expect(timers[1].delay).toBe(1000);
+  timers[0].fn(); sockets[1].close(); expect(timers[1].delay).toBe(250);
   timers[1].fn(); sockets[2].open();
   expect(calls).toEqual([{type:'read',id:1,requestId:'r'},{type:'send',text:'hello',requestId:'s'},{type:'read',id:1,requestId:'r'}]);
   sockets[2].close(); expect(timers[2].delay).toBe(1000);
@@ -187,5 +187,26 @@ test('one stalled online probe replaces the socket, never during a call', async 
   await Bun.sleep(0);
   expect(sockets.length).toBe(2);
   expect(sockets[0].readyState).toBe(3);
+  c.stop();
+});
+
+test('only a correlated session change releases the edit when its reply is lost', async () => {
+  let socket;
+  class Socket {
+    constructor() { socket = this; this.readyState = 1; }
+    send() {}
+    close() {}
+  }
+  const events = [];
+  const c = createConnection({url:'ws://test', WebSocketImpl:Socket, onMessage:m => events.push(m)});
+  c.connect();
+  const action = c.request({type:'visibility', id:2, hidden:true, requestId:'mine'});
+  const change = committed => socket.onmessage({data:JSON.stringify({type:'sessionDelta', committed, changed:[{id:2,hidden:true}]})});
+  change('other');
+  expect(c.pending).toBe(true);
+  change('mine');
+  expect(c.pending).toBe(false);
+  await expect(action).resolves.toMatchObject({requestId:'mine'});
+  expect(events).toHaveLength(2);
   c.stop();
 });

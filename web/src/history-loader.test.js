@@ -256,3 +256,25 @@ test('reconstruct the validated suffix, refresh the queue and forget versions on
   await other;
   expect(view.messages).toEqual(rows(9));
 });
+
+test('returning to a Worker validates its own page and evicts old pages', async () => {
+  const {loader, view, requests} = setup();
+  async function visit(id, expected) {
+    view.id = id;
+    view.messages = [];
+    loader.reset(undefined,true);
+    const open = loader.open();
+    const request = requests.at(-1);
+    expect(request.query.pageVersion).toBe(expected);
+    expect(view.messages).toEqual([]);
+    request.resolve(expected ? {unchanged:true,version:id} : {messages:rows(id.charCodeAt(0)),version:id});
+    await open;
+    expect(view.messages).toEqual(rows(id.charCodeAt(0)));
+  }
+  await visit('a','');
+  await visit('b','');
+  await visit('a','a');
+  await visit('c','');
+  await visit('d','');
+  await visit('b','');
+});

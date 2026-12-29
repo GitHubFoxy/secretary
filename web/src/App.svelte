@@ -777,7 +777,6 @@
       repairing = false;
       sessionRevision = msg.revision;
       sessions = next;
-      sessionChanges.observe(sessions);
       drawerError = '';
       decisions.sync(sessions);
       sessionsReceived = true;

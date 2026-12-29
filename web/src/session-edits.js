@@ -4,16 +4,6 @@ export function sessionEdits({request, change, failed, refresh}) {
   function render() { change(new Map(pending)); }
   return {
     clear() { pending.clear(); render(); },
-    observe(rows) {
-      for (const [id, edit] of pending) {
-        const row = rows.find(row => row.id === id);
-        const field = edit.type === 'visibility' ? 'hidden' : 'name';
-        if (row && (field === 'hidden' ? !!row.hidden : row.name) === edit[field]) {
-          pending.delete(id);
-          render();
-        }
-      }
-    },
     async submit(command) {
       const {id} = command;
       if (pending.has(id)) return;

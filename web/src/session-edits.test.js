@@ -55,18 +55,3 @@ test('a missing revision or an unknown session needs a fresh snapshot', () => {
   expect(applySessionDelta(rows,1,{revision:3,changed})).toBeNull();
   expect(applySessionDelta(rows,1,{revision:2,changed:[{id:7}]})).toBeNull();
 });
-
-test('confirmed visibility releases a lost ACK without undoing a later edit', async () => {
-  const {state, requests, errors, render} = setup();
-  const original = {id:2, hidden:true};
-  const action = state.submit(hide);
-  state.observe([original]);
-  expect(render(original)).toBe(original);
-  const restore = state.submit({...hide, hidden:false});
-  requests[0].reject({uncertain:true});
-  await action;
-  expect(render(original)).toMatchObject({saving:true,hidden:false});
-  expect(errors).toHaveLength(0);
-  requests[1].resolve({});
-  await restore;
-});

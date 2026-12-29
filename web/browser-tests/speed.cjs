@@ -191,6 +191,8 @@ async function traffic(browser, token) {
         super.onmessage = (e) =>
           setTimeout(() => {
             const m = JSON.parse(e.data);
+            if (m.type === 'queue' && m.items.some((item) => item.clientMessageId === window.sentId))
+              window.accepted = Math.round(performance.now() - begin);
             stats.push([m.type, new TextEncoder().encode(e.data).length]);
             if (m.type === 'reply' && m.requestId === window.lost) {
               window.drops++;
@@ -210,6 +212,8 @@ async function traffic(browser, token) {
           window.drop = null;
         }
         setTimeout(() => {
+          if (['send', 'visibility'].includes(m.type)) window.sent = true;
+          if (m.type === 'send') window.sentId = m.clientMessageId;
           if (this.readyState === 1) super.send(raw);
         }, 80);
       }
@@ -224,6 +228,8 @@ async function traffic(browser, token) {
   const start = () =>
     page.evaluate(() => {
       stats.length = 0;
+      window.accepted = undefined;
+      window.sent = false;
       window.loaded = 0;
       window.begin = performance.now();
     });
@@ -234,6 +240,7 @@ async function traffic(browser, token) {
         mode,
         ms,
         ...(await page.evaluate(() => ({
+          accepted: window.accepted,
           saving: document.body.textContent.includes('Сохраняем…'),
           n: stats.length,
           b: stats.reduce((n, f) => n + f[1], 0),
@@ -302,8 +309,9 @@ async function traffic(browser, token) {
         if (i === 0) window.drop = 'send';
         window.begin = performance.now();
         document.querySelector('[aria-label="Отправить"]').click();
-        await new Promise((resolve) => {
+        await new Promise((resolve, reject) => {
           function poll() {
+            if (window.sent || performance.now() - begin > 1000) return reject(Error('UI missed local frame'));
             if ([...document.querySelectorAll('[data-message]')].some((n) => n.textContent.includes(text))) resolve();
             else requestAnimationFrame(poll);
           }
@@ -318,22 +326,34 @@ async function traffic(browser, token) {
   }
   await page.getByRole('button', { name: 'Список сессий' }).click();
   await delay(250);
-  await start();
-  const hide = await page.evaluate(async () => {
-    window.drop = 'visibility';
-    const b = document.querySelector('[aria-label^="Скрыть сессию Тред 2 "]');
-    const t = performance.now();
-    b.click();
-    await new Promise((resolve) => {
-      function poll() {
-        if (!b.isConnected) resolve();
-        else requestAnimationFrame(poll);
-      }
-      requestAnimationFrame(poll);
-    });
-    return Math.round(performance.now() - t);
-  });
-  await result('hide', hide);
+  for (let left = Number(process.argv[3] || 20); left > 0; left--) {
+    await start();
+    const hide = await page.evaluate(async (last) => {
+      if (last) window.drop = 'visibility';
+      const b = document.querySelector('[aria-label^="Скрыть сессию Тред 2 "]');
+      const t = performance.now();
+      b.click();
+      await new Promise((resolve, reject) => {
+        function poll() {
+          if (window.sent || performance.now() - begin > 1000) return reject(Error('UI missed local frame'));
+          if (!b.isConnected) resolve();
+          else requestAnimationFrame(poll);
+        }
+        requestAnimationFrame(poll);
+      });
+      return Math.round(performance.now() - t);
+    }, left === 1);
+    await result('hide', hide);
+    if (left > 1) {
+      await page.evaluate(() =>
+        ws.send(JSON.stringify({ type: 'visibility', id: 2, hidden: false, requestId: crypto.randomUUID() })),
+      );
+      await page.getByRole('button', { name: /Скрыть сессию Тред 2 / }).waitFor();
+      await delay(50);
+    }
+  }
+  if (process.argv[4] !== 'baseline')
+    await page.getByText('Сохраняем…', { exact: true }).first().waitFor({ state: 'hidden', timeout: 1000 });
   assert.equal(await page.evaluate(() => drops), 2);
   assert.equal(sql('select hidden from sessions where id=2'), '1');
   assert.equal(

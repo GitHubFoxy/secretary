@@ -1,6 +1,6 @@
 export function createConnection({url, canRequest = () => true, onAttempt, onOpen, onClose, onMessage, WebSocketImpl = WebSocket, schedule = setTimeout, cancel = clearTimeout}) {
   let socket, timer, stopped = false, attempts = 0;
-  let fastRetryAt = 0, probing;
+  let fastRetryAt = 0, probing, recovering = false;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
   const waiting = new Map();
   function failWaiting() {
@@ -12,9 +12,9 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
     if (socket) disconnect();
     clearTimer();
     const current = socket = new WebSocketImpl(url);
-    let opened = false;
+    let opened = false, openedAt;
     onAttempt?.();
-    current.onopen = () => { if (socket !== current || stopped) return; opened = true; attempts = 0; onOpen?.(); };
+    current.onopen = () => { if (socket !== current || stopped) return; opened = true; openedAt = performance.now(); attempts = 0; onOpen?.(); };
     current.onmessage = event => {
       if (socket !== current || stopped) return;
       const message = JSON.parse(event.data);
@@ -27,6 +27,14 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
           waiting.delete(id);
           if (pending.timer != null) cancel(pending.timer);
           pending.resolve({type:'reply', requestId:id});
+        }
+      }
+      if ((message.type === 'sessionDelta' || message.type === 'sessions') && message.committed) {
+        const pending = waiting.get(message.committed);
+        if (pending?.edit) {
+          waiting.delete(message.committed);
+          if (pending.timer != null) cancel(pending.timer);
+          pending.resolve({type:'reply', requestId:message.committed});
         }
       }
       const answer = (message.type === 'reply' || message.type === 'error') && waiting.get(message.requestId);
@@ -45,7 +53,11 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       const now = performance.now();
       const fast = opened && now >= fastRetryAt;
       if (fast) fastRetryAt = now + 10_000;
-      const delay = fast ? 0 : Math.min(2000, 1000 * 2 ** attempts++);
+      // A network handover can reject the first handshake before the new route exists.
+      const stable = opened && now - openedAt >= 1000;
+      const brief = stable || (recovering && !opened);
+      const delay = fast ? 0 : brief ? 250 : Math.min(2000, 1000 * 2 ** attempts++);
+      recovering = fast;
       timer = schedule(connect, delay);
     };
     current.onerror = () => current.close();
@@ -81,6 +93,7 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       return new Promise((resolve, reject) => {
         const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true})); }, timeout) : null;
         waiting.set(requestId, {resolve, reject, timer, session:command.id,
+          edit:command.type === 'visibility' || command.type === 'rename',
           key:command.type === 'send' && !command.voice ? command.clientMessageId : undefined});
         try { socket.send(JSON.stringify({...command, requestId})); }
         catch (error) {
