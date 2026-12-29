@@ -63,7 +63,7 @@
         <section>
           <h2 class="mb-2 font-medium">Разрешённые приложения</h2>
           {#if phone.allApps}
-            <p class="text-teal-200">Все приложения, включая новые · один запрос</p>
+            <p class="text-teal-200">Все приложения, включая новые · один пакет на запрос</p>
           {:else}
           <ul class="flex flex-wrap gap-2">
             {#each phone.apps as app}
@@ -91,7 +91,7 @@
           {#if !phone.allHost || !phone.allApk}
             <p class="text-xs text-neutral-400">Для режима «Все приложения» обновите { !phone.allHost ? 'Host' : 'APK' }. Выборочный режим доступен с совместимым APK.</p>
           {/if}
-          <p class="text-neutral-300">{all ? 'Включая новые установки. Список приложений не передаётся.' : 'Только выбранные приложения. Host получит имена пакетов.'} На один запрос. Только безопасные элементы. Без паролей, оплаты и системных разрешений.</p>
+          <p class="text-neutral-300">{all ? 'Любое приложение, включая новые установки. Один пакет на запрос. Список приложений не передаётся.' : 'Только выбранные приложения. Host получит имена пакетов.'} На один запрос. Только безопасные элементы. Без паролей, оплаты и системных разрешений.</p>
           <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
             disabled={!available || (all && (!phone.allHost || !phone.allApk))} onclick={() => {
               const mode = all ? 'all' : 'apps';

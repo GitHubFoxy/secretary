@@ -49,17 +49,22 @@ internal data class SelectedApp(val component: ComponentName, val uid: Int, val 
 
 // One instance per explicit grant. Looking up a target does not authorize leaving its window.
 internal class ControlledApps<T : Any>(private val resolve: (String) -> T?) {
-    private val identities = mutableMapOf<String, T>()
-    private val controlled = mutableSetOf<String>()
+    private var target: String? = null
+    private var identity: T? = null
+    private var controlled = false
 
     fun pin(pkg: String): T? {
+        // Pin even a missing target before lookup so a grant cannot probe other packages.
+        if (target == null) target = pkg
+        if (pkg != target) return null
         val current = resolve(pkg) ?: return null
-        return identities.getOrPut(pkg) { current }.takeIf { it == current }
+        if (identity == null) identity = current
+        return current.takeIf { it == identity }
     }
 
     fun verified(pkg: String) {
-        if (pkg in identities) controlled.add(pkg)
+        if (target == pkg && identity != null) controlled = true
     }
 
-    fun canLeave(pkg: String): Boolean = pkg in controlled && identities.getValue(pkg) == resolve(pkg)
+    fun canLeave(pkg: String): Boolean = controlled && pkg == target && identity == resolve(pkg)
 }

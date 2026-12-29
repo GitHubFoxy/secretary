@@ -383,6 +383,7 @@ test('v4 открывает ранее неизвестный пакет без 
   host.reply(phone,id,'verified',first);
   expect(await job).toMatchObject({status:'verified',...first});
   expect(capabilities().installed).toEqual([]);
+  expect(() => run({target:'org.other.app'})).toThrow();
   const click = {action:'click',screen:first.screen,element:'coupon'};
   expect(() => run({...click,target:app})).toThrow();
   const pending = run(click);

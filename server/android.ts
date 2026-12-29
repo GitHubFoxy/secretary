@@ -38,7 +38,7 @@ const packageSchema = {
   target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета. В v3 только из installed. В v4 не угадывай и не перебирай пакеты.'},
 };
 
-type Registration = {id:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
+type Registration = {id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
 
 export class AndroidActions {
   private devices = new Map<Send, Registration>();
@@ -152,7 +152,7 @@ export class AndroidActions {
     const active = controlled ? control : undefined;
     let params = {};
     if (controlled) {
-      const allowedTarget = allApps ? validPackage(target) : installed.includes(target);
+      const allowedTarget = allApps ? validPackage(target) && (!current.target || current.target === target) : installed.includes(target);
       if (!active || !turn || !allowedTarget) throw Error('Приложение недоступно');
       params = active.prepare(args, turn);
     } else {
@@ -160,6 +160,7 @@ export class AndroidActions {
       if (!actions.includes(action) || !targets.includes(target)) throw new Error('Недоступная команда или приложение');
     }
     checkAccess({capabilities:['android.' + action, allApps ? allAppsCapability : 'app.' + target],permissions:[sessionPermission]}, access);
+    if (allApps) current.target = target;
     current.control?.invalidate();
     const id = crypto.randomUUID();
     const start = performance.now();

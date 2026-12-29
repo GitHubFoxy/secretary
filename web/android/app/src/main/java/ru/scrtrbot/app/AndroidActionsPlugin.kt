@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.webkit.WebView
 import android.widget.TextView
 import com.getcapacitor.JSArray
@@ -88,13 +89,15 @@ class AndroidActionsPlugin : Plugin() {
 
     @PluginMethod
     fun controlInfo(call: PluginCall) {
-        call.resolve(JSObject().put("allApps", true))
+        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28))
     }
 
     @PluginMethod
     fun enable(call: PluginCall) = activity.runOnUiThread {
         revoke()
         val protocol = call.getInt("protocol")
+        if (protocol == 4 && Build.VERSION.SDK_INT < 28)
+            return@runOnUiThread call.reject("Для всех приложений нужен Android 9 или новее")
         if (protocol != 2 && protocol != 3 && protocol != 4)
             return@runOnUiThread call.reject("Обновите Host и интерфейс Secretary перед подключением")
         val active = ActionService.current
@@ -124,7 +127,7 @@ class AndroidActionsPlugin : Plugin() {
             builder.setTitle("Все приложения")
                 .setMessage("Разрешить Host $host управлять телефоном через специальные возможности на один запрос?\n\n" +
                     "Доступ распространяется на все разрешённые приложения, включая те, которые вы установите после подтверждения. " +
-                    "Host сможет открывать их, нажимать кнопки навигации, прокручивать экран и вводить текст поиска. " +
+                    "Один пакет на запрос. Host сможет открыть приложение, нажимать кнопки навигации, прокручивать экран и вводить текст поиска. " +
                     "Он получит распознанные кнопки и данные каталога. Список приложений не передаётся.\n\n" +
                     "Секреты, платежи, системные приложения и разрешения исключены. " +
                     "Чтобы отозвать доступ раньше, нажмите СТОП поверх приложения.")

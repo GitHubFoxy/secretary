@@ -13,8 +13,11 @@ class SelectedAppTest {
     private val apps = ControlledApps(installed::get)
 
     @Test fun resolvesOnlyTheRequestedPackageIncludingLaterInstallations() {
-        assertNull(apps.pin("catalog"))
-        assertNull(apps.pin(" $catalog"))
+        assertNull(apps.pin(other))
+        assertNull(apps.pin(catalog))
+    }
+
+    @Test fun resolvesNewPackageAfterGrant() {
         assertNull(apps.pin(other))
         installed[other] = "new"
         assertEquals("new", apps.pin(other))
@@ -28,6 +31,7 @@ class SelectedAppTest {
         assertTrue(apps.canLeave(catalog))
         installed[other] = "another"
         assertFalse(apps.canLeave(other))
+        assertNull(apps.pin(other))
     }
 
     @Test fun replacementCannotBecomeTargetOrSourceUntilNewConsent() {
