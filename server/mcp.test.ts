@@ -2606,7 +2606,7 @@ test('Secretary передаёт продолжение в активный хо
     live.push(text);
     return 'accepted';
   });
-  const args = {id, mode:'steer', message:'уточнение', clientMessageId:crypto.randomUUID()};
+  const args = {id, message:'уточнение', clientMessageId:crypto.randomUUID()};
   const first = await callTool(1,'send',args);
   await flush();
   expect(live).toEqual(['уточнение']);

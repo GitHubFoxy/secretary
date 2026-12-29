@@ -154,7 +154,7 @@ export class MessageQueue {
   private retryInfo(item: Pick<Message,'id'>) {
     const row = this.db.query(`SELECT launch_failures attempts, json_extract(images,'$.retryAt') retryAt,
       json_extract(images,'$.expiresAt') expiresAt, json_extract(images,'$.failureKind') kind
-      FROM pending_messages WHERE id=?`).get(item.id) as any;
+      FROM pending_messages WHERE id=? AND launch_failures <> 0`).get(item.id) as any;
     if (!row?.kind) return {};
     return { retry: { ...row,attempts:Math.max(0,row.attempts-1),automatic:!!retryDelay(row.attempts) } };
   }

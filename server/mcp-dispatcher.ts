@@ -8,7 +8,7 @@ import { hostPath, secretaryFolder, previewUrl } from './config';
 import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
 import { storeFile } from './files';
 import { modelDetails } from './models';
-import { deliveryGuide, specialistModel } from './persona';
+import { deliveryGuide, specialistModel, specialistDelivery } from './persona';
 import { type DeliveryMode, isInternal, isSpecialist, SECRETARY_ID } from './session';
 import { SessionCreationRejected, type Sessions } from './sessions';
 import { checkChild, checkCreator } from './mcp-creation';
@@ -198,7 +198,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     [
       'send',
       isSecretary
-        ? 'Отправить задачу Specialist. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Specialist по name и folder и сразу запускает задачу (harness, model, reasoning — из настройки владельца для новых Specialists, иначе как у тебя).'
+        ? independentVoice ? 'Отправить задачу Specialist. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Specialist по name и folder и сразу запускает задачу (harness, model, reasoning — из настройки владельца для новых Specialists, иначе как у тебя).' : specialistDelivery
         : remote ? 'Создать Worker на своей Node по name или отправить сообщение своему Worker по id. Папка и настройки наследуются.'
         : 'Отправить задачу Worker. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Worker по name (folder необязателен, по умолчанию твоя папка; worktree: true создаёт отдельный worktree от HEAD без незакоммиченных файлов; harness, model, reasoning наследуются).',
       {
@@ -550,10 +550,16 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   async function availableModels() {
     const result: Record<string, { id: string; reasoning: string[] }[]> = {};
     await Promise.all(sessions.harnesses.map(async harness => {
+      // A slow harness can finish warming its catalog after list returns.
+      let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        const list = await listModels(harness);
+        const deadline = new Promise<undefined>(resolve => {
+          timer = setTimeout(() => resolve(undefined), 500);
+        });
+        const list = await Promise.race([listModels(harness), deadline]);
+        if (!list) return;
         result[harness] = list.map(m => ({ id: m.id, reasoning: m.supportedReasoningEfforts.map(e => e.reasoningEffort) }));
-      } catch {}
+      } catch {} finally { clearTimeout(timer); }
     }));
     return result;
   }

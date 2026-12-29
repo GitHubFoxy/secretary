@@ -539,7 +539,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -575,6 +575,7 @@ export class Session {
       throw Error('Подключите Node с поддержкой изображений и повторите отправку');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     // Keep legacy receipt digests stable when default routing changes.
+    if (mode === 'auto') mode = this.turn ? 'steer' : 'follow_up';
     if (typeof ownerInput === 'object' && ownerInput.steer !== false && clientMessageId &&
         !immediate && !voice && !callId && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
