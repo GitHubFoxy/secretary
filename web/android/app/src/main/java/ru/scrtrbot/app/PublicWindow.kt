@@ -123,12 +123,12 @@ internal data class PublicScreen private constructor(
                     var ancestor = node.parent
                     while (ancestor >= 0 && ancestor != webRoot) ancestor = nodes[ancestor].parent
                     if (node.type == WEB) {
-                        if (webRoot != null) return null
+                        if (webRoot != null) return refused("webview")
                         webRoot = i
                     } else if (label.isNotEmpty() && ancestor != webRoot) return null
                     if (node.type == WEB) {
                         if (label.isNotEmpty() && label !in catalogTitles ||
-                            node.description.isNotEmpty() && node.description != label) return null
+                            node.description.isNotEmpty() && node.description != label) return refused("webview")
                         continue
                     }
                 }
@@ -146,7 +146,7 @@ internal data class PublicScreen private constructor(
                 val destination = sections[label]
                 when {
                     "click" in node.actions -> {
-                        val id = destination ?: if (label == "Назад") "back" else return null
+                        val id = destination ?: if (label == "Назад") "back" else return refused("unknown_control")
                         if (targets.put(id, i) != null) return null
                         elements += ControlElement(id, label, if (id == "back") emptyList() else listOf("click"))
                     }
@@ -155,25 +155,26 @@ internal data class PublicScreen private constructor(
                         elements += ControlElement("list", "Список", emptyList())
                     }
                     destination != null -> {
-                        if (section != null || node.type != TEXT && !webText || web && label !in catalogTitles) return null
+                        if (section != null || node.type != TEXT && !webText || web && label !in catalogTitles) return refused("unknown_screen")
                         section = destination
                         elements += ControlElement("title", label, emptyList())
                     }
                     label.isNotEmpty() -> {
                         when {
                             price.matches(label) -> {
-                                if (!followsProduct) return null
+                                if (!followsProduct) return refused("price_unverified")
                                 priced = true
                             }
                             isProduct(label) -> if (" · " in label) priced = true else priceParent = group(node)
-                            label.lowercase() !in categories && label != "Состав" -> return null
+                            label.lowercase() !in categories && label != "Состав" -> return refused("unknown_label")
                         }
                         elements += ControlElement("item_${++items}", label.replace('\u00a0', ' '), emptyList())
                     }
                 }
             }
-            if (section == null || elements.size > 32) return null
-            if (web && !priced) return refused(if (items == 0) "not_ready" else "unsupported_layout")
+            if (section == null) return refused("missing_title")
+            if (elements.size > 32) return refused("tree_limit")
+            if (web && !priced) return refused(if (items == 0) "not_ready" else "price_unverified")
             return PublicScreen(window, pkg, nodes.toList(), section, targets, elements)
         }
     }
@@ -274,14 +275,17 @@ internal class PublicWindow(
             Build.VERSION.SDK_INT >= 30 && node.stateDescription != null ||
             Build.VERSION.SDK_INT >= 28 && (node.paneTitle != null || node.tooltipText != null)) return null
         if (node.text.hasLink() || node.contentDescription.hasLink()) return null
-        failure = "unsupported_layout"
+        failure = "tree_limit"
         val rect = Rect().also { node.getBoundsInScreen(it) }
         if (node.childCount !in 0..160) return null
+        failure = "unsupported_node"
         val type = node.className?.toString() ?: return null
         val web = inWeb || type == WEB
         val actions = mutableSetOf<String>()
+        failure = "custom_action"
         val available = node.actionList
         if (available.any { !it.label.isNullOrEmpty() || it.id >= 0x02000000 }) return null
+        failure = "unsupported_node"
         fun supports(action: Node.AccessibilityAction) = action in available
         val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else ""
         when {
@@ -293,6 +297,7 @@ internal class PublicWindow(
                     failure = "sensitive"
                     return null
                 }
+                failure = "webview"
                 if (type !in setOf(WEB, VIEW, TEXT)) return null
             }
             node.isEditable -> {
@@ -304,6 +309,7 @@ internal class PublicWindow(
             }
             node.isLongClickable || node.inputType != 0 || supports(Node.AccessibilityAction.ACTION_SET_TEXT) -> return null
             node.isClickable -> {
+                failure = "unknown_control"
                 if (node.childCount != 0 || type !in setOf("android.widget.Button", "android.widget.ImageButton", "android.widget.TextView") ||
                     !supports(Node.AccessibilityAction.ACTION_CLICK)) return null
                 actions += "click"
@@ -323,8 +329,10 @@ internal class PublicWindow(
             hint.isEmpty() && !node.isFocusable && !node.isClickable && !node.isScrollable &&
             !supports(Node.AccessibilityAction.ACTION_CLICK) && !supports(Node.AccessibilityAction.ACTION_LONG_CLICK)
         if (!web && type in containers && !decoration && node.childCount == 0) return null
+        failure = "hidden_node"
         if ((!node.isVisibleToUser || !node.isEnabled || rect.isEmpty) &&
             !(decoration && node.childCount == 0)) return null
+        failure = "unsupported_layout"
         val showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
         if (showingHint && (!node.isEditable || text != hint)) return null
         return PublicNode(type, if (showingHint) "" else text, description, hint, node.viewIdResourceName,
@@ -338,7 +346,7 @@ internal class PublicWindow(
         val nodes = mutableListOf<PublicNode>()
         val window = root.windowId
         fun visit(node: Node, parent: Int, depth: Int, inWeb: Boolean): Boolean {
-            failure = "unsupported_layout"
+            failure = "tree_limit"
             if (depth > 20 || nodes.size >= 160) return false
             val index = nodes.size
             val item = describe(node, parent, window, inWeb) ?: return false

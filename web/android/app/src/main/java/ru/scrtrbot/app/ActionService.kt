@@ -147,11 +147,17 @@ class ActionService : AccessibilityService() {
         guarded { pending?.invoke(event) }
     }
 
-    private fun root(pkg: String? = null): AccessibilityNodeInfo? {
-        val window = windows.singleOrNull { it.type == Window.TYPE_APPLICATION } ?: return null
-        if (!window.isActive || !window.isFocused) return null
-        val root = rootInActiveWindow ?: return null
-        return root.takeIf { it.windowId == window.id && it.refresh() && (pkg == null || it.packageName == pkg) }
+    private fun root(pkg: String? = null, reject: (String) -> Unit = {}): AccessibilityNodeInfo? {
+        fun refused(code: String): AccessibilityNodeInfo? {
+            reject(code)
+            return null
+        }
+        val window = windows.singleOrNull { it.type == Window.TYPE_APPLICATION } ?: return refused("unsupported_window")
+        if (!window.isActive || !window.isFocused) return refused("not_foreground")
+        val root = rootInActiveWindow ?: return refused("no_root")
+        if (root.windowId != window.id || !root.refresh()) return refused("window_changed")
+        if (pkg != null && root.packageName != pkg) return refused("wrong_package")
+        return root
     }
 
     internal fun execute(
@@ -194,7 +200,8 @@ class ActionService : AccessibilityService() {
             reader.execute {
                 if (!live()) return@execute
                 try {
-                    val root = root(pkg)
+                    var rootFailure = "window_changed"
+                    val root = root(pkg) { rootFailure = it }
                     val catalog = if (root != null && app != null) PublicWindow(root, pkg, ::live) else null
                     val demo = if (root != null && pkg == DEMO) CouponWindow(root) else null
                     val screen = when {
@@ -213,7 +220,8 @@ class ActionService : AccessibilityService() {
                                 val reason = when {
                                     !inTime() -> "expired"
                                     !valid() -> "authorization"
-                                    version != windowVersion || root == null || screen != null -> "window_changed"
+                                    version != windowVersion || screen != null -> "window_changed"
+                                    root == null -> rootFailure
                                     else -> catalog?.reason ?: "unsupported_layout"
                                 }
                                 if (deadline.canSettle(command.action, reason, SystemClock.elapsedRealtime())) {

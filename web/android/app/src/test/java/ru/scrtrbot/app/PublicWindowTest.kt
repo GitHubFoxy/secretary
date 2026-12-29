@@ -255,6 +255,11 @@ class PublicWindowTest {
         assertEquals("sensitive", reason(web, heading, product, amount, search))
         assertEquals("sensitive", reason(web, heading, product, amount.copy(text = "Оплатить 249 ₽")))
         assertEquals("sensitive", reason(web, heading, product.copy(resource = "example.store:id/password")))
-        assertEquals("unsupported_layout", reason(web, heading, product.copy(text = "Неизвестный товар"), amount))
+        assertEquals("unknown_label", reason(web, heading, product.copy(text = "Неизвестный товар"), amount))
+        assertEquals("price_unverified", reason(web, heading, amount))
+        assertEquals("price_unverified", reason(web, heading, product))
+        assertEquals("missing_title", reason(web, product, amount))
+        assertEquals("webview", reason(web, heading, web.copy(parent = 0)))
+        assertEquals("unknown_screen", reason(web, heading.copy(text = "Справка"), product, amount))
     }
 }
