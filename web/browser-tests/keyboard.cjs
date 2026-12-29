@@ -46,8 +46,8 @@ async function check(browser, mode) {
   emit({type:'message', sessionId:1, message:{kind:'agent', cursor:62, text:
     'Список для поездки\n\n- Паспорт\n- Билеты\n- Вода\n- Зарядка\n- Наушники\n- Куртка\n- Аптечка\n- Карта\n\nВстреча у вокзала в 10 утра.'}});
   await page.getByText('Встреча у вокзала в 10 утра.').waitFor();
-  async function keyboard(open) {
-    const height = viewport.height - (open ? keyboardHeight : 0);
+  async function keyboard(open, inset = keyboardHeight) {
+    const height = viewport.height - (open ? inset : 0);
     if (mode === 'resize') await page.setViewportSize({...viewport,height});
     else await page.evaluate(height => {
       Object.defineProperty(visualViewport,'height',{configurable:true,value:height});
@@ -90,6 +90,9 @@ async function check(browser, mode) {
   const near = await measure('near');
   await keyboard(false);
   await measure('clamped');
+  // During IME animation the saved top is temporarily within 32px of the end.
+  await keyboard(true, keyboardHeight - 200 + 12);
+  await measure('midway');
   await keyboard(true);
   const restored = await measure('restored');
   await page.close();

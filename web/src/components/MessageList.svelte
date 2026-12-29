@@ -169,7 +169,7 @@
   function syncBottom() {
     // Closing the keyboard may clamp scrollTop to a shorter scroll range.
     // Keep the intended position until it fits again or the reader moves.
-    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight < readingTop - 1) return;
+    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight <= readingTop + 32) return;
     pinned = distance() <= 32;
     readingTop = pinned || outgoing || replyAnchor || flight ? undefined : scroller.scrollTop;
   }
