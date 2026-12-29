@@ -1,3 +1,4 @@
+import { OwnerMemory } from './owner-memory';
 import {ReviewVault} from './review-vault';
 import {reviewLearning} from './review-learning';
 import {artifactLearning} from './artifact-learning';
@@ -19,6 +20,11 @@ type Target = { id: number; scope: string };
 type Edit = Target & {epoch?:number;  key: string; value: string; version: number; file?: string; fileVersion?: string };
 
 export class FactAccess {
+  readonly ownerMemory = new OwnerMemory(this);
+  ownerFacts() {
+    const {scope}=this.binding(this.sessions.get(SECRETARY_ID).info);
+    return {scope,epoch:this.epoch(scope),facts:this.facts.list(scope)};
+  }
   private facts: Facts;
   readonly evolution: Evolution;
   readonly skills: AutoSkills;

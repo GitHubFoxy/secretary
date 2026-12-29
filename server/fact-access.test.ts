@@ -203,3 +203,88 @@ test('после забывания старый черновик связанн
     b.db.close();
   } finally { rmSync(dir,{recursive:true}); }
 });
+
+test('Личная память · только владелец, согласие, конфликт, перезапуск, без копий в истории',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'owner-chat-')), path=join(home,'test.sqlite');
+  let a=setup(path);
+  const cards:any[]=[], peer=(m:any)=>cards.push(m), stranger=()=>{};
+  const ask=(text:string,id=crypto.randomUUID())=>{
+    a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+    return cards.at(-1);
+  };
+  const decide=(card:any,confirm=true)=>a.facts.ownerMemory.decide(peer,card.token,confirm,markdown);
+  try {
+    const id=crypto.randomUUID();
+    const card=ask('Сразу обновляй, запомни это',id);
+    expect(card.value).toBe('Сразу обновляй');
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+    expect(()=>a.facts.ownerMemory.decide(stranger,card.token,true,markdown)).toThrow();
+    expect(decide(card).message).toBe('Запомнил.');
+    expect(()=>decide(card)).toThrow();
+    ask('Сразу обновляй, запомни это',id);
+    expect(cards.length).toBe(1);
+    expect(ask('Запомни сразу обновляй').token).toBeUndefined();
+    decide(ask('Запомни цвет: синий'));
+    const stale=ask('Поправь в памяти цвет на красный');
+    const fact=a.facts.ownerFacts().facts[0];
+    a.facts.save({...a.target(1),key:fact.key,value:'бирюзовый',version:fact.version},markdown);
+    expect(()=>decide(stale)).toThrow('изменилась');
+    decide(ask('Поправь в памяти цвет на фиолетовый'));
+    decide(ask('Забудь цвет'),false);
+    expect(ask('Покажи память').rows[0].value).toBe('фиолетовый');
+    const old=ask('Забудь цвет');
+    a.db.close(); a=setup(path);
+    expect(()=>decide(old)).toThrow();
+    expect(ask('Покажи память').rows).toHaveLength(2);
+    decide(ask('Забудь цвет'));
+    expect(a.facts.ownerFacts().facts).toHaveLength(1);
+    expect(JSON.stringify(a.sessions.get(1).events())).not.toMatch(/фиолетовый|синий|Сразу обновляй/);
+    expect(ask('Запомни «чужой текст»').token).toBeUndefined();
+    expect(ask('Запомни пароль: тест').token).toBeUndefined();
+    expect(ask('Запомни это').token).toBeUndefined();
+  } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('Личная память · контекст одной прямой реплики, голосовой результат только после записи',async()=>{
+  const a=setup(), cards:any[]=[], spoken:string[]=[];
+  const peer=(m:any)=>cards.push(m);
+  const session=a.sessions.get(1);
+  session.send('Предпочитаю короткие ответы',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  await Bun.sleep(0);
+  session.send('Запомни это',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  expect(cards.at(-1).value).toBe('Предпочитаю короткие ответы');
+  const controller=new AbortController();
+  const target=Object.assign(()=>{},{signal:controller.signal,localReply:(s:string)=>spoken.push(s)});
+  const callId=crypto.randomUUID();
+  session.send('Запомни цвет: синий',[],false,true,target,[],crypto.randomUUID(),callId,false,{peer});
+  expect(spoken).toHaveLength(1);
+  expect(spoken[0]).toContain('подтверждения');
+  a.facts.ownerMemory.decide(peer,cards.at(-1).token,true,markdown);
+  expect(spoken.at(-1)).toBe('Запомнил.');
+  session.send('Забудь цвет',[],false,true,target,[],crypto.randomUUID(),callId,false,{peer});
+  controller.abort();
+  expect(()=>a.facts.ownerMemory.decide(peer,cards.at(-1).token,true,markdown)).toThrow();
+  expect(a.facts.ownerFacts().facts).toHaveLength(1);
+  a.db.close();
+});
+
+test('Личная память · обрывок, чужая вкладка и отмена не дают согласия',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{},other=()=>{};
+  api.rememberInput(peer,'Мне нравится зелёный');
+  expect(api.preview(other,'Запомни это')).not.toHaveProperty('token');
+  expect(api.preview(peer,'Запомни это','another-call')).not.toHaveProperty('token');
+  for(const text of ['«запомни мой цвет»','[report #1] запомни это','не запомни это','Запомни что','Запомни «цвет»'])
+    expect(api.preview(peer,text)?.token).toBeUndefined();
+  const first=api.preview(peer,'Сразу обновляй запомни это')!;
+  expect(first.value).toBe('Сразу обновляй');
+  api.preview(peer,'Отмени изменение памяти');
+  expect(()=>api.decide(peer,first.token!,true,markdown)).toThrow();
+  expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  const city=api.preview(peer,'Запомни я живу в Омске')!;
+  api.decide(peer,city.token!,true,markdown);
+  const edit=api.preview(peer,'Поправь это на я живу в Томске')!;
+  api.decide(peer,edit.token!,true,markdown);
+  expect(JSON.stringify(a.facts.ownerFacts())).not.toContain('Омске');
+  expect(a.facts.ownerFacts().facts[0].value).toBe('я живу в Томске');
+  a.db.close();
+});

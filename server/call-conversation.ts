@@ -79,7 +79,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
     try {
       const session=sessions.get(SECRETARY_ID);
       const target=Object.assign(calls.target(cmd,send),{localReply:reply,signal:control.signal});
-      session.send(text,[],false,true,target,[],id,cmd.callId,false,true);
+      session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}
   };
   return {submit,close(){active.lifetime.signal.removeEventListener('abort',close);close();}};

@@ -2474,6 +2474,27 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       expect(prompts).toHaveLength(2);
       expect(audio).toHaveLength(2);
     }
+    if(!offline) {
+      const turn=crypto.randomUUID();
+      transcript='Сразу обновляй, запомни это';
+      stream.audio(Buffer.alloc(9600).toString('base64'),turn);
+      stream.commit(turn);stream.commit(turn);
+      if(route==='Native'){
+        receive('input_audio_buffer.committed',{item_id:turn});
+        receive('conversation.item.input_audio_transcription.completed',{item_id:turn,transcript});
+      }
+      await flush();
+      const cards=output.filter(m=>m.type==='ownerMemory');
+      expect(cards).toHaveLength(1);
+      expect(cards[0].value).toBe('Сразу обновляй');
+      expect(JSON.stringify(prompts)).not.toContain('обновляй');
+      expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
+      expect(spoken.at(-1)).toContain('подтверждения');
+      sessions.facts.ownerMemory.decide(owner,cards[0].token,true,new (await import('./memory')).Memory('/nonexistent'));
+      await flush();
+      expect(spoken.at(-1)).toBe('Запомнил.');
+      expect(sessions.facts.ownerFacts().facts).toHaveLength(1);
+    }
   }finally{rt.close(owner);voice.close(owner);}
 });
 
