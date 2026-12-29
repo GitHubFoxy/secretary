@@ -94,5 +94,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
     },
   });
+  const android = options.android;
+  if (android) secretary.prepareAndroidTurn = () => android.prepareTurn();
   return server;
 }

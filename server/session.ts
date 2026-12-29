@@ -148,6 +148,7 @@ export class Session {
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
+  prepareAndroidTurn?: () => ((turn:AbortSignal | undefined) => void) | undefined;
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
@@ -1004,6 +1005,7 @@ export class Session {
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const acceptAndroid = this.androidDiscovery ? this.prepareAndroidTurn?.() : undefined;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -1149,6 +1151,7 @@ export class Session {
                 .run(this.id, turn.route);
           },items[0]?.id,review);
           turn.delivery = 'accepted';
+          acceptAndroid?.(this.androidTurn);
           if (substitute) {
             this.row.harness_session_id = null;
             this.switches?.changed();

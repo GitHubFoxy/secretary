@@ -51,6 +51,27 @@ export class AndroidActions {
     return {registration};
   }
 
+  // Snapshot before dispatch. Only acceptance consumes consent, never tool discovery.
+  prepareTurn() {
+    const pending = [...this.devices].filter(([,registration]) => registration.protocol === 3);
+    if (!pending.length) return;
+    return (turn:AbortSignal | undefined) => {
+      for (const [device,current] of pending)
+        if (this.devices.get(device) === current) this.claim(device,current,turn);
+    };
+  }
+
+  private claim(device:Send, current:Registration, turn:AbortSignal | undefined) {
+    const revoke = () => {
+      if (this.devices.get(device) !== current) return;
+      this.remove(device);
+      device({type:'android_revoke',registration:current.id});
+    };
+    // An accepted owner request can be restricted or already interrupted.
+    if (!turn || turn.aborted) return revoke();
+    current.release ??= current.control?.claim(turn,revoke);
+  }
+
   get textSchema() {
     return this.devices.size === 1 && this.devices.values().next().value?.protocol === 3 ? packageSchema : textAndroidSchema;
   }
@@ -82,13 +103,8 @@ export class AndroidActions {
     const device = source ?? (this.devices.size === 1 ? this.devices.keys().next().value : undefined);
     const current = device && this.devices.get(device);
     const turn = !source ? session?.androidTurn : undefined;
-    if (action === 'capabilities' && device && current?.control && turn) {
-      current.release ??= current.control.claim(turn, () => {
-        if (this.devices.get(device) !== current) return;
-        this.remove(device);
-        device({type:'android_revoke',registration:current.id});
-      });
-    }
+    if (action === 'capabilities' && device && current?.protocol === 2 && turn)
+      this.claim(device,current,turn);
     const control = current?.control?.available(turn) ? current.control : undefined;
     const v3 = current?.protocol === 3;
     const available = !!current && (!v3 || !!control);
