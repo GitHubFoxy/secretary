@@ -33,3 +33,21 @@ export function withoutImageEcho(event:any) {
   if (!Array.isArray(turn?.items)) return event;
   return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
 }
+
+// Some harnesses echo MCP content in both item and turn completion events.
+// Drop inline JPEGs before events reach learning, storage or another client.
+export function withoutFrameEcho(value:any):any {
+  if (typeof value === 'string') return value.includes('/9j/')
+    ? value.replace(/\/9j\/[A-Za-z0-9+/=]{64,}/g, '[изображение скрыто]') : value;
+  if (!value || typeof value !== 'object') return value;
+  if (value.type === 'image' && value.mimeType === 'image/jpeg')
+    return {type:'text',text:'[изображение скрыто]'};
+  let copy = value;
+  for (const key of Object.keys(value)) {
+    const next = withoutFrameEcho(value[key]);
+    if (next === value[key]) continue;
+    if (copy === value) copy = Array.isArray(value) ? value.slice() : {...value};
+    copy[key] = next;
+  }
+  return copy;
+}

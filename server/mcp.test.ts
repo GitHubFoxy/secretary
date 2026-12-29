@@ -2983,3 +2983,38 @@ test('Android v3: ожидание выбора модели отзывает р
   calls[0].answer('Отказ');
   await flush();
 });
+
+test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {
+  const {sessions,android,callTool,calls,server,rpc,events} = setup();
+  servers.push(server);
+  const target = 'sample.catalog';
+  const image = Buffer.from([255,216,255, ...Array(128).fill(0),255,217]).toString('base64');
+  const sent:string[] = [];
+  const phone = (event:any) => {
+    if (event.type !== 'android_action') return;
+    sent.push(event.action);
+    expect(android.check(phone,event.id).allowed).toBe(true);
+    android.reply(phone,event.id,'verified',event.action==='open'
+      ? {screen:crypto.randomUUID(),elements:[]} : {image,more:event.action==='screenshot'});
+  };
+  const {registration} = android.register(phone,[target],3,false,true)!;
+  const ask = (action:string,extra={}) => rpc(1,'tools/call',{name:'android_action',arguments:{action,target,registration,...extra}});
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:registration});
+  calls[0].start();
+  const cap = await callTool(1,'android_action',{action:'capabilities'});
+  expect(cap.data.actions).toEqual(['open','screenshot','screenshot_next']);
+  expect((await ask('screenshot')).body.result.isError).toBe(true);
+  await ask('open');
+  const {content} = (await ask('screenshot')).body.result;
+  expect(content[1]).toEqual({type:'image',mimeType:'image/jpeg',data:image});
+  expect(content[0].text).not.toContain(image);
+  const {screen} = JSON.parse(content[0].text);
+  expect((await ask('screenshot_next',{screen:'stale'})).body.result.isError).toBe(true);
+  expect((await ask('screenshot_next',{screen})).body.result.content[1].data).toBe(image);
+  expect((await ask('screenshot_next',{screen})).body.result.isError).toBe(true);
+  expect(sent).toEqual(['open','screenshot','screenshot_next']);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'mcpToolCall',result:{content}}}});
+  expect(JSON.stringify(events)).not.toContain(image);
+  calls[0].answer('Готово');
+  await flush();
+});

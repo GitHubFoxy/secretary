@@ -1,3 +1,4 @@
+import { withoutFrameEcho } from './images';
 import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
@@ -1198,6 +1199,7 @@ export class Session {
           this.publish({type:'agent_preview', text});
         },
         onEvent: event => {
+          if (this.id === SECRETARY_ID) event = withoutFrameEcho(event);
           const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;

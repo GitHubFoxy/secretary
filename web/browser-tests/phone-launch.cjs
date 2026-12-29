@@ -7,6 +7,7 @@ const path = require('node:path');
   try {
     const page = await browser.newPage({viewport:{width:390,height:844},serviceWorkers:'block',hasTouch:true});
     const requests = [];
+    const frames = !!process.argv[5];
     let registrations = 0;
     await page.route('**/*', route=>{
       const {pathname} = new URL(route.request().url());
@@ -22,29 +23,44 @@ const path = require('node:path');
         const grant=msg.type==='androidState' && msg.installed ? {registration:'test-'+ ++registrations} : {};
         emit({type:'reply',requestId:msg.requestId,messages:[],queue:[],...grant});
       });
-      emit({type:'hello',androidControl:3,androidAllApps:true});
+      emit({type:'hello',androidControl:3,androidScreenshot:true,androidAllApps:true});
       emit({type:'sessions',sessions:[{id:1,secretary:true,internal:true,name:'Secretary',status:'idle',harness:'codex'}]});
     });
-    await page.addInitScript(()=>{
+    await page.addInitScript((frames)=>{
       window.androidBridge={};
       const methods=['controlInfo','scanMenu','cancelMenu','disable','enable','addListener'].map(name=>({name,rtype:'promise'}));
       window.Capacitor={PluginHeaders:[{name:'AndroidActions',methods}],nativeCallback:()=>1,
         async nativePromise(_,method,options) {
-          if(method==='controlInfo') return {allApps:true,menuScan:true};
+          if(method==='controlInfo') return {allApps:true,menuScan:true,screenshot:frames};
           if(method==='scanMenu') {
             window.scans=(window.scans||0)+1;
             return window.scans===1
               ? {reason:'end',items:[{name:'Острые крылья',price:249},{name:'Сырный соус',price:39}]}
               : {reason:'capture_denied',items:[]};
           }
-          if(method==='enable') return {protocol:3,installed:['ru.kfc.kfc_delivery'],token:options.token};
+          if(method==='enable') return {...options,protocol:3,installed:['ru.kfc.kfc_delivery'],token:options.token};
         }};
-    });
+    },frames);
     await page.goto('http://localhost/');
     await page.locator('#message').fill('посмотри цены');
     await page.getByLabel('Список сессий').click();
     await page.getByTitle('Настройки',{exact:true}).click();
     await page.getByText('Управление телефоном',{exact:true}).click();
+    if (frames) {
+      await page.getByText('Показать меню модели').click();
+      await page.getByRole('textbox',{name:'Просьба'}).waitFor();
+      const launch = page.getByText('Запустить на телефоне',{exact:true});
+      await launch.scrollIntoViewIfNeeded();
+      await page.screenshot({path:process.argv[5]});
+      await launch.click();
+      await page.locator('#message').waitFor();
+      await page.waitForTimeout(300);
+      assert.equal(requests.length,1);
+      assert.equal(requests[0].androidRegistration,'test-1');
+      assert.match(requests[0].text,/Только чтение/);
+      console.log('frame launch OK');
+      return;
+    }
     const scan=page.getByRole('button',{name:'Прочитать меню с экрана'});
     await scan.evaluate(button=>{button.click();button.click();});
     await page.getByText('Достигнут конец списка.').waitFor();

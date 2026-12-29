@@ -38,14 +38,22 @@ const packageSchema = {
   target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета. В v3 только из installed. В v4 не угадывай и не перебирай пакеты.'},
 };
 
-type Registration = {turn?:AbortSignal; id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
+const frameActions = ['open','screenshot','screenshot_next'];
+const frameSchema = {
+  ...androidSchema,
+  target:packageSchema.target,
+  action:{type:'string',enum:['capabilities',...frameActions]},
+  screen:{type:'string',description:'Для screenshot_next обязательно передай одноразовый screen последнего кадра.'},
+};
+
+type Registration = {frames?:{count:number; next?:string; opened?:boolean}; turn?:AbortSignal; id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
 
 export class AndroidActions {
   private ended = new WeakMap<AbortSignal,string>();
   private devices = new Map<Send, Registration>();
   private pending = new Map<Send, {id:string, allowed?:()=>boolean, finish:(status:string, data?:object) => void}>();
 
-  register(send: Send, installed: unknown, protocol:unknown = 1, allApps?:unknown) {
+  register(send: Send, installed: unknown, protocol:unknown = 1, allApps?:unknown, screenshot?:unknown) {
     this.remove(send, 'revoked');
     if (protocol === 4) {
       if (allApps !== true || !Array.isArray(installed) || installed.length !== 0)
@@ -61,9 +69,12 @@ export class AndroidActions {
       : [...targets,...(protocol === 2 ? [demoTarget] : [])].filter(t => installed.includes(t));
     if (protocol !== 1 && (new Set(apps).size !== installed.length || (protocol === 3 && !apps.length)))
       throw Error('Недопустимые приложения Android');
+    if (screenshot !== undefined && (screenshot !== true || protocol !== 3 || apps.length !== 1 ||
+        !['ru.kfc.kfc_delivery','sample.catalog'].includes(apps[0])))
+      throw Error('Недопустимый доступ к снимкам');
     const control = packageControl(protocol) || apps.includes(demoTarget) ? new AndroidControl() : undefined;
     const registration = crypto.randomUUID();
-    this.devices.set(send, {id:registration, installed:apps, protocol, control});
+    this.devices.set(send, {id:registration, installed:apps, protocol, control, frames:screenshot ? {count:0} : undefined});
     return {registration};
   }
 
@@ -97,6 +108,7 @@ export class AndroidActions {
   }
 
   get textSchema() {
+    if (this.devices.size === 1 && this.devices.values().next().value?.frames) return frameSchema;
     return this.devices.size === 1 && packageControl(this.devices.values().next().value?.protocol) ? packageSchema : textAndroidSchema;
   }
 
@@ -136,7 +148,8 @@ export class AndroidActions {
     const allApps = current?.protocol === 4 && !!control;
     const available = !!current && (!packages || !!control);
     const installed = available ? current.installed.filter(t => control || t !== demoTarget) : [];
-    const availableActions = packages ? (control ? controlActions : []) : control ? extendedActions : actions;
+    const frames = current?.frames;
+    const availableActions = frames && control ? frameActions : packages ? (control ? controlActions : []) : control ? extendedActions : actions;
     const access = {
       capabilities:[...availableActions.map(a => 'android.' + a), ...(allApps ? [allAppsCapability] : installed.map(t => 'app.' + t))],
       permissions:available ? [sessionPermission] : [],
@@ -159,7 +172,18 @@ export class AndroidActions {
     if (controlled) {
       const allowedTarget = allApps ? validPackage(target) && (!current.target || current.target === target) : installed.includes(target);
       if (!active || !turn || !allowedTarget) throw Error('Приложение недоступно');
-      params = active.prepare(args, turn);
+      if (frames) {
+        const first = action === 'screenshot';
+        const opening = action === 'open';
+        if (!frameActions.includes(action) || frames.count >= 10 ||
+            (opening ? frames.opened : !frames.opened) ||
+            (first && frames.count !== 0) ||
+            (!opening && !first && (!frames.next || args.screen !== frames.next)) ||
+            Object.keys(args).length !== (opening || first ? 3 : 4))
+          throw Error('Нет разрешения на этот кадр');
+        frames.next = undefined;
+        if (!opening) frames.count++;
+      } else params = active.prepare(args, turn);
     } else {
       if (Object.keys(args).some(k => !Object.hasOwn(androidSchema,k))) throw Error('Недопустимые параметры Android');
       if (!actions.includes(action) || !targets.includes(target)) throw new Error('Недоступная команда или приложение');
@@ -169,7 +193,9 @@ export class AndroidActions {
     current.control?.invalidate();
     const id = crypto.randomUUID();
     const start = performance.now();
-    const expires = Date.now()+5000;
+    const capture = frames && action !== 'open';
+    const timeout = capture ? 15000 : !active && action === 'open' ? 10000 : 5000;
+    const expires = Date.now() + (capture ? timeout : 5000);
     return new Promise((resolve, reject) => {
       let checked = false;
       const authorized = () => Date.now() < expires && !!active?.available(session?.androidTurn) &&
@@ -185,11 +211,26 @@ export class AndroidActions {
         this.pending.delete(device);
         if (active && status === 'verified' && Date.now() >= expires) status = 'timeout';
         if (packages && status === 'verified' && (!checked || !authorized())) status = 'unverified';
+        if (frames && capture && status === 'verified') {
+          const {image,more} = data as any;
+          if (Object.keys(data).length === 2 && typeof more === 'boolean' &&
+              typeof image === 'string' && image.length <= 450000 && image.startsWith('/9j/') &&
+              Buffer.from(image,'base64').toString('base64') === image &&
+              Buffer.from(image,'base64').subarray(-2).equals(Buffer.from([255,217]))) {
+            if (more && frames.count < 10) frames.next = crypto.randomUUID();
+            return resolve({status, image, more:!!frames.next, screen:frames.next});
+          }
+          status = 'unverified';
+        }
         const result = active?.finish(target,action,status,data,session?.androidTurn) ?? {status};
+        if (frames) {
+          if (action === 'open' && result.status === 'verified') frames.opened = true;
+          else this.claim(device,current,undefined);
+        }
         if (error !== undefined && !active) return reject(error);
         resolve({...result, elapsedMs:Math.round(performance.now() - start)});
       };
-      const timer = setTimeout(() => finish('timeout'), !active && action === 'open' ? 10000 : 5000);
+      const timer = setTimeout(() => finish('timeout'), timeout);
       this.pending.set(device, {id, finish, allowed});
       try {
         device({type:'android_action', id, action, target, expires, ...params});

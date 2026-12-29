@@ -34,5 +34,7 @@ export function phoneLaunch(phone, text) {
   if (!phone.ready || !phone.active || !phone.host || !phone.apk || !phone.eligible || phone.busy ||
       !request || /^[\/]|^(?:дал|дала|разрешил[аи]?|готово|да|ок|спасибо)[.!…\s]*$/iu.test(request) ||
       phoneCommand(request) || (!phone.allApps && (!phone.apps.length || needsRostics(request, phone.apps)))) return;
+  if (phone.screenshot) return 'На моём телефоне · ' + phoneTarget(phone, request) +
+    '\nПосмотри подтверждённые снимки меню через android_action. При необходимости прокрути список. Только чтение.\n' + request;
   return 'На моём телефоне · ' + phoneTarget(phone, request) + '\n' + request;
 }
