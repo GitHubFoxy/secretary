@@ -1,3 +1,4 @@
+import { legacyNodePhotos, maxPhotos, nodeImageError } from './attachment-limits.js';
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
@@ -80,7 +81,7 @@ export class Nodes {
 
   list() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+    return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready, maxImages:this.links.get(row.id)?.maxImages}));
   }
 
   issue(name:string) {
@@ -137,10 +138,6 @@ export class Nodes {
     this.links.set(id,link);
   }
 
-  canSendImages(id:string,count=1) {
-    return (this.links.get(id)?.maxImages ?? 0) >= count;
-  }
-
   async prepareFolder(id:string,folder:string,maxNew=4096) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
@@ -192,8 +189,8 @@ export class Nodes {
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
-        // Первые Node с поддержкой фото принимали до четырёх.
-        link.maxImages=msg.codexImages===true ? (Number.isSafeInteger(msg.maxImages) ? msg.maxImages : 4) : 0;
+        const limit = Number.isSafeInteger(msg.maxImages) ? Math.max(0, Math.min(maxPhotos, msg.maxImages)) : legacyNodePhotos;
+        link.maxImages = msg.codexImages === true && msg.harnesses.includes('codex') ? limit : 0;
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
@@ -259,7 +256,9 @@ export class Nodes {
       const link=this.links.get(nodeId);
       const node=this.list().find(n=>n.id===nodeId);
       if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if ((images.length && (!this.canSendImages(nodeId,images.length) || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
+      const error = nodeImageError(link.maxImages, images.length);
+      if (error) throw new Error(error);
+      if ((images.length && o.compact) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const pictures=nodeImages(images,harness);
       const turnId=crypto.randomUUID();

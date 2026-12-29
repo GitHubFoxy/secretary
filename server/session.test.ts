@@ -884,6 +884,30 @@ test('Node сохраняет привязку, ждёт связи и полу�
   expect(calls[1].text).toContain('готово');
 });
 
+test('Host проверяет текущий лимит Node до записи в очередь и принимает повтор после обновления', async () => {
+  const {node, sessions, create, calls} = machines();
+  node.harnesses = ['codex'];
+  const session = await create({nodeId:'n', harness:'codex'});
+  const photos = Array(20).fill({type:'image/png', data:'iVBORw0KGgo='});
+  const id = crypto.randomUUID();
+  const send = () => session.send('серия', photos, false, false, undefined, [], id);
+  Object.assign(node, {maxImages:4});
+  expect(sessions.nodes[0].maxImages).toBe(4);
+  expect(send).toThrow('4');
+  node.online = false;
+  expect(send).toThrow('подключите');
+  Object.assign(node, {online:true, maxImages:0});
+  expect(send).toThrow('обновите');
+  expect(session.queue.length).toBe(0);
+  expect(calls).toHaveLength(0);
+  Object.assign(node, {maxImages:20});
+  send();
+  expect(calls[0].images).toEqual(photos);
+  calls[0].start();
+  calls[0].answer('готово');
+  await tick();
+});
+
 test('Node отклоняет неверные настройки и вложения до очереди', async () => {
   const { sessions, create, calls } = machines();
   await expect(create({ nodeId: 'lost' })).rejects.toThrow();

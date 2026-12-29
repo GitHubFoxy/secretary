@@ -364,8 +364,8 @@ test('Node Codex: фото только в своём ходе, без копи�
 
   nodes.connect(id,old.socket);
   nodes.receive(id,old.socket,JSON.stringify({type:'hello',platform:'linux',home:'/home/demo',harnesses:['codex'],codexImages:true}));
-  expect(nodes.canSendImages(id,4)).toBe(true);
-  expect(nodes.canSendImages(id,5)).toBe(false);
+  expect(nodes.list()[0].maxImages).toBe(4);
+  await expect(run(opts,'замена Node',Array(5).fill(image))).rejects.toThrow('4');
   nodes.disconnect(id,old.socket);
   const socket={send(data:string){
     const frame=JSON.parse(data);
@@ -382,7 +382,7 @@ test('Node Codex: фото только в своём ходе, без копи�
   nodes.connect(id,socket);
   nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true,maxImages:20}));
   try {
-    expect(nodes.canSendImages(id)).toBe(true);
+    expect(nodes.list()[0].maxImages).toBe(20);
     for(const bad of [Array(21).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
       await expect(run(opts,'bad',bad)).rejects.toThrow();
     const photos=Array.from({length:20},(_,i)=>({...image,data:Buffer.from([137,80,78,71,13,10,26,10,i]).toString('base64')}));
@@ -393,5 +393,5 @@ test('Node Codex: фото только в своём ходе, без копи�
     expect(events[1].params.turn).toEqual({status:'completed',items:[]});
     expect(JSON.stringify(events)).not.toContain(photos[0].data);
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
-  expect(nodes.canSendImages(id)).toBe(false);
+  expect(nodes.list()[0].maxImages).toBeUndefined();
 });

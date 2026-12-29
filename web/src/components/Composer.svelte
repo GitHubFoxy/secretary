@@ -2,7 +2,7 @@
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import { onMount, tick } from 'svelte';
-  import { maxFiles, maxPhotos, fileLimit, photoLimit } from '../../../server/attachment-limits.js';
+  import { maxFiles, maxPhotos, fileLimit, photoLimit, nodeImageError } from '../../../server/attachment-limits.js';
   import Icon from './Icon.svelte';
   import { transientError } from '../transient-error.js';
   import { clipboardImages } from '../clipboard-images.js';
@@ -16,7 +16,7 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
-  let { oneditor, recordingActive = $bindable(false), remote = false, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, nodeImageLimit, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
@@ -276,6 +276,8 @@
     if (!canAttach) return showError('Изображения на удалённой машине доступны только для Codex');
     if (remote && selected.some(file => !file.type.startsWith('image/'))) return showError('На удалённую машину можно отправить только изображения');
     showError();
+    const imageError = remote && nodeImageError(nodeImageLimit, images.length + selected.length);
+    if (imageError) return showError(imageError);
     const onlyPhotos = images.every(isPhoto) && selected.every(file => file.type.startsWith('image/'));
     if (images.length + selected.length > (onlyPhotos ? maxPhotos : maxFiles)) {
       showError(onlyPhotos ? photoLimit : fileLimit);

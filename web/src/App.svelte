@@ -1,4 +1,5 @@
 <script>
+  import { legacyNodePhotos, nodeImageError } from '../../server/attachment-limits.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import { androidActions } from './android-actions.js';
@@ -813,10 +814,8 @@
       showError('Изображения на удалённой машине доступны только для Codex');
       return;
     }
-    if (remote && attachments.length && !ready) {
-      showError('Для отправки изображений подключите удалённую машину с Codex');
-      return;
-    }
+    const imageError = remote && nodeImageError(nodeImageLimit, attachments.length);
+    if (imageError) return showError(imageError);
     if (current.secretary && attachments.length && /^(?:секретарь[, ]+)?(?:запомни|забудь|(?:исправь|поправь|измени|сохрани) в памяти)|[,;.!—]\s*(?:и )?запомни/iu.test(text)) {
       showError('Отправьте команду памяти отдельно, без вложений.');
       return;
@@ -1160,6 +1159,7 @@
   $: readOnly = remote && (!nodesReady || !node);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
+  $: nodeImageLimit = ready ? node.maxImages ?? legacyNodePhotos : undefined;
   $: callSession = sessions.find(s => s.secretary);
   $: voiceProps = {
     delegated:sessions.find(s => s.id === delegated),
@@ -1429,7 +1429,7 @@
           {#if memoryCard && !voiceMode && current?.secretary}
             {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} {nodeImageLimit} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { nodeImageError } from './attachment-limits.js';
 import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
 import {CALL_RESULT_PROMPT, CONVERSATION_PROMPT} from './persona';
@@ -163,7 +164,7 @@ export class Session {
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
-    private canSendImages: (count:number) => boolean = () => false,
+    private nodeImageLimit: () => number | undefined = () => undefined,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
       row.node_id === null && row.status === 'interrupted');
@@ -571,8 +572,10 @@ export class Session {
       return;
     }
     this.requireAccess();
-    if (images.length && this.row.node_id !== null && !this.canSendImages(images.length))
-      throw Error('Подключите или обновите Node для отправки такого количества изображений');
+    if (images.length && this.row.node_id !== null) {
+      const error = nodeImageError(this.nodeImageLimit(), images.length);
+      if (error) throw new Error(error);
+    }
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
