@@ -26,13 +26,28 @@ const active = new Set<Bun.Subprocess>();
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     process.exitCode = signal === 'SIGINT' ? 130 : 143;
-    for (const child of active) {
-      // На Unix останавливаем также потомков bun run, включая Vite.
-      if (process.platform === 'win32') child.kill();
-      else {
-        try { process.kill(-child.pid, signal); }
-        catch (error) { if (error.code !== 'ESRCH') throw error; }
-      }
+    if (process.platform === 'win32') {
+      for (const child of active) child.kill();
+      return;
+    }
+    // Фикстуры harness запускают свои группы через setsid. Снимаем дерево до остановки родителей.
+    const groups = new Set([...active].map(child => child.pid));
+    const ps = Bun.spawnSync(['/bin/ps', '-axo', 'pid=,ppid=,pgid=']);
+    const parents = new Map<number, number>();
+    const leaders: number[] = [];
+    for (const line of ps.stdout.toString().trim().split('\n')) {
+      const [pid, parent, group] = line.trim().split(/\s+/).map(Number);
+      parents.set(pid, parent);
+      if (pid === group && pid > 1) leaders.push(pid);
+    }
+    for (const leader of leaders) {
+      let parent = parents.get(leader);
+      while (parent && !groups.has(parent)) parent = parents.get(parent);
+      if (parent) groups.add(leader);
+    }
+    for (const pid of groups) {
+      try { process.kill(-pid, signal); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
     }
   });
 }

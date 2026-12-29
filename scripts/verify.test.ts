@@ -57,7 +57,10 @@ test('SIGTERM останавливает тест и удаляет времен
     writeFileSync(join(root, 'server/wait.test.ts'), `
       import { test } from 'bun:test';
       test('wait', async () => {
-        await Bun.write('ready', process.env.TMPDIR);
+        // Отдельная группа держит stderr открытым, пока её не остановит verify.
+        Bun.spawn(['/bin/sleep', '10'], {detached:true, stderr:'inherit'});
+        await Bun.write('ready.tmp', process.env.TMPDIR);
+        require('node:fs').renameSync('ready.tmp', 'ready');
         await Bun.sleep(20000);
       });
     `);
