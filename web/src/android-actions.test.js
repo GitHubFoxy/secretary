@@ -232,3 +232,44 @@ test('При переподключении плашка включённого 
   await phone.connect();
   expect(phone.notice).toContain('Действия включены');
 });
+
+test('v2 связывает результат с полным запросом и передаёт только разрешённые поля', async () => {
+  const commands = [], calls = [], ready = Promise.withResolvers();
+  const screen = crypto.randomUUID();
+  const elements = [{id:'search', label:'Поиск', actions:['input']}];
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token, protocol:2, installed:['rostics_demo']}),
+    execute:async args => {
+      calls.push(args);
+      return {status:'verified', screen, elements, extra:'private'};
+    },
+  }, async cmd => commands.push(cmd), ready.resolve);
+  client.handle('/android on');
+  await ready.promise;
+  expect(commands.at(-1)).toEqual({type:'androidState', installed:['rostics_demo'], protocol:2});
+  const frame = {id:crypto.randomUUID(), target:'rostics_demo', action:'input', expires:Date.now()+5000,
+    screen:crypto.randomUUID(), element:'search', text:'Острый'};
+  await client.receive({...frame, type:'android_action', token:'unexpected'});
+  for (const change of [{screen}, {element:'other'}, {text:'Другой'}]) await client.receive({...frame, ...change});
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject(frame);
+  expect(calls[0].token).not.toBe('unexpected');
+  expect(commands.filter(c => c.type === 'androidReply')).toEqual([
+    {type:'androidReply', id:frame.id, status:'verified', screen, elements},
+  ]);
+});
+
+test('смена чата отзывает регистрацию и отменяет ожидающий диалог', async () => {
+  const p = phone();
+  await p.on();
+  p.client.leaveSession();
+  expect(p.devices()).toBe(0);
+  p.on();
+  const token = await p.opened.promise;
+  p.client.leaveSession();
+  p.dialog.resolve({token, installed:['telegram']});
+  await p.dialog.promise;
+  expect(p.devices()).toBe(0);
+  expect(p.client.handle('Открой Telegram')).toBe(false);
+});

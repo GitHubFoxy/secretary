@@ -464,7 +464,8 @@
     onMessage: handleMessage,
   });
   let androidStatus = '';
-  const android = androidActions(Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null,
+  const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
+  const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status);
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
@@ -578,6 +579,7 @@
     if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
+      android.leaveSession();
       showError();
       if (selected !== null) drafts.save(selected);
       memoryCard = null;
@@ -1360,6 +1362,16 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
+      {#if current?.secretary && androidPlugin && connected && !voiceMode}
+        <section class="mb-4 rounded-xl bg-neutral-900 p-4">
+          <h3 class="font-semibold">Управление Android</h3>
+          <p class="mt-1 text-sm text-neutral-400">Выберите приложения на этом телефоне. Доступ действует до отключения или смены чата.</p>
+          <div class="mt-3 flex gap-3">
+            <button class="rounded-lg bg-white px-3 py-2 text-sm text-black" onclick={() => { settingsOpen = false; android.handle('/android on'); }}>Выбрать приложения</button>
+            <button class="px-2 py-2 text-sm text-red-300" onclick={() => { settingsOpen = false; android.handle('/android off'); }}>Отключить</button>
+          </div>
+        </section>
+      {/if}
       {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
       {:else if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}

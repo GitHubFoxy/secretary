@@ -5,9 +5,13 @@ export function androidActions(plugin, request, show) {
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
-  async function execute(target, action) {
-    try { return (await plugin.execute({target, action, token})).status; }
-    catch { return 'unverified'; }
+  async function execute(frame) {
+    try {
+      const {status, screen, elements} = await plugin.execute({...frame, token});
+      if (frame.target === 'rostics_demo' && status === 'verified' && screen && Array.isArray(elements))
+        return {status, screen, elements:elements.map(({id, label, actions}) => ({id, label, actions}))};
+      return {status};
+    } catch { return {status:'unverified'}; }
   }
   function reset() {
     generation++;
@@ -42,8 +46,8 @@ export function androidActions(plugin, request, show) {
       const consent = await plugin.enable({token});
       if (version !== generation) return;
       if (consent.token !== token) throw new Error('Обновите APK Secretary');
-      const installed = consent.installed;
-      await request({type:'androidState', installed}, 5000);
+      const {installed, protocol} = consent;
+      await request({type:'androidState', installed, protocol}, 5000);
       if (version !== generation) return;
       enabled = true;
       show('Действия включены · ' + (installed.join(', ') || 'нет приложений'));
@@ -52,6 +56,9 @@ export function androidActions(plugin, request, show) {
     }
   }
   return {
+    leaveSession() {
+      if (token) revoke('Доступ отключён при смене чата');
+    },
     reset() {
       if (enabled) show('');
       reset()?.catch(report);
@@ -78,21 +85,22 @@ export function androidActions(plugin, request, show) {
       });
       return true;
     },
-    async receive({id, target, action, expires}) {
+    async receive({id, target, action, expires, screen, element, text}) {
       const version = generation;
-      let status = 'blocked';
+      const frame = {id, target, action, expires, screen, element, text};
+      let reply = {status:'blocked'};
       const job = executions.get(id);
       if (enabled && job?.version === version) {
         // Host correlates replies by id alone. A conflict must not settle the original request.
-        if (job.target !== target || job.action !== action || job.expires !== expires) return;
-        status = await job.result;
+        if (Object.keys(frame).some(key => frame[key] !== job.frame[key])) return;
+        reply = await job.result;
       } else if (enabled && !job && typeof id === 'string' && id && Number.isFinite(expires) && expires >= Date.now()) {
-        const result = execute(target, action);
-        executions.set(id, {version, target, action, expires, result});
-        status = await result;
+        const result = execute(frame);
+        executions.set(id, {version, frame, result});
+        reply = await result;
       }
       if (version !== generation) return;
-      await request({type:'androidReply', id, status}, 5000).catch(() => {
+      await request({type:'androidReply', id, ...reply}, 5000).catch(() => {
         if (version === generation) show('Host не подтвердил получение результата · не повторяйте действие');
       });
     },
