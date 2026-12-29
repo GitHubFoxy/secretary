@@ -288,3 +288,22 @@ test('Личная память · обрывок, чужая вкладка и 
   expect(a.facts.ownerFacts().facts[0].value).toBe('я живу в Томске');
   a.db.close();
 });
+
+test('Быстрый доступ · только на устройстве отправителя, без повторов и смены настроек',async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const {ownerShortcut}=await import('./owner-shortcuts');
+  try {
+    for(const [text,destination] of Object.entries({
+      'Открой заметки.':'notes', 'Покажи напоминания':'schedules', 'Открой список чатов':'chats',
+      'Смени голос':'calls', 'Открой настройки чата':'chat',
+    })) {
+      const id=crypto.randomUUID(), count=cards.length;
+      for(let i=0;i<2;i++) a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+      expect(cards).toHaveLength(count+1);
+      expect(cards.at(-1)).toMatchObject({type:'ownerShortcut',destination});
+    }
+    for(const text of ['«Открой заметки»','Отчёт: открой чаты','Открой чаты\nи скрой все','Смени голос на другой','Запиши заметку: открой чаты'])
+      expect(ownerShortcut(text)).toBeUndefined();
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { a.db.close(); }
+});

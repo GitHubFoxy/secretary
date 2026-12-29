@@ -3,7 +3,7 @@
   import VoiceAccount from './VoiceAccount.svelte';
   import CallModel from './CallModel.svelte';
   import Icon from './Icon.svelte';
-  import { providers, savedRoute, saveRoute, supportsRoute } from '../call-route.js';
+  import { nativeOnly, providers, savedRoute, saveRoute, supportsRoute } from '../call-route.js';
   import { callCatalog } from '../call-catalog.svelte.js';
 
   let {routeHost, realtime, callActive, connected = true} = $props();
@@ -36,7 +36,7 @@
 </script>
 
 {#if callActive}
-  <p role="status" class="text-sm text-neutral-100">Идёт звонок. Изменить подключение и модель в профиле можно после звонка.</p>
+  <p role="status" class="text-sm text-neutral-100">{#if !nativeOnly}Модель и голос можно выбрать на экране звонка. В Native ответы озвучивает Host. {/if}Подключение можно изменить после звонка.</p>
 {/if}
 <div class="grid min-w-0 grid-cols-1 items-start gap-2 md:grid-cols-2 md:gap-4">
   <div class="min-w-0">
