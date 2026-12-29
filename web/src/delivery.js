@@ -41,7 +41,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
         if (beginDispatch && !beginDispatch()) return false;
         // WebSocket writes are synchronous and ordered. On receipt-aware Hosts only
         // the write needs serialization, each message still awaits its own ACK.
-        if (protectedSend && !live && beginDispatch) finish();
+        if (protectedSend && !live) finish();
         prepared.set(key, command);
         try {
           await request(command, 30000);

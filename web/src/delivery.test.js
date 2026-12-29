@@ -309,3 +309,23 @@ test('потерянный ACK не задерживает защищённую 
   await Promise.all(series);
   expect(items.every(item=>item.acknowledged)).toBe(true);
 });
+
+test('ответ из карточки без ACK не блокирует следующее сообщение владельца', async () => {
+  const ack = Promise.withResolvers();
+  const sent = [];
+  const delivery = createDelivery({
+    supportsReceipts: () => true,
+    onChange() {},
+    request(command) {
+      sent.push(command.text);
+      if (sent.length === 1) return ack.promise;
+      return Promise.resolve();
+    },
+  });
+  const answer = delivery.submit(1, crypto.randomUUID(), () => ({text:'ответ', mode:'steer', immediate:false}));
+  const next = delivery.send({sessionId:1, id:crypto.randomUUID(), text:'следующее', images:[]});
+  await Bun.sleep(0);
+  expect(sent).toEqual(['ответ','следующее']);
+  ack.resolve();
+  await Promise.all([answer, next]);
+});
