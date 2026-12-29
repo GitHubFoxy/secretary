@@ -128,9 +128,9 @@ async function run(browser) {
     await slider.waitFor();
     await player.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
     await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime > 0.1, tag);
+    await player.getByRole('button', { name: 'Пауза', exact: true }).click();
     await slider.click({ position: { x: 80, y: 5 } });
     await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime > 1, tag);
-    await player.getByRole('button', { name: 'Пауза', exact: true }).click();
     await slider.press('Home');
     await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime < 0.1, tag);
     await player.scrollIntoViewIfNeeded();

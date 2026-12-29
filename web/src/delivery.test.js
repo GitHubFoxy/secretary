@@ -301,6 +301,6 @@ test('discard while decoding does not hold up the next message or upload late fr
   await delivery.send({sessionId:1,id:'b',images:[],text:'OK'});
   await first;
   frame.resolve({file:{name:'late'},frames:[]});
-  await frame.promise;
+  await new Promise(setImmediate);
   expect(calls).toEqual(['b']);
 });
