@@ -18,7 +18,7 @@ export function realtimeCall(api, context, update, fail) {
   const closedLocal = new Set();
   const openLocal = new Set();
   const deferred = [];
-  let localPlaying = false;
+  let localPlaying = false, localTurn;
   let cascade = false, repeatRequested = false;
   let gemini = false, live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
@@ -26,6 +26,7 @@ export function realtimeCall(api, context, update, fail) {
   const output = playback(context, () => {
     echoUntil = context.currentTime + 0.2;
     localPlaying = false;
+    if (closedLocal.has(localTurn)) localTurn = undefined;
     confirm();
     flushLocal();
     state();
@@ -39,7 +40,7 @@ export function realtimeCall(api, context, update, fail) {
 
   let phase = '';
   function state() {
-    const next = output.playing ? 'Озвучиваю' : pending ? 'Готовлю ответ' : '';
+    const next = output.playing ? 'Озвучиваю' : pending || localTurn ? 'Готовлю ответ' : '';
     if (next === phase) return;
     phase = next;
     update({phase});
@@ -54,13 +55,15 @@ export function realtimeCall(api, context, update, fail) {
   function cancel() {
     interruptLocal();
     if (turnId) closedLocal.add(turnId);
-    if (!pending && !output.playing) return;
+    if (!pending && !output.playing && !localTurn) return;
+    const cancelLocal = localTurn === turnId && !!turnId;
+    localTurn = undefined;
     pending = finished = first = false;
     const heard = output.heard;
     output.stop();
     state();
     echoUntil = context.currentTime + 0.2;
-    if (!localPlaying) api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
+    if (cancelLocal || !localPlaying) api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
     localPlaying = false;
   }
 
@@ -107,10 +110,18 @@ export function realtimeCall(api, context, update, fail) {
   function event({kind, audio, message, turnId:id, utterances}) {
     if (closed) return;
     if (kind === 'ready' && utterances) live = gemini = false;
+    if (kind === 'secretaryStart') {
+      if (id && id === turnId && pending && !closedLocal.has(id)) localTurn = id;
+      return;
+    }
     if (kind === 'secretaryEnd') {
       if (!id) return;
       openLocal.delete(id);
       closedLocal.add(id);
+      if (id === localTurn && !output.playing && !deferred.length) {
+        localTurn = undefined;
+        state();
+      }
       return;
     }
     if (kind === 'secretaryAudio') {

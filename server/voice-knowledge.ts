@@ -9,10 +9,16 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:Sessions,
   const active = calls.requireActive(cmd,send);
   const stream = {};
   active.knowledgeStream = stream;
-  return (text:string,turnId:string):string|null => {
+  let context = {};
+  let last:string|undefined;
+  const route = (text:string,turnId:string):string|null => {
     if (active.lifetime.signal.aborted || active.knowledgeStream!==stream ||
         !active.turnIds.has(turnId) || active.finalized.has(turnId)) return '';
     active.finalized.add(turnId);
-    return sessions.get(SECRETARY_ID).callKnowledge(stream,cmd.callId,turnId,text);
+    last=turnId;
+    return sessions.get(SECRETARY_ID).callKnowledge(context,cmd.callId,turnId,text);
   };
+  return Object.assign(route,{cancel(id:string){
+    if (last===id) context={};
+  }});
 }

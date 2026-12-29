@@ -109,3 +109,14 @@ test('Голосовое сообщение с подписью и повтор�
   await Bun.sleep(0);
   expect(f.sent).toHaveLength(2);
 });
+
+test('Отмена обрывает уточнения только своей реплики',async()=>{
+  using f=await fixture();
+  const id=crypto.randomUUID();
+  expect(f.ask(question,id)).toContain('PRIVATE');
+  f.route.cancel(id);
+  expect(f.ask(source)).toBeNull();
+  expect(f.ask(question)).toContain('PRIVATE');
+  f.route.cancel(id);
+  expect(f.ask(source)).toContain('PRIVATE');
+});

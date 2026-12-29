@@ -73,13 +73,16 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
   function reply(text:string,turnId?:string) {
     const signal=AbortSignal.any([control.signal,playback.signal]);
     if(signal.aborted || !text.trim()) return;
-    if(turnId) current=turnId;
+    if(turnId) {
+      current=turnId;
+      event({kind:'secretaryStart',turnId});
+    }
     tail=tail.then(async()=>{
       if(signal.aborted) return;
-      if(!reader) throw Error();
       const id=turnId ?? crypto.randomUUID();
       let sent=false;
       try {
+        if(!reader) throw Error();
         for(const chunk of spokenParts(text)) {
           if(signal.aborted) return;
           const deadline=AbortSignal.any([signal,AbortSignal.timeout(20000)]);
@@ -91,7 +94,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
         }
         if(!sent) throw Error();
       } finally {
-        if(sent && !signal.aborted) event({kind:'secretaryEnd',turnId:id});
+        if((sent || turnId) && !signal.aborted) event({kind:'secretaryEnd',turnId:id});
       }
     }).catch(()=>{
       if(!signal.aborted) event({kind:'task',message:'Не удалось озвучить ответ. Он сохранён в истории.'});

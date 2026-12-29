@@ -207,7 +207,10 @@ export class Realtime {
     const submit:Submit|undefined=this.sessions ? (text,id)=>owner()?.submit(text,id) : undefined;
     if(submit && this.sessions){
       const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send);
-      submit.interrupt=id=>link?.interrupt(id);
+      submit.interrupt=id=>{
+        if(id) lookup.cancel(id);
+        link?.interrupt(id);
+      };
       submit.fast=(text,id)=>{
         if(this.active!==stream || call.lifetime.signal.aborted) return true;
         try {

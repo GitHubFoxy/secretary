@@ -489,3 +489,19 @@ test('Локальный замер после done пропускает тих�
   expect(timings[0].latency[1]).toBeGreaterThanOrEqual(100);
   m.call.stop();
 });
+
+for (const started of [false,true]) test('Отмена локальной озвучки по исходной реплике, звук начался ' + started,()=>{
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive({kind:'secretaryStart',turnId});
+  m.receive({kind:'done',turnId});
+  if (started) m.receive(localChunk(turnId));
+  m.call.cancel();
+  m.receive(localChunk(turnId));
+  expect(m.cancelled).toHaveLength(1);
+  expect(m.sources).toHaveLength(Number(started));
+  expect(m.sources.every(s=>s.stopped)).toBe(true);
+  m.call.stop();
+});

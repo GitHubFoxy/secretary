@@ -20,13 +20,13 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
   const finals:string[][]=[],sockets:any[]=[];
   const owner=(e:object)=>events.push(e);
   const sessions={db,get:()=>({send:(...args:any[])=>heavy.push(args)})} as unknown as Sessions;
-  const factory=spyOn(knowledge,'voiceKnowledge').mockImplementation(()=> (text,id)=>{
+  const factory=spyOn(knowledge,'voiceKnowledge').mockImplementation(()=> Object.assign((text:string,id:string)=>{
     finals.push([text,id]);
     if(text==='Длинный') return 'Начало. '+'Хвост. '.repeat(60);
     if(text==='Повтор') return '';
     if(text==='Ошибка') throw Error('Приватная ошибка');
     return text===question ? answer : null;
-  });
+  },{cancel(){}}));
   const llm=route==='pag'?'voice-pag/sample':'dialogue';
   let transcript:Promise<string>=Promise.resolve(question);
   const cloud:Providers={
@@ -97,7 +97,7 @@ for(const route of ['native','cascade','pag'] as const){
     expect(f.factory.mock.calls[0][3]).toBe(f.owner);
     expect(f.finals).toEqual([[question,id]]);
     expect(f.events.filter(e=>e.turnId===id).map(e=>e.kind).filter(k=>k!=='thinking'))
-      .toEqual(['done','secretaryAudio','secretaryEnd']);
+      .toEqual(['secretaryStart','done','secretaryAudio','secretaryEnd']);
     expect(f.spoken).toEqual(['Прогулка. Источник Маяк.']);
     expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
     const next=await f.say('Почему небо голубое?');
