@@ -352,8 +352,9 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const downloadMethods = Capacitor.PluginHeaders?.find(plugin => plugin.name === 'Downloads')?.methods ?? [];
   const downloads = setContext('downloads', createDownloads(hostFetch,
-    Capacitor.isNativePlatform() ? registerPlugin('Downloads') : null, () => { downloadsOpen = true; }));
+    Capacitor.isNativePlatform() ? registerPlugin('Downloads') : null, () => { downloadsOpen = true; }, downloadMethods.map(method => method.name)));
   const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;

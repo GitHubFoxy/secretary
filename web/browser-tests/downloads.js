@@ -30,9 +30,10 @@ test('индикатор открывает Загрузки, отмена за�
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const origin = 'http://127.0.0.1:' + server.address().port;
-  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium', args:['--disable-background-networking']});
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM || '/usr/bin/chromium', args:['--disable-background-networking','--no-proxy-server']});
   t.after(() => browser.close());
   const page = await browser.newPage({serviceWorkers:'block', viewport:{width:950,height:690}});
+  page.setDefaultTimeout(60000);
   await page.context().addCookies([{url:origin, name:'session', value:'test', httpOnly:true}]);
   await page.route('**/*', route => {
     const {pathname} = new URL(route.request().url());

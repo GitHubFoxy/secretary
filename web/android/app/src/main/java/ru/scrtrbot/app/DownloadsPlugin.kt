@@ -32,8 +32,7 @@ class DownloadsPlugin : Plugin() {
 
     private val pending = mutableMapOf<String, PendingDownload>()
 
-    @PluginMethod
-    fun begin(call: PluginCall) {
+    private fun trusted(call: PluginCall, action: () -> Unit) {
         activity.runOnUiThread {
             val view = bridge.webView as? ComposerWebView
             val host = HostAddress.get(context)
@@ -46,13 +45,17 @@ class DownloadsPlugin : Plugin() {
                 return@runOnUiThread
             }
             bridge.execute {
-                try {
-                    val item = PendingDownload(context, call.getString("name").orEmpty(), call.data.getLong("size"))
-                    pending[item.id] = item
-                    call.resolve(JSObject().put("id", item.id))
-                } catch (e: Exception) { call.reject("Не удалось создать файл", e) }
+                try { action() }
+                catch (e: Exception) { call.reject("Не удалось выполнить загрузку", e) }
             }
         }
+    }
+
+    @PluginMethod
+    fun begin(call: PluginCall) = trusted(call) {
+        val item = PendingDownload(context, call.getString("name").orEmpty(), call.data.getLong("size"))
+        pending[item.id] = item
+        call.resolve(JSObject().put("id", item.id))
     }
 
     @PluginMethod
@@ -70,8 +73,8 @@ class DownloadsPlugin : Plugin() {
     fun finish(call: PluginCall) {
         val item = pending[call.getString("id")] ?: return call.reject("Загрузка не найдена")
         try {
-            item.finish()
-            record(context, JSONObject().put("id", item.id).put("name", item.name)
+            val name = item.finish()
+            record(context, JSONObject().put("id", item.id).put("name", name)
                 .put("uri", item.uri.toString()).put("size", item.size).put("status", "complete"))
             pending.remove(item.id)
             call.resolve()
@@ -81,13 +84,19 @@ class DownloadsPlugin : Plugin() {
     @PluginMethod
     fun abort(call: PluginCall) {
         try {
-            pending.remove(call.getString("id"))?.abort()
+            val id = call.getString("id")
+            pending[id]?.abort()
+            pending.remove(id)
             call.resolve()
         } catch (e: Exception) { call.reject("Не удалось удалить временный файл", e) }
     }
 
+    override fun load() {
+        PendingDownload.recover(context)
+    }
+
     override fun handleOnDestroy() {
-        pending.values.forEach { it.abort() }
+        pending.values.forEach { runCatching { it.abort() } }
         pending.clear()
     }
 
@@ -133,18 +142,18 @@ class DownloadsPlugin : Plugin() {
 
     // Older versions and ordinary links use Android's system downloader.
     @PluginMethod
-    fun cancel(call: PluginCall) {
+    fun cancel(call: PluginCall) = trusted(call) {
         try {
-            val id = call.getString("id")?.toLongOrNull() ?: return call.reject("Неверный идентификатор")
+            val id = call.getString("id")?.toLongOrNull() ?: return@trusted call.reject("Неверный идентификатор")
             synchronized(Companion) {
                 val entries = saved()
                 val index = (0 until entries.length()).firstOrNull { entries.getJSONObject(it).getString("id") == id.toString() }
-                    ?: return call.reject("Загрузка не найдена")
+                    ?: return@trusted call.reject("Загрузка не найдена")
                 manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
                     if (cursor != null && cursor.moveToFirst()) {
                         val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
                         if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED)
-                            return call.resolve()
+                            return@trusted call.resolve()
                         manager.remove(id)
                     }
                 }

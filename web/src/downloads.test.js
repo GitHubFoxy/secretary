@@ -43,3 +43,34 @@ test('авторизация, HTML вместо файла, обрыв и пре
     expect(get(downloads)[0].status).toBe('failed');
   }
 });
+
+test('старое приложение оставляет системную ссылку, новая запись публикуется только после всех порций', async () => {
+  expect(createDownloads(null, {}, null, ['list','open']).legacy).toBe(true);
+  const bytes = 300000, writes = [], saving = Promise.withResolvers(), publish = Promise.withResolvers();
+  const native = {
+    begin:async () => ({id:'temporary'}),
+    write:async ({data}) => writes.push(atob(data).length),
+    finish:async () => { saving.resolve(); await publish.promise; },
+    abort:async () => { throw Error('unexpected abort'); },
+  };
+  const downloads = createDownloads(() => new Response(new Uint8Array(bytes), {headers}), native, null, Object.keys(native));
+  expect(downloads.legacy).toBe(false);
+  const task = downloads.start({...file, size:bytes});
+  await saving.promise;
+  expect(writes.reduce((sum,n) => sum + n, 0)).toBe(bytes);
+  expect(Math.max(...writes)).toBeLessThanOrEqual(128 * 1024);
+  expect(get(downloads)[0].status).toBe('saving');
+  publish.resolve();
+  await task;
+  expect(get(downloads)).toEqual([]);
+});
+
+test('без сохранения на диск большие файлы и небезопасные пути отклоняются до запроса', async () => {
+  let calls = 0;
+  const downloads = createDownloads(() => { calls++; });
+  for (const change of [{size:200 * 1024 * 1024}, {name:'../test'}, {id:'../test'}]) {
+    await downloads.start({...file, ...change});
+    expect(get(downloads)[0].status).toBe('failed');
+  }
+  expect(calls).toBe(0);
+});
