@@ -136,7 +136,7 @@ export class Nodes {
     this.links.set(id,link);
   }
 
-  async prepareFolder(id:string,folder:string,create=true) {
+  async prepareFolder(id:string,folder:string,maxNew=4096) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
     const pending=link.folders;
@@ -151,7 +151,7 @@ export class Nodes {
       };
       const timer=setTimeout(()=>finish(false),10000);
       pending.set(requestId,finish);
-      this.write(link,{type:'prepareFolder',requestId,folder,create});
+      this.write(link,{type:'prepareFolder',requestId,folder,maxNew});
     });
   }
 

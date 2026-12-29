@@ -4302,7 +4302,9 @@ test('Новая папка Specialist создаётся один раз, ис�
     expect(existsSync(folder)).toBe(true);
     rmSync(folder,{recursive:true});
     await expect(create({folder})).rejects.toThrow('прежней');
-    const restored=setup(db);
+    await expect(create({folder:join(folder,'child')})).rejects.toThrow('прежней');
+    await expect(create({folder:join(tmpdir(),crypto.randomUUID())})).rejects.toThrow('домашней');
+    const restored=setup(db,undefined,undefined,undefined,prepareFolder);
     restored.sessions.get(s.id).send('test');
     expect(existsSync(folder)).toBe(false);
     symlinkSync(tmpdir(),join(root,'link'));

@@ -29,11 +29,11 @@ export type SessionSettings = { harness: string; model: string; reasoning: strin
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
 type Options = {
-  prepareLocalFolder?(folder:string,create:boolean):void;
+  prepareLocalFolder?(folder:string,maxNew:number):void;
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
-    prepareFolder?(id:string,folder:string,create:boolean):Promise<void>;
+    prepareFolder?(id:string,folder:string,maxNew:number):Promise<void>;
     onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
@@ -359,13 +359,20 @@ export class Sessions {
         const canonical=(s:string)=>paths.resolve(s).normalize('NFC');
         const key=(s:string)=>platform==='linux' ? canonical(s) : canonical(s).toLowerCase();
         const previous=this.db.query('SELECT DISTINCT folder FROM sessions WHERE node_id IS ?').all(nodeId) as {folder:string}[];
-        const create=!previous.some(row=>key(row.folder)===key(folder));
+        // Never recreate a lost project, even as the parent of a new one.
+        let maxNew=4096;
+        for (const row of previous) {
+          const suffix=paths.relative(key(row.folder),key(folder));
+          if (suffix === '') maxNew=0;
+          else if (!paths.isAbsolute(suffix) && suffix.split(paths.sep)[0]!=='..')
+            maxNew=Math.min(maxNew,suffix.split(paths.sep).length);
+        }
         if (nodeId !== null) {
-          await this.options.nodes?.prepareFolder?.(nodeId,folder,create);
+          await this.options.nodes?.prepareFolder?.(nodeId,folder,maxNew);
           reservation?.check();
           this.requireNode(nodeId);
           parent && this.get(parent.id).requireAccess();
-        } else this.options.prepareLocalFolder?.(folder,create);
+        } else this.options.prepareLocalFolder?.(folder,maxNew);
       }
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
