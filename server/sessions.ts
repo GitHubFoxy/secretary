@@ -33,6 +33,7 @@ type Options = {
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
+    canSendImages?(id:string):boolean;
     prepareFolder?(id:string,folder:string,maxNew:number):Promise<void>;
     onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
@@ -556,7 +557,7 @@ export class Sessions {
       }
       return { mcpRoot: this.folder, mcpRole: 'worker' };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
-    () => this.harnesses.includes('codex'));
+    () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id));
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];

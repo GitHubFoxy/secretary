@@ -254,7 +254,7 @@ export class MessageQueue {
     if (first?.jobUntil) {
       return available.filter(item => item.jobUntil && item.route === first.route);
     }
-    if (!first?.urgent || first.isolated || first.callReport) {
+    if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
         const retry = available.find(item => item.id < first.id && retryDelay(this.launchState(item).failures) !== undefined);
@@ -264,7 +264,7 @@ export class MessageQueue {
     }
     // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
     const boundary = available.findIndex(item =>
-      item.route !== first.route || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
+      item.route !== first.route || item.images.length || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
     return available.slice(0, boundary < 0 ? available.length : boundary);
   }
 

@@ -1,3 +1,4 @@
+import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import { hostPath, secretaryFolder } from './config';
 import type { Harness } from './harnesses';
@@ -5,7 +6,7 @@ import type { Steer, Turn, TurnOptions } from './harness';
 import { nodeProxy, type McpResult } from './node-proxy';
 
 type Start = {
-  type: 'start'; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean; preview?: boolean;
+  type: 'start'; images?:unknown; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean; preview?: boolean;
   options: Pick<TurnOptions, 'folder' | 'model' | 'reasoning' | 'resumeId' | 'compact' | 'mcpRole' | 'systemPrompt'>;
 };
 type Steering = { type: 'steer'; turnId: string; messageId: string; generation: number; text: string };
@@ -63,6 +64,8 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
       let ok = false, error: string | undefined;
       let proxy;
       try {
+        const images=nodeImages(frame.images,harness);
+        if (images.length && options.compact) throw Error('Нельзя приложить фото к сжатию');
         const execute = Object.hasOwn(executors, harness) && executors[harness];
         if (!execute) throw new Error('Harness недоступен на Node');
         const { folder, model, reasoning, resumeId, compact, mcpRole, systemPrompt } = options;
@@ -85,8 +88,12 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
           },
           onSessionId: id => emit({ type: 'sessionId', id }),
           onPreview: frame.preview === true ? text => emit({ type:'preview', text }) : undefined,
-          onEvent: event => emit({ type: 'event', event }),
-        }, text, []);
+          onEvent: event => {
+            // Codex echoes user inputs. Do not copy data URLs back into Host events.
+            if (images.length && event?.params?.item?.type==='userMessage') return;
+            emit({ type: 'event', event });
+          },
+        }, text, images);
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause);
       } finally {

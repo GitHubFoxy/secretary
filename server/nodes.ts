@@ -1,3 +1,4 @@
+import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
 import { isHarness } from './harnesses';
@@ -11,7 +12,7 @@ type Active = {
 };
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
-  last:number; ready:boolean; folders?:Map<string,(ok:boolean)=>void>;
+  last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
@@ -136,6 +137,10 @@ export class Nodes {
     this.links.set(id,link);
   }
 
+  canSendImages(id:string) {
+    return this.links.get(id)?.codexImages===true;
+  }
+
   async prepareFolder(id:string,folder:string,maxNew=4096) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
@@ -187,6 +192,7 @@ export class Nodes {
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
+        link.codexImages=msg.codexImages===true;
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
@@ -252,8 +258,9 @@ export class Nodes {
       const link=this.links.get(nodeId);
       const node=this.list().find(n=>n.id===nodeId);
       if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if (images.length || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
+      if ((images.length && (!link.codexImages || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
+      const pictures=nodeImages(images,harness);
       const turnId=crypto.randomUUID();
       const {folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt}=o;
       let deadline:ReturnType<typeof setTimeout> | undefined;
@@ -278,7 +285,7 @@ export class Nodes {
       }});
       o.stop.addEventListener('abort',stop);
       o.interrupt.addEventListener('abort',interrupt);
-      this.write(link,{type:'start',preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
+      this.write(link,{type:'start',...(pictures.length ? {images:pictures}:{}),preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
         options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
     });
   }

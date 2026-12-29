@@ -97,7 +97,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   }
   const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', prepareFolder:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
