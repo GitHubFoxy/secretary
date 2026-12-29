@@ -1,4 +1,4 @@
-import {ProtocolDevices} from './protocol-devices';
+import {ProtocolDevices,realGrantFile} from './protocol-devices';
 import {DeviceActions} from './device-actions';
 import { knowledgeAccess } from './knowledge';
 import { prepareFolder } from './new-folder';
@@ -88,14 +88,14 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const pairedPeers=new WeakMap<object,string>();
+function paired(peer:object) {
+  const identity=pairedPeers.get(peer);
+  return !!identity && auth.stillPaired(identity);
+}
 const sessions = new Sessions(db, {
-  devices:process.env.SECRETARY_FAST_REAL==='1' && !process.env.SECRETARY_FAST_VIRTUAL &&
-    !process.env.SECRETARY_FAST_SCENARIO && !process.env.SECRETARY_TEST_LOCAL_AUDIO
-    ? new DeviceActions(new ProtocolDevices(secretaryFolder+'/fast-devices.json',nodes)) : undefined,
-  deviceAccess:peer=>{
-    const identity=pairedPeers.get(peer);
-    return !!identity && auth.stillPaired(identity);
-  },
+  devices:process.env.SECRETARY_FAST_REAL==='1'
+    ? new DeviceActions(new ProtocolDevices(realGrantFile(homedir(),process.env),nodes)) : undefined,
+  deviceAccess:paired,
   prepareLocalFolder: prepareFolder,
   textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
@@ -370,6 +370,11 @@ const server = Bun.serve({
     },
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
+      if (!paired(socket.data as Client)) {
+        socket.unsubscribe('events');
+        socket.close(1008);
+        return;
+      }
       let cmd: any;
       try {
         cmd = JSON.parse(String(message));

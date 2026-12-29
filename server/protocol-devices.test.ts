@@ -3,7 +3,7 @@ import {expect,test} from 'bun:test';
 import {chmodSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {ProtocolDevices} from './protocol-devices';
+import {ProtocolDevices,realGrantFile} from './protocol-devices';
 import {mockLg} from './fast-lg.fixture';
 import {DeviceActions} from './device-actions';
 import {Sessions} from './sessions';
@@ -128,4 +128,29 @@ test('Недоступный Mac не мешает подтверждению о
   expect(f.writes).toBe(0);
   expect(result).toContain('нет свежих данных');
   expect(result).toContain('охлаждение подтверждено');
+});
+
+test('Отзыв во время работы CLI останавливает процесс до записи',async()=>{
+  using f=fixture();
+  const ac=installTestAC(f.root,500);
+  writeFileSync(f.file,JSON.stringify({allow:['cool'],ac}));
+  let permitted=true;
+  const result=f.protocol.run(['cool'],f.stop.signal,()=>permitted);
+  await Bun.sleep(100);
+  permitted=false;
+  expect(await result).toContain('не подтверждён');
+  await Bun.sleep(550);
+  expect(await Bun.file(f.root+'/cooling').exists()).toBe(false);
+});
+
+test('Несогласованный режим не читает конфигурацию и не делегирует команду',async()=>{
+  using f=fixture();
+  expect(realGrantFile(f.root,{SECRETARY_FAST_VIRTUAL:'0'})).toBeTruthy();
+  for(const env of [{SECRETARY_FAST_VIRTUAL:'1'},{SECRETARY_FAST_SCENARIO:'slow'},{SECRETARY_TEST_LOCAL_AUDIO:'1'}]){
+    const file=realGrantFile(f.root,env);
+    expect(file).toBeUndefined();
+    const devices=new ProtocolDevices(file,f.node,mockLg());
+    expect(await devices.run(['video'],f.stop.signal,()=>true)).toContain('не запущена');
+    expect(f.reads).toBe(0);
+  }
 });

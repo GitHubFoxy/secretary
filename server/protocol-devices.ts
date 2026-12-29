@@ -21,12 +21,21 @@ function grant(path:string) {
   } catch {return;}
 }
 
+export function realGrantFile(home:string,env:NodeJS.ProcessEnv) {
+  // Conflicting test switches must never enable hardware or delegate the command.
+  if ((env.SECRETARY_FAST_VIRTUAL && env.SECRETARY_FAST_VIRTUAL!=='0') ||
+      env.SECRETARY_FAST_SCENARIO || env.SECRETARY_TEST_LOCAL_AUDIO) return;
+  return home+'/.config/secretary/fast-devices.json';
+}
+
 export class ProtocolDevices {
-  constructor(private file:string,private node:VideoNode,private io?:LgIO){}
+  constructor(private file:string|undefined,private node:VideoNode,private io?:LgIO){}
   async run(plan:Action[],signal:AbortSignal,authorized:()=>boolean) {
     const denied='Команда не запущена. Проверьте разрешения устройств на Host.';
     if(signal.aborted || !authorized()) return denied;
-    const initial=grant(this.file);
+    const path=this.file;
+    if(!path) return denied;
+    const initial=grant(path);
     if(!initial) return denied;
     let config:Config;
     try {config=JSON.parse(initial.raw);} catch {return denied;}
@@ -35,12 +44,17 @@ export class ProtocolDevices {
     if(!actions.length || actions.some(a=>!allowed.includes(a))) return denied;
     const ok=()=>{
       if(signal.aborted || !authorized()) return false;
-      const current=grant(this.file);
+      const current=grant(path);
       return current?.raw===initial.raw && current.ino===initial.ino && current.changed===initial.changed;
     };
+    const revoked=new AbortController();
+    const monitor=setInterval(()=>{
+      try { if(ok()) return; } catch { /* Fail closed if auth storage becomes unavailable. */ }
+      revoked.abort();
+    },25);
     const execute=async (action:Action)=>{
       const deadline=AbortSignal.timeout(action==='video'?15000:8000);
-      const stop=AbortSignal.any([signal,deadline]);
+      const stop=AbortSignal.any([signal,deadline,revoked.signal]);
       const permitted=()=>!stop.aborted && ok();
       try {
         if(!permitted()) return 'нет разрешения';
@@ -72,7 +86,9 @@ export class ProtocolDevices {
       if(deadline.aborted) return 'истекло время проверки, результат неизвестен';
       return 'результат не подтверждён';
     };
-    const results=await Promise.all(actions.map(async a=>(a==='video'?'LG':'Кондиционер')+' — '+await execute(a)+'.'));
-    return results.join(' ');
+    try {
+      const results=await Promise.all(actions.map(async a=>(a==='video'?'LG':'Кондиционер')+' — '+await execute(a)+'.'));
+      return results.join(' ');
+    } finally {clearInterval(monitor);}
   }
 }
