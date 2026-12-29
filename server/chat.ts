@@ -320,7 +320,7 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
   return start?.rowid;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean) {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
@@ -330,6 +330,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
+      if (personal !== undefined && (view === 'context' ? event.personalChat !== personal : !!event.personalChat !== personal)) continue;
       if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);
@@ -353,9 +354,9 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before, view)) {
+  for (const message of messagesBefore(db, sessionId, before, view, personal)) {
     if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
@@ -367,18 +368,19 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number, after = 0) {
+export function chatTranscript(db: Database, sessionId: number, after = 0, personal?:boolean) {
   const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
   const footer = '</history>\n\n';
   const lines: string[] = [];
   let left = transcriptBudget - header.length - footer.length;
-  for (const message of messagesBefore(db, sessionId)) {
+  for (const message of messagesBefore(db, sessionId, undefined, 'context', personal)) {
     if (message.cursor <= after) break;
     const line = message.kind === 'user' ? `Пользователь: ${message.text}`
       : message.kind === 'agent' ? `Агент: ${message.text}`
       : message.kind === 'report' ? `Отчёт #${message.report.id}: ${message.text}` : null;
     if (!line) continue;
     if (line.length + 2 > left) {
+      if (personal !== undefined) break;
       // Only a truncated handoff needs a separate lookup of the original assignment.
       const first = db.query(`SELECT rowid, json FROM events WHERE session_id=? AND rowid>max(?,coalesce(
         (SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1),0))
@@ -395,8 +397,8 @@ export function chatTranscript(db: Database, sessionId: number, after = 0) {
   return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
-  return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0, personal?:boolean) {
+  return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
 export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, refreshUncertain?:unknown) {

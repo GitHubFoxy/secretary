@@ -4648,3 +4648,33 @@ for (const parentId of [1,null]) test('личный steer и поручение 
   expect(next.calls[1].text).toBe('TASK-B');
   expect(next.sessions.chatHistory(1,30).filter(m=>m.kind==='report').map(m=>m.text)).toEqual(['TASK-RESULT']);
 });
+
+test('OpenCode после рестарта получает только историю текущего поручения',async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId:1,harness:'opencode'});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  sessions.sendToSpecialist(s.id,'TASK-INPUT',{delegated:true});
+  calls[1].start();
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  expect(next.calls[0].text).toContain('TASK-INPUT');
+  expect(next.calls[0].text).not.toContain('PRIVATE');
+});
+
+test('устаревший checkpoint Worker без адресата не передаёт ответ родителю',async()=>{
+  const {db,create,calls}=setup();
+  const parent=await create();
+  const s=await create({parentId:parent.id});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  db.run('UPDATE active_turns SET delegated=0,explicit_parent=0 WHERE session_id=?',[s.id]);
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-ANSWER');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+});

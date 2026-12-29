@@ -2617,3 +2617,23 @@ test('Secretary передаёт продолжение в активный хо
   expect(live).toEqual(['уточнение']);
   expect(calls[0].options.interrupt.aborted).toBe(false);
 });
+
+test('read, raw и recall поручения не раскрывают личные реплики Specialist',async()=>{
+  const {sessions,calls,callTool,server}=setup();
+  servers.push(server);
+  const s=await sessions.create({folder:'/tmp',parentId:1,harness:'claude',model:'test',reasoning:null});
+  s.send('PRIVATEINPUT',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  calls[0].answer('PRIVATEANSWER');
+  await flush();
+  sessions.sendToSpecialist(s.id,'TASKMARKER',{delegated:true});
+  calls[1].start();
+  for(const raw of [false,true]) {
+    const read=await callTool(1,'read',{id:s.id,raw,limit:30});
+    expect(JSON.stringify(read.data)).toContain('TASKMARKER');
+    expect(JSON.stringify(read.data)).not.toContain('PRIVATE');
+  }
+  expect((await callTool(s.id,'recall',{query:'PRIVATEINPUT'})).data).toEqual([]);
+  expect((await callTool(s.id,'recall',{query:'PRIVATEANSWER'})).data).toEqual([]);
+  expect(JSON.stringify((await callTool(s.id,'recall',{query:'TASKMARKER'})).data)).toContain('TASKMARKER');
+});

@@ -171,6 +171,7 @@ export function openDatabase(path: string) {
     END`);
   db.run('CREATE TABLE IF NOT EXISTS active_turns (session_id INTEGER PRIMARY KEY)');
   addColumn('active_turns', 'substitute_id INTEGER');
+  addColumn('active_turns', 'explicit_parent INTEGER NOT NULL DEFAULT 0');
   addColumn('active_turns', 'delegated INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'launch_failures INTEGER');
   // Stable client message identities survive queue resolution and process restarts.

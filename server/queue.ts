@@ -15,6 +15,10 @@ export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
 // Stored in the existing delegated columns of active_turns and schedules.
 export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2, Owner = 3 }
 
+export function personalRoute(route?:ReportRoute) {
+  return route === ReportRoute.Owner || route === ReportRoute.IndependentVoice;
+}
+
 export function reportRoute(delegated: boolean, independentVoice: boolean) {
   if (independentVoice) return ReportRoute.IndependentVoice;
   return delegated ? ReportRoute.Secretary : ReportRoute.Parent;
@@ -385,7 +389,7 @@ export class MessageQueue {
   private resolve(batch: Message[], eventOf: (item: Message) => object, { commit, afterCommit, turnId, review }: { review?:boolean; turnId?:number; commit?: () => void; afterCommit?: (() => void)[] } = {}) {
     const live = batch.filter(item => this.items.includes(item));
     if (!live.length) return 0;
-    const events = live.map(item => ({ ...eventOf(item), ...(item.isolated && {summaryPilot:true}), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
+    const events = live.map(item => ({ ...eventOf(item), ...(this.sessionId !== SECRETARY_ID && {personalChat:personalRoute(item.route)}), ...(item.isolated && {summaryPilot:true}), plainMessage:item.plainMessage, mode:item.mode, queueId: item.id, clientMessageId: item.clientMessageId }));
     const time = new Date().toISOString();
     const cursors: number[] = [];
     this.db.transaction(() => {

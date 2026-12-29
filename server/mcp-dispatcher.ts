@@ -372,13 +372,13 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
         if (remote || lead) {
           if (args.raw) throw new Error('Сырые события недоступны');
-          return sessions.chatHistory(target.id, limit).flatMap(m =>
+          return sessions.chatHistory(target.id, limit, false).flatMap(m =>
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
         }
         if (args.raw === true) {
           return target.eventsForMcp(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
-        return sessions.chatHistory(target.id, limit).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
+        return sessions.chatHistory(target.id, limit, false).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },
     ],
     [
