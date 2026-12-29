@@ -122,8 +122,10 @@ internal data class PublicScreen private constructor(
                 if (web) {
                     var ancestor = node.parent
                     while (ancestor >= 0 && ancestor != webRoot) ancestor = nodes[ancestor].parent
-                    if (node.type == WEB && webRoot == null) webRoot = i
-                    else if ((node.type == WEB || label.isNotEmpty()) && ancestor != webRoot) return null
+                    if (node.type == WEB) {
+                        if (webRoot != null) return null
+                        webRoot = i
+                    } else if (label.isNotEmpty() && ancestor != webRoot) return null
                     if (node.type == WEB) {
                         if (label.isNotEmpty() && label !in catalogTitles ||
                             node.description.isNotEmpty() && node.description != label) return null

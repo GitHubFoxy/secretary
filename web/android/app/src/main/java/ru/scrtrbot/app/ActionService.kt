@@ -274,7 +274,7 @@ class ActionService : AccessibilityService() {
                     if (pending === listener) done("unverified")
                 }
             }
-            if (!valid() || root(pkg)?.windowId != root.windowId || !dispatchGesture(gesture, callback, handler))
+            if (!valid() || root(pkg)?.windowId != root.windowId || !valid() || !dispatchGesture(gesture, callback, handler))
                 done("blocked")
         }
 
@@ -285,7 +285,7 @@ class ActionService : AccessibilityService() {
                     if (!canLeave(source)) return@guarded done("blocked")
                     val intent = packageManager.getLaunchIntentForPackage(pkg)
                     if (intent?.component?.packageName != pkg || app != null && intent.component != app.component || !valid()) return@guarded done("blocked")
-                    if (root(source) == null) return@guarded done("blocked")
+                    if (root(source) == null || !valid()) return@guarded done("blocked")
                     startActivity(intent)
                     handler.postDelayed({ guarded { observe() } }, 250)
                 }
@@ -298,7 +298,8 @@ class ActionService : AccessibilityService() {
                     if (command.action != "inspect" && (previous == null || previous.first != command.screen))
                         return@guarded done("blocked", reason = "screen_changed")
                     read { screen, catalog, demo ->
-                        if (screen == null || version != windowVersion || !valid()) return@read done("blocked")
+                        if (!valid() || version != windowVersion) return@read done("blocked")
+                        if (screen == null) return@read done("blocked", reason = catalog?.reason ?: "window_changed")
                         if (command.action == "inspect") return@read done("verified", screen)
                         if (screen != previous?.second) return@read done("blocked", reason = "screen_changed")
                         if (screen.catalog != null && catalog != null && app != null) {
@@ -316,7 +317,11 @@ class ActionService : AccessibilityService() {
                                     if (!cancelled.get()) guarded {
                                         when (result) {
                                             true -> observe(screen)
-                                            false -> done("blocked")
+                                            false -> done("blocked", reason = when {
+                                                version != windowVersion -> "window_changed"
+                                                !valid() -> "authorization"
+                                                else -> "screen_changed"
+                                            })
                                             null -> done("unverified")
                                         }
                                     }

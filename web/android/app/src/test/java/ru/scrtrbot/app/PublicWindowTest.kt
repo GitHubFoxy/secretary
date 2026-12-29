@@ -226,6 +226,7 @@ class PublicWindowTest {
         assertNull(read(web, heading, product, amount, product.copy(text = "Иван")))
         assertNull(read(web, heading, product, amount, product.copy(description = "Секрет")))
         assertNull(read(web, heading, product, amount, web))
+        assertNull(read(web, heading, web.copy(parent = 0), product.copy(parent = 2), amount.copy(parent = 2)))
         assertNull(read(web, heading, product.copy(parent = -1), amount))
         assertNull(read(web, heading.copy(text = "Справка"), product, amount))
     }
