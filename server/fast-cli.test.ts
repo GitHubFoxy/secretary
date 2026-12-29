@@ -1,5 +1,5 @@
-import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { expect, spyOn, test } from 'bun:test';
+import fs, { chmodSync, existsSync, symlinkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { coolAC } from './fast-cli';
@@ -56,6 +56,43 @@ test('Некорректный путь или отказ до запуска н
   ac.stop.abort();
   expect(await ac.run()).toBe(false);
   expect(ac.calls()).toEqual([]);
+});
+
+test('Ссылка, каталог, отсутствие исполнения или запись для группы и остальных блокируют cool',async()=>{
+  using ac = fixture("if(op==='status') console.log(JSON.stringify(state))");
+  const link = join(ac.dir,'link');
+  symlinkSync(ac.path,link);
+  for (const path of [link,ac.dir])
+    expect(await coolAC(path,ac.stop.signal,()=>true)).toBe(false);
+  for (const mode of [0o600,0o720,0o702]) {
+    chmodSync(ac.path,mode);
+    expect(await ac.run()).toBe(false);
+  }
+  expect(ac.calls()).toEqual([]);
+});
+
+test('Исполняемый файл root разрешён, чужого владельца — нет',async()=>{
+  using ac = fixture("if(op==='status') console.log(JSON.stringify(state))");
+  chmodSync(ac.path,0o755);
+  const file = fs.lstatSync(ac.path);
+  const stat = spyOn(fs,'lstatSync');
+  try {
+    stat.mockReturnValue(Object.assign(file,{uid:file.uid+1}));
+    expect(await ac.run()).toBe(false);
+    expect(ac.calls()).toEqual([]);
+    stat.mockReturnValue(Object.assign(file,{uid:0}));
+    expect(await ac.run()).toBe(true);
+    expect(ac.calls()).toEqual(['cool','status']);
+  } finally { stat.mockRestore(); }
+});
+
+test('Утрата доверия к программе после cool блокирует запуск status',async()=>{
+  using ac = fixture(`
+import { chmodSync } from 'node:fs';
+if (op==='cool') chmodSync(import.meta.path,0o770);
+else console.log(JSON.stringify(state));`);
+  expect(await ac.run()).toBe(false);
+  expect(ac.calls()).toEqual(['cool']);
 });
 
 test('После ошибки cool или отзыва права status не запускается',async()=>{
