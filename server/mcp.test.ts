@@ -2767,3 +2767,64 @@ test('Android v3 сохраняет согласие до принятого т�
   await flush();
   expect(events).toEqual([{type:'android_revoke',registration}]);
 });
+
+for (const timing of ['active','late','pending']) test('Android v3 отзывает согласие при уточнении владельца через steer: ' + timing, async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const target = 'ru.kfc.kfc_delivery';
+  const events:any[] = [];
+  const sent = Promise.withResolvers<string>();
+  const phone = (event:any) => {
+    events.push(event);
+    if (event.type === 'android_action') sent.resolve(event.id);
+  };
+  const send = (steer = false) => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer});
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const register = () => android.register(phone,[target],3)!.registration;
+  let registration = timing === 'active' ? register() : '';
+  send();
+  calls[0].start();
+  const ack = Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (_,dispatch) => { dispatch(); return ack.promise; });
+  if (timing === 'late') registration = register();
+  const job = timing === 'active' ? callTool(1,'android_action',{action:'open',target,registration}) : undefined;
+  if (job) {
+    expect(android.check(phone,await sent.promise).allowed).toBe(true);
+  }
+  send(true);
+  await flush();
+  if (timing === 'pending') registration = register();
+  if (job) expect(android.check(phone,events[0].id).allowed).toBe(false);
+  ack.resolve('accepted');
+  await flush();
+  expect(events.at(-1)).toEqual({type:'android_revoke',registration});
+  if (job) expect((await job).data.status).toBe('disconnected');
+  expect((await capabilities()).available).toBe(false);
+  calls[0].answer('Готово');
+  await flush();
+  send();
+  calls[1].start();
+  expect((await capabilities()).available).toBe(false);
+  calls[1].answer('Готово');
+  await flush();
+});
+
+test('Android v3 не выдаёт управление уточнению, которое стало отдельным ходом', async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  calls[0].start();
+  main.send('Уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
+  calls[0].answer('Готово');
+  await flush();
+  calls[1].start();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  calls[1].answer('Готово');
+  await flush();
+});

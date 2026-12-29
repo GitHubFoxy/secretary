@@ -167,8 +167,12 @@ export class Session {
     private allowCodexSkills: () => boolean = () => false,
     private canSendImages: () => boolean = () => false,
   ) {
-    this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
-      row.node_id === null && row.status === 'interrupted');
+    this.queue = new MessageQueue(db, row.id, (event, cursor) => {
+      // Consent can arrive while a clarification is waiting for its receipt.
+      if ('mode' in event && event.mode === 'steer' && 'plainMessage' in event && event.plainMessage)
+        this.revokeAndroidForSteer();
+      this.publish(event, cursor);
+    }, row.node_id === null && row.status === 'interrupted');
   }
 
   get busy() { return !!this.turn; }
@@ -224,16 +228,22 @@ export class Session {
     return page;
   }
 
+  private revokeAndroidForSteer() {
+    this.turn?.android?.abort();
+    const pending = this.prepareAndroidTurn?.();
+    pending?.(undefined);
+  }
+
   // Harnesses discover tools before acceptance. Only androidTurn authorizes execution.
   get androidDiscovery() {
     const turn = this.turn;
-    return !!turn && !turn.voice && turn.items.length === 1 && !!turn.items[0].ownerInput;
+    return !!turn && !turn.voice && turn.items.length === 1 && !!turn.items[0].ownerInput && turn.items[0].mode !== 'steer';
   }
 
   get androidTurn() {
     const item = this.acceptedItem;
     const turn = this.turn;
-    if (!turn || this.id !== SECRETARY_ID || !item?.ownerInput || this.requestSource !== item.id || turn.userInterrupt) return;
+    if (!turn || this.id !== SECRETARY_ID || !item || !this.androidDiscovery || this.requestSource !== item.id || turn.userInterrupt) return;
     if (!turn.android) {
       const android = turn.android = new AbortController();
       const revoke = () => android.abort();
@@ -598,6 +608,7 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
+    if (mode === 'steer' && ownerInput) this.revokeAndroidForSteer();
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
     if(ownerInput){
