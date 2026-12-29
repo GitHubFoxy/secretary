@@ -2983,3 +2983,91 @@ test('Android v3: ожидание выбора модели отзывает р
   calls[0].answer('Отказ');
   await flush();
 });
+
+test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {
+  const {sessions,android,callTool,calls,server,rpc,db} = setup();
+  servers.push(server);
+  sessions.get(1).configure('codex','test',null);
+  const target = 'sample.catalog';
+  const image = Buffer.from([255,216,255, ...Array(128).fill(0),255,217]).toString('base64');
+  const sent:string[] = [];
+  const phone = (event:any) => {
+    if (event.type !== 'android_action') return;
+    sent.push(event.action);
+    expect(android.check(phone,event.id).allowed).toBe(true);
+    android.reply(phone,event.id,'verified',event.action==='open'
+      ? {screen:crypto.randomUUID(),elements:[]} : {image,more:event.action==='screenshot'});
+  };
+  const {registration} = android.register(phone,[target],3,false,true)!;
+  const ask = (action:string,extra={}) => rpc(1,'tools/call',{name:'android_action',arguments:{action,target,registration,...extra}});
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:registration});
+  calls[0].start();
+  const cap = await callTool(1,'android_action',{action:'capabilities'});
+  expect(cap.data.actions).toEqual(['open','screenshot','screenshot_next']);
+  expect((await ask('screenshot')).body.result.isError).toBe(true);
+  await ask('open');
+  const {content} = (await ask('screenshot')).body.result;
+  expect(content[1]).toEqual({type:'image',mimeType:'image/jpeg',data:image});
+  expect(content[0].text).not.toContain(image);
+  const {screen} = JSON.parse(content[0].text);
+  expect((await ask('screenshot_next',{screen:'stale'})).body.result.isError).toBe(true);
+  expect((await ask('screenshot_next',{screen})).body.result.content[1].data).toBe(image);
+  expect((await ask('screenshot_next',{screen})).body.result.isError).toBe(true);
+  expect(sent).toEqual(['open','screenshot','screenshot_next']);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'mcpToolCall',result:{content}}}});
+  expect(calls[0].options.ephemeralFrames).toBe(true);
+  expect(calls[0].options.resumeId).toBeNull();
+  const options = calls[0].options;
+  options.onSessionId('never-resume');
+  expect(sessions.get(1).info.harness_session_id).not.toBe('never-resume');
+  for (const delta of [image.slice(0,40),image.slice(40)])
+    options.onEvent({method:'item/agentMessage/delta',params:{delta}});
+  options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽',extra:image}}});
+  options.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{content}]}}});
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(0,40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).toContain('Крылья 249 ₽');
+  calls[0].end(true);
+  await flush();
+});
+
+test('Android кадры — обычный harness не получает доступ к снимку', async () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  sessions.get(1).configure('claude','test',null);
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  await flush();
+  expect(android.registrationFor(peer)).toBeUndefined();
+  expect(calls.length).toBe(0);
+});
+
+for (const mode of [true,false]) test('Кадры меню изолированы от записи через инструменты, experimental='+mode, async () => {
+  const {sessions,android,calls,server,db,callTool,rpc} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.configure('codex','test',null);
+  const original = main.context.mcpToken;
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  main.send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  calls[0].start();
+  const token = calls[0].options.mcpToken;
+  const marker = Buffer.from('synthetic-menu-no-storage-'.repeat(8)).toString('base64');
+  const reply = await callTool(1,'reply_to_user',{text:marker});
+  expect(db.query('SELECT count(*) FROM events WHERE instr(json, ?) > 0').values(marker)).toEqual([[0]]);
+  expect(reply.isError).toBe(true);
+  expect((await callTool(1,'send_file',{path:marker})).isError).toBe(true);
+  expect((await rpc(1,'tools/list')).body.result.tools.map((v:any)=>v.name)).toEqual(['android_action']);
+  expect(calls[0].options.todoKey).toBeUndefined();
+  expect(token).not.toBe(original);
+  expect(sessions.authorizeMcp(1,'Bearer '+original)).toBe(false);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽'}}});
+  calls[0].options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
+  calls[0].end(true);
+  await flush();
+  expect(sessions.authorizeMcp(1,'Bearer '+token)).toBe(false);
+  expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
+});

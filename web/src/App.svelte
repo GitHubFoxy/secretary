@@ -462,7 +462,7 @@
       chatCard = null;
       memoryCard = null;
       pendingNodes = undefined;
-      phoneHost = phoneAllHost = false;
+      frameHost = phoneHost = phoneAllHost = false;
       android.reset();
       geo.connect(null);
       clearTimeout(attemptTimer);
@@ -475,12 +475,12 @@
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
   let phoneState = {active:false, pending:false, apps:[], ready:false};
-  let menuScan = false;
+  let menuScan = false, frameApk = false, frameHost = false;
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
-  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; }).catch(() => {});
+  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+  $: phone = {...phoneState, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     request:current?.secretary ? message.trim() : '',
     busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};
@@ -507,6 +507,7 @@
       void delivery.send(sent, grant);
       return;
     }
+    if (mode === 'frames' && (!phone.frames || phone.active)) return;
     if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
     if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
@@ -732,6 +733,7 @@
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      frameHost = msg.androidScreenshot === true;
       phoneHost = msg.androidControl === 3;
       phoneAllHost = msg.androidAllApps === true;
       artifactRevision++;

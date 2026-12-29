@@ -93,3 +93,16 @@ for (const status of ['completed', 'failed']) {
     expect(t.timeline).toEqual(['codex-thread/turn-1/' + status]);
   });
 }
+
+test('Снимок меню — без подтверждения временного треда Codex не получает запрос', async () => {
+  const folder = join(root, 'frame-no-confirmation');
+  mkdirSync(folder);
+  let dispatched = false;
+  await expect(codexTurn({
+    folder, model:'m', reasoning:null, resumeId:null, ephemeralFrames:true,
+    interrupt:new AbortController().signal, stop:new AbortController().signal,
+    onSessionId() {}, onEvent() {}, onAccepted() {}, onDispatching() { dispatched = true; },
+  }, 'Покажи меню', [])).rejects.toThrow('не подтвердил временный контекст');
+  expect(dispatched).toBe(false);
+  expect(await Bun.file(join(folder, 'calls.log')).exists()).toBe(false);
+});

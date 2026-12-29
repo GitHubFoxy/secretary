@@ -7,7 +7,7 @@
   let scanning = $state(false);
   let edited = $state();
   $effect(() => { if (!phone.ready) edited = undefined; });
-  const request = $derived(edited ?? phone.request);
+  const request = $derived(edited ?? (phone.request || (phone.screenshot ? 'Сравни цены и купоны на острое с сырным соусом без наггетсов. Не оформляй заказ.' : '')));
   let all = $state(false);
   const available = $derived(!scanning && connected && phone.host && phone.apk && phone.eligible);
   const title = $derived(
@@ -53,7 +53,14 @@
         </dl>
       </section>
 
-      {#if phone.menuReader && phone.eligible && !phone.pending && !phone.active}
+      {#if phone.frames && phone.eligible && !phone.pending && !phone.active}
+        <section class="space-y-3 rounded-2xl bg-neutral-900 p-4">
+          <h2 class="font-medium">Меню Rostic’s</h2>
+          <p>Secretary может прокрутить меню. Перед отправкой каждого снимка вы увидите его на телефоне. Модель получит только одобренные кадры через Host. Провайдер может хранить их.</p>
+          <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950" disabled={!available} onclick={() => onphone('frames')}>Показать меню модели</button>
+        </section>
+      {/if}
+      {#if !phone.frames && phone.menuReader && phone.eligible && !phone.pending && !phone.active}
         <MenuScan reader={phone.menuReader} bind:scanning />
       {/if}
 
