@@ -667,7 +667,7 @@
       reconnecting = false;
       // A shared gateway may reconnect this document to another database with matching thread IDs.
       if (historyHost !== undefined && historyHost !== msg.replyHost &&
-          (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
+          (!cacheChat || pendingInput || notesBusy || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
            voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || todoOpen || notesOpen || profileOpen)) {
         lockHost();
         return;
@@ -763,6 +763,7 @@
     }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
+      drawerError = '';
       decisions.sync(msg.sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
@@ -973,7 +974,7 @@
     request: connection.request,
     change: next => edits = next,
     failed: (err, cmd) => {
-      const reason = err.uncertain ? 'Нет подтверждения. Проверяем состояние…' : err.message;
+      const reason = err.uncertain ? 'Нет подтверждения. Сверьте список чатов.' : err.message;
       if (drawerOpen) drawerError = reason;
       else error = reason;
       if (cmd.type === 'rename' && selected === cmd.id && !renameOpen && !err.uncertain) renameOpen = true;
@@ -1196,10 +1197,10 @@
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = event => {
+    const reconnect = () => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
-      if (connected && !activeCall && event?.type === 'online') connection.probe();
+      if (connected && !activeCall && navigator.onLine) connection.probe(() => !activeCall && !document.hidden);
       power?.check();
       updates.check();
     };
@@ -1342,7 +1343,9 @@
     {#if todoOpen}
       <UserTodo {connection} {connected} revision={todoRevision} onclose={()=>todoOpen=false} />
     {/if}
+    {#key historyHost}
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    {/key}
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
         <label class="flex flex-col gap-2 text-sm">Название чата

@@ -218,3 +218,21 @@ test('reset другой Session не переносит старую грани
   const older = loader.older();
   expect(requests[1].query).toEqual({type:'read', id:'b', before:200});
 });
+
+test('revalidate the same history but always take the new queue, forget version on reset', async () => {
+  const {view, loader, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(5), version:'v1', queue:[1]});
+  await open;
+  const sync = loader.sync();
+  expect(requests[1].query.pageVersion).toBe('v1');
+  requests[1].resolve({unchanged:true, version:'v1', queue:[2]});
+  await sync;
+  expect(view.messages).toEqual(rows(5));
+  expect(view.queue).toEqual([2]);
+  loader.reset();
+  const fresh = loader.open();
+  expect(requests[2].query.pageVersion).toBe('');
+  requests[2].resolve({messages:rows(6)});
+  await fresh;
+});

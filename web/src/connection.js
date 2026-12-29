@@ -18,10 +18,12 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
     current.onmessage = event => {
       if (socket !== current || stopped) return;
       const message = JSON.parse(event.data);
-      // A committed user row is authoritative even when the separate RPC reply was lost.
-      if (message.type === 'message' && message.message?.kind === 'user' && message.message.clientMessageId) {
+      // A durable queue entry or committed user row proves receipt, not execution.
+      if (waiting.size && ((message.type === 'queue' && Array.isArray(message.items)) || (message.type === 'message' && message.message?.kind === 'user'))) {
+        const rows = message.type === 'queue' ? message.items : [message.message];
         for (const [id, pending] of waiting) {
-          if (pending.key !== message.message.clientMessageId || pending.session !== message.sessionId) continue;
+          if (!pending.key || pending.session !== message.sessionId ||
+              !rows.some(row => row.clientMessageId === pending.key)) continue;
           waiting.delete(id);
           if (pending.timer != null) cancel(pending.timer);
           pending.resolve({type:'reply', requestId:id});
@@ -60,12 +62,15 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   return {
     connect, disconnect,
     // Returning from airplane mode can leave an OPEN socket whose TCP peer is gone.
-    probe() {
+    probe(canRecover) {
       const current = socket;
       if (!current || current.readyState !== 1 || probing === current) return;
       probing = current;
       this.request({type:'ping'}, 4000).catch(error => {
-        if (error.uncertain && socket === current) current.close();
+        if (error.uncertain && socket === current && canRecover()) {
+          disconnect();
+          connect();
+        }
       }).finally(() => { if (probing === current) probing = undefined; });
     },
     get pending() { return waiting.size > 0; },

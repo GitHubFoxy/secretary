@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
+import { validatePage, chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
 
 test('события обоих harness превращаются в сообщения чата', () => {
   expect(chatMessage({ type: 'result', result: 'ответ', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
@@ -270,4 +270,14 @@ test('история отличает скрытое продолжение от
   expect(journalStart(db, 1, 10, undefined)).toBe(limit?.kind === 'error' && limit.journalSince);
   expect(chatPage(db,1,4).messages[0]).toMatchObject({kind:'step',journalSince:1});
   db.close();
+});
+
+test('history validation covers changed content even when the last cursor does not move', () => {
+  const page = {messages:[{kind:'user' as const, text:'а'.repeat(1500), cursor:1}],hasMore:false};
+  const first = validatePage(page, '');
+  if (!('version' in first)) throw Error('missing version');
+  expect(validatePage(page, first.version)).toEqual({version:first.version, unchanged:true});
+  page.messages[0].text += 'б';
+  expect(validatePage(page, first.version)).toMatchObject(page);
+  expect(validatePage(page, undefined)).toEqual(page);
 });

@@ -5,12 +5,13 @@
   let { open, sessionId, secretary = false, connection, connected, revision, onclose, oncount, onbusy } = $props();
   let notes = $state([]), editing = $state(null), title = $state(''), text = $state('');
   let editingSession = null, loadGeneration = 0;
-  let saving = $state(false), removing = $state([]);
+  let loading = $state(false), saving = $state(false), removing = $state([]);
   const autosave = createNoteAutosave({request: command => connection.request(command, 30000), onError: error => status = 'Не сохранено: ' + error.message, onBusy: busy => { saving = busy; onbusy(busy); if (!busy) status = ''; }});
   let loadedKey = $state(''), minimized = $state(false);
   const scope = () => `${secretary ? 'all' : 'one'}:${sessionId}`;
   async function load(id, countOnly) {
     const generation = ++loadGeneration;
+    loading = !countOnly;
     try {
       const result = await connection.request({type:'notes', id, countOnly});
       if (id === sessionId && generation === loadGeneration) {
@@ -26,12 +27,18 @@
     }
     // Before the socket reconnects the request fails at once; revision++ on reconnect reloads, so this error is not shown.
     catch (error) { if (generation === loadGeneration && !error.disconnected) status = error.message; }
+    finally { if (generation === loadGeneration) loading = false; }
   }
   let status = $state('');
   $effect(() => {
     if (sessionId != null) {
       revision;
       if (untrack(() => loadedKey) !== scope()) { autosave.flush(); editing = null; notes = autosave.overlay([], sessionId, secretary); loadedKey = scope(); }
+      // A count refresh cannot validate old bodies after another client deletes a note.
+      if (!open) {
+        notes = autosave.overlay([], sessionId, secretary);
+        title = text = '';
+      }
       load(sessionId, !open);
     }
   });
@@ -86,6 +93,7 @@
         <button class="icon-btn" aria-label="Свернуть в пузырь" onclick={() => minimized = true}><Icon name="chevron" class="size-4" /></button>
         <button class="icon-btn" aria-label="Закрыть" onclick={close}><Icon name="close" class="size-4" /></button>
       </div>
+      {#if loading && !notes.length}<p role="status" class="px-3 text-xs text-neutral-400">Обновляем заметки…</p>{/if}
       {#if saving || removing.length}<p role="status" class="px-3 text-xs text-neutral-400">{connected ? 'Сохраняем…' : 'Ждём подключения…'}</p>{/if}
       {#if status}<p class="px-3 text-sm text-red-400">{status} <button class="underline" onclick={() => { status = ''; autosave.flush(); }}>Повторить</button></p>{/if}
       <div class="max-h-[40%] shrink-0 overflow-y-auto py-1.5">

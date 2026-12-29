@@ -126,3 +126,66 @@ test('замена закрывающегося сокета отзывает д
   c.connect();
   expect(events).toEqual(['connect','reset','connect']);
 });
+
+test('only an authoritative user event for the same thread and UUID completes a lost send reply', async () => {
+  let socket;
+  class Fake {
+    constructor() { socket = this; this.readyState = 1; }
+    send() {}
+  }
+  const events = [];
+  const c = createConnection({url:'ws://test', WebSocketImpl:Fake, onMessage:m => events.push(m)});
+  c.connect();
+  const pending = c.request({type:'send', id:2, clientMessageId:'abc', requestId:'first'});
+  const emit = (sessionId, kind, clientMessageId) => socket.onmessage({data:JSON.stringify({type:'message', sessionId, message:{kind,clientMessageId}})});
+  emit(1,'user','abc');
+  emit(2,'agent','abc');
+  emit(2,'user','def');
+  expect(c.pending).toBe(true);
+  emit(2,'user','abc');
+  expect(await pending).toMatchObject({requestId:'first'});
+  expect(c.pending).toBe(false);
+  expect(events).toHaveLength(4);
+});
+
+test('queue confirmation unblocks a text message but never acknowledges voice or a different UUID', async () => {
+  let socket;
+  class Fake {
+    constructor() { socket = this; this.readyState = 1; }
+    send() {}
+    close() {}
+  }
+  const c = createConnection({url:'ws://test', WebSocketImpl:Fake, onMessage:()=>{}});
+  c.connect();
+  const text = c.request({type:'send', id:2, clientMessageId:'abc'});
+  const voice = c.request({type:'send', voice:true, id:2, clientMessageId:'voice'});
+  const queue = items => socket.onmessage({data:JSON.stringify({type:'queue',sessionId:2,items})});
+  queue([{clientMessageId:'abc'}, {clientMessageId:'voice'}]);
+  await text;
+  expect(c.pending).toBe(true);
+  c.stop();
+  await expect(voice).rejects.toMatchObject({disconnected:true});
+});
+
+test('one stalled online probe replaces the socket, never during a call', async () => {
+  const timers = [], sockets = [];
+  class Fake {
+    constructor() { sockets.push(this); this.readyState = 1; }
+    send() {}
+    close() { this.readyState = 3; }
+  }
+  const c = createConnection({url:'ws://test', WebSocketImpl:Fake, onClose:()=>{}, schedule:fn=>timers.push(fn)});
+  c.connect();
+  c.probe(()=>false);
+  c.probe(()=>true);
+  expect(timers.length).toBe(1);
+  timers.shift()();
+  await Bun.sleep(0);
+  expect(sockets.length).toBe(1);
+  c.probe(()=>true);
+  timers.shift()();
+  await Bun.sleep(0);
+  expect(sockets.length).toBe(2);
+  expect(sockets[0].readyState).toBe(3);
+  c.stop();
+});
