@@ -35,12 +35,18 @@ android {
 }
 
 repositories {
+    maven {
+        url = uri('https://jitpack.io')
+        content { includeGroup 'cz.adaptech.tesseract4android' }
+    }
     flatDir{
         dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
     }
 }
 
 dependencies {
+    // rus.traineddata from tesseract-ocr/tessdata_fast 4.1.0 (Apache-2.0)
+    implementation 'cz.adaptech.tesseract4android:tesseract4android:4.9.0'
     implementation 'com.google.android.gms:play-services-location:21.3.0'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation fileTree(include: ['*.jar'], dir: 'libs')
