@@ -315,7 +315,7 @@ export class Sessions {
     }
     return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
   }
-  chatHistory(id: unknown, limit: number, personal?:boolean) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), personal); }
+  chatHistory(id: unknown, limit: number, personal?:boolean) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), target.id === SECRETARY_ID ? undefined : personal); }
 
   stop(id: unknown) {
     const session = this.get(id);

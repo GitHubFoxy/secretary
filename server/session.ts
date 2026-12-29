@@ -403,7 +403,7 @@ export class Session {
   groupRequirements(after: number) {
     return this.db.query(`
       SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') = 0
+      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=0)
         AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
         AND json_extract(json,'$.queueId') IS NOT NULL
       ORDER BY rowid
@@ -415,7 +415,7 @@ export class Session {
   eventsForMcp(limit: number, after: number) {
     const rows = this.db.query<{json:string}, [number, number, number]>(`
       SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND json_extract(json,'$.personalChat') = 0
+      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=0)
       ORDER BY rowid DESC LIMIT ?
     `).all(this.id, after, limit);
     return rows.reverse().map(row => JSON.parse(row.json));
