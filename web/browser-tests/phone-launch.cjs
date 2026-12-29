@@ -27,10 +27,16 @@ const path = require('node:path');
     });
     await page.addInitScript(()=>{
       window.androidBridge={};
-      const methods=['controlInfo','disable','enable','addListener'].map(name=>({name,rtype:'promise'}));
+      const methods=['controlInfo','scanMenu','cancelMenu','disable','enable','addListener'].map(name=>({name,rtype:'promise'}));
       window.Capacitor={PluginHeaders:[{name:'AndroidActions',methods}],nativeCallback:()=>1,
         async nativePromise(_,method,options) {
-          if(method==='controlInfo') return {allApps:true};
+          if(method==='controlInfo') return {allApps:true,menuScan:true};
+          if(method==='scanMenu') {
+            window.scans=(window.scans||0)+1;
+            return window.scans===1
+              ? {reason:'end',items:[{name:'Острые крылья',price:249},{name:'Сырный соус',price:39}]}
+              : {reason:'capture_denied',items:[]};
+          }
           if(method==='enable') return {protocol:3,installed:['ru.kfc.kfc_delivery'],token:options.token};
         }};
     });
@@ -39,6 +45,17 @@ const path = require('node:path');
     await page.getByLabel('Список сессий').click();
     await page.getByTitle('Настройки',{exact:true}).click();
     await page.getByText('Управление телефоном',{exact:true}).click();
+    const scan=page.getByRole('button',{name:'Прочитать меню с экрана'});
+    await scan.evaluate(button=>{button.click();button.click();});
+    await page.getByText('Достигнут конец списка.').waitFor();
+    assert.equal(await page.evaluate(()=>window.scans),1);
+    await page.getByText('249 ₽').waitFor();
+    await page.getByText('Сырный соус').scrollIntoViewIfNeeded();
+    if(process.argv[4]) await page.screenshot({path:process.argv[4]});
+    await scan.click();
+    await page.getByText(/Android запретил снимок/).waitFor();
+    assert.equal(await page.getByText('249 ₽').count(),0);
+    assert.equal(requests.length,0);
     const choose=page.getByRole('button',{name:'Выбрать приложения'});
     await choose.click();
     const field=page.getByRole('textbox',{name:'Просьба'});

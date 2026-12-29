@@ -209,25 +209,25 @@ internal class MenuScan(
         while (queue.isNotEmpty()) {
             val node = queue.removeFirst()
             if (++visited > 500 || node.windowId != pinned || node.packageName?.toString() != pkg ||
-                node.isPassword || node.isEditable && node.isFocused || node.isAccessibilityDataSensitive) return null
+                node.isPassword || node.isEditable || node.isAccessibilityDataSensitive) return null
             if (!node.isVisibleToUser) continue
             val bounds = Rect()
             node.getBoundsInScreen(bounds)
-            val heading = !node.isClickable && !node.isEditable && bounds.top >= frame.top &&
+            val heading = !node.isClickable && !node.isLongClickable && !bounds.isEmpty && bounds.top >= frame.top &&
                 bounds.bottom <= frame.top + frame.height() / 4 && (node.isHeading || node.className == "android.widget.TextView")
-            guard.see(node.text?.toString().orEmpty(), heading)
-            guard.see(node.contentDescription?.toString().orEmpty(), heading)
+            guard.see(node.text?.toString().orEmpty(), heading, bounds.bottom)
+            guard.see(node.contentDescription?.toString().orEmpty(), heading, bounds.bottom)
             if (node.isScrollable && node.actionList.any { it.id == Node.ACTION_SCROLL_FORWARD || it.id == Node.ACTION_SCROLL_BACKWARD }) {
                 if (list != null) return null
                 list = node
             }
             if (node.childCount + queue.size > 500) return null
-            for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
+            for (i in 0 until node.childCount) queue.add(node.getChild(i) ?: return null)
         }
-        val title = guard.confirmed() ?: return null
         val area = Rect()
         list?.getBoundsInScreen(area) ?: return null
         if (!area.intersect(frame) || area.width() < frame.width() / 2 || area.height() < frame.height() / 4) return null
+        val title = guard.confirmed(area.top) ?: return null
         area.offset(-frame.left, -frame.top)
         return MenuWindow(list, title, area, frame.width(), frame.height())
     }

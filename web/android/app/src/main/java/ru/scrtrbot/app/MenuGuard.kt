@@ -3,19 +3,21 @@ package ru.scrtrbot.app
 /** Reject non-catalog destinations even when the app keeps the same window id. */
 internal class MenuGuard(private val lab: Boolean) {
     private var title: String? = null
+    private var titleBottom = -1
     private var unsafe = false
 
-    fun see(label: String, heading: Boolean) {
+    fun see(label: String, heading: Boolean, bottom: Int) {
         val text = label.trim().lowercase()
         if (privateText.containsMatchIn(text)) unsafe = true
         if (!heading) return
         if (text in titles || lab && text in labTitles) {
             if (title != null && title != text) unsafe = true
             title = text
+            titleBottom = maxOf(titleBottom, bottom)
         }
     }
 
-    fun confirmed() = title?.takeUnless { unsafe }
+    fun confirmed(listTop: Int) = title?.takeUnless { unsafe || titleBottom > listTop }
 
     companion object {
         private val titles = setOf("меню","каталог","купоны","все купоны","меню rostic’s","меню rostic's")
