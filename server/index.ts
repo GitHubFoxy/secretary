@@ -178,7 +178,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol),
+  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps),
   androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
@@ -326,7 +326,7 @@ const server = Bun.serve({
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', androidControl:3, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', androidControl:3, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

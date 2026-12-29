@@ -327,3 +327,95 @@ test('v3 учитывает явно указанное направление �
   expect(() => run('back',{screen})).toThrow();
   expect(events).toHaveLength(1);
 });
+
+test('v4 требует явного согласия и пустого списка, v3 не расширяет доступ', () => {
+  const {host,phone,run,events,capabilities} = setup(3);
+  const unknown = 'org.example.new_app';
+  expect(capabilities()).not.toHaveProperty('allApps');
+  expect(() => run('open',{target:unknown})).toThrow();
+  expect(() => run('open',{target:unknown,allApps:true})).toThrow();
+  for (const [installed,protocol,allApps] of [
+    [[],4,undefined],[[],4,false],[[],4,1],[[],4,'true'],[[],4,null],
+    [undefined,4,true],[null,4,true],[{},4,true],[[app],4,true],[['*'],4,true],
+    [[], '4',true],[[app],3,true],[[],3,true],[['telegram'],2,true],[[],undefined,true],
+  ] as const) {
+    expect(() => host.register(phone,installed,protocol,allApps)).toThrow();
+    expect(host.registrationFor(phone)).toBeUndefined();
+  }
+  expect(events).toHaveLength(0);
+});
+
+test('v4 открывает ранее неизвестный пакет без списка, без подстановок, только в исходном ходе', async () => {
+  const host = new AndroidActions();
+  const events:any[] = [];
+  const phone = (event:object) => events.push(event);
+  const tab = () => {};
+  const controller = new AbortController();
+  const session = {androidTurn:controller.signal};
+  const {registration} = host.register(phone,[],4,true)!;
+  const capabilities = () => host.run({action:'capabilities'},undefined,session) as any;
+  expect(capabilities()).not.toHaveProperty('allApps');
+  expect(host.prepareTurn(tab,registration)).toBeUndefined();
+  expect(host.prepareTurn(phone,crypto.randomUUID())).toBeUndefined();
+  const accept = host.prepareTurn(phone,registration)!;
+  expect(host.prepareTurn(phone,registration)).toBeUndefined();
+  expect(capabilities().available).toBe(false);
+  accept(controller.signal);
+  expect(capabilities()).toMatchObject({available:true,protocol:4,allApps:true,installed:[],registration});
+  expect(host.run({action:'capabilities'},phone)).not.toHaveProperty('allApps');
+  const target = 'org.example.New_app2';
+  const open = {action:'open',target,registration};
+  const run = (fields = {}) => host.run({...open,...fields},undefined,session);
+  expect(() => host.run(open,phone,session)).toThrow();
+  expect(() => host.run(open,undefined,{androidTurn:new AbortController().signal})).toThrow();
+  for (const invalid of ['*','org.*','telegram','youtube','rostics_demo','a..b','a.0b','а.b','a.b ','a.b\n','a.'+'x'.repeat(254),[target],null])
+    expect(() => run({target:invalid})).toThrow();
+  for (const fields of [{action:'list'},{action:'swipe_up'},{allApps:true},{installed:[]},{shell:'id'},{action:'input',text:'abc'}])
+    expect(() => run(fields)).toThrow();
+  expect(events).toHaveLength(0);
+  const job = run();
+  expect(events[0]).toMatchObject({type:'android_action',action:'open',target});
+  const {id} = events[0];
+  expect(host.check(tab,id).allowed).toBe(false);
+  expect(host.check(phone,id).allowed).toBe(true);
+  expect(host.check(phone,id).allowed).toBe(false);
+  const first = snapshot();
+  host.reply(phone,id,'verified',first);
+  expect(await job).toMatchObject({status:'verified',...first});
+  expect(capabilities().installed).toEqual([]);
+  const click = {action:'click',screen:first.screen,element:'coupon'};
+  expect(() => run({...click,target:app})).toThrow();
+  const pending = run(click);
+  host.reply(phone,events[1].id,'verified',snapshot());
+  expect(await pending).toMatchObject({status:'unverified'});
+  expect(() => run(click)).toThrow();
+  expect(capabilities()).not.toHaveProperty('allApps');
+  controller.abort();
+  expect(events.at(-1)).toEqual({type:'android_revoke',registration});
+  expect(host.registrationFor(phone)).toBeUndefined();
+});
+
+test('v4 не наследует ход v3, при двух устройствах и при отзыве команда не подтверждается', async () => {
+  const {host,phone,session,events,registration:old,capabilities,controller} = setup(3);
+  const register = () => host.register(phone,[],4,true)!.registration;
+  const registration = register();
+  expect(capabilities().available).toBe(false);
+  expect(host.prepareTurn(phone,old)).toBeUndefined();
+  controller.abort();
+  const tab = () => {};
+  host.register(tab,[],4,true);
+  expect(host.prepareTurn(phone,registration)).toBeUndefined();
+  host.remove(tab);
+  expect(host.registrationFor(phone)).toBeUndefined();
+  const next = register();
+  session.androidTurn = new AbortController().signal;
+  host.prepareTurn(phone,next)?.(session.androidTurn);
+  const job = host.run({action:'open',target:app,registration:next},undefined,session);
+  const {id} = events.at(-1);
+  expect(host.check(phone,id).allowed).toBe(true);
+  host.revokeControl();
+  expect(host.check(phone,id).allowed).toBe(false);
+  host.reply(phone,id,'verified',snapshot());
+  expect(await job).toMatchObject({status:'disconnected'});
+  expect(events.at(-1)).toEqual({type:'android_revoke',registration:next});
+});

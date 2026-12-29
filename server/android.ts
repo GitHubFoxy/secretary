@@ -7,6 +7,7 @@ const targets = ['telegram', 'youtube'];
 const actions = ['open', 'swipe_up', 'swipe_down', 'scroll_up', 'scroll_down'];
 const extendedActions = [...new Set([...actions,...controlActions])];
 const sessionPermission = 'android.session';
+const allAppsCapability = 'android.allApps';
 export const androidSchema = {
   action: {type:'string', enum:['capabilities', ...actions]},
   target: {type:'string', enum:targets},
@@ -23,10 +24,18 @@ const textAndroidSchema = {
 
 const maxPackageLength = 255;
 const packageName = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
+function validPackage(value:unknown): value is string {
+  return typeof value === 'string' && value.length <= maxPackageLength && packageName.test(value);
+}
+
+function packageControl(protocol:unknown) {
+  return protocol === 3 || protocol === 4;
+}
+
 const packageSchema = {
   ...textAndroidSchema,
   action:{type:'string',enum:['capabilities',...controlActions]},
-  target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета из installed.'},
+  target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета. В v3 только из installed. В v4 не угадывай и не перебирай пакеты.'},
 };
 
 type Registration = {id:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
@@ -35,17 +44,23 @@ export class AndroidActions {
   private devices = new Map<Send, Registration>();
   private pending = new Map<Send, {id:string, allowed?:()=>boolean, finish:(status:string, data?:object) => void}>();
 
-  register(send: Send, installed: unknown, protocol:unknown = 1) {
+  register(send: Send, installed: unknown, protocol:unknown = 1, allApps?:unknown) {
     this.remove(send);
-    if (installed === null) return;
-    if (!Array.isArray(installed) || (protocol !== 1 && protocol !== 2 && protocol !== 3))
-      throw Error('Недопустимая регистрация Android');
-    const apps = protocol === 3
-      ? installed.filter(t => typeof t === 'string' && t.length <= maxPackageLength && packageName.test(t))
+    if (protocol === 4) {
+      if (allApps !== true || !Array.isArray(installed) || installed.length !== 0)
+        throw Error('Для Android v4 нужны allApps: true и пустой installed');
+    } else {
+      if (allApps !== undefined && allApps !== false) throw Error('Для всех приложений нужен Android v4');
+      if (installed === null) return;
+      if (!Array.isArray(installed) || (protocol !== 1 && protocol !== 2 && protocol !== 3))
+        throw Error('Недопустимая регистрация Android');
+    }
+    const apps = packageControl(protocol)
+      ? installed.filter(validPackage)
       : [...targets,...(protocol === 2 ? [demoTarget] : [])].filter(t => installed.includes(t));
     if (protocol !== 1 && (new Set(apps).size !== installed.length || (protocol === 3 && !apps.length)))
       throw Error('Недопустимые приложения Android');
-    const control = protocol === 3 || apps.includes(demoTarget) ? new AndroidControl() : undefined;
+    const control = packageControl(protocol) || apps.includes(demoTarget) ? new AndroidControl() : undefined;
     const registration = crypto.randomUUID();
     this.devices.set(send, {id:registration, installed:apps, protocol, control});
     return {registration};
@@ -54,7 +69,7 @@ export class AndroidActions {
   // Only the original WebSocket can reserve this registration, once, at message ingress.
   prepareTurn(peer:Send, registration:unknown) {
     const current = this.devices.get(peer);
-    if (current?.protocol !== 3 || current.id !== registration || current.reserved) return;
+    if (!current || !packageControl(current.protocol) || current.id !== registration || current.reserved) return;
     if (this.devices.size !== 1) return this.claim(peer,current,undefined);
     current.reserved = true;
     return (turn:AbortSignal | undefined) => {
@@ -65,7 +80,7 @@ export class AndroidActions {
 
   revokeControl() {
     for (const [peer,current] of this.devices)
-      if (current.protocol === 3) this.claim(peer,current,undefined);
+      if (packageControl(current.protocol)) this.claim(peer,current,undefined);
   }
 
   private claim(device:Send, current:Registration, turn:AbortSignal | undefined) {
@@ -80,7 +95,7 @@ export class AndroidActions {
   }
 
   get textSchema() {
-    return this.devices.size === 1 && this.devices.values().next().value?.protocol === 3 ? packageSchema : textAndroidSchema;
+    return this.devices.size === 1 && packageControl(this.devices.values().next().value?.protocol) ? packageSchema : textAndroidSchema;
   }
 
   registrationFor(send: Send) {
@@ -113,17 +128,18 @@ export class AndroidActions {
     if (action === 'capabilities' && device && current?.protocol === 2 && turn)
       this.claim(device,current,turn);
     const control = current?.control?.available(turn) ? current.control : undefined;
-    const v3 = current?.protocol === 3;
-    const available = !!current && (!v3 || !!control);
+    const packages = packageControl(current?.protocol);
+    const allApps = current?.protocol === 4 && !!control;
+    const available = !!current && (!packages || !!control);
     const installed = available ? current.installed.filter(t => control || t !== demoTarget) : [];
-    const availableActions = v3 ? (control ? controlActions : []) : control ? extendedActions : actions;
+    const availableActions = packages ? (control ? controlActions : []) : control ? extendedActions : actions;
     const access = {
-      capabilities:[...availableActions.map(a => 'android.' + a), ...installed.map(t => 'app.' + t)],
+      capabilities:[...availableActions.map(a => 'android.' + a), ...(allApps ? [allAppsCapability] : installed.map(t => 'app.' + t))],
       permissions:available ? [sessionPermission] : [],
     };
     if (action === 'capabilities') {
       return {
-        devices:this.devices.size, installed, actions:availableActions.slice(), permission:'AccessibilityService',
+        devices:this.devices.size, installed, ...(allApps && {allApps:true}), actions:availableActions.slice(), permission:'AccessibilityService',
         available, busy:!!device && this.pending.has(device), registration:available ? current.id : undefined,
         protocol:current?.protocol, access:available ? access : {capabilities:[],permissions:[]},
       };
@@ -132,17 +148,18 @@ export class AndroidActions {
     if ((!source || registration !== undefined) && registration !== current.id)
       throw new Error('Проверьте устройство через capabilities и подтвердите выбор');
     if (this.pending.has(device)) throw new Error('Устройство занято');
-    const controlled = v3 || target === demoTarget;
+    const controlled = packages || target === demoTarget;
     const active = controlled ? control : undefined;
     let params = {};
     if (controlled) {
-      if (!active || !turn || !installed.includes(target)) throw Error('Приложение недоступно');
+      const allowedTarget = allApps ? validPackage(target) : installed.includes(target);
+      if (!active || !turn || !allowedTarget) throw Error('Приложение недоступно');
       params = active.prepare(args, turn);
     } else {
       if (Object.keys(args).some(k => !Object.hasOwn(androidSchema,k))) throw Error('Недопустимые параметры Android');
       if (!actions.includes(action) || !targets.includes(target)) throw new Error('Недоступная команда или приложение');
     }
-    checkAccess({capabilities:['android.' + action, 'app.' + target],permissions:[sessionPermission]}, access);
+    checkAccess({capabilities:['android.' + action, allApps ? allAppsCapability : 'app.' + target],permissions:[sessionPermission]}, access);
     current.control?.invalidate();
     const id = crypto.randomUUID();
     const start = performance.now();
@@ -150,9 +167,9 @@ export class AndroidActions {
     return new Promise((resolve, reject) => {
       let checked = false;
       const authorized = () => Date.now() < expires && !!active?.available(session?.androidTurn) &&
-        (!v3 || this.devices.size === 1);
+        (!packages || this.devices.size === 1);
       const allowed = active && (() => {
-        if ((v3 && checked) || !authorized()) return false;
+        if ((packages && checked) || !authorized()) return false;
         checked = true;
         return true;
       });
@@ -161,7 +178,7 @@ export class AndroidActions {
         clearTimeout(timer);
         this.pending.delete(device);
         if (active && status === 'verified' && Date.now() >= expires) status = 'timeout';
-        if (v3 && status === 'verified' && (!checked || !authorized())) status = 'unverified';
+        if (packages && status === 'verified' && (!checked || !authorized())) status = 'unverified';
         const result = active?.finish(target,action,status,data,session?.androidTurn) ?? {status};
         if (error !== undefined && !active) return reject(error);
         resolve({...result, elapsedMs:Math.round(performance.now() - start)});
