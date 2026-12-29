@@ -1295,7 +1295,7 @@ export class Session {
         launchError = error;
         if (!compact) failure = error instanceof Error ? error.message : String(error);
         const privateInput = memoryEvents.privateInput || !!turn.pilot;
-        const event = { type: 'error', ...(turn.delivery !== 'accepted' && delivery),
+        const event = { type: 'error', ...(this.id !== SECRETARY_ID && {personalChat:personal}), ...(turn.delivery !== 'accepted' && delivery),
           ...(turn.pilot && {summaryPilot:true}),
           message: privateInput ? 'Ошибка выполнения запроса агента' : String(error) };
         if (!compact) turn.limit = usageLimit({type:'error', message:failure}) ?? turn.limit;
