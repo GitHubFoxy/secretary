@@ -37,6 +37,17 @@
     }
   }
 
+  function expiry(item) {
+    const date = new Date(item.expires);
+    try {
+      return date.toLocaleString('ru-RU', {timeZone:item.zone, dateStyle:'short', timeStyle:'short'});
+    } catch (error) {
+      // The Host can have newer time zone data than a mobile WebView.
+      if (!(error instanceof RangeError)) throw error;
+      return date.toUTCString();
+    }
+  }
+
   function start() {
     id = data.specialists.length === 1 ? data.specialists[0].id : null;
     key = names = status = error = '';
@@ -109,7 +120,7 @@
       {/if}
       {#each data.grants as item (item.id + '/' + item.key)}
         <section class="flex flex-col gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 p-4">
-          <h2 class="font-medium text-neutral-50">{item.name} · {item.key}</h2>
+          <h2 class="font-medium text-neutral-50">{item.name} (№{item.id}) · {item.key}</h2>
           <div>
             <p class="mb-1 text-xs text-teal-300">{item.questions ? 'Только точные вопросы' : 'Разрешённые данные'}</p>
             {#each item.questions ?? item.labels as value}
@@ -118,14 +129,14 @@
           </div>
           <p class="text-xs text-neutral-400">{item.zone} · {item.expires == null ? 'Нет публикации' :
             (item.expires > Date.now() ? 'Публикация до ' : 'Публикация истекла ') +
-            new Date(item.expires).toLocaleString('ru-RU', {timeZone:item.zone, dateStyle:'short', timeStyle:'short'})}</p>
+            expiry(item)}</p>
           <details>
             <summary class="cursor-pointer py-1 text-teal-300">Как поручить публикацию</summary>
-            <p class="my-2 text-neutral-400">Пример сообщения для чата специалиста «{item.name}»</p>
+            <p class="my-2 text-neutral-400">Пример сообщения для чата специалиста «{item.name}» (№{item.id})</p>
             <p class="select-all rounded-lg bg-neutral-800 p-3">Опубликуй через knowledge_publish полный ответ на завтра с указанием источника. {item.questions ? 'Точные вопросы' : 'Данные'} — «{(item.questions ?? item.labels).join('», «')}». Ключ {item.key}, текущая версия {item.revision}, часовой пояс {item.zone}. Сохрани остальные актуальные даты.</p>
           </details>
           {#if confirming === item}
-            <p>Отозвать разрешение для «{item.name}» по ключу {item.key}? Secretary перестанет использовать эти данные.</p>
+            <p>Отозвать разрешение для «{item.name}» (№{item.id}) по ключу {item.key}? Secretary перестанет использовать эти данные.</p>
             <div class="flex gap-2">
               <button class="btn bg-red-200" onclick={() => run('knowledgeRevoke', {id:item.id,key:item.key,revision:item.revision})}>Да, отозвать</button>
               <button class="btn-ghost" onclick={() => confirming = null}>Отмена</button>

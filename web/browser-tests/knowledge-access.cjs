@@ -88,8 +88,13 @@ test('Разрешения для быстрых ответов привязан
     await page.getByText('Версия изменилась').waitFor();
     fail = false;
     grants[1].revision = 7;
+    grants[1].zone = 'Unknown/Zone';
+    grants[1].expires = Date.now()+60000;
     await button('Обновить').tap();
+    await card.getByText(/GMT/).waitFor();
+    await card.getByRole('heading',{name:/№2/}).waitFor();
     await card.getByText('Отозвать разрешение').tap();
+    await card.getByText(/Отозвать разрешение для .*№2/).waitFor();
     await button('Да, отозвать').tap();
     await card.waitFor({state:'detached'});
     await page.getByText('Разрешение отозвано.').waitFor();
