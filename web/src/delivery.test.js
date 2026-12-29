@@ -291,3 +291,16 @@ test('discard aborts active uploads without sending, reviving the row or blockin
   await delivery.send({sessionId:1,id:'next',images:[],text:'OK'});
   expect(calls).toEqual(['next']);
 });
+
+test('discard while decoding does not hold up the next message or upload late frames', async () => {
+  const calls = [], frame = Promise.withResolvers();
+  const delivery = createDelivery({onChange:() => {}, request:async cmd => calls.push(cmd.clientMessageId),
+    fetch:async () => calls.push('upload')});
+  const first = delivery.send({sessionId:1,id:'a',images:[{ready:frame.promise}]});
+  delivery.discard('a');
+  await delivery.send({sessionId:1,id:'b',images:[],text:'OK'});
+  await first;
+  frame.resolve({file:{name:'late'},frames:[]});
+  await frame.promise;
+  expect(calls).toEqual(['b']);
+});

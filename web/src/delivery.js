@@ -31,7 +31,16 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       if (!command) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
-        command = {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
+        const controller = new AbortController();
+        uploads.set(key, controller);
+        try {
+          // Local codecs may not support abort. Stop waiting without releasing a send.
+          const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), {once:true}));
+          const work = prepare(controller.signal);
+          const result = await (work?.then ? Promise.race([work, aborted]) : work);
+          if (controller.signal.aborted) return false;
+          command = {...result, type:'send', id:sessionId, clientMessageId:key};
+        } finally { uploads.delete(key); }
       }
       await previous;
       for (;;) {
@@ -100,8 +109,6 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    const controller = new AbortController();
-    uploads.set(sent.id, controller);
     const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
@@ -115,7 +122,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, controller.signal), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
+      if (!await submit(sent.sessionId, sent.id, signal => prepareAttachments(pending, progress, signal), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
@@ -124,9 +131,9 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
-    } finally { uploads.delete(sent.id); }
+    }
   }
-  function forget(key) { prepared.delete(key); uncertain.delete(key); }
+  function forget(key) { uploads.get(key)?.abort(); prepared.delete(key); uncertain.delete(key); }
   function restore(id) {
     const item = preparing.find(entry => entry.id === id);
     if (item && !item.uncertain && !active.has(id)) { forget(id); update(preparing.filter(entry => entry.id !== id)); return item; }
@@ -134,7 +141,6 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   function discard(id) {
     const item = preparing.find(entry => entry.id === id);
     if (!item || (active.has(id) && !item.cancellable)) return;
-    uploads.get(id)?.abort();
     forget(id);
     update(preparing.filter(entry => entry.id !== id));
     item.images.forEach(image => { if (image.url) revoke(image.url); });

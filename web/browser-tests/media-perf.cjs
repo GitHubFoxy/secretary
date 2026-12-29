@@ -1,4 +1,9 @@
-// Run from checkout root in an isolated namespace with synthetic bench/{p.jpg,a.wav,v.webm}.
+// In an isolated checkout with web/dist built, run from the root:
+// mkdir bench
+// ffmpeg -f lavfi -i testsrc2=s=3840x2160 -frames:v 1 -q:v 2 bench/p.jpg
+// ffmpeg -f lavfi -i sine=frequency=340:duration=15 -ar 48000 -ac 2 bench/a.wav
+// ffmpeg -f lavfi -i testsrc2=s=1280x720:r=15 -i bench/a.wav -t 8 -threads 3 -c:v libvpx -speed 8 -deadline realtime -b:v 2M -c:a libopus bench/v.webm
+// node web/browser-tests/media-perf.cjs
 const { chromium } = require('playwright-core');
 const fs = require('node:fs'),
   http = require('node:http'),
@@ -41,7 +46,7 @@ async function run(browser) {
   const url = 'http://127.0.0.1:' + server.address().port;
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(10000);
-  await page.goto(url + '/src/voice.js');
+  await page.goto(url + '/src/voice.js' + (process.argv[2] ? '?quick' : ''));
   const measurements = await page.evaluate(async () => {
     const { prepareImage } = await import('/src/prepare-image.js');
     const { prepareVideo } = await import('/src/prepare-video.js');
@@ -50,7 +55,7 @@ async function run(browser) {
       ['p.jpg', 'a.wav', 'v.webm'].map(async (name) => (await fetch('/' + name)).blob()),
     );
     const out = [];
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < (location.search ? 1 : 20); i++) {
       for (const [type, fn] of Object.entries({
         photo: async () =>
           (await Promise.all(Array.from({ length: 4 }, () => prepareImage(p)))).reduce((n, r) => n + r.data.length, 0),
@@ -112,16 +117,23 @@ async function run(browser) {
   await page.locator('audio').last().waitFor({ state: 'attached' });
   await page.waitForTimeout(3000);
   console.log(JSON.stringify({ requests: Object.values(requests), bytes }));
+  assert.equal(Object.values(requests).filter((ext) => ext === 'wav' || ext === 'webm').length, 0);
+  assert.ok(Object.values(requests).length < 10);
   await page.screenshot({ path: 'bench/gallery.png' });
   for (const tag of ['audio', 'video']) {
     const m = page.locator(tag).last();
-    await m.evaluate((el) => el.play());
-    await m.evaluate((el) => {
-      el.currentTime = 4;
-    });
-    await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime > 4.1, tag);
-    await m.evaluate((el) => el.pause());
-    await m.locator('..').scrollIntoViewIfNeeded();
+    const player = m.locator(tag === 'video' ? '../..' : '..');
+    await player.getByText('Показать длительность').click();
+    const slider = player.getByRole('slider');
+    await slider.waitFor();
+    await player.getByRole('button', { name: 'Воспроизвести', exact: true }).click();
+    await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime > 0.1, tag);
+    await slider.click({ position: { x: 80, y: 5 } });
+    await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime > 1, tag);
+    await player.getByRole('button', { name: 'Пауза', exact: true }).click();
+    await slider.press('Home');
+    await page.waitForFunction((tag) => [...document.querySelectorAll(tag)].at(-1).currentTime < 0.1, tag);
+    await player.scrollIntoViewIfNeeded();
     await page.screenshot({ path: 'bench/' + tag + '.png' });
   }
   await page.close();

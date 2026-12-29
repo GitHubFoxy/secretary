@@ -901,8 +901,8 @@
     let transcript = item.transcript;
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
-      const delivered = await delivery.submit(item.id, item.key, async () => {
-        const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
+      const delivered = await delivery.submit(item.id, item.key, async cancelled => {
+        const signal = AbortSignal.any([cancelled, AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
         if (!transcript) {
@@ -921,7 +921,7 @@
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            });
+            }, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;
