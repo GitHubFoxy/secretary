@@ -132,3 +132,15 @@ for (const input of [question,'Почему небо голубое?','']) test(
   send('Запомни это');
   expect(messages.at(-1)).toContain('Какой факт запомнить');
 });
+
+test('После смены маршрута только явная ссылка на быстрый ответ возвращает проверенный источник',async()=>{
+  using f=await fixture();
+  expect(f.ask(question)).toContain('PRIVATE PLAN 1');
+  expect(f.ask('Объясни радугу')).toBeNull();
+  expect(f.ask(source)).toBeNull();
+  const explicit='Назови источник последнего быстрого ответа';
+  expect(f.ask(explicit)).toContain('PRIVATE SOURCE 1');
+  expect(f.ask('Объясни радугу')).toBeNull();
+  revokeKnowledge(f.db,2,'plan');
+  expect(f.ask(explicit)).toBeNull();
+});

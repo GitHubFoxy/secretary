@@ -1,7 +1,7 @@
 import type { Sessions } from './sessions';
 import type { Database } from 'bun:sqlite';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
-import { localDay, queryDay, shift, sourceQuestion } from './knowledge-query';
+import { explicitSource, localDay, queryDay, shift, sourceQuestion } from './knowledge-query';
 import { chatMessage } from './chat';
 import { fastEnabled } from './fast-setting';
 
@@ -113,7 +113,7 @@ type Context = {
   at:number; dataset:boolean; question:string;
 };
 
-function previousAnswer(db:Database,client:string|undefined,now:number,callId?:string) {
+function previousAnswer(db:Database,client:string|undefined,now:number,callId?:string,explicit=false) {
   using rows = db.prepare<{json:string},[number]>('SELECT json FROM events WHERE session_id=? ORDER BY rowid DESC LIMIT 32');
   for (const {json} of rows.iterate(SECRETARY_ID)) {
     const event = JSON.parse(json);
@@ -121,6 +121,7 @@ function previousAnswer(db:Database,client:string|undefined,now:number,callId?:s
     const message = chatMessage(event);
     if (!message || message.kind==='skill') continue;
     const prior:Context|undefined = event.type==='owner_reply' ? event.knowledge : undefined;
+    if (explicit && !prior) continue;
     if (prior?.token && event.callId===callId && prior.client===client && now>=prior.at && now-prior.at<600000) return prior;
     return;
   }
@@ -134,9 +135,9 @@ function routes(db:Database,question:string,now:number,prior?:Context) {
     const same = prior && prior.specialist===grant.specialist && prior.key===grant.key && prior.today===today;
     if (!grant.labels) {
       if (!JSON.parse(grant.questions).includes(question)) return [];
-      return [{grant,today,day:shift(today,1),topic:true}];
+      return [{grant,today,day:shift(today,1),topic:true,relative:false}];
     }
-    const match = queryDay(question,JSON.parse(grant.labels),today,!!same);
+    const match = queryDay(question,JSON.parse(grant.labels),today,!!same,prior?.dataset && prior.today===today ? prior.day : undefined);
     return match ? [{grant,today,...match}] : [];
   });
 }
@@ -151,9 +152,10 @@ export function knowledgeHint(db:Database,input:string) {
   if (owner) return 'Уточни актуальный ответ у специалиста №'+owner.id+' через send. Не отправляй вопрос повторно.';
 }
 
-export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:string,callId?:string) {
+export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:string,callId?:string,changedRoute=false) {
   if (!fastEnabled(db) || input.length>300) return;
-  const prior = previousAnswer(db,client,now,callId);
+  const explicit = explicitSource(input);
+  const prior = changedRoute && !explicit ? undefined : previousAnswer(db,client,now,callId,explicit);
   const explain = sourceQuestion(input);
   if (explain && !prior) return;
   const question = explain ? prior!.question : normalize(input);
@@ -172,22 +174,38 @@ export function knowledgeReply(db:Database,input:string,now=Date.now(),client?:s
   if (!topic && previous && routes(db,previous.question,now).length!==1) return;
   if (previous && (previous.today!==today || previous.key!==grant.key || previous.specialist!==owner.id))
     return unavailable;
-  const stored = db.query<{publication:string|null},[number,string]>(
-    'SELECT publication FROM knowledge_grants WHERE specialist=? AND key=?').get(owner.id,grant.key);
-  if (!stored?.publication) return unavailable;
-  const record:Publication = JSON.parse(stored.publication);
-  if (record.published>now || record.expires<=now || (previous && previous.token!==record.token)) return unavailable;
-  // A new instruction may change the plan before a replacement has been published.
-  if (db.query('SELECT 1 FROM pending_messages WHERE session_id=? LIMIT 1').get(owner.id) ||
-      db.query(`SELECT 1 FROM events WHERE session_id=? AND rowid>? AND
-        (json_extract(json,'$.type') IN ('context_reset','delivery_uncertain') OR
-        (json_extract(json,'$.type')='user' AND json_extract(json,'$.queueId') IS NOT NULL)) LIMIT 1`).get(owner.id,record.cursor)) return unavailable;
-  const entry = record.entries.find(e=>e.day===day);
-  if (!entry) return unavailable;
+  if (matches[0].relative) {
+    if (!prior || !prior.dataset) return;
+    const origin=routes(db,prior.question,now);
+    if (origin.length!==1 || origin[0].grant.specialist!==prior.specialist || origin[0].grant.key!==prior.key ||
+        origin[0].grant.zone!==grant.zone || !currentEntry(db,origin[0].grant,prior.day,now,prior.token)) return;
+  }
+  const current=currentEntry(db,grant,day,now,previous?.token);
+  if (!current) return unavailable;
+  const {record,entry}=current;
   const source = (owner.name || 'Специалист №'+owner.id)+' · '+entry.source+' · версия '+grant.revision;
   const time = new Intl.DateTimeFormat('ru-RU',{timeZone:grant.zone,day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
   const text = explain ? 'Источник ответа на '+day+' — '+source+'.\n\nОпубликовано '+time.format(record.published)+'.'
     : day+'\n\n'+entry.answer+'\n\nИсточник — '+source;
-  return {text,knowledge:{question:topic ? question : prior!.question,day,today,token:record.token,
+  // Resolve deictic dates once. Repeating the source question must not reinterpret them.
+  const bound = matches[0].relative ? question.replace(/(?:этот|тот) (?:же )?день/u,day) : question;
+  return {text,knowledge:{question:topic ? bound : prior!.question,day,today,token:record.token,
     specialist:owner.id,key:grant.key,dataset:!!grant.labels,client,at:now}};
+}
+
+function currentEntry(db:Database,grant:Grant,day:string,now:number,token?:string) {
+  if (specialist(db,grant.specialist)?.status!=='idle') return;
+  const stored = db.query<{publication:string|null},[number,string]>(
+    'SELECT publication FROM knowledge_grants WHERE specialist=? AND key=?').get(grant.specialist,grant.key);
+  if (!stored?.publication) return;
+  const record:Publication = JSON.parse(stored.publication);
+  if (record.published>now || record.expires<=now || (token && token!==record.token)) return;
+  // A new instruction may change the plan before a replacement has been published.
+  if (db.query('SELECT 1 FROM pending_messages WHERE session_id=? LIMIT 1').get(grant.specialist) ||
+      db.query(`SELECT 1 FROM events WHERE session_id=? AND rowid>? AND
+        (json_extract(json,'$.type') IN ('context_reset','delivery_uncertain') OR
+        (json_extract(json,'$.type')='user' AND json_extract(json,'$.queueId') IS NOT NULL)) LIMIT 1`).get(grant.specialist,record.cursor)) return;
+  const entry = record.entries.find(e=>e.day===day);
+  if (!entry) return;
+  return {record,entry};
 }

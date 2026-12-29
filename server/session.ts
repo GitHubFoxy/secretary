@@ -146,6 +146,7 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
+  private ordinaryStreams = new WeakSet<object>();
   private knowledgeClients = new WeakMap<object,string>();
   clearKnowledgeContext() { this.knowledgeClients = new WeakMap(); }
   private direct = new WeakSet<Message>();
@@ -557,12 +558,12 @@ export class Session {
       const receipt = prepareReceipt(this.db,this.id,clientMessageId,messageDigest(text,[],[],false,true,callId));
       if (receipt.replay) return '';
       const answer = this.row.node_id===null && !this.turn && !this.queue.length &&
-        knowledgeReply(this.db,text,Date.now(),this.knowledgeClient(stream),callId);
+        knowledgeReply(this.db,text,Date.now(),this.knowledgeClient(stream),callId,this.ordinaryStreams.has(stream));
       if (!answer) {
         // Cascade can answer directly without Session.send or a new chat event.
         // Leave an explicit memory command for the authorized preview in send.
         if (!memoryRequest(text)) this.facts.ownerMemory.rememberInput(stream.peer,'');
-        this.knowledgeClients.delete(stream);
+        this.ordinaryStreams.add(stream);
         return null;
       }
       receipt.commit(null);
@@ -573,6 +574,7 @@ export class Session {
       return {events,text:answer.text};
     })();
     if (!saved) return saved;
+    this.ordinaryStreams.delete(stream);
     this.facts.ownerMemory.rememberInput(stream.peer,'');
     for (const {event,cursor} of saved.events) this.publish(event,cursor);
     return saved.text;
