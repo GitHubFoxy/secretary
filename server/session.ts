@@ -123,7 +123,7 @@ export class Session {
   }
 
   private reportRecipient(turn: ActiveTurn) {
-    if (turn.route === ReportRoute.IndependentVoice) return;
+    if (turn.route === ReportRoute.IndependentVoice || turn.route === ReportRoute.Owner) return;
     if (this.row.parent_id) return this.row.parent_id;
     if (turn.route === ReportRoute.Secretary && isSpecialist(this.row) && !isInternal(this.row)) return SECRETARY_ID;
   }
@@ -166,7 +166,7 @@ export class Session {
     private canSendImages: () => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
-      row.node_id === null && row.status === 'interrupted');
+      row.node_id === null && row.status === 'interrupted', row.parent_id);
   }
 
   get busy() { return !!this.turn; }
@@ -539,7 +539,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; idempotent?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -565,7 +565,7 @@ export class Session {
     const receipt = digest === undefined ? undefined : prepareReceipt(this.db, this.id, clientMessageId as string, digest, creation);
     if (receipt?.replay) {
       // Legacy receipts prove duplication, but cannot identify a waiting message.
-      if (receipt.queueId === null) return;
+      if (receipt.queueId === null || (typeof ownerInput === 'object' && ownerInput.idempotent)) return;
       if (mode) return receipt.queueId;
       if (this.queue.peek().some(item => item.id === receipt.queueId)) this.resumePending();
       return;
@@ -627,13 +627,16 @@ export class Session {
         return;
       }
     }
+    const ownerPriority = !!ownerInput || dictation;
     const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction || !!control,
-      ownerPriority: !!ownerInput || dictation,
+      ownerPriority,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
-      route: reportRoute(delegated, independentVoice),
+      // A Specialist created by Secretary normally reports to its parent, except in a direct chat.
+      route: ownerPriority && this.row.parent_id === SECRETARY_ID && !independentVoice
+        ? ReportRoute.Owner : reportRoute(delegated, independentVoice),
       plainMessage:true, clientMessageId, callId, mode,
       commit: receipt === undefined ? undefined : pendingId => {
         if (resetContext) {
@@ -784,7 +787,11 @@ export class Session {
         return;
       }
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
-      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
+      // Before explicit routes, a Specialist's personal and delegated turns
+      // both used Parent. Never forward a recovered reply on ambiguous evidence.
+      const route = accepted.delegated === ReportRoute.Parent && this.row.parent_id === SECRETARY_ID
+        ? ReportRoute.Owner : accepted.delegated;
+      this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();
   }
 
@@ -1130,7 +1137,8 @@ export class Session {
             }
             if (!review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
-                .run(this.id, turn.route);
+                .run(this.id, turn.route === ReportRoute.Parent && this.row.parent_id === SECRETARY_ID
+                  ? ReportRoute.Secretary : turn.route);
           },items[0]?.id,review);
           turn.delivery = 'accepted';
           if (substitute) {

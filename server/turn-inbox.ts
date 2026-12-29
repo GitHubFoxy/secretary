@@ -24,8 +24,8 @@ export class TurnInbox {
 
   offer(item: Message) {
     if (this.closed) return;
-    // Worker reports can join a delegated turn, but never a private voice turn.
-    if (item.route !== this.route && (item.plainMessage || this.route === ReportRoute.IndependentVoice)) return;
+    // Only background reports can cross into a delegated turn.
+    if (item.route !== this.route && (item.plainMessage || this.route !== ReportRoute.Secretary)) return;
     this.waiting.add(item);
     this.pump();
   }
@@ -56,19 +56,29 @@ export class TurnInbox {
       this.queue.begin(batch);
       let result: 'accepted' | 'rejected' | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let expired = false;
+      const late = () => {
+        try { this.queue.confirmLateSteer(item); }
+        catch (error) { console.error('Late steer receipt failed', error); }
+      };
       try {
         const deadline = new Promise<never>((_, reject) => {
           timer = setTimeout(() => reject(new Error('Нет подтверждения уточнения')), harnessTiming.remoteSteerDeadlineMs);
         });
-        result = await Promise.race([deadline, channel(harnessText(batch), () => {
+        const reply = channel(harnessText(batch), () => {
           if (this.closed || !batch.every(message => this.queue.has(message)) || this.channel !== channel || this.dispatched)
             throw new Error('Ход уже завершён');
           this.queue.inFlight(batch);
           this.dispatched = batch;
-        }, item.images)]);
+        }, item.ownerInput || item.ownerPriority ? late : undefined, item.images);
+        result = await Promise.race([deadline, reply.then(status => {
+          if (expired && status === 'accepted') late();
+          return status;
+        })]);
       } catch {
         if (this.dispatched) {
           this.queue.uncertain(batch);
+          expired = true;
           this.closed = true;
           return;
         }

@@ -55,3 +55,100 @@ test('Codex завершился до открытия steer: уточнение
   expect(events.some(e => e.type === 'error')).toBe(false);
   db.close();
 });
+
+for (const scenario of ['Secretary','Specialist','delegated']) {
+  test('Codex после занятого канала принимает 4 Owner, 2 поручения и 7 отчётов по порядку — '+scenario, async () => {
+    const folder = join(root,scenario);
+    mkdirSync(folder);
+    writeFileSync(join(folder,'priority.fixture'),'');
+    const db = openDatabase(':memory:');
+    const main = scenario === 'Secretary';
+    const delegated = scenario === 'delegated';
+    const reports:string[] = [];
+    const sessions = new Sessions(db, {
+      turns: {codex:codexTurn, claude:async (options,text) => {
+        reports.push(text);
+        options.onDispatching();
+        options.onAccepted();
+        options.onEvent({type:'result',result:'NO_REPLY'});
+        return true;
+      }},
+      checkModel: async () => {}, onChange() {}, onEvent() {},
+    });
+    db.run("INSERT INTO sessions (id,parent_id,harness,model,folder,status) VALUES (1,NULL,?,'test',?,'idle')",
+      [main ? 'codex' : 'claude',folder]);
+    sessions.load(folder);
+    const s = main ? sessions.get(1) : await sessions.create({folder,harness:'codex',model:'test',reasoning:null});
+    const log = join(folder,'input.log');
+    const wire = () => existsSync(log) ? readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)) : [];
+    const photo = {type:'image/png',data:'iVBORw0KGgo='};
+    const keys = Array.from({length:4},()=>crypto.randomUUID());
+    const owner = (i:number) => s.send('O'+i,i===2?[photo]:[],false,false,undefined,[],keys[i-1],undefined,false,{steer:true});
+    const task = (i:number) => s.sendDelegated('M'+i,'steer',crypto.randomUUID(),!main);
+    try {
+      if (delegated) sessions.sendToSpecialist(s.id,'LONG',{delegated:true});
+      else s.send('LONG',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+      const gate = s.enqueueReport('gate');
+      await until(()=>wire().length===2);
+      s.enqueueReport('R1');
+      task(1);
+      owner(1); owner(2);
+      s.enqueueReport('R2');
+      task(2);
+      owner(3); owner(4);
+      for (let i=3;i<=7;i++) s.enqueueReport('R'+i);
+      // The client lost its reply and repeats the identical photo command.
+      owner(2);
+      writeFileSync(join(folder,'release'),'');
+      await until(()=>s.deliveryStatus(gate.id)==='accepted');
+      if (delegated) expect(wire()).toHaveLength(2);
+      else await until(()=>s.clientReceipt(keys[3]).delivery==='accepted');
+      if (main) await until(()=>s.queue.length===0);
+      writeFileSync(join(folder,'finish'),'');
+      await until(()=>s.info.status==='idle' && !s.queue.length && sessions.get(1).info.status==='idle',20000);
+      const inputs = wire();
+      expect(inputs.flatMap(row=>row.input[0].text.split('\n\n'))).toEqual([
+        'LONG','gate','O1','O2','O3','O4','M1','M2','R1','R2','R3','R4','R5','R6','R7',
+      ]);
+      const picture = inputs.find(row=>row.input[0].text==='O2');
+      expect(picture.input[1]).toEqual({type:'image',url:'data:image/png;base64,iVBORw0KGgo='});
+      expect(picture.method).toBe(delegated ? 'turn/start' : 'turn/steer');
+      expect(reports.map(text=>text.split('] ').at(-1))).toEqual(main ? [] :
+        [...(delegated ? ['ANSWER LONG'] : []),'ANSWER M1','ANSWER M2']);
+      expect(s.events().filter(e=>e.type==='user' && keys.includes(e.clientMessageId))).toHaveLength(4);
+    } finally {
+      writeFileSync(join(folder,'release'),'');
+      writeFileSync(join(folder,'finish'),'');
+      if (s.info.status==='running') s.stop();
+      await until(()=>s.info.status!=='running');
+      db.close();
+    }
+  },30000);
+}
+
+test('обрыв Codex до ACK фото не повторяет его и не отдаёт место следующей реплики отчёту', async () => {
+  const folder = join(root,'lost-ack');
+  mkdirSync(folder);
+  const db = openDatabase(':memory:');
+  db.run("INSERT INTO sessions (id,parent_id,harness,model,folder,status) VALUES (1,NULL,'codex','test',?,'idle')", [folder]);
+  const sessions = new Sessions(db, {
+    turns:{codex:codexTurn}, checkModel:async()=>{}, onChange(){}, onEvent(){},
+  });
+  sessions.load(folder);
+  const s = sessions.get(1);
+  const key = crypto.randomUUID();
+  const photo = () => s.send('EOF',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],key,undefined,false,{});
+  s.send('LONG');
+  s.enqueueReport('R1');
+  s.sendDelegated('M1','steer');
+  photo();
+  s.send('O2',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await until(()=>s.info.status==='idle' && !s.queue.length,15000);
+  expect(s.clientReceipt(key).delivery).toBe('uncertain');
+  photo();
+  const rows = (name:string) => readFileSync(join(folder,name),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  expect(rows('steer.log').map(row=>row.input[0].text)).toEqual(['EOF']);
+  expect(rows('calls.log').map(row=>row.text)).toEqual(['LONG','O2','M1','R1']);
+  expect(s.queue.length).toBe(0);
+  db.close();
+},20000);

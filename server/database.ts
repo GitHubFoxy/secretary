@@ -81,6 +81,9 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
+  // Receipt lookups must not scan the whole chat (including large image events).
+  db.run(`CREATE INDEX IF NOT EXISTS events_client_message ON events(session_id,json_extract(json,'$.clientMessageId'))
+    WHERE instr(json,'"clientMessageId"')>0 AND json_valid(json)`);
   // Keep the deleted maximum so existing histories need no AUTOINCREMENT table rebuild.
   db.run('CREATE TABLE IF NOT EXISTS deleted_event_max (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id INTEGER NOT NULL)');
   db.run('INSERT OR IGNORE INTO deleted_event_max VALUES (1, 0)');

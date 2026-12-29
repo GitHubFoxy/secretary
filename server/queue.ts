@@ -13,18 +13,21 @@ export type SpeechTarget = ((message: object) => void) & {localReply?:(text:stri
 export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
 
 // Stored in the existing delegated columns of active_turns and schedules.
-export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2 }
+export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2, Owner = 3 }
 
 export function reportRoute(delegated: boolean, independentVoice: boolean) {
   if (independentVoice) return ReportRoute.IndependentVoice;
   return delegated ? ReportRoute.Secretary : ReportRoute.Parent;
 }
 
+function fromOwner(item: Message) {
+  // Older chat uploads had no ownerInput flag. Delegation cannot supply attachments.
+  return !!(item.ownerPriority || item.ownerInput || (item.plainMessage && (item.images.length || item.files.length)));
+}
+
 function priority(item: Message) {
   if (item.urgent) return 0;
-  if (item.ownerPriority || item.ownerInput) return 1;
-  // Older chat uploads had no ownerInput flag. Delegation cannot supply attachments.
-  if (item.plainMessage && (item.images.length || item.files.length)) return 1;
+  if (fromOwner(item)) return 1;
   if (item.jobUntil) return 5;
   if (item.mode === 'steer') return item.plainMessage ? 2 : 4;
   return 3;
@@ -58,7 +61,7 @@ function canLaunch(item: Message, failures: number | null, mode: Selection) {
 export class MessageQueue {
   private items: Message[];
 
-  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
+  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false, parentId: number | null = null) {
     // A legacy interrupted queue has no receipt proving why launch stopped.
     if (interruptedOnHost) {
       db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
@@ -77,7 +80,10 @@ export class MessageQueue {
       if (!saved.launching && !row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      if (saved.ownerRoute === undefined && parentId === SECRETARY_ID && item.route === ReportRoute.Parent && fromOwner(item))
+        item.route = ReportRoute.Owner;
+      return item;
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -212,7 +218,7 @@ export class MessageQueue {
     const saved = this.db.transaction(() => {
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
-        delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
+        ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
@@ -267,7 +273,7 @@ export class MessageQueue {
     if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
-        const delegated = first.plainMessage && !first.ownerPriority && !first.ownerInput;
+        const delegated = first.plainMessage && !fromOwner(first);
         const retry = available.find(item => item.id < first.id &&
           (priority(item) <= priority(first) || (delegated && item.plainMessage)) &&
           retryDelay(this.launchState(item).failures) !== undefined);
@@ -286,7 +292,7 @@ export class MessageQueue {
     for (const item of this.available) {
       if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
       if (waiting.has(item) && !item.urgent) return item;
-      if (item.urgent || item.ownerPriority || item.ownerInput || (item.plainMessage && item.mode === 'steer')) return;
+      if (item.urgent || fromOwner(item) || (item.plainMessage && item.mode === 'steer')) return;
     }
   }
 
@@ -318,7 +324,7 @@ export class MessageQueue {
     const row = this.db.query<{type:string}, [number,number]>(
       "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
     ).get(this.sessionId, id);
-    if (row?.type === 'user') return 'accepted';
+    if (row?.type === 'user' || row?.type === 'steer_accepted') return 'accepted';
     if (row?.type === 'delivery_uncertain') return 'uncertain';
     if (row?.type === 'cancelled') return 'cancelled';
   }
@@ -335,6 +341,24 @@ export class MessageQueue {
   drop(batch: Message[], outcome: Unsent | ((item: Message) => Unsent), afterCommit?: (() => void)[]) {
     const outcomeOf = typeof outcome === 'function' ? outcome : () => outcome;
     return this.resolve(batch, item => ({ type: item.system ? 'system' : outcomeOf(item), text: item.text, images: item.images, files: item.files }), { afterCommit });
+  }
+
+  // A late protocol ACK proves receipt, not execution. Keep the original cursor
+  // and do not replay a user input through routing, learning or consent.
+  confirmLateSteer(item: Message) {
+    if (!(item.ownerInput || item.ownerPriority) || !item.clientMessageId || item.mode !== 'steer' || item.isolated) return;
+    const original = this.db.transaction(() => {
+      const row = this.db.query(`SELECT rowid,json FROM events WHERE session_id=?
+        AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1`).get(this.sessionId,item.id) as {rowid:number;json:string}|null;
+      if (!row) return;
+      const event = JSON.parse(row.json);
+      if (event.type !== 'delivery_uncertain' || event.clientMessageId !== item.clientMessageId ||
+          !this.db.query('SELECT 1 FROM message_receipts WHERE session_id=? AND id=? AND pending_id=?')
+            .get(this.sessionId,item.clientMessageId,item.id)) return;
+      writeEvent(this.db,this.sessionId,{type:'steer_accepted',queueId:item.id,clientMessageId:item.clientMessageId});
+      return {event,cursor:row.rowid};
+    })();
+    if (original) this.publish(original.event,original.cursor);
   }
 
   uncertain(batch: Message[]) {

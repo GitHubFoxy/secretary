@@ -155,3 +155,11 @@ test('устаревшая страница и live не снимают подт
   expect(receiveMessage([agent], page[1])).toEqual([agent]);
   expect(receiveMessage([page[0]], user)).toEqual([user]);
 });
+
+test('пришедшая реплика заменяет старое предупреждение с тем же ID в любом порядке',()=>{
+  const uncertain={cursor:1,kind:'uncertain',clientMessageId:'a'};
+  const user={cursor:2,kind:'user',clientMessageId:'a'};
+  const other={cursor:3,kind:'uncertain',clientMessageId:'b'};
+  expect(uniqueMessages([uncertain,user,other])).toEqual([user,other]);
+  expect(uniqueMessages([user,uncertain,other])).toEqual([user,other]);
+});

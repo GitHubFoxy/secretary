@@ -17,7 +17,7 @@ afterAll(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function run(text: string, images: import('./images').Image[] = []) {
+function run(text: string, late?:()=>void, images: import('./images').Image[] = []) {
   const folder = join(root, text);
   mkdirSync(folder);
   const interrupt = new AbortController();
@@ -40,7 +40,7 @@ function run(text: string, images: import('./images').Image[] = []) {
       events.push('ready');
       const veto = send('veto', () => { throw new Error('veto'); });
       void veto.catch(error => events.push(error.message));
-      delivery = send(text, () => events.push('dispatch'), supportsImages ? images : []).catch(error => {
+      delivery = send(text, () => events.push('dispatch'), late, supportsImages ? images : []).catch(error => {
         timeline.push(error.message);
         return 'uncertain';
       });
@@ -95,7 +95,7 @@ for (const status of ['completed', 'failed']) {
 }
 
 test('Codex turn/steer передаёт две картинки в текущий ход', async () => {
-  const t = run('фото', [{type:'image/png',data:'iVBORw0KGgo='}, {type:'image/jpeg',data:'/9j/'}]);
+  const t = run('фото', undefined, [{type:'image/png',data:'iVBORw0KGgo='}, {type:'image/jpeg',data:'/9j/'}]);
   expect(await t.result).toBe(true);
   expect(await t.delivery()).toBe('accepted');
   expect(t.requests()).toEqual([{threadId:'codex-thread',expectedTurnId:'turn-1',input:[
@@ -103,4 +103,19 @@ test('Codex turn/steer передаёт две картинки в текущи�
     {type:'image',url:'data:image/png;base64,iVBORw0KGgo='},
     {type:'image',url:'data:image/jpeg;base64,/9j/'},
   ]}]);
+});
+
+test('после таймаута и turn/completed признаётся только ACK нужного turn/steer',async()=>{
+  const saved=harnessTiming.steerDeadlineMs;
+  harnessTiming.steerDeadlineMs=50;
+  try {
+    for (const text of ['SLOW-ACK','SLOW-WRONG']) {
+      let late=0;
+      const t=run(text,()=>late++);
+      expect(await t.result).toBe(true);
+      expect(await t.delivery()).toBe('uncertain');
+      expect(t.requests()).toHaveLength(1);
+      expect(late).toBe(text==='SLOW-ACK'?1:0);
+    }
+  } finally { harnessTiming.steerDeadlineMs=saved; }
 });

@@ -4377,7 +4377,7 @@ test('фото и кадры видео по умолчанию попадают
   s.send('старт');
   calls[0].start();
   const seen:unknown[] = [];
-  calls[0].options.onSteer!(async (text, dispatch, images) => {
+  calls[0].options.onSteer!(async (text, dispatch, _late, images) => {
     dispatch();
     seen.push([text,images]);
     return 'accepted';
@@ -4456,7 +4456,7 @@ test('подтверждённая диктовка в Specialist опережа
   const {LiveChat} = await import('./live-chat');
   const {sessions,db,calls,create} = setup();
   const s = await create({parentId:1});
-  s.send('старт');
+  s.send('старт',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
   calls[0].start();
   const seen:string[] = [];
   calls[0].options.onSteer!(async (text,dispatch) => {
@@ -4470,6 +4470,144 @@ test('подтверждённая диктовка в Specialist опережа
   expect(s.queue.list().find(m => m.text === 'диктовка')?.ownerInput).toBe(false);
   await tick();
   chat.send('диктовка','ключ',s.id);
-  expect(seen).toEqual(['диктовка','задача']);
+  expect(seen).toEqual(['диктовка']);
+  calls[0].answer('личный ответ');
+  await tick();
+  expect(calls[1].text).toBe('задача');
   expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('личный ответ Specialist с parent_id=1 не попадает в отчёт о поручении, включая перезапуск', async () => {
+  const {sessions,create,calls,db} = setup();
+  const s = await create({parentId:1});
+  sessions.sendToSpecialist(s.id,'поручение',{delegated:true});
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => { dispatch(); seen.push(text); return 'accepted'; });
+  s.send('личное',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  expect(seen).toEqual([]);
+  calls[0].answer('итог поручения');
+  await tick();
+  const personal = calls.find(c=>c.text==='личное')!;
+  const report = calls.find(c=>c.text.includes('] итог поручения'))!;
+  report.start();
+  report.answer('NO_REPLY');
+  personal.start();
+  await tick();
+  const restored = setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('личный ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.sessions.chatHistory(1,20).filter(m=>m.kind==='report')).toMatchObject([{text:'итог поручения'}]);
+  expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
+});
+
+test.each([false,true])('поздний ACK steer после таймаута и завершения меняет только статус исходного сообщения, фото=%s', async photo=>{
+  const saved = harnessTiming.remoteSteerDeadlineMs;
+  harnessTiming.remoteSteerDeadlineMs = 20;
+  try {
+    const {db,sessions,calls}=setup();
+    const s=sessions.get(1);
+    s.send('занятый ход'); calls[0].start();
+    const ack=Promise.withResolvers<'accepted'>();
+    let dispatched=0;
+    calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();dispatched++;return ack.promise;},true);
+    const key=crypto.randomUUID();
+    const id=s.send('уточнение',photo ? [{type:'image/png',data:'iVBORw0KGgo='}] : [],false,false,undefined,[],key,undefined,false,{steer:true});
+    await tick();
+    calls[0].answer('ответ на первый запрос');
+    await Bun.sleep(50);
+    expect(s.deliveryStatus(id)).toBe('uncertain');
+    const before=chatPage(db,1).messages.find(m=>m.kind==='uncertain');
+    expect(before).toMatchObject({hostReceived:true});
+    ack.resolve('accepted');
+    await tick();
+    expect(s.deliveryStatus(id)).toBe('accepted');
+    expect(calls.length).toBe(1);
+    expect(dispatched).toBe(1);
+    expect(history(s)).toEqual(['user занятый ход','delivery_uncertain уточнение']);
+    const restored=setup(Database.deserialize(db.serialize()));
+    expect(chatPage(restored.db,1).messages.filter(m=>m.cursor===before!.cursor))
+      .toMatchObject([{agentReceived:true,clientMessageId:key}]);
+    expect(restored.calls).toHaveLength(0);
+  } finally { harnessTiming.remoteSteerDeadlineMs=saved; }
+});
+
+test('сверка и защищённый повтор в занятом чате не запускают второй ход', async()=>{
+  const {receivedMessage}=await import('./message-receipts');
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  const key=crypto.randomUUID();
+  const send=(text='уточнение')=>s.send(text,[],false,false,undefined,[],key,undefined,false,{steer:true,idempotent:true});
+  s.send('первый'); calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  let count=0;
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();count++;return ack.promise;});
+  expect(receivedMessage(db,1,key)).toBe(false);
+  send();
+  await tick();
+  expect(receivedMessage(db,1,key)).toBe(true);
+  expect(receivedMessage(db,2,key)).toBe(false);
+  send();
+  expect(()=>send('другой текст')).toThrow();
+  ack.resolve('accepted');
+  await tick();
+  calls[0].answer('ответ');
+  await tick();
+  send();
+  expect(count).toBe(1);
+  expect(calls).toHaveLength(1);
+  expect(history(s)).toEqual(['user первый','user уточнение']);
+  db.run('DELETE FROM message_receipts WHERE id=?',[key]);
+  expect(receivedMessage(db,1,key)).toBe(true);
+});
+
+test('старая очередь Specialist восстанавливает личный маршрут по происхождению текста и фото', async () => {
+  const {db,create} = setup();
+  const s = await create({parentId:1});
+  s.queue.add('поручение',[],false,false,undefined,[],{plainMessage:true,mode:'steer'});
+  s.queue.add('текст',[],false,false,undefined,[],{plainMessage:true,ownerInput:true});
+  s.queue.add('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],{plainMessage:true});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.ownerRoute','$.ownerPriority')");
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  for (const [i,text] of ['текст','фото','поручение'].entries()) {
+    const call = restored.calls[i];
+    expect(call.text).toBe(text);
+    call.start();
+    call.answer('ответ '+text);
+    await tick();
+  }
+  expect(restored.calls.map(c=>c.text)).toEqual(['текст','фото','поручение',expect.stringContaining('] ответ поручение')]);
+});
+
+test('старый active_turns без отдельного маршрута личного чата не разрешает отчёт Secretary', async()=>{
+  const {db,create,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('личная просьба',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  db.run('UPDATE active_turns SET delegated=0 WHERE session_id=?',[s.id]);
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('личный ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
+});
+
+test('явный маршрут поручения Secretary сохраняет отчёт Specialist после рестарта', async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId:1});
+  sessions.sendToSpecialist(s.id,'поручение',{delegated:true});
+  calls[0].start();
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('итог');
+  await tick();
+  expect(restored.calls[1].text).toContain('] итог');
 });

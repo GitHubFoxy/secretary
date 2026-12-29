@@ -62,6 +62,7 @@ export const codexTurn: Turn = async (options, text, images) => {
   let steering = false;
   let hasImages = images.length > 0;
   const pending = new Set<Promise<unknown>>();
+  const lateReplies = new Set<Promise<unknown>>();
   function disableSteer() {
     if (!steering) return;
     steering = false;
@@ -191,15 +192,26 @@ export const codexTurn: Turn = async (options, text, images) => {
     const active = !finished && !options.interrupt.aborted && !options.stop.aborted;
     if (options.onSteer && active && typeof turnId === 'string' && turnId) {
       steering = true;
-      options.onSteer(async (text, onDispatching, pictures = []) => {
+      options.onSteer(async (text, onDispatching, onLateAcceptance, pictures = []) => {
         if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
         const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }, ...imageInput(pictures)] };
         onDispatching();
         hasImages ||= pictures.length > 0;
-        const reply = request('turn/steer', params);
+        let expired = false;
+        const reply = request('turn/steer', params, response => {
+          if (expired && response?.turnId === turnId) onLateAcceptance?.();
+        });
         let timer!: Timer;
         const timeout = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('delivery_uncertain: turn/steer ACK timeout')), harnessTiming.steerDeadlineMs);
+          timer = setTimeout(() => {
+            expired = true;
+            if (onLateAcceptance) {
+              lateReplies.add(reply);
+              const cleanup = () => lateReplies.delete(reply);
+              void reply.then(cleanup, cleanup);
+            }
+            reject(new Error('delivery_uncertain: turn/steer ACK timeout'));
+          }, harnessTiming.steerDeadlineMs);
         });
         const ack = Promise.race([reply, timeout]);
         pending.add(ack);
@@ -228,6 +240,14 @@ export const codexTurn: Turn = async (options, text, images) => {
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
     await Promise.allSettled(pending);
+    // A busy server can write turn/completed just before the delayed steer reply.
+    if (lateReplies.size && !options.stop.aborted) {
+      let timer!: Timer;
+      await Promise.race([Promise.allSettled(lateReplies), new Promise(resolve => {
+        timer = setTimeout(resolve, 1000);
+      })]);
+      clearTimeout(timer);
+    }
     await harness.close();
     await done;
   }
