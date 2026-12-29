@@ -22,6 +22,7 @@ function stats(ms:number[]) {
 
 async function bench(n:number) {
   const { VirtualDevices } = await import('../server/virtual-devices');
+  const { virtualRoom } = await import('../server/device-actions');
   const { openDatabase } = await import('../server/database');
   const { Sessions } = await import('../server/sessions');
 
@@ -43,7 +44,7 @@ async function bench(n:number) {
     const reply = Promise.withResolvers<number>();
     const timer = setTimeout(() => reply.reject(Error('Нет ответа Session: '+mode+' '+text)), 30000);
     try {
-      const devices = new VirtualDevices(['video','cool']);
+      const devices = new VirtualDevices(['video','cool'],virtualRoom());
       const replies: {type:string; text:string}[] = [];
       let turns = 0;
       const sessions = new Sessions(db, {
@@ -87,7 +88,9 @@ async function bench(n:number) {
       assert.equal(turns, fast ? 0 : 1, 'Неверный маршрут: '+mode+' '+text);
       assert.deepEqual(calls.map(c=>c.plan),mode==='sequential' ? plan.map(a=>[a]) : [plan]);
       const results = await Promise.all(calls.map(c=>c.result));
-      assert(results.every(value => value.trim()));
+      const output = results.join(' ');
+      if (plan.includes('video')) assert(output.includes('воспроизведение с позиции Helium подтверждено'));
+      if (plan.includes('cool')) assert(output.includes('охлаждение подтверждено'));
       assert.deepEqual(replies,[{type:fast ? 'owner_reply' : 'result', text:results.join('\n')}]);
       assert(!session.busy && !session.queue.length);
       return at - start;
