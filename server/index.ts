@@ -22,7 +22,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { validatePage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -202,7 +202,13 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   todo: cmd => todo.run(cmd),
   todoGrant: () => todo.grant(),
-  notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
+  notes: cmd => {
+    const {id} = sessions.get(cmd.id);
+    if (cmd.countOnly === true) return id === SECRETARY_ID
+      ? db.query('SELECT count(*) AS count FROM notes').get()
+      : db.query('SELECT count(*) AS count FROM notes WHERE session_id=?').get(id);
+    return {notes:id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, id)};
+  },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: (cmd, send) => {
@@ -210,7 +216,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
     const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list()};
+    return {...validatePage(page, cmd.pageVersion), queue:session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -272,6 +278,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
+  ping: () => ({}),
+  refreshSessions: (_, send) => { send({type:'sessions', sessions:sessions.list()}); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
   create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),

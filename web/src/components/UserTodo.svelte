@@ -8,7 +8,10 @@
   let dragged = $state(null), key = $state('');
   const labels = {todo:'К выполнению', doing:'В работе', done:'Готово'};
   const projects = $derived([...new Set([project,...items.map(t=>t.project)].filter(Boolean))].sort());
-  const visible = $derived(items.filter(t=>(!project || t.project===project) &&
+  let moving = $state(null);
+  const projected = $derived(moving ? items.map(t =>
+    t.id === moving.id && t.version === moving.version ? {...t,status:moving.status} : t) : items);
+  const visible = $derived(projected.filter(t=>(!project || t.project===project) &&
     (t.text+' '+t.project).toLowerCase().includes(query.trim().toLowerCase())));
   const groups = $derived(board ? Object.keys(labels) : ['all']);
 
@@ -32,10 +35,15 @@
     busy=true;
     error='';
     try {
-      await connection.request({type:'todo',...change});
+      if (change.status) moving = change;
+      const result = await connection.request({type:'todo',...change}, 15000);
+      if (moving && result.items?.[0]) {
+        const updated = result.items[0];
+        items = items.map(t => t.id === updated.id && t.version < updated.version ? updated : t);
+      }
       draft=null;
     } catch (e) { error=e.message; }
-    finally { busy=false; }
+    finally { moving=null; busy=false; }
   }
   function submit(e) {
     e.preventDefault();
@@ -62,6 +70,7 @@
     {/if}
     <button class="quiet" aria-label="Закрыть" onclick={close}><Icon name="close" /></button>
   </header>
+  {#if busy}<p role="status">Сохраняем…</p>{/if}
   {#if !connected || error || loadError}<p role="alert">{!connected ? 'Нет связи с Host' : error || loadError}</p>{/if}
   {#if draft}
     <form onsubmit={submit}>

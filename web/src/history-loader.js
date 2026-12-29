@@ -7,9 +7,10 @@ export function createHistoryLoader({selected, history, target, request, setQueu
   let confirmed = false;
   let session = selected();
   const boundaries = new Map();
-  let generation = 0, timer;
+  let generation = 0, timer, cached;
 
   function reset(position) {
+    cached = undefined;
     generation++;
     clearTimeout(timer);
     resumeCursor = position ? history().at(-1)?.cursor : undefined;
@@ -44,7 +45,17 @@ export function createHistoryLoader({selected, history, target, request, setQueu
     const token = ++generation;
     const id = selected();
     const current = () => token === generation && selected() === id;
-    const read = options => request({type:'read', id, ...options}, 15000);
+    const previous = cached?.id === id ? cached : undefined;
+    const read = (options = {}) => request({type:'read', id, ...options,
+      ...(!options.before && {pageVersion:previous?.version ?? ''})}, 15000);
+    function firstPage(page) {
+      if (page.unchanged && previous && previous.version === page.version) {
+        return {...previous, queue:page.queue};
+      }
+      if (current()) cached = page.version ? {id, version:page.version, messages:page.messages,
+        refreshedCalls:page.refreshedCalls, hasMore:page.hasMore} : undefined;
+      return page;
+    };
     loading(mode);
     try {
       if (mode === 'older') {
@@ -57,7 +68,7 @@ export function createHistoryLoader({selected, history, target, request, setQueu
       } else if (mode === 'sync' && history().length) {
         const lastCursor = resumeCursor ?? history().at(-1)?.cursor;
         const refreshCalls = history().filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
-        const first = await read({refreshCalls:refreshCalls.length ? refreshCalls : undefined});
+        const first = firstPage(await read({refreshCalls:refreshCalls.length ? refreshCalls : undefined}));
         if (!current()) return;
         // При восстановлении позиции сохраняем непрерывную историю до сохранённого курсора.
         const pages = [first.messages];
@@ -76,7 +87,7 @@ export function createHistoryLoader({selected, history, target, request, setQueu
         setQueue(batch.queue);
         commit({messages:merged.messages, replace:!merged.overlap, hasMore:merged.overlap ? undefined : batch.hasMore});
       } else {
-        const first = await read();
+        const first = firstPage(await read());
         if (!current()) return;
         setQueue(first.queue);
         let {messages, hasMore} = first;

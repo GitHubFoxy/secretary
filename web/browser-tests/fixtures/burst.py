@@ -2,7 +2,11 @@
 import sys, json, select, urllib.request
 from pathlib import Path
 home = Path.home()
-text = json.loads(sys.stdin.readline())['message']['content']
+first = json.loads(sys.stdin.readline())
+if first.get('request_id') == 'models':
+    print(json.dumps(dict(type='control_response', response=dict(request_id='models', subtype='success', response=dict(models=[dict(resolvedModel='opus')])))))
+    sys.exit()
+text = first['message']['content']
 def event(**data):
     print(json.dumps(data), flush=True)
 def record(kind):

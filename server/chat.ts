@@ -393,3 +393,13 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
   }
   return {messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
 }
+
+// Validate the entire projection, including edits and receipts with unchanged cursors.
+// The queue is sent separately on every read.
+export function validatePage(page: ReturnType<typeof chatPage>, known: unknown) {
+  if (typeof known !== 'string') return page;
+  const json = JSON.stringify(page);
+  if (json.length < 1024) return page;
+  const version = new Bun.CryptoHasher('sha256').update(json).digest('hex');
+  return known === version ? {unchanged:true, version} : {...page, version};
+}

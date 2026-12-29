@@ -42,7 +42,7 @@
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import { applySwitchReply, decisionLocks } from './model-switch.js';
-  import ProfileScreen from './components/ProfileScreen.svelte';
+  import { previewSessions, sessionEdits } from './session-edits.js';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
@@ -443,6 +443,9 @@
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
       cancelPowerLaunch();
+      if (edits.size && !hostChanged) error = 'Связь прервалась. Сверим изменения после подключения.';
+      sessionChanges.clear();
+      drawerError = '';
       connectionEpoch++;
       pendingNodes = undefined;
       android.reset();
@@ -965,7 +968,26 @@
     try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
-  function setHidden(session, hidden) { if (connected) { error = ''; command({type:'visibility', id:session.id, hidden}); } }
+  let edits = new Map(), drawerError = '';
+  const sessionChanges = sessionEdits({
+    request: connection.request,
+    change: next => edits = next,
+    failed: (err, cmd) => {
+      const reason = err.uncertain ? 'Нет подтверждения. Проверяем состояние…' : err.message;
+      if (drawerOpen) drawerError = reason;
+      else error = reason;
+      if (cmd.type === 'rename' && selected === cmd.id && !renameOpen && !err.uncertain) renameOpen = true;
+    },
+    refresh: () => connection.request({type:'refreshSessions'}, 10000).catch(() => {
+      error = 'Не удалось обновить список чатов';
+    }),
+  });
+  $: displaySessions = previewSessions(sessions, edits);
+  function setHidden(session, hidden) {
+    if (!connected || !sessionsReceived) return;
+    drawerError = '';
+    sessionChanges.submit({type:'visibility', id:session.id, hidden});
+  }
   function openSettings() { initialNodeId = undefined; settingsOpen = true; }
   function newThread(nodeId) {
     profileOpen = false;
@@ -973,7 +995,12 @@
     settingsOpen = true;
   }
   function openRename() { newName = title; settingsOpen = false; renameOpen = true; }
-  function rename() { if (!connected || !newName.trim()) return; error = ''; command({type:'rename', id:selected, name:newName}); renameOpen = false; }
+  function rename() {
+    if (!connected || !sessionsReceived || edits.has(selected) || !newName.trim()) return;
+    error = '';
+    sessionChanges.submit({type:'rename', id:selected, name:newName.trim()});
+    renameOpen = false;
+  }
   async function createThread({harness, model, reasoning, name, folder, nodeId}) {
     if (!current) return;
     try {
@@ -1141,7 +1168,7 @@
   };
   $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
-  $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
+  $: title = edits.get(selected)?.name || current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
   let composerHeight = 0, keyboard = 0, chatViewport;
@@ -1169,9 +1196,10 @@
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = () => {
+    const reconnect = event => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
+      if (connected && !activeCall && event?.type === 'online') connection.probe();
       power?.check();
       updates.check();
     };
@@ -1245,7 +1273,10 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  {#await import('./components/ProfileScreen.svelte')}
+    <p role="status" class="p-4 text-sm text-neutral-400">Открываем профиль…</p>
+  {:then profile}
+  <svelte:component this={profile.default} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     {showProgress} onchangeprogress={changeProgress}
@@ -1267,6 +1298,9 @@
     onrequestAssistant={requestAssistant}
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
+  {:catch}
+    <button class="btn" onclick={() => profileOpen = false}>Профиль недоступен · Назад</button>
+  {/await}
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
     {#if overlay && !voiceMode}
@@ -1316,7 +1350,7 @@
         </label>
         <div class="flex justify-end gap-2">
           <button type="button" class="btn-ghost" onclick={() => (renameOpen = false)}>Отмена</button>
-          <button class="btn" disabled={!connected || !newName.trim()}>Сохранить</button>
+          <button class="btn" disabled={!connected || !sessionsReceived || edits.has(selected) || !newName.trim()}>Сохранить</button>
         </div>
       </form>
     </Modal>
@@ -1355,6 +1389,9 @@
 
     {#if androidStatus}
       <button class="px-4 py-2 text-sm" onclick={() => androidStatus = ''}>{androidStatus} ×</button>
+    {/if}
+    {#if edits.get(selected)?.type === 'rename'}
+      <p role="status" class="text-center text-xs text-neutral-400">Сохраняем название…</p>
     {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
@@ -1396,7 +1433,7 @@
 
 
     {#key routeHost}
-      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} sessions={displaySessions} {selected} connected={connected && sessionsReceived} {drawerError} saving={edits.size > 0} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
     {/key}
   </div>
 {/if}
