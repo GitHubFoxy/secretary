@@ -62,8 +62,10 @@ def process(command, env, log):
         child.wait(5)
 
 
-def free(port):
+def free(port, cleanup=False):
     with socket.socket() as sock:
+        if cleanup:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(('127.0.0.1', port))
             return sock.getsockname()[1]
@@ -144,15 +146,7 @@ tag.id={tag}
                ANDROID_EMULATOR_HOME=str(folder.parent), ANDROID_ADB_SERVER_PORT=str(server),
                ADB_LOCAL_TRANSPORT_MAX_PORT='1', ADB_MDNS_AUTO_CONNECT='0',
                ANDROID_EMULATOR_USE_SYSTEM_LIBS='0', LANG='en_US.UTF-8')
-    prefix = []
-    if MAC:
-        policy = f"""(version 1)(allow default)
-        (deny network-outbound)(allow network-outbound (remote ip "localhost:*"))
-        (deny file-write* (subpath "{sdk}"))
-        (deny file-read* file-write* (subpath "{Path.home()}"))
-        (allow file-read* (subpath "{sdk}"))"""
-        prefix = ['/usr/bin/sandbox-exec', '-p', policy]
-    client = prefix + [str(sdk / 'platform-tools/adb'), '-P', str(server)]
+    client = [str(sdk / 'platform-tools/adb'), '-P', str(server)]
     processes = []
 
     def launch(args, filename):
@@ -173,7 +167,7 @@ tag.id={tag}
         return reply.stdout.strip()
 
     start = clock()
-    launch(prefix + [str(sdk / 'emulator/emulator'), '@' + name, '-port', str(port),
+    launch([str(sdk / 'emulator/emulator'), '@' + name, '-port', str(port),
                      '-cores', '2', '-memory', '2048', '-no-window', '-no-snapshot', '-no-audio',
                      '-no-boot-anim', '-no-metrics', '-gpu', 'swiftshader_indirect'], 'emu.log')
 
@@ -195,13 +189,22 @@ tag.id={tag}
 
 
 def worker(sdk, digest):
+    # A non-listening socket is also a lock across different SSH clients.
+    with socket.socket() as lock:
+        lock.bind(('127.0.0.1', 45821))
+        signal.alarm(60)
+        try:
+            print('ready', flush=True)
+            data = sys.stdin.buffer.read()
+            verify(data, digest)
+            print('verified', flush=True)
+            run_verified(sdk, digest, data)
+        finally:
+            signal.alarm(0)
+
+
+def run_verified(sdk, digest, data):
     report = dict(sha256=digest)
-    print('ready', flush=True)
-    start = clock()
-    data = sys.stdin.buffer.read()
-    verify(data, digest)
-    report['receive'] = clock() - start
-    print('verified', flush=True)
     sample(report, True)
     stop = threading.Event()
 
@@ -240,7 +243,7 @@ def worker(sdk, digest):
     finally:
         report['cleanup'] = clock() - cleanup
         report['removed'] = root is not None and not root.exists()
-        report['ports_free'] = all(free(p) for p in report.get('ports', []))
+        report['ports_free'] = all(free(p, cleanup=True) for p in report.get('ports', []))
         print('result', flush=True)
         print(json.dumps(report), flush=True)
     require(report['removed'] and report['ports_free'], 'cleanup incomplete')
@@ -260,7 +263,13 @@ def main():
     work = tempfile.TemporaryDirectory(prefix='route-host-', dir='/tmp')
     if args.target == 'mac':
         source += f"\nworker(Path.home()/'Library/Android/sdk', '{args.trusted_sha256}')"
-        command = SSH + ['exec /usr/bin/python3 -I -c ' + shlex.quote(source)]
+        policy = '''(version 1)(allow default)
+            (deny network-outbound)(allow network-outbound (remote ip "localhost:*"))
+            (deny file-read* file-write* (subpath (param "PRIVATE_HOME")))
+            (allow file-read* (subpath (param "SDK")))'''
+        command = SSH + ['exec /usr/bin/sandbox-exec -D PRIVATE_HOME="$HOME" '
+                         '-D SDK="$HOME/Library/Android/sdk" -p ' + shlex.quote(policy)
+                         + ' /usr/bin/python3 -I -c ' + shlex.quote(source)]
     else:
         source += f"\nworker(Path('/sdk'), '{args.trusted_sha256}')"
         command = ['bwrap', '--unshare-user', '--unshare-net', '--unshare-pid', '--die-with-parent',
@@ -273,6 +282,10 @@ def main():
                    '--chdir', '/tmp',
                    '/usr/bin/python3', '-I', '-c', source]
     with work, sp.Popen(command, stdin=sp.PIPE, stdout=sp.PIPE) as runner:
+        watchdog = threading.Timer(600, runner.kill)
+        watchdog.daemon = True
+        watchdog.start()
+
         def marker():
             return runner.stdout.readline().strip()
         require(marker() == b'ready', 'worker failed to start')
@@ -288,6 +301,7 @@ def main():
         returning = clock()
         result = runner.stdout.read()
         rc = runner.wait()
+        watchdog.cancel()
         finish = clock()
         print(result.decode().strip())
         print(json.dumps(dict(target=args.target, setup=sending-start, upload=received-sending,

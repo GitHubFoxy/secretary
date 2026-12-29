@@ -5,7 +5,11 @@ set -euo pipefail
   echo 'Укажите новый путь для APK. Только ручная сборка вне CI.' >&2
   exit 2
 }
-: "${ANDROID_HOME:?}" "${JAVA_HOME:?}"
+: "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${WEB_MODULES:?}"
+[[ $(realpath "$WEB_MODULES") != "$(git rev-parse --show-toplevel)"/* ]] || {
+  echo 'Укажите доверенный WEB_MODULES вне checkout.' >&2
+  exit 2
+}
 gradle=${GRADLE_USER_HOME:-$HOME/.gradle}
 base=$(git rev-parse --verify refs/remotes/origin/main^{commit})
 echo "origin/main $base"
@@ -13,7 +17,7 @@ work=$(mktemp -d /tmp/route-build.XXXXXXXX)
 trap 'rm -r -- "$work"' EXIT
 mkdir -p "$work"/{home,gradle/caches}
 git archive "$base" web | tar x -C "$work"
-cp -a --reflink=auto web/node_modules "$work/web/"
+cp -a --reflink=auto "$(realpath "$WEB_MODULES")" "$work/web/node_modules"
 cp -a --reflink=auto "$gradle/wrapper" "$work/gradle/"
 cp -a --reflink=auto "$gradle/caches/modules-2" "$work/gradle/caches/"
 bwrap --clearenv --unshare-user --unshare-net --unshare-pid --die-with-parent \
