@@ -1,3 +1,4 @@
+import type {Reading} from './speech';
 import {speechText} from './speech-text';
 import type {VoiceCalls} from './calls';
 import type {Sessions} from './sessions';
@@ -17,7 +18,7 @@ export function submitFinal(submit:Submit,text:string,id?:string) {
   if (id && submit.fast?.(text,id)) return;
   if (text) submit(text,id);
 }
-type Reader=(text:string,signal:AbortSignal)=>Promise<Buffer>;
+type Reader=(text:string,signal:AbortSignal)=>Reading;
 
 // Piper reads raw Markdown aloud. Keep the saved chat and the next turn's context intact.
 function* spokenParts(answer:string) {
@@ -34,14 +35,19 @@ function* spokenParts(answer:string) {
   }).join('\n')
     .replace(/!?\[([^\n\]]+)\]\(https?:\/\/[^\s]+\)/gi,'$1')
     .replace(/https?:\/\/[^\s<>`]+/gi,'ссылка в чате');
-  let text=speechText(plain.replace(/^(?:#{1,6}[ \t]+(.+?)|\*\*(.+?)\*\*)[ \t]*$/gm,
+  // The generic speech formatter replaces whole tables with a chat pointer.
+  const plan=plain.replace(/^[^\n]*\|[^\n]*\n[ \t]*\|?[ \t]*:?-{3,}[^\n]*(?:\n[^\n]*\|[^\n]*)*/gm,
+    table=>table.split('\n').filter((_,i)=>i!==1).map(row=>
+      row.split('|').map(cell=>cell.trim()).filter(Boolean).join(', ').replace(/([^.!?…:])$/u,'$1.')
+    ).join('\n'));
+  let text=speechText(plan.replace(/^(?:#{1,6}[ \t]+(.+?)|\*\*(.+?)\*\*)[ \t]*$/gm,
     (_,heading,bold)=> (heading ?? bold).replace(/([^.!?…:])$/u,'$1.')));
   let first=true;
   while(text.length>320) {
     // Start longer reports with one sentence, then amortize Piper startup across paragraphs.
     const window=text.slice(0,321);
     const stops=[...window.matchAll(/[.!?…][»”"]?(?=\s)/gu)];
-    const stop=first ? stops[0] : stops.at(-1);
+    const stop=first ? stops.find(m=>!/^\d+$/.test(window.slice(0,m.index))) : stops.at(-1);
     let cut=stop ? stop.index!+stop[0].length : window.lastIndexOf(' ');
     if(cut<=0) cut=/[\uD800-\uDBFF]/.test(text[319]) ? 319 : 320;
     yield text.slice(0,cut);
@@ -87,11 +93,16 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
         for(const chunk of spokenParts(text)) {
           if(signal.aborted) return;
           const deadline=AbortSignal.any([signal,AbortSignal.timeout(20000)]);
-          const pcm=await reader(chunk,deadline);
-          if(deadline.aborted || !pcm.length || pcm.length%2) throw Error();
-          for(let i=0;i<pcm.length && !signal.aborted;i+=24000)
-            event({kind:'secretaryAudio',turnId:id,parentTurnId,audio:pcm.subarray(i,i+24000).toString('base64')});
-          sent=true;
+          const reading=reader(chunk,deadline);
+          const emit=(pcm:Buffer)=>{
+            if(deadline.aborted || !pcm.length || pcm.length%2) throw Error();
+            for(let i=0;i<pcm.length && !signal.aborted;i+=24000)
+              event({kind:'secretaryAudio',turnId:id,parentTurnId,audio:pcm.subarray(i,i+24000).toString('base64')});
+            sent=true;
+          };
+          reading.onPcm?.(emit);
+          const pcm=await reading;
+          if(!reading.onPcm) emit(pcm);
         }
         if(!sent) throw Error();
       } finally {
