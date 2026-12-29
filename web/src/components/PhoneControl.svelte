@@ -1,0 +1,109 @@
+<script>
+  import {needsRostics} from '../phone-request.js';
+  import Icon from './Icon.svelte';
+
+  let { phone, connected, onphone, onback } = $props();
+  let all = $state(false);
+  const available = $derived(connected && phone.host && phone.apk && phone.eligible);
+  const title = $derived(
+    !connected ? 'Нет связи с Host'
+    : !phone.host ? 'Обновите Host'
+    : !phone.apk ? 'Нужен Secretary для Android'
+    : !phone.eligible ? 'Откройте основной чат вне звонка'
+    : phone.pending ? 'Ждём подтверждения'
+    : !phone.active ? 'Доступ выключен'
+    : phone.legacy ? 'Включён режим жестов и Lab'
+    : phone.ready ? 'Доступ включён'
+    : 'Разрешение использовано'
+  );
+</script>
+
+<div class="flex h-dvh flex-col bg-neutral-950 text-sm text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
+  <header class="flex shrink-0 items-center gap-2 border-b border-neutral-900 p-2">
+    <button class="icon-btn" aria-label="Назад" onclick={onback}><Icon name="back" /></button>
+    <h1 class="min-w-0 flex-1 font-medium text-neutral-100">Управление телефоном</h1>
+    {#if phone.active || phone.pending}
+      <button class="min-h-11 rounded-xl bg-red-500/15 px-4 font-medium text-red-300" onclick={() => onphone('off')}>Стоп</button>
+    {/if}
+  </header>
+
+  <div class="min-h-0 flex-1 overflow-y-auto">
+    <div class="mx-auto flex max-w-lg flex-col gap-5 p-4 [overflow-wrap:anywhere]">
+      <section class="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4">
+        <div role="status">
+          <h2 class="text-lg font-medium text-neutral-100">{title}</h2>
+          {#if phone.status}<p class="mt-1 text-neutral-300">{phone.status}</p>{/if}
+        </div>
+        {#if phone.active || phone.pending}
+          <p class="mt-2 text-xs text-neutral-400">«Стоп» отзывает доступ. Уже начатое действие может завершиться.</p>
+        {/if}
+        <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-t border-neutral-800 pt-3 text-right text-xs">
+          <dt class="text-left text-neutral-400">Связь</dt>
+          <dd class:text-teal-300={connected}>{connected ? 'Подключено' : 'Нет соединения'}</dd>
+          <dt class="text-left text-neutral-400">Web</dt><dd>v3 · v4</dd>
+          <dt class="text-left text-neutral-400">Host</dt>
+          <dd>{!connected ? 'Нет данных' : phone.host ? 'Совместим' : 'Требуется обновление'}</dd>
+          <dt class="text-left text-neutral-400">APK</dt>
+          <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.allApk ? 'Выборочно и все приложения' : phone.active && !phone.legacy ? 'Выборочно' : 'Проверка при выборе приложений'}</dd>
+        </dl>
+      </section>
+
+      {#if phone.request}
+        <section>
+          <h2 class="mb-2 font-medium">Черновик в чате</h2>
+          <blockquote class="max-h-28 overflow-y-auto border-l-2 border-teal-600 pl-3 whitespace-pre-wrap text-neutral-300">{phone.request}</blockquote>
+          {#if !phone.allApps && needsRostics(phone.request, phone.apps)}
+            <p class="mt-2 text-amber-200">Выберите официальный Rostic’s. Если его нет в списке или экран не распознан, проверить цены не получится.</p>
+          {/if}
+          <p class="mt-2 text-xs text-neutral-400">Отправьте просьбу вручную после возврата в чат.</p>
+        </section>
+      {/if}
+
+      {#if phone.active}
+        <section>
+          <h2 class="mb-2 font-medium">Разрешённые приложения</h2>
+          {#if phone.allApps}
+            <p class="text-teal-200">Все приложения, включая новые · один пакет на запрос</p>
+          {:else}
+          <ul class="flex flex-wrap gap-2">
+            {#each phone.apps as app}
+              <li class="rounded-xl bg-teal-500/10 px-3 py-2 text-teal-200">{app}</li>
+            {:else}
+              <li class="text-neutral-400">Список пуст</li>
+            {/each}
+          </ul>
+          {/if}
+        </section>
+      {/if}
+
+      {#if !phone.active && !phone.pending}
+        <section class="space-y-3">
+          <h2 class="font-medium">Как включить доступ</h2>
+          <ol class="list-decimal space-y-2 pl-5 text-neutral-300 marker:text-teal-300">
+            <li>В настройках Android откройте «Специальные возможности» (Accessibility) и включите службу Secretary.</li>
+            <li>Вернитесь сюда, выберите режим и подтвердите доступ на телефоне.</li>
+          </ol>
+          <label class="flex min-h-11 items-center justify-between gap-3 rounded-xl bg-neutral-900 px-3">
+            Все приложения
+            <input type="checkbox" role="switch" class="size-6 accent-teal-300" bind:checked={all}
+              disabled={!available || !phone.allApk || !phone.allHost} />
+          </label>
+          {#if !phone.allHost || !phone.allApk}
+            <p class="text-xs text-neutral-400">Для режима «Все приложения» обновите { !phone.allHost ? 'Host' : 'APK' }. Выборочный режим доступен с совместимым APK.</p>
+          {/if}
+          <p class="text-neutral-300">{all ? 'Любое приложение, включая новые установки. Один пакет на запрос. Список приложений не передаётся.' : 'Только выбранные приложения. Host получит имена пакетов.'} На один запрос. Только безопасные элементы. Без паролей, оплаты и системных разрешений.</p>
+          <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
+            disabled={!available || (all && (!phone.allHost || !phone.allApk))} onclick={() => {
+              const mode = all ? 'all' : 'apps';
+              all = false;
+              onphone(mode);
+            }}>{all ? 'Подтвердить на телефоне' : 'Выбрать приложения'}</button>
+        </section>
+      {:else if phone.active && !phone.pending}
+        <p class="text-neutral-400">Чтобы изменить список или выдать доступ заново, нажмите «Стоп», затем выберите приложения.</p>
+      {/if}
+
+      <button class="min-h-12 w-full rounded-xl border border-neutral-700 font-medium" onclick={() => onphone('chat')}>Вернуться в чат</button>
+    </div>
+  </div>
+</div>

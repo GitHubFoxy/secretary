@@ -1,16 +1,32 @@
 package ru.scrtrbot.app
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Color
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.view.Gravity
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo as Window
+import android.widget.Button
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ActionService : AccessibilityService() {
     companion object {
@@ -18,18 +34,90 @@ class ActionService : AccessibilityService() {
             private set
     }
 
+    private val reader = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
-    private var pending: ((AccessibilityEvent?) -> Unit)? = null
+    private var pending: ((AccessibilityEvent) -> Unit)? = null
     private var finish: ((String) -> Unit)? = null
+    private var revoke: (() -> Unit)? = null
+    private var stop: Button? = null
+    private data class Snapshot(
+        val pkg: String, val window: Int, val elements: List<ControlElement>,
+        val catalog: PublicScreen? = null, val demo: CouponScreen? = null
+    ) {
+        fun verifies(command: ControlCommand, after: Snapshot): Boolean {
+            if (pkg != after.pkg || window != after.window) return false
+            return when {
+                catalog != null && after.catalog != null -> catalog.verifies(command, after.catalog)
+                demo != null && after.demo != null -> demo.verifies(command, after.demo)
+                else -> false
+            }
+        }
+    }
 
-    override fun onServiceConnected() { current = this }
-    val disconnectListeners = mutableSetOf<() -> Unit>()
+    private var snapshot: Pair<String, Snapshot>? = null
+    @Volatile private var windowVersion = 0L
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onInterrupt()
+    }
+
+    override fun onServiceConnected() {
+        current?.onInterrupt()
+        current = this
+        serviceInfo = serviceInfo.apply { eventTypes = 0 }
+    }
+
+    fun unlocked(): Boolean {
+        val lock = getSystemService(KeyguardManager::class.java)
+        return current === this && getSystemService(PowerManager::class.java).isInteractive &&
+            !lock.isKeyguardLocked && !lock.isDeviceLocked &&
+            getSystemService(AccessibilityManager::class.java)
+                .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+                .any { it.resolveInfo.serviceInfo.packageName == packageName &&
+                    it.resolveInfo.serviceInfo.name == ActionService::class.java.name }
+    }
+
+    fun beginConsent(disconnected: () -> Unit): Boolean {
+        if (revoke != null || !unlocked()) return false
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        revoke = disconnected
+        return true
+    }
+
+    fun showStop(): Boolean {
+        if (!unlocked() || revoke == null) return false
+        val button = Button(this).apply {
+            text = "Secretary · СТОП"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(160, 12, 24))
+            setOnClickListener { onInterrupt() }
+        }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END }
+        try {
+            getSystemService(WindowManager::class.java).addView(button, params)
+        } catch (_: WindowManager.BadTokenException) { return false }
+          catch (_: SecurityException) { return false }
+        stop = button
+        serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
+        return true
+    }
+
+    fun stopControl() {
+        revoke = null
+        snapshot = null
+        finish?.invoke("unverified")
+        unregisterReceiver(screenOff)
+        stop?.let { getSystemService(WindowManager::class.java).removeViewImmediate(it) }
+        stop = null
+        if (current === this) serviceInfo = serviceInfo.apply { eventTypes = 0 }
+    }
 
     private fun disconnect() {
         if (current === this) current = null
         onInterrupt()
-        disconnectListeners.toList().forEach { it() }
-        disconnectListeners.clear()
     }
     override fun onUnbind(intent: Intent): Boolean {
         disconnect()
@@ -37,82 +125,201 @@ class ActionService : AccessibilityService() {
     }
     override fun onDestroy() {
         disconnect()
+        reader.shutdownNow()
         super.onDestroy()
     }
-    override fun onInterrupt() { finish?.invoke("unverified") }
-    override fun onAccessibilityEvent(event: AccessibilityEvent) { pending?.invoke(event) }
+    override fun onInterrupt() { revoke?.invoke() }
 
-    private fun unlocked() = getSystemService(PowerManager::class.java).isInteractive &&
-        !getSystemService(KeyguardManager::class.java).isKeyguardLocked
-
-    fun execute(activity: MainActivity, pkg: String, action: String, reply: (String) -> Unit) {
-        if (finish != null || !unlocked()) return reply("blocked")
-        val open = action == "open"
-        val up = when (action) {
-            "swipe_up", "scroll_down" -> true
-            "swipe_down", "scroll_up", "open" -> false
-            else -> return reply("blocked")
+    override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (revoke == null) return
+        if (!unlocked()) return onInterrupt()
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED &&
+            (Build.VERSION.SDK_INT < 28 || event.windowChanges and
+                (AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or AccessibilityEvent.WINDOWS_CHANGE_FOCUSED or
+                    AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0)) {
+            snapshot = null
+            windowVersion++
         }
-        fun done(status: String) {
+        guarded { pending?.invoke(event) }
+    }
+
+    private fun root(pkg: String? = null): AccessibilityNodeInfo? {
+        val window = windows.singleOrNull { it.type == Window.TYPE_APPLICATION } ?: return null
+        if (!window.isActive || !window.isFocused) return null
+        val root = rootInActiveWindow ?: return null
+        return root.takeIf { it.windowId == window.id && it.refresh() && (pkg == null || it.packageName == pkg) }
+    }
+
+    internal fun execute(
+        activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
+        authorized: () -> Boolean, canLeave: (String) -> Boolean,
+        reply: (String, String?, List<ControlElement>) -> Unit
+    ) {
+        fun valid() = unlocked() && stop?.isShown == true && authorized() && System.currentTimeMillis() < expires
+        if (finish != null || !valid()) return reply("blocked", null, emptyList())
+        val previous = snapshot
+        snapshot = null
+        val version = windowVersion
+        val cancelled = AtomicBoolean()
+        fun done(status: String, screen: Snapshot? = null) {
+            if (cancelled.getAndSet(true)) return
             handler.removeCallbacksAndMessages(null)
             pending = null
             finish = null
-            reply(status)
+            if (current === this && stop != null && serviceInfo.eventTypes != AccessibilityEvent.TYPE_WINDOWS_CHANGED)
+                serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
+            if (screen != null) snapshot = UUID.randomUUID().toString() to screen
+            reply(status, snapshot?.first, screen?.elements.orEmpty())
         }
-        finish = ::done
-        handler.postDelayed({
-            if (open && unlocked() && rootInActiveWindow?.packageName == pkg) done("verified")
-            else done("unverified")
-        }, if (open) 8000L else 2800L)
-        if (open) {
-            val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return done("blocked")
-            pending = {
-                if (unlocked() && rootInActiveWindow?.packageName == pkg) done("verified")
+        finish = { done(it) }
+        handler.postDelayed({ done("unverified") }, (expires - System.currentTimeMillis()).coerceIn(1, 4500))
+
+        // A slow accessibility provider must never queue STOP behind a tree traversal.
+        fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit) {
+            fun live() = !cancelled.get() && System.currentTimeMillis() < expires
+            reader.execute {
+                if (!live()) return@execute
+                try {
+                    val root = root(pkg)
+                    val catalog = if (root != null && app != null) PublicWindow(root, pkg, ::live) else null
+                    val demo = if (root != null && pkg == DEMO) CouponWindow(root) else null
+                    val screen = when {
+                        root == null -> null
+                        catalog != null -> catalog.read()?.let { Snapshot(pkg, it.window, it.elements, catalog = it) }
+                            ?: if (command.action == "open") Snapshot(pkg, root.windowId, emptyList()) else null
+                        demo != null -> demo.read()?.let { Snapshot(pkg, it.window, it.elements, demo = it) }
+                        else -> Snapshot(pkg, root.windowId, emptyList())
+                    }
+                    if (!live()) return@execute
+                    val current = screen?.takeIf { root(pkg)?.windowId == it.window }
+                    handler.post {
+                        if (!cancelled.get()) guarded { consume(current, catalog, demo) }
+                    }
+                } catch (_: RuntimeException) {
+                    handler.post { done("unverified") }
+                }
             }
-            try {
-                startActivity(intent)
-                if (finish != null) handler.postDelayed({ pending?.invoke(null) }, 800)
-            } catch (_: android.content.ActivityNotFoundException) { done("blocked") }
-              catch (_: SecurityException) { done("blocked") }
-            return
+        }
+
+        // Only observations are polled. Never resubmit an action, even after an uncertain result.
+        fun observe(before: Snapshot? = null) {
+            if (!valid() || before != null && version != windowVersion) return done("unverified")
+            val started = windowVersion
+            read { screen, _, _ ->
+                if (!valid() || before != null && version != windowVersion) return@read done("unverified")
+                if (screen != null && started == windowVersion && (before == null || before.verifies(command, screen)))
+                    return@read done("verified", if (app != null || pkg == DEMO) screen else null)
+                handler.postDelayed({ guarded { observe(before) } }, 120)
+            }
         }
 
         fun swipe() {
-            val root = rootInActiveWindow
-            if (!unlocked() || root?.packageName != pkg) return done("blocked")
+            if (!valid()) return done("blocked")
+            val root = root(pkg) ?: return done("blocked")
             val bounds = Rect().also { root.getBoundsInScreen(it) }
             if (bounds.isEmpty) return done("blocked")
-            val x = bounds.exactCenterX()
-            val y = bounds.exactCenterY()
-            val distance = bounds.height() * (if (action.startsWith("scroll")) 0.27f else 0.15f)
-            val delta = if (up) distance else -distance
-            val path = Path().apply { moveTo(x, y + delta); lineTo(x, y - delta) }
-            val duration = if (action.startsWith("scroll")) 550L else 180L
-            val gesture = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
+            val gesture = gesture(bounds, command.action)
             val start = SystemClock.uptimeMillis()
+            val initial = windowVersion
             var completed = false
             var scrolled = false
-            val check: (AccessibilityEvent?) -> Unit = { event ->
-                if (event?.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED &&
-                    event.eventTime >= start && event.packageName == pkg && event.windowId == root.windowId) scrolled = true
-                if (completed && scrolled && unlocked() && rootInActiveWindow?.packageName == pkg) done("verified")
+            fun check() {
+                if (initial != windowVersion || !valid()) done("unverified")
+                else if (completed && scrolled && root(pkg)?.windowId == root.windowId) done("verified")
             }
-            pending = check
+            val listener: (AccessibilityEvent) -> Unit = { event ->
+                if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED && event.eventTime >= start &&
+                    event.packageName == pkg && event.windowId == root.windowId) scrolled = true
+                check()
+            }
+            pending = listener
+            serviceInfo = serviceInfo.apply { eventTypes = eventTypes or AccessibilityEvent.TYPE_VIEW_SCROLLED }
             val callback = object : GestureResultCallback() {
                 override fun onCompleted(gesture: GestureDescription) {
                     completed = true
-                    if (pending === check) check(null)
+                    if (pending === listener) guarded { check() }
                 }
                 override fun onCancelled(gesture: GestureDescription) {
-                    if (pending === check) done("unverified")
+                    if (pending === listener) done("unverified")
                 }
             }
-            if (!dispatchGesture(gesture, callback, handler)) done("blocked")
+            if (!valid() || root(pkg)?.windowId != root.windowId || !dispatchGesture(gesture, callback, handler))
+                done("blocked")
         }
-        // Return to the previous task, then re-check the actual window before touching it.
-        if (MainActivity.resumed === activity && activity.moveTaskToBack(true)) {
-            handler.postDelayed({ swipe() }, 500)
-        } else swipe()
+
+        guarded {
+            when {
+                command.action == "open" -> {
+                    val source = root()?.packageName?.toString() ?: return@guarded done("blocked")
+                    if (!canLeave(source)) return@guarded done("blocked")
+                    val intent = packageManager.getLaunchIntentForPackage(pkg)
+                    if (intent?.component?.packageName != pkg || app != null && intent.component != app.component || !valid()) return@guarded done("blocked")
+                    if (root(source) == null) return@guarded done("blocked")
+                    startActivity(intent)
+                    handler.postDelayed({ guarded { observe() } }, 250)
+                }
+                pkg != DEMO && app == null -> {
+                    if (MainActivity.resumed === activity && activity.moveTaskToBack(true))
+                        handler.postDelayed({ guarded { swipe() } }, 500)
+                    else swipe()
+                }
+                else -> {
+                    if (command.action != "inspect" && (previous == null || previous.first != command.screen))
+                        return@guarded done("blocked")
+                    read { screen, catalog, demo ->
+                        if (screen == null || version != windowVersion || !valid()) return@read done("blocked")
+                        if (command.action == "inspect") return@read done("verified", screen)
+                        if (screen != previous?.second) return@read done("blocked")
+                        if (screen.catalog != null && catalog != null && app != null) {
+                            val host = HostAddress.get(activity) ?: return@read done("blocked")
+                            reader.execute {
+                                val result = try {
+                                    catalog.perform(screen.catalog, command) {
+                                        !cancelled.get() && root(pkg)?.windowId == screen.window &&
+                                            SelectedApp.resolve(activity, pkg) == app && unlocked() &&
+                                            HostAddress.get(activity) == host && version == windowVersion &&
+                                            System.currentTimeMillis() < expires && !cancelled.get()
+                                    }
+                                } catch (_: RuntimeException) { null }
+                                handler.post {
+                                    if (!cancelled.get()) guarded {
+                                        when (result) {
+                                            true -> observe(screen)
+                                            false -> done("blocked")
+                                            null -> done("unverified")
+                                        }
+                                    }
+                                }
+                            }
+                            return@read
+                        }
+                        if (screen.demo == null || demo == null || !demo.perform(screen.demo, command) {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }) return@read done("blocked")
+                        handler.postDelayed({ guarded { observe(screen) } }, 150)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun guarded(action: () -> Unit) {
+        try {
+            action()
+        } catch (_: RuntimeException) {
+            // Accessibility nodes can disappear while Android is servicing a request.
+            finish?.invoke("unverified")
+        }
+    }
+
+    private fun gesture(bounds: Rect, action: String): GestureDescription {
+        val x = bounds.exactCenterX()
+        val y = bounds.exactCenterY()
+        val scroll = action.startsWith("scroll")
+        val distance = bounds.height() * (if (scroll) 0.27f else 0.15f)
+        val delta = if (action == "swipe_up" || action == "scroll_down") distance else -distance
+        val path = Path().apply { moveTo(x, y + delta); lineTo(x, y - delta) }
+        return GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, if (scroll) 550L else 180L)).build()
     }
 }

@@ -285,3 +285,20 @@ test('удалённый чат получает кадры без загруз�
     expect(command.files).toEqual([]);
   }
 });
+
+test('Android v3 не переносит согласие в повтор после потери ACK и в очередь отправки', async () => {
+  const frames = [];
+  const delivery = createDelivery({onChange(){}, supportsReceipts:()=>true, request:async frame => {
+    frames.push(frame);
+    if (frames.length === 1) {
+      delivery.setReady(false);
+      setTimeout(() => delivery.setReady(true), 0);
+      throw Object.assign(Error('offline'), {disconnected:true});
+    }
+  }});
+  const send = id => delivery.send({id,sessionId:1,text:'Каталог',images:[]}, 'original');
+  await Promise.all([send('a'), send('b')]);
+  expect(frames.map(f => [f.clientMessageId,f.androidRegistration])).toEqual([
+    ['a','original'], ['a',undefined], ['b',undefined],
+  ]);
+});

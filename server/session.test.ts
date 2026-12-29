@@ -1,6 +1,7 @@
 import {prepareFolder} from './new-folder';
 import {existsSync,symlinkSync} from 'node:fs';
-import { createDispatcher } from './mcp-dispatcher';
+import { createDispatcher, dispatcherFor } from './mcp-dispatcher';
+import { AndroidActions } from './android';
 import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { CALL_PROMPT } from './persona';
 import { VoiceCalls } from './calls';
@@ -4329,4 +4330,45 @@ test('Новая папка на Node до создания Specialist, отка
   await create({parentId:s.id,folder:'/Users/u/worker'});
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
+});
+
+test('Android v4: чужая вкладка, повтор сообщения, старое согласие и steer не дают доступа', async () => {
+  const {sessions,calls,db} = setup();
+  const main = sessions.get(1);
+  const android = new AndroidActions();
+  main.androidActions = android;
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const tab = (_:object) => {};
+  const register = () => android.register(phone,[],4,true)!.registration;
+  const send = (peer:typeof tab,androidRegistration:string,id=crypto.randomUUID()) =>
+    main.send('Проверь каталог',[],false,false,undefined,[],id,undefined,false,{peer,androidRegistration,steer:true});
+  const mcp = dispatcherFor(sessions,1,{android},{reauthorize() {}});
+  const info = () => mcp.execute('android_action',{action:'capabilities'});
+  const old = register();
+  const lost = crypto.randomUUID();
+  send(tab,old,lost);
+  calls[0].start();
+  expect(await info()).toMatchObject({available:false,installed:[]});
+  calls[0].answer('Нет доступа');
+  await tick();
+  const registration = register();
+  send(phone,registration,lost);
+  expect(calls).toHaveLength(1);
+  send(phone,old);
+  calls[1].start();
+  expect(await info()).not.toHaveProperty('allApps');
+  calls[1].answer('Нет доступа');
+  await tick();
+  send(phone,registration);
+  calls[2].start();
+  expect(await info()).toMatchObject({available:true,allApps:true,installed:[],registration});
+  calls[2].options.onSteer!(async (_,dispatch) => { dispatch(); return 'accepted'; });
+  send(phone,registration);
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  await tick();
+  expect(await info()).not.toHaveProperty('allApps');
+  calls[2].answer('Готово');
+  await tick();
+  db.close();
 });

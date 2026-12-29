@@ -1,6 +1,8 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
+  import {phoneRequest, phoneRoute} from './phone-request.js';
+  import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -456,6 +458,7 @@
       chatCard = null;
       memoryCard = null;
       pendingNodes = undefined;
+      phoneHost = phoneAllHost = false;
       android.reset();
       geo.connect(null);
       clearTimeout(attemptTimer);
@@ -466,9 +469,28 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
-  let androidStatus = '';
-  const android = androidActions(Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null,
-    connection.request, status => androidStatus = status);
+  let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
+  let phoneState = {active:false, pending:false, apps:[], ready:false};
+  const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
+  androidPlugin?.controlInfo().then(info => phoneAllApk = info?.allApps === true).catch(() => {});
+  const android = androidActions(androidPlugin,
+    connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
+  $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+    request:current?.secretary && phoneRequest(message) ? message.trim() : '',
+    eligible:!!current?.secretary && !voiceMode && !readOnly};
+  $: if (!profileOpen) profilePhone = false;
+  function openPhone() {
+    profilePhone = true;
+    openProfile();
+  }
+  function onphone(mode) {
+    if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
+    if (mode === 'chat') { profileOpen = false; return; }
+    if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
+      androidStatus = '';
+      android.configure(mode);
+    }
+  }
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
   let loadDiagnostics = null;
@@ -581,6 +603,7 @@
     if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
+      android.leaveSession();
       showError();
       if (selected !== null) drafts.save(selected);
       chatCard = null;
@@ -657,6 +680,7 @@
       }
       return;
     }
+    if (msg.type === 'android_revoke') return android.revokedByHost(msg.registration);
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'toolResult') {
@@ -685,6 +709,8 @@
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      phoneHost = msg.androidControl === 3;
+      phoneAllHost = msg.androidAllApps === true;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
@@ -817,6 +843,15 @@
     const text = video ? '' : message.trim();
     if (!text && !attachments.length) return;
     showError();
+    const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
+      current.status === 'running' || !!queue.length);
+    if (route) {
+      if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
+      if (route === 'profile') { openPhone(); return; }
+      onphone(route);
+      message = ''; scheduleDraft(''); drafts.save(selected);
+      return;
+    }
     if (attachments.length && !canAttach) {
       showError('Изображения на удалённой машине доступны только для Codex');
       return;
@@ -850,7 +885,9 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    await delivery.send(sent);
+    const grant = !video && current.secretary && !immediate && !attachments.length && connected
+      ? android.takeMessageRegistration() : undefined;
+    await delivery.send(sent, grant);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
@@ -924,6 +961,7 @@
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
+        if (phoneCommand(item.text)) throw Error('Откройте «Управление телефоном» в профиле');
         const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
@@ -935,6 +973,9 @@
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
+        }
+        if (phoneCommand(transcript)) {
+          throw Error('Откройте «Управление телефоном» в профиле');
         }
         if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
@@ -1311,6 +1352,7 @@
   <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
+    initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}
@@ -1385,6 +1427,9 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
+      {#if current?.secretary && !voiceMode}
+        <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openPhone(); }}>Управление телефоном →</button>
+      {/if}
       {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
       {:else if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
@@ -1454,7 +1499,7 @@
           {#if chatCard && current?.secretary}
             {#key chatCard}<OwnerCard onopen={openShortcut} card={chatCard} request={cmd=>connection.request(cmd)} close={()=>chatCard=null} calling={voiceMode}/>{/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

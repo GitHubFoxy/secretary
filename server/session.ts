@@ -56,6 +56,7 @@ function repeatedIntro(turn: ActiveTurn, text: string) {
 }
 
 type ActiveTurn = {
+  android?: AbortController;
   unrestrictedCodex?: boolean;
   returnPrimary?: boolean;
   delegationIntro?: string;
@@ -94,6 +95,8 @@ type ActiveTurn = {
   reply?: { cursor: number; seenAt?: number; receipt?: PromiseWithResolvers<boolean> };
   limit?: { resetsAt?: number };
 };
+
+type AndroidGrant = (turn:AbortSignal | undefined) => void;
 
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
@@ -141,13 +144,14 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
-  private direct = new WeakSet<Message>();
+  private direct = new WeakMap<Message, AndroidGrant | undefined>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
   private stopped = false;
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
+  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'revokeControl'>;
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
@@ -166,8 +170,12 @@ export class Session {
     private allowCodexSkills: () => boolean = () => false,
     private canSendImages: () => boolean = () => false,
   ) {
-    this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
-      row.node_id === null && row.status === 'interrupted');
+    this.queue = new MessageQueue(db, row.id, (event, cursor) => {
+      // Consent can arrive while a clarification is waiting for its receipt.
+      if ('mode' in event && event.mode === 'steer' && 'plainMessage' in event && event.plainMessage)
+        this.revokeAndroidAccess();
+      this.publish(event, cursor);
+    }, row.node_id === null && row.status === 'interrupted');
   }
 
   get busy() { return !!this.turn; }
@@ -221,6 +229,30 @@ export class Session {
     const page = weekly(this.db, this.facts.afterEvent(this.id), before);
     this.turn?.memoryEvents?.retrieved(page.steps.flatMap(s => s.text ? [{value:s.text}] : []));
     return page;
+  }
+
+  private revokeAndroidAccess() {
+    this.turn?.android?.abort();
+    this.androidActions?.revokeControl();
+  }
+
+  // Harnesses discover tools before acceptance. Only androidTurn authorizes execution.
+  get androidDiscovery() {
+    const turn = this.turn;
+    return !!turn && !turn.voice && turn.items.length === 1 && !!turn.items[0].ownerInput && turn.items[0].mode !== 'steer';
+  }
+
+  get androidTurn() {
+    const item = this.acceptedItem;
+    const turn = this.turn;
+    if (!turn || this.id !== SECRETARY_ID || !item || !this.androidDiscovery || this.requestSource !== item.id || turn.userInterrupt) return;
+    if (!turn.android) {
+      const android = turn.android = new AbortController();
+      const revoke = () => android.abort();
+      turn.stop.signal.addEventListener('abort', revoke, {once:true});
+      turn.interrupt.signal.addEventListener('abort', revoke, {once:true});
+    }
+    return turn.android.signal;
   }
 
   get requestSource() {
@@ -540,7 +572,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer; androidRegistration?:unknown} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -578,6 +610,8 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
+    if (ownerInput && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
+      this.revokeAndroidAccess();
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
     if(ownerInput){
@@ -619,6 +653,7 @@ export class Session {
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
       })();
       if (events) {
+        if (ownerInput && !voice && !callId) this.revokeAndroidAccess();
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
         if(shortcut) direct!({type:'ownerShortcut',callId,...shortcut});
@@ -648,7 +683,13 @@ export class Session {
     if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
-        !voice && !callId && !independentVoice) this.direct.add(message);
+        !voice && !callId && !independentVoice) {
+      const reserve = direct && typeof ownerInput === 'object'
+        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+      this.direct.set(message,reserve);
+    } else if (peer && typeof ownerInput === 'object') {
+      this.androidActions?.prepareTurn(peer,ownerInput.androidRegistration)?.(undefined);
+    }
     if (cleared) this.publish({type:'draftChanged', ...cleared});
     if (resetContext) {
       this.clearResume();
@@ -897,38 +938,46 @@ export class Session {
     const token = ++this.checking;
     const pending = this.switchOffer;
     const { items, delay } = this.queue.select(pending ? 'next' : mode, pending?.queueId);
-    if (delay) return this.scheduleRetry(items, delay);
-    if (!items.length) {
-      if (!this.queue.length) return;
-      if (this.info.status !== 'interrupted') this.setStatus('interrupted');
-      return;
-    }
-    const source = this.switches?.source(this.row);
-    if (!this.switches || this.row.node_id !== null || (!source && !pending && !this.switches.requiresRoute(this.row))) return this.runTurn(items,false);
-    const item = items[0];
-    const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
-      !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&
-      this.switches?.source(this.row) === source;
-    const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
-      !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
-      !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
-    this.probing = true;
-    const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
-    if (token === this.checking) this.probing = false;
-    if (!result) return;
-    if (!valid()) {
-      if ('release' in result) result.release();
-      return;
-    }
-    if ('delay' in result) {
-      this.setStatus('interrupted');
-      if (result.delay) this.scheduleRetry([item],result.delay);
-      else this.queue.publishQueue();
-      return;
-    }
+    // Take the reservation before any asynchronous model check. A later selection
+    // of the same queue item must not inherit the original socket's authority.
+    const grant = items.length === 1 ? this.direct.get(items[0]) : undefined;
+    if (grant) this.direct.set(items[0],undefined);
     try {
-      await this.runTurn([item],false,result);
-    } finally { result.release(); }
+      if (delay) return this.scheduleRetry(items, delay);
+      if (!items.length) {
+        if (!this.queue.length) return;
+        if (this.info.status !== 'interrupted') this.setStatus('interrupted');
+        return;
+      }
+      const source = this.switches?.source(this.row);
+      if (!this.switches || this.row.node_id !== null || (!source && !pending && !this.switches.requiresRoute(this.row))) return await this.runTurn(items,false,undefined,grant);
+      const item = items[0];
+      const valid = () => this.checking === token && !this.turn && !this.stopped && !this.deleted &&
+        !this.revoked && !this.cancelled() && !this.nextModel && this.queue.has(item) && !this.info.orphaned_worker &&
+        this.switches?.source(this.row) === source;
+      const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
+        !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
+        !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
+      this.probing = true;
+      const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
+      if (token === this.checking) this.probing = false;
+      if (!result) return;
+      if (!valid()) {
+        if ('release' in result) result.release();
+        return;
+      }
+      if ('delay' in result) {
+        this.setStatus('interrupted');
+        if (result.delay) this.scheduleRetry([item],result.delay);
+        else this.queue.publishQueue();
+        return;
+      }
+      try {
+        await this.runTurn([item],false,result,grant);
+      } finally { result.release(); }
+    } finally {
+      grant?.(undefined);
+    }
   }
 
   private isolatedPilot(item: Message | undefined, run:Turn, direct:boolean, startedAt: number) {
@@ -965,7 +1014,7 @@ export class Session {
   }
 
   // Message turns and compaction share one lifecycle; compaction has no queued messages or parent report.
-  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}) {
+  private async runTurn(items: Message[], compact: boolean, selection?:{route:Route;substitute:boolean;expiresAt:number}, grant?:AndroidGrant) {
     const substitute = selection?.substitute;
     const target = substitute ? {
       ...this.row, harness:selection.route.harness, model:selection.route.model,
@@ -988,6 +1037,8 @@ export class Session {
     }
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    // Queue recovery and restart cannot recreate the socket capability.
+    const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
@@ -1133,6 +1184,7 @@ export class Session {
                 .run(this.id, turn.route);
           },items[0]?.id,review);
           turn.delivery = 'accepted';
+          acceptAndroid?.(this.androidTurn);
           if (substitute) {
             this.row.harness_session_id = null;
             this.switches?.changed();
@@ -1223,6 +1275,7 @@ export class Session {
           }
         } else completed = await run(options, text, images);
       } finally {
+        turn.android?.abort();
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {

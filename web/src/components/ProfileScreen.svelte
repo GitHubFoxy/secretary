@@ -1,6 +1,7 @@
 <script>
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
+  import PhoneControl from './PhoneControl.svelte';
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
@@ -20,6 +21,7 @@
 
   let {
     connected = false,
+    initialPhone = false, phone, onphone,
     realtime,
     initialScreen = 'main', callActive = false,
     showProgress, onchangeprogress,
@@ -112,6 +114,8 @@
   {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
     <SwitchSettings pair={currentAgent} {request} {connected} onback={() => initialAgent != null ? onback() : (screen = 'main')} />
   {/key}
+{:else if initialPhone || screen === 'phone'}
+  <PhoneControl {phone} {connected} {onphone} onback={() => initialPhone ? onphone('chat') : (screen = 'main')} />
 {:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
@@ -228,6 +232,9 @@
               <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
                 class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
             </label>
+            {#if phone}
+              {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => (screen = 'phone'))}
+            {/if}
             {#if Capacitor.isNativePlatform()}
             {#if Capacitor.isPluginAvailable('ApkUpdate')}
               {@render row('Обновление приложения', null, () => (screen = 'apk'))}
