@@ -56,7 +56,7 @@ export function realtimeCall(api, context, update, fail) {
     interruptLocal();
     if (turnId) closedLocal.add(turnId);
     if (!pending && !output.playing && !localTurn) return;
-    const cancelLocal = localTurn === turnId && !!turnId;
+    const cancelLocal = !!localTurn && !!turnId;
     localTurn = undefined;
     pending = finished = first = false;
     const heard = output.heard;
@@ -127,6 +127,7 @@ export function realtimeCall(api, context, update, fail) {
     }
     if (kind === 'secretaryAudio') {
       if (!id || closedLocal.has(id) || (localTurn && id !== localTurn)) return;
+      if (parentTurnId) localTurn = id;
       openLocal.add(id);
       deferred.push(audio);
       flushLocal();
@@ -256,7 +257,7 @@ export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, be
       }
       return;
     }
-    if (!vad.silence) lastVoice = performance.now();
+    if (!vad.silence && !vad.weakGap) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();

@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { realtimeCall } from './realtime-call.js';
+import { realtimeCall, voiceInput } from './realtime-call.js';
 import { realtimeTransport } from './realtime-transport.js';
 
 const silence = new Float32Array(600);
@@ -608,4 +608,40 @@ test('тишина внутри последнего окна учитывает
     }
     m.call.stop();
   }
+});
+
+for(const fast of [true,false]) test('Начало речи в паузе между пакетами Piper сохраняет перебивание, Fast '+fast,()=>{
+  const m=mock({mode:'cascade'});
+  m.feed(speech,16);
+  m.feed(silence,32);
+  const [turnId]=m.turns;
+  const packet=fast ? localChunk(turnId) : {...localChunk('report'),parentTurnId:turnId};
+  if(fast) m.receive({kind:'secretaryStart',turnId});
+  m.receive({kind:'done',turnId});
+  m.receive(packet);
+  m.context.currentTime=0.1;
+  m.sources[0].onended();
+  m.feed(silence,23);
+  m.context.currentTime+=0.575;
+  m.feed(speech,8);
+  m.receive(packet);
+  m.feed(speech,8);
+  m.feed(silence,32);
+  expect(m.commits).toBe(2);
+  expect(m.cancelled).toHaveLength(1);
+  expect(m.sources[1].stopped).toBe(true);
+  m.receive(packet);
+  expect(m.sources).toHaveLength(2);
+  m.call.stop();
+});
+
+test('Отброшенное отражение не смещает время последнего голоса',()=>{
+  let end;
+  const input=voiceInput({audio(){}},{begin:()=>'turn',speaking:()=>false,onLevel(){},commit:t=>end=t});
+  for(let i=0;i<20;i++) input.frame(speech);
+  const beforeGap=performance.now();
+  for(let i=0;i<20;i++) input.frame(silence);
+  input.frame(speech.map(x=>x/12));
+  for(let i=0;i<11;i++) input.frame(silence);
+  expect(end).toBeLessThanOrEqual(beforeGap);
 });

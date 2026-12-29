@@ -67,7 +67,10 @@ export function voiceActivity(state, rms, speaking, voiced = true, hiss = false)
   const active = voiced && rms > threshold;
   const rate = rms < state.noise ? 0.25 : VAD.noiseRate;
   const noise = active || speaking ? state.noise : state.noise + (rms - state.noise) * rate;
-  const continuous = active ? (speaking === state.speaking ? state.continuous : 0) + VAD.window : 0;
+  // Playback can resume between PCM packets while a new utterance is
+  // already in progress. Never carry playback echo into the quiet mode.
+  const resume = speaking && !state.speaking && state.continuous >= 75;
+  const continuous = active ? (speaking === state.speaking || resume ? state.continuous : 0) + VAD.window : 0;
   // A single weak pitch window surrounded by silence can be a reflection.
   // Wait for the next window before restoring the gap: speech may resume
   // even in the final 25 ms. Never discount a frame while interrupting.
