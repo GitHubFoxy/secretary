@@ -41,7 +41,7 @@ def main():
     with (package / 'window.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         deadline = time.monotonic() + args.seconds
-        db = sqlite3.connect(args.database.resolve(strict=True).as_uri()+'?mode=ro', timeout=2)
+        db = sqlite3.connect(args.database.resolve(strict=True).as_uri()+'?mode=ro', uri=True, timeout=2)
         last = None
         while time.monotonic() < deadline:
             if not unused((package / 'rollout.log').read_text()) or (package / 'at-stop-secretary.sqlite').exists():
