@@ -11,6 +11,9 @@ private val dishes = listOf(
     "Баскет", "Бакет", "Баскет дуэт", "Комбо", "Ролл", "Картофель фри", "Картофель по-деревенски",
     "Картофель фри малый", "Картофель фри стандартный", "Картофель фри большой", "Фри",
     "Соус", "Сырный соус", "Соус сырный", "Чесночный соус", "Соус барбекю", "Кетчуп",
+    "Картофель", "Лимонад", "Куриный ролл", "Большой бургер", "Яблочный сок", "Пирожок",
+    "Морс", "Рис", "Грибной суп", "Сырные палочки", "Какао", "Луковые кольца", "Томатный сок",
+    "Куриный суп", "Капучино", "Вишнёвый пирог", "Суп", "Сок", "Пирог", "Пицца", "Паста",
     "Напиток", "Кола", "Вода", "Кофе", "Чай", "Мороженое"
 ).associateBy { it.lowercase() }
 
@@ -37,28 +40,56 @@ private fun servingName(value: String): String? {
     return "$name ${match.groupValues[1]} шт."
 }
 
-internal fun parseMenu(text: String): List<Pair<String, Int>> {
-    if (text.length > 4096) return emptyList()
-    val result = linkedMapOf<String, Int>()
-    var pending = ""
-    for (raw in text.lineSequence()) {
+internal data class MenuLine(val text: String, val reliable: Boolean = true)
+
+private val headings = setOf("меню", "меню • открыто", "каталог", "купоны", "все купоны", "акции")
+private val privateMarker = Regex(
+    """профил|аккаунт|заказ|телеф|номер|адрес|достав|корзин|итог|оплат|баланс|карт[аы]|имя|код|почт|защищ|profile|phone|order|@|[\u200b-\u200f\u202a-\u202e\u2066-\u2069]"""
+)
+private val phone = Regex("""(?:\d[ ()+.-]*){7}|\d{5}|\+ *[78] *[(0-9]""")
+private val standalonePrice = Regex("""[0-9]+ *(?:₽|р\.?|руб\.?)""")
+
+internal fun parseMenu(text: String) = parseMenu(text.lines().map { MenuLine(it) })
+
+internal fun parseMenu(lines: List<MenuLine>): List<Pair<String, Int>> {
+    if (lines.sumOf { it.text.length } > 4096) return emptyList()
+    val result = linkedSetOf<Pair<String, Int>>()
+    var composition: MenuLine? = null
+    var couponHeader = false
+    for ((raw, reliable) in lines) {
         val line = spaces.replace(raw, " ").trim(' ').lowercase()
+        // Check before dropping even clipped or uncertain words.
+        if (privateMarker.containsMatchIn(line) || phone.containsMatchIn(line)) return emptyList()
         if (line.isEmpty()) continue
-        if (pending.isEmpty() && line in setOf("меню", "каталог", "купоны", "все купоны", "акции")) continue
-        val row = if (pending.isEmpty()) line.replaceFirst(coupon, "") else "$pending $line"
-        if (row.length > 160) return emptyList()
-        val price = rubles.find(row)
-        if (price == null) {
-            pending = row
+        val prefix = composition
+        composition = null
+        val inCoupon = couponHeader || coupon.containsMatchIn(line)
+        couponHeader = false
+        if (line.endsWith(',') || line.endsWith('+')) {
+            composition = MenuLine(line.replaceFirst(coupon, ""), reliable && inCoupon)
             continue
         }
-        val parts = row.substring(0, price.range.first).split(',', '+')
-        if (parts.size > 6) return emptyList()
-        val names = parts.map { servingName(it.trim(' ')) ?: return emptyList() }
+        if (!reliable || line in headings || standalonePrice.matches(line)) continue
+        val row = line.replaceFirst(coupon, "")
+        if (row.isEmpty()) {
+            couponHeader = true
+            continue
+        }
+        if (row.length > 160) continue
+        val price = rubles.find(row) ?: continue
+        val label = row.substring(0, price.range.first)
+        // Only a marked coupon list can wrap. A standalone amount never completes another row.
+        val wrapped = prefix != null && row == line && price.value.trimStart().first() in "·:"
+        if (wrapped && !prefix.reliable) continue
+        val parts = (if (wrapped) prefix.text + label else label).split(',', '+')
+        if (parts.size > 6) continue
+        val names = parts.mapNotNull { servingName(it.trim(' ')) }
+        if (names.size != parts.size) {
+            if (parts.size > 1) return emptyList()
+            continue
+        }
         val name = names.first() + names.drop(1).joinToString("") { ", " + it.lowercase() }
-        val amount = price.groupValues[1].toInt()
-        if (result.put(name, amount)?.let { it != amount } == true) return emptyList()
-        pending = ""
+        result.add(name to price.groupValues[1].toInt())
     }
-    return if (pending.isEmpty()) result.toList() else emptyList()
+    return result.toList()
 }

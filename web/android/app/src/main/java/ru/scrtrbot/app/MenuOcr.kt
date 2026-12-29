@@ -3,6 +3,8 @@ package ru.scrtrbot.app
 import android.content.Context
 import android.graphics.Bitmap
 import com.googlecode.tesseract.android.TessBaseAPI
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+import com.googlecode.tesseract.android.TessBaseAPI.PageIteratorLevel.RIL_WORD
 import java.io.Closeable
 import java.io.File
 import java.io.IOException
@@ -21,9 +23,8 @@ internal class MenuOcr(context: Context) : Closeable {
                 else bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList()
             try {
                 api.setImage(frame)
-                val text = api.getUTF8Text() ?: return emptyList()
-                val scores = api.wordConfidences() ?: return emptyList()
-                if (scores.isEmpty() || scores.any { it < 60 }) emptyList() else parseMenu(text)
+                api.getUTF8Text() ?: return emptyList()
+                parseMenu(recognizedLines(api, frame.height))
             } finally {
                 if (frame !== bitmap) frame.recycle()
                 api.clear()
@@ -34,6 +35,32 @@ internal class MenuOcr(context: Context) : Closeable {
             emptyList()
         } catch (_: LinkageError) {
             emptyList()
+        }
+    }
+
+    private fun recognizedLines(api: TessBaseAPI, height: Int): List<MenuLine> {
+        val iterator = api.resultIterator ?: return emptyList()
+        try {
+            val lines = mutableListOf<MenuLine>()
+            val words = StringBuilder()
+            var reliable = true
+            iterator.begin()
+            do {
+                val word = iterator.getUTF8Text(RIL_WORD) ?: return emptyList()
+                if (words.isNotEmpty()) words.append(' ')
+                words.append(word)
+                if (words.length > 256 || lines.size >= 100) return emptyList()
+                if (iterator.confidence(RIL_WORD) !in 60f..100f) reliable = false
+                if (iterator.isAtFinalElement(RIL_TEXTLINE, RIL_WORD)) {
+                    val bounds = iterator.getBoundingRect(RIL_TEXTLINE)
+                    lines.add(MenuLine(words.toString(), reliable && bounds.top > 0 && bounds.bottom < height))
+                    words.clear()
+                    reliable = true
+                }
+            } while (iterator.next(RIL_WORD))
+            return lines
+        } finally {
+            iterator.delete()
         }
     }
 
