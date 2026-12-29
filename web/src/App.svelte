@@ -1366,9 +1366,10 @@
       {#if current?.secretary && androidPlugin && connected && !voiceMode}
         <section class="mb-4 rounded-xl bg-neutral-900 p-4">
           <h3 class="font-semibold">Управление Android</h3>
-          <p class="mt-1 text-sm text-neutral-400">Выберите приложения на этом телефоне. Доступ действует до отключения или смены чата.</p>
-          <div class="mt-3 flex gap-3">
-            <button class="rounded-lg bg-white px-3 py-2 text-sm text-black" onclick={() => { settingsOpen = false; android.handle('/android on'); }}>Выбрать приложения</button>
+          <p class="mt-1 text-sm text-neutral-400">Включите «Действия Secretary» в специальных возможностях Android. Для одного текстового запроса выберите приложения. Остановить управление можно кнопкой СТОП поверх приложения.</p>
+          <div class="mt-3 flex flex-wrap gap-3">
+            <button class="rounded-lg bg-white px-3 py-2 text-sm text-black" onclick={() => { settingsOpen = false; android.handle('/android apps'); }}>Подключить приложения</button>
+            <button class="px-2 py-2 text-sm" onclick={() => { settingsOpen = false; android.handle('/android on'); }}>Жесты и Lab · до отключения</button>
             <button class="px-2 py-2 text-sm text-red-300" onclick={() => { settingsOpen = false; android.handle('/android off'); }}>Отключить</button>
           </div>
         </section>

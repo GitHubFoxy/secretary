@@ -1,20 +1,21 @@
 import {parseAndroid} from '../../server/android-command.js';
 
 export function androidActions(plugin, request, show) {
-  let enabled = false, generation = 0, token, registration;
+  let enabled = false, generation = 0, token, registration, apps;
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
   async function execute(frame, version) {
     try {
-      const demo = frame.target === 'rostics_demo';
-      if (demo) {
+      if (apps && !apps.includes(frame.target)) return {status:'blocked'};
+      const scoped = apps || frame.target === 'rostics_demo';
+      if (scoped) {
         const check = await request({type:'androidCheck', id:frame.id}, 3000);
         if (!check?.allowed || version !== generation || !enabled || Date.now() >= frame.expires)
           return {status:'blocked'};
       }
       const {status, screen, elements} = await plugin.execute({...frame, token});
-      if (demo && status === 'verified') {
+      if (scoped && status === 'verified') {
         if (!screen || !Array.isArray(elements)) return {status:'unverified'};
         return {status, screen, elements:elements.map(({id, label, actions}) => ({id, label, actions}))};
       }
@@ -24,7 +25,7 @@ export function androidActions(plugin, request, show) {
   function reset() {
     generation++;
     enabled = false;
-    token = registration = undefined;
+    token = registration = apps = undefined;
     return plugin?.disable();
   }
   function report(error) { show(error.message); }
@@ -42,25 +43,27 @@ export function androidActions(plugin, request, show) {
       if (version === generation) report(error);
     }
   }
-  async function configure(on) {
+  async function configure(mode) {
     if (!plugin) return show('Требуется APK с действиями Android');
-    if (!on) return revoke('Действия отключены');
+    if (mode === 'off') return revoke('Действия отключены');
     const disabled = reset();
     token = crypto.randomUUID();
     const version = generation;
     try {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
-      const consent = await plugin.enable({token, protocol:2});
+      const universal = mode === 'apps';
+      const consent = await plugin.enable({token, protocol:universal ? 3 : 2});
       if (version !== generation) return;
-      if (consent.token !== token) throw new Error('Обновите APK Secretary');
+      if (consent.token !== token || universal !== (consent.protocol === 3)) throw new Error('Обновите APK Secretary');
       const {installed, protocol} = consent;
       const state = await request({type:'androidState', installed, protocol}, 5000);
       if (version !== generation) return;
       registration = state?.registration;
-      if (installed.includes('rostics_demo') && !registration) throw Error('Обновите Host Secretary');
+      if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
+      if (universal) apps = installed;
       enabled = true;
-      show('Действия включены · ' + (installed.join(', ') || 'нет приложений'));
+      show((apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
       if (version === generation) await revoke(error.message);
     }
@@ -81,11 +84,11 @@ export function androidActions(plugin, request, show) {
       listener?.then(handle => handle.remove()).catch(report);
     },
     handle(text, voice = false) {
-      if (!voice && /^\/android (on|off)$/.test(text.trim())) {
-        configure(text.trim() === '/android on');
+      if (!voice && /^\/android (on|off|apps)$/.test(text.trim())) {
+        configure(text.trim().slice(9));
         return true;
       }
-      const args = enabled && parseAndroid(text);
+      const args = enabled && !apps && parseAndroid(text);
       if (!args) return false;
       const start = performance.now();
       function report(status) {

@@ -316,3 +316,40 @@ test('отзыв во время проверки хода не позволяе
   await pending;
   expect(calls).toBe(1);
 });
+
+test('выбранные пакеты требуют v3, проверку хода и отзываются с завершением хода', async () => {
+  const ready = Promise.withResolvers(), target = 'org.example.catalog';
+  const actions = [], results = [];
+  let allowed = false;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token,protocol}) => ({token,protocol,installed:[target]}),
+    execute:async ({action}) => { actions.push(action); return {status:'verified',screen:crypto.randomUUID(),elements:[]}; },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed};
+    if (cmd.type === 'androidReply') results.push(cmd.status);
+    if (cmd.protocol === 3) return {registration:'test'};
+  }, ready.resolve);
+  expect(client.handle('/android apps', true)).toBe(false);
+  client.handle('/android apps');
+  expect(await ready.promise).toContain(target);
+  const open = (pkg = target) => client.receive({id:crypto.randomUUID(), target:pkg, action:'open', expires:Date.now()+5000});
+  await open();
+  allowed = true;
+  await open('org.other.catalog');
+  await open();
+  client.revokedByHost('test');
+  await open();
+  expect(actions).toEqual(['open']);
+  expect(results).toEqual(['blocked','blocked','verified','blocked']);
+});
+
+test('прежний APK не может заменить выбор пакетов режимом жестов', async () => {
+  const ready = Promise.withResolvers();
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,protocol:2,installed:['telegram']}),
+  }, async () => ({}), ready.resolve);
+  client.handle('/android apps');
+  expect(await ready.promise).toContain('Обновите APK');
+});

@@ -3,12 +3,17 @@ package ru.scrtrbot.app
 internal data class ControlCommand(
     val action: String, val screen: String?, val element: String?, val text: String?
 ) {
-    fun valid(demo: Boolean): Boolean {
+    fun valid(demo: Boolean, apps: Boolean = false): Boolean {
         val plain = screen == null && element == null && text == null
         if (action == "open") return plain
-        if (!demo) return plain && action in setOf("swipe_up", "swipe_down", "scroll_up", "scroll_down")
+        if (!demo && !apps) return plain && action in setOf("swipe_up", "swipe_down", "scroll_up", "scroll_down")
         if (action == "inspect") return plain
         if (screen.isNullOrEmpty()) return false
+        if (apps && action in setOf("click", "input")) {
+            if (element.isNullOrBlank() || element.length > 64) return false
+            return if (action == "click") text == null
+                else text != null && text.isNotBlank() && searchText.matches(text)
+        }
         return when (action) {
             "click" -> text == null && (element == "show_cart" || element?.matches(Regex("add_[1-4]")) == true)
             "input" -> element == "search" && text != null && text.isNotBlank() && searchText.matches(text)

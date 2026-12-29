@@ -16,11 +16,13 @@ import com.getcapacitor.annotation.CapacitorPlugin
 
 internal const val DEMO = "ru.scrtrbot.coupons"
 
-private enum class Target(val key: String, val pkg: String, val title: String) {
-    TELEGRAM("telegram", "org.telegram.messenger", "Telegram · открытие и жесты"),
-    YOUTUBE("youtube", "com.google.android.youtube", "YouTube · открытие и жесты"),
-    COUPONS("rostics_demo", DEMO, "Тестовые купоны · чтение каталога и корзины, поиск, добавление и навигация")
-}
+private data class Target(val key: String, val pkg: String, val title: String, val app: SelectedApp? = null)
+
+private val legacy = listOf(
+    Target("telegram", "org.telegram.messenger", "Telegram · открытие и жесты"),
+    Target("youtube", "com.google.android.youtube", "YouTube · открытие и жесты"),
+    Target("rostics_demo", DEMO, "Тестовые купоны · чтение каталога и корзины, поиск, добавление и навигация")
+)
 
 @CapacitorPlugin(name = "AndroidActions")
 class AndroidActionsPlugin : Plugin() {
@@ -76,7 +78,8 @@ class AndroidActionsPlugin : Plugin() {
     }
 
     private fun available(target: Target): Boolean = with(activity.packageManager) {
-        (target != Target.COUPONS || BuildConfig.CONTROL_LAB &&
+        if (target.app != null) return SelectedApp.resolve(activity, target.pkg) == target.app
+        (target.pkg != DEMO || BuildConfig.CONTROL_LAB &&
             checkSignatures(activity.packageName, DEMO) == PackageManager.SIGNATURE_MATCH) &&
             getLaunchIntentForPackage(target.pkg)?.component?.packageName == target.pkg
     }
@@ -84,7 +87,8 @@ class AndroidActionsPlugin : Plugin() {
     @PluginMethod
     fun enable(call: PluginCall) = activity.runOnUiThread {
         revoke()
-        if (call.getInt("protocol") != 2)
+        val protocol = call.getInt("protocol")
+        if (protocol != 2 && protocol != 3)
             return@runOnUiThread call.reject("Обновите Host и интерфейс Secretary перед подключением")
         val active = ActionService.current
         val requestToken = call.getString("token")
@@ -92,7 +96,10 @@ class AndroidActionsPlugin : Plugin() {
         if (!trusted() || MainActivity.resumed !== activity || active == null || !active.unlocked() || requestToken.isNullOrBlank()) {
             return@runOnUiThread call.reject("Разблокируйте устройство и включите «Действия Secretary» в специальных возможностях Android")
         }
-        val choices = Target.entries.filter(::available)
+        val choices = if (protocol == 3) SelectedApp.choices(activity).map { app ->
+            val pkg = app.component.packageName
+            Target(pkg, pkg, if (pkg == SelectedApp.ROSTICS) "Rostic’s · $pkg" else pkg, app)
+        } else legacy.filter(::available)
         if (choices.isEmpty()) return@runOnUiThread call.reject("Нет доступных приложений")
         if (!active.beginConsent(disconnected)) return@runOnUiThread call.reject("Служба занята")
         service = active
@@ -107,7 +114,9 @@ class AndroidActionsPlugin : Plugin() {
                 setPadding(inset, inset, inset, inset / 2)
                 textSize = 17f
                 text = "Разрешить управление через специальные возможности?\n$host\n" +
-                    "Выберите приложения для текущего соединения. Чтобы отозвать доступ, нажмите СТОП."
+                    if (protocol == 3) "На один запрос. Host получит выбранные пакеты, кнопки и данные каталога. " +
+                        "Разрешаете открытие, навигацию и поиск? Отзыв кнопкой СТОП."
+                    else "Выберите приложения для текущего соединения. Чтобы отозвать доступ, нажмите СТОП."
             })
             .setMultiChoiceItems(choices.map { it.title }.toTypedArray(), checked) { d, _, _ ->
                 (d as AlertDialog).getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = checked.any { it }
@@ -126,7 +135,7 @@ class AndroidActionsPlugin : Plugin() {
                 pending = null
                 token = requestToken
                 allowed = selected
-                call.resolve(JSObject().put("token", requestToken).put("protocol", 2)
+                call.resolve(JSObject().put("token", requestToken).put("protocol", protocol)
                     .put("installed", JSArray(selected.map { it.key })))
             }.show().also {
                 it.getButton(AlertDialog.BUTTON_POSITIVE).apply {
@@ -154,10 +163,10 @@ class AndroidActionsPlugin : Plugin() {
         fun blocked() = call.resolve(JSObject().put("status", "blocked"))
         if (active == null || grant == null || grant != call.getString("token") || target == null ||
             id.isNullOrBlank() || id.length > 128 || expires == null || consumed.size >= 4096 ||
-            !consumed.add(id) || !command.valid(target == Target.COUPONS)) return@runOnUiThread blocked()
+            !consumed.add(id) || !command.valid(target.pkg == DEMO, target.app != null)) return@runOnUiThread blocked()
 
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
-        active.execute(activity as MainActivity, target.pkg, command, expires, ::authorized,
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized,
             canLeave = { pkg -> pkg == activity.packageName || allowed.any { it.pkg == pkg } }) { status, screen, elements ->
             val result = JSObject().put("status", status)
             if (screen != null) {

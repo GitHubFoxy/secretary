@@ -37,7 +37,21 @@ class ActionService : AccessibilityService() {
     private var finish: ((String) -> Unit)? = null
     private var revoke: (() -> Unit)? = null
     private var stop: Button? = null
-    private var snapshot: Pair<String, CouponScreen>? = null
+    private data class Snapshot(
+        val pkg: String, val window: Int, val elements: List<ControlElement>,
+        val catalog: PublicScreen? = null, val demo: CouponScreen? = null
+    ) {
+        fun verifies(command: ControlCommand, after: Snapshot): Boolean {
+            if (pkg != after.pkg || window != after.window) return false
+            return when {
+                catalog != null && after.catalog != null -> catalog.verifies(command, after.catalog)
+                demo != null && after.demo != null -> demo.verifies(command, after.demo)
+                else -> false
+            }
+        }
+    }
+
+    private var snapshot: Pair<String, Snapshot>? = null
     private var windowVersion = 0L
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = onInterrupt()
@@ -133,7 +147,7 @@ class ActionService : AccessibilityService() {
     }
 
     internal fun execute(
-        activity: MainActivity, pkg: String, command: ControlCommand, expires: Long,
+        activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
         authorized: () -> Boolean, canLeave: (String) -> Boolean,
         reply: (String, String?, List<ControlElement>) -> Unit
     ) {
@@ -142,7 +156,7 @@ class ActionService : AccessibilityService() {
         val previous = snapshot
         snapshot = null
         val version = windowVersion
-        fun done(status: String, screen: CouponScreen? = null) {
+        fun done(status: String, screen: Snapshot? = null) {
             handler.removeCallbacksAndMessages(null)
             pending = null
             finish = null
@@ -154,15 +168,25 @@ class ActionService : AccessibilityService() {
         finish = { done(it) }
         handler.postDelayed({ done("unverified") }, (expires - System.currentTimeMillis()).coerceIn(1, 4500))
 
+        fun read(root: AccessibilityNodeInfo, catalog: PublicWindow?, demo: CouponWindow?): Snapshot? {
+            if (app != null) {
+                val screen = catalog?.read()
+                    ?: return if (command.action == "open") Snapshot(pkg, root.windowId, emptyList()) else null
+                return Snapshot(pkg, screen.window, screen.elements, catalog = screen)
+            }
+            val screen = demo?.read() ?: return null
+            return Snapshot(pkg, screen.window, screen.elements, demo = screen)
+        }
+
         // Only observations are polled. Never resubmit an action, even after an uncertain result.
-        fun observe(before: CouponScreen? = null) {
+        fun observe(before: Snapshot? = null) {
             if (!valid() || before != null && version != windowVersion) return done("unverified")
             val root = root(pkg)
             if (before != null && root?.windowId != before.window) return done("unverified")
             if (root != null) {
-                if (pkg != DEMO) return done("verified")
-                val screen = CouponWindow(root).read()
-                if (screen != null && (before == null || before.verifies(command, screen)) && valid())
+                if (pkg != DEMO && app == null) return done("verified")
+                val screen = read(root, if (app != null) PublicWindow(root, pkg) else null, if (pkg == DEMO) CouponWindow(root) else null)
+                if (screen != null && root(pkg)?.windowId == screen.window && (before == null || before.verifies(command, screen)) && valid())
                     return done("verified", screen)
             }
             handler.postDelayed({ guarded { observe(before) } }, 120)
@@ -208,12 +232,12 @@ class ActionService : AccessibilityService() {
                     val source = root()?.packageName?.toString() ?: return@guarded done("blocked")
                     if (!canLeave(source)) return@guarded done("blocked")
                     val intent = packageManager.getLaunchIntentForPackage(pkg)
-                    if (intent?.component?.packageName != pkg || !valid()) return@guarded done("blocked")
+                    if (intent?.component?.packageName != pkg || app != null && intent.component != app.component || !valid()) return@guarded done("blocked")
                     if (root(source) == null) return@guarded done("blocked")
                     startActivity(intent)
                     handler.postDelayed({ guarded { observe() } }, 250)
                 }
-                pkg != DEMO -> {
+                pkg != DEMO && app == null -> {
                     if (MainActivity.resumed === activity && activity.moveTaskToBack(true))
                         handler.postDelayed({ guarded { swipe() } }, 500)
                     else swipe()
@@ -222,13 +246,22 @@ class ActionService : AccessibilityService() {
                     if (command.action != "inspect" && (previous == null || previous.first != command.screen))
                         return@guarded done("blocked")
                     val root = root(pkg) ?: return@guarded done("blocked")
-                    val window = CouponWindow(root)
-                    val screen = window.read() ?: return@guarded done("blocked")
+                    val catalog = if (app != null) PublicWindow(root, pkg) else null
+                    val demo = if (pkg == DEMO) CouponWindow(root) else null
+                    val screen = read(root, catalog, demo) ?: return@guarded done("blocked")
                     if (root(pkg)?.windowId != screen.window || !valid()) return@guarded done("blocked")
                     if (command.action == "inspect") return@guarded done("verified", screen)
                     if (screen != previous?.second) return@guarded done("blocked")
-                    if (!window.perform(screen, command) { performGlobalAction(GLOBAL_ACTION_BACK) })
-                        return@guarded done("blocked")
+                    val performed = when {
+                        screen.catalog != null && catalog != null -> catalog.perform(screen.catalog, command) {
+                            root(pkg)?.windowId == screen.window && version == windowVersion && valid()
+                        }
+                        screen.demo != null && demo != null -> demo.perform(screen.demo, command) {
+                            performGlobalAction(GLOBAL_ACTION_BACK)
+                        }
+                        else -> false
+                    }
+                    if (!performed) return@guarded done("blocked")
                     handler.postDelayed({ guarded { observe(screen) } }, 150)
                 }
             }
