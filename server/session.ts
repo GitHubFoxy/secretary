@@ -166,7 +166,7 @@ export class Session {
     private canSendImages: () => boolean = () => false,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => this.publish(event, cursor),
-      row.node_id === null && row.status === 'interrupted');
+      row.node_id === null && row.status === 'interrupted', row.parent_id);
   }
 
   get busy() { return !!this.turn; }

@@ -20,11 +20,14 @@ export function reportRoute(delegated: boolean, independentVoice: boolean) {
   return delegated ? ReportRoute.Secretary : ReportRoute.Parent;
 }
 
+function fromOwner(item: Message) {
+  // Older chat uploads had no ownerInput flag. Delegation cannot supply attachments.
+  return !!(item.ownerPriority || item.ownerInput || (item.plainMessage && (item.images.length || item.files.length)));
+}
+
 function priority(item: Message) {
   if (item.urgent) return 0;
-  if (item.ownerPriority || item.ownerInput) return 1;
-  // Older chat uploads had no ownerInput flag. Delegation cannot supply attachments.
-  if (item.plainMessage && (item.images.length || item.files.length)) return 1;
+  if (fromOwner(item)) return 1;
   if (item.jobUntil) return 5;
   if (item.mode === 'steer') return item.plainMessage ? 2 : 4;
   return 3;
@@ -58,7 +61,7 @@ function canLaunch(item: Message, failures: number | null, mode: Selection) {
 export class MessageQueue {
   private items: Message[];
 
-  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
+  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false, parentId: number | null = null) {
     // A legacy interrupted queue has no receipt proving why launch stopped.
     if (interruptedOnHost) {
       db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
@@ -77,7 +80,10 @@ export class MessageQueue {
       if (!saved.launching && !row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      if (saved.ownerRoute === undefined && parentId === SECRETARY_ID && item.route === ReportRoute.Parent && fromOwner(item))
+        item.route = ReportRoute.Owner;
+      return item;
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -267,7 +273,7 @@ export class MessageQueue {
     if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
-        const delegated = first.plainMessage && !first.ownerPriority && !first.ownerInput;
+        const delegated = first.plainMessage && !fromOwner(first);
         const retry = available.find(item => item.id < first.id &&
           (priority(item) <= priority(first) || (delegated && item.plainMessage)) &&
           retryDelay(this.launchState(item).failures) !== undefined);
@@ -286,7 +292,7 @@ export class MessageQueue {
     for (const item of this.available) {
       if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
       if (waiting.has(item) && !item.urgent) return item;
-      if (item.urgent || item.ownerPriority || item.ownerInput || (item.plainMessage && item.mode === 'steer')) return;
+      if (item.urgent || fromOwner(item) || (item.plainMessage && item.mode === 'steer')) return;
     }
   }
 

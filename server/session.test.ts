@@ -4504,3 +4504,22 @@ test('личный ответ Specialist с parent_id=1 не попадает в
   expect(restored.sessions.chatHistory(1,20).filter(m=>m.kind==='report')).toMatchObject([{text:'итог поручения'}]);
   expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
 });
+
+test('старая очередь Specialist восстанавливает личный маршрут по происхождению текста и фото', async () => {
+  const {db,create} = setup();
+  const s = await create({parentId:1});
+  s.queue.add('поручение',[],false,false,undefined,[],{plainMessage:true,mode:'steer'});
+  s.queue.add('текст',[],false,false,undefined,[],{plainMessage:true,ownerInput:true});
+  s.queue.add('фото',[{type:'image/png',data:'iVBORw0KGgo='}],false,false,undefined,[],{plainMessage:true});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.ownerRoute','$.ownerPriority')");
+  const restored = setup(db);
+  restored.sessions.resumePending();
+  for (const [i,text] of ['текст','фото','поручение'].entries()) {
+    const call = restored.calls[i];
+    expect(call.text).toBe(text);
+    call.start();
+    call.answer('ответ '+text);
+    await tick();
+  }
+  expect(restored.calls.map(c=>c.text)).toEqual(['текст','фото','поручение',expect.stringContaining('] ответ поручение')]);
+});
