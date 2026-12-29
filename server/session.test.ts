@@ -4330,3 +4330,60 @@ test('Новая папка на Node до создания Specialist, отка
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
 });
+
+test('Знания специалиста доступны в чате один раз, с привязанным источником и штатным возвратом', async () => {
+  const { grantKnowledge, publishKnowledge } = await import('./knowledge');
+  const {db,sessions,create,calls} = setup();
+  const mentor = await create({name:'Ментор'});
+  const main = sessions.get(1);
+  const question = 'Какая у меня завтра тренировка?';
+  const ask = (text:string,id=crypto.randomUUID()) =>
+    main.send(text,[],false,false,undefined,[],id,undefined,false,{steer:true});
+  const day = new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const answer = 'Разминка 10 минут.\n\nТри подхода по 12 приседаний, отдых 60 секунд.\n\nЗаминка 5 минут.';
+  grantKnowledge(db,mentor.id,'plan','UTC',[question]);
+  publishKnowledge(db,mentor.id,{key:'plan',expected:0,entries:[{day,answer,source:'Правка от тренера'}],
+    validUntil:new Date(Date.now()+60000).toISOString()});
+  sessions.setFastMode(true);
+  const id = crypto.randomUUID();
+  ask(question,id);
+  ask(question,id);
+  ask('Откуда ты это знаешь?');
+  const messages = chatPage(db,1).messages;
+  expect(messages).toHaveLength(4);
+  expect(messages[1].text).toContain(answer);
+  for (const index of [1,3]) {
+    expect(messages[index].text).toContain('Правка от тренера');
+    expect(messages[index].text).toContain(day);
+    expect(messages[index].text).toContain('Ментор');
+  }
+  expect(replies(db,0).items).toHaveLength(2);
+  expect(main.eventsForMcp(10,0)).toEqual([]);
+  expect(chatTranscript(db,1)).toBe('');
+  expect(recall(db,1,'приседаний')).toEqual([]);
+  expect(calls).toHaveLength(0);
+  sessions.setFastMode(false);
+  ask(question);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe(question);
+  calls[0].start(); calls[0].answer('Обычный ответ'); await tick();
+  sessions.setFastMode(true);
+  ask('Откуда ты это знаешь?');
+  expect(calls).toHaveLength(2);
+});
+
+test('Отсутствие публикации передаёт вопрос обычному Secretary один раз с адресом специалиста', async () => {
+  const {grantKnowledge} = await import('./knowledge');
+  const {db,sessions,create,calls} = setup();
+  const specialist = await create();
+  const question = 'Что завтра в календаре?';
+  grantKnowledge(db,specialist.id,'agenda','UTC',[question]);
+  sessions.setFastMode(true);
+  const id = crypto.randomUUID();
+  for (let i=0;i<2;i++) sessions.get(1).send(question,[],false,false,undefined,[],id,undefined,false,true);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe(question);
+  expect(calls[0].options.systemPrompt).toContain('№'+specialist.id);
+  calls[0].start(); calls[0].answer('Обычный ответ'); await tick();
+  expect(pending(db)).toBe(0);
+});

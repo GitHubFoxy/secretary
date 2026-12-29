@@ -1,3 +1,4 @@
+import { publishKnowledge } from './knowledge';
 import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
@@ -515,8 +516,29 @@ function schemas(tools: ReturnType<typeof toolDefinitions>) {
   return tools.map(({name, description, inputSchema}) => ({ name: String(name), description: String(description), inputSchema }));
 }
 
+const knowledgeTool = {
+  name: 'knowledge_publish',
+  description: 'Публикуй только полные, проверенные ответы по ключу владельца. За один вызов entries атомарно заменяет все даты ключа. При переносе убери старую дату, добавь новую и сохрани остальные актуальные даты. Пустой массив отзывает всю публикацию. Не публикуй догадки, неполные или противоречивые сведения. При конфликте ревизий сверь актуальные данные перед повтором.',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['key','expected','entries','validUntil'],
+    properties: {
+      key: { type:'string', minLength:1, description:'Ключ, выданный владельцем.' },
+      expected: { type:'integer', minimum:0, description:'Для первой публикации укажи 0, затем текущую revision. Host принимает замену только при совпадении ревизии.' },
+      entries: { type:'array', items:{
+        type:'object', additionalProperties:false, required:['day','answer','source'],
+        properties:{
+          day:{ type:'string', format:'date', description:'Дата в формате YYYY-MM-DD.' },
+          answer:{ type:'string', minLength:1, description:'Полный ответ владельцу на эту дату.' },
+          source:{ type:'string', minLength:1, description:'Ссылка или название источника.' },
+        },
+      }},
+      validUntil: { type:'string', format:'date-time', description:'Срок действия в ISO 8601 со смещением часового пояса, не более 24 часов с момента публикации.' },
+    },
+  },
+};
+
 export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
-  return [...schemas(toolDefinitions(isSecretary, harnesses, replies)), ...jobTools];
+  return [...schemas(toolDefinitions(isSecretary, harnesses, replies)), ...(isSecretary ? [] : [knowledgeTool]), ...jobTools];
 }
 
 
@@ -562,7 +584,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   const pilot = () => transport !== 'internal' && isSecretary && secretary.inPilot;
   function definitions(discovery=false) {
     if (pilot()) return [];
-    const caller = sessions.get(callerId).info;
+    const session = sessions.get(callerId);
+    const caller = session.info;
     const lead = sessions.isGroupLead(caller);
     if (!isSecretary && !isSpecialist(caller) && !lead && !sessions.recallWorker(caller)) throw new Error('Нет доступа к MCP');
     const nodeId = caller.node_id;
@@ -572,6 +595,13 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead);
     if (transport !== 'internal' && nodeId === null && !lead && !sessions.recallWorker(caller) &&
         (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
+      if (isSpecialist(caller) && !caller.hidden && !session.callTask) {
+        tools.push({ ...knowledgeTool, call: async (_: ToolContext, args: unknown) => {
+          transport.reauthorize();
+          session.requireAccess();
+          return publishKnowledge(sessions.db, callerId, args);
+        }});
+      }
       for (const tool of jobTools) tools.push({ ...tool, call: async ({resolveTarget}: ToolContext, args: Record<string,unknown>) => {
         transport.reauthorize();
         return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);

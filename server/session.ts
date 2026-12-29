@@ -1,3 +1,4 @@
+import { knowledgeHint, knowledgeReply } from './knowledge';
 import {memoryRequest} from './owner-memory';
 import { geoRequest, geoTool } from './geo';
 import {CALL_RESULT_PROMPT, CONVERSATION_PROMPT} from './persona';
@@ -22,7 +23,7 @@ import type { Database } from 'bun:sqlite';
 import { type Creation, prepareReceipt, forgetReceipts, receivedQueueId } from './message-receipts';
 import { messageDigest } from './message-receipt';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
-import { outsideSummaryPilot } from './search';
+import { agentVisibleEvent } from './search';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
@@ -403,7 +404,7 @@ export class Session {
   groupRequirements(after: number) {
     return this.db.query(`
       SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot}
+      FROM events WHERE session_id=? AND rowid>? AND ${agentVisibleEvent}
         AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
         AND json_extract(json,'$.queueId') IS NOT NULL
       ORDER BY rowid
@@ -413,7 +414,7 @@ export class Session {
   eventsForMcp(limit: number, after: number) {
     const rows = this.db.query<{json:string}, [number, number, number]>(`
       SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot}
+      WHERE session_id = ? AND rowid > ? AND ${agentVisibleEvent}
       ORDER BY rowid DESC LIMIT ?
     `).all(this.id, after, limit);
     return rows.reverse().map(row => JSON.parse(row.json));
@@ -605,19 +606,27 @@ export class Session {
         this.emit({type:'owner_reply',text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
+      let batch: ReturnType<typeof flushReplies> | undefined;
       const events = this.db.transaction(() => {
-        const answer = card?.message ?? geoRequest(this.db, clientMessageId, text);
+        const local = card?.message ?? geoRequest(this.db, clientMessageId, text);
+        const fast = !local && !this.turn && !this.queue.length && !voice && !callId && !parent &&
+          !delegated && !immediate && !independentVoice && !mode && this.row.node_id === null
+          ? knowledgeReply(this.db,text) : undefined;
+        const answer = local ?? fast?.text;
         if (!answer) return;
         receipt!.commit(null);
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
-        return [
-          { type:'user', message:{role:'user',content:card ? 'Личная память' : text}, clientMessageId, callId },
-          ...(!card ? [{ type:'owner_reply', text:answer, callId }] : []),
+        const saved = [
+          { type:'user', ...(fast && {knowledge:true}), message:{role:'user',content:card ? 'Личная память' : text}, clientMessageId, callId },
+          ...(!card ? [{ type:'owner_reply', text:answer, callId, ...(fast && {knowledge:fast.knowledge}) }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
+        if (fast) batch = flushReplies(this.db,{cursor:saved[1].cursor,sessionId:this.id,seen:false});
+        return saved;
       })();
       if (events) {
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
+        if (batch) this.onReplies?.(batch);
         if(card) direct!({type:'ownerMemory',callId,...card});
         else if(peer) this.facts.ownerMemory.rememberInput(peer,'');
         if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
@@ -1040,6 +1049,8 @@ export class Session {
       if(localReply) context.systemPrompt=items[0].callReport ? CALL_RESULT_PROMPT : CONVERSATION_PROMPT;
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
+          const hint = knowledgeHint(this.db,item.text);
+          if (hint) context.systemPrompt = (context.systemPrompt ?? '')+'\n'+hint;
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
           if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
             context.systemPrompt += '\nОбнаружены повторные сбои или пробелы в поручениях. При сверке вызови commitments. Проверь повторяемость перед skill_propose. Ничего не перезапускай.';

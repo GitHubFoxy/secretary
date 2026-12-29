@@ -28,6 +28,8 @@ import { hostDenial, allowedModels } from './model-policy';
 export type SessionSettings = { harness: string; model: string; reasoning: string | null };
 export type NewSession = SessionSettings & { groupLead?: boolean; folder: string; nodeId?: string | null; branch?: string | null; parentId?: number | null; name?: string | null };
 
+type OwnerPreference = 'experimentalMode' | 'intermediateReports' | 'fastMode';
+
 type Options = {
   prepareLocalFolder?(folder:string,maxNew:number):void;
   textRoot?:string;
@@ -43,7 +45,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number, queuedAt?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode' | 'intermediateReports'; enabled: boolean }) => void;
+  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: OwnerPreference; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -74,10 +76,11 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
+  setFastMode(enabled: unknown) { this.setPreference('fastMode', enabled); }
   setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
-  private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
+  private setPreference(type: OwnerPreference, enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
     this.db.query('INSERT OR REPLACE INTO owner_settings (name, enabled) VALUES (?, ?)').run(type, Number(enabled));
     this.options.publish?.({ type, enabled });

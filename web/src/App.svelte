@@ -312,6 +312,7 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let fastMode = false;
   let experimentalMode = false;
   let todoOpen = false, todoRevision = 0;
   let intermediateReports = true;
@@ -672,6 +673,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
+    if (msg.type === 'fastMode') { fastMode = msg.enabled === true; return; }
     if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
@@ -689,6 +691,7 @@
         return;
       }
       hostChanged = false;
+      fastMode = msg.fastMode === true;
       experimentalMode = msg.experimentalMode === true;
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
@@ -1295,6 +1298,8 @@
     {ownerName}
     {intermediateReports}
     onreportschange={enabled => command({type:'setIntermediateReports', enabled})}
+    {fastMode}
+    onfastchange={enabled => command({type:'setFastMode', enabled})}
     {experimentalMode}
     onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}

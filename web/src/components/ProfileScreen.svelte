@@ -34,6 +34,8 @@
     onownerchange,
     intermediateReports,
     onreportschange,
+    fastMode,
+    onfastchange,
     experimentalMode,
     onexperimentalchange,
     request,
@@ -42,6 +44,7 @@
     onresetHost,
   } = $props();
 
+  const switchClass = "h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5";
   const editors = {
     secretary: { title: 'Secretary Agent', hint: 'Как Secretary Agent общается с тобой и что о тебе помнит.' },
     specialist: { title: 'Specialists', hint: 'Общие инструкции для всех Specialists. Workers их не получают.' },
@@ -155,6 +158,16 @@
           </div>
         </form>
         <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
+          <span><span id="fast-title">Быстрый режим</span>
+            <span id="fast-description" class="mt-1 block text-xs text-neutral-400">В чате Secretary отвечает по актуальным данным специалистов и показывает источник. Остальные вопросы обрабатывает как обычно.</span>
+          </span>
+          <input type="checkbox" role="switch" class={switchClass} aria-labelledby="fast-title" aria-describedby="fast-description"
+            checked={fastMode} disabled={!connected} onclick={event => {
+              event.preventDefault();
+              onfastchange(!fastMode);
+            }} />
+        </label>
+        <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
           <span>Промежуточные отчёты
             <span class="mt-1 block text-xs text-neutral-400">Со следующего хода Secretary кратко сообщает о важном прогрессе. Итог и вопросы, требующие вашего решения, приходят всегда.</span>
           </span>
@@ -219,7 +232,7 @@
             <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">
               Показывать ход работы
               <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
-                class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
+                class={switchClass} />
             </label>
             {#if Capacitor.isNativePlatform()}
             {#if Capacitor.isPluginAvailable('ApkUpdate')}

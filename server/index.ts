@@ -28,6 +28,7 @@ import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from '.
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
+import { fastEnabled } from './fast-setting';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -174,6 +175,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
   switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
+  setFastMode: cmd => sessions.setFastMode(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -323,7 +325,7 @@ const server = Bun.serve({
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

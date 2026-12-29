@@ -312,7 +312,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
-      if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
+      if (view !== 'chat' && (event.liveTranscript || event.summaryPilot || event.knowledge)) continue;
       if (view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);
         if (call) yield {kind:'call' as const, ...call, cursor};
@@ -365,7 +365,7 @@ export function chatTranscript(db: Database, sessionId: number, after = 0) {
       const first = db.query(`SELECT rowid, json FROM events WHERE session_id=? AND rowid>max(?,coalesce(
         (SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1),0))
         AND json_extract(json,'$.type')='user' AND json_extract(json,'$.summaryPilot') IS NOT 1
-        AND json_extract(json,'$.liveTranscript') IS NOT 1 ORDER BY rowid LIMIT 1`).get(sessionId,after,sessionId) as {rowid:number;json:string}|null;
+        AND json_extract(json,'$.knowledge') IS NULL AND json_extract(json,'$.liveTranscript') IS NOT 1 ORDER BY rowid LIMIT 1`).get(sessionId,after,sessionId) as {rowid:number;json:string}|null;
       const task = first && chatMessage(JSON.parse(first.json));
       const origin = task?.kind === 'user' ? 'Пользователь: ' + task.text.slice(0,20000) : '';
       const latest = [line,...lines.reverse()].join('\n\n');
