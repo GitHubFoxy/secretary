@@ -22,6 +22,7 @@ internal data class SelectedApp(val component: ComponentName, val uid: Int, val 
             val pm = context.packageManager
             return try {
                 val info = pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+                if (info.packageName != pkg) return null
                 val app = info.applicationInfo ?: return null
                 if (!app.enabled || app.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP or
                         ApplicationInfo.FLAG_SUSPENDED) != 0) return null
@@ -44,4 +45,21 @@ internal data class SelectedApp(val component: ComponentName, val uid: Int, val 
                 .mapNotNull { resolve(context, it) }.sortedByDescending { it.component.packageName == ROSTICS }
         }
     }
+}
+
+// One instance per explicit grant. Looking up a target does not authorize leaving its window.
+internal class ControlledApps<T : Any>(private val resolve: (String) -> T?) {
+    private val identities = mutableMapOf<String, T>()
+    private val controlled = mutableSetOf<String>()
+
+    fun pin(pkg: String): T? {
+        val current = resolve(pkg) ?: return null
+        return identities.getOrPut(pkg) { current }.takeIf { it == current }
+    }
+
+    fun verified(pkg: String) {
+        if (pkg in identities) controlled.add(pkg)
+    }
+
+    fun canLeave(pkg: String): Boolean = pkg in controlled && identities.getValue(pkg) == resolve(pkg)
 }
