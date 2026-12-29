@@ -273,7 +273,7 @@ async function check(sheet, width, scenario) {
     await visible('Поручение принято');
     await expand.click();
     await button('Открыть профиль').click();
-    await page.getByText('Secretary Agent', {exact:true}).first().click();
+    await button('Инструкции Secretary').click();
     const draft = page.getByRole('textbox',{name:/Инструкции/});
     await draft.fill('Черновик без сохранения');
     await button('Открыть панель Secretary').click();
