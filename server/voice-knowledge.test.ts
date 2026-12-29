@@ -121,14 +121,14 @@ test('Отмена обрывает уточнения только своей �
   expect(f.ask(source)).toContain('PRIVATE');
 });
 
-test('После быстрого ответа память не предлагает сохранить прежнюю реплику',async()=>{
+for (const input of [question,'Почему небо голубое?','']) test('Память не предлагает прежнюю реплику после «'+input+'»',async()=>{
   using f=await fixture();
   const messages:any[]=[];
   const target=Object.assign(f.calls.target(f.cmd,f.peer),{localReply:(text:string)=>messages.push(text)});
   const send=(text:string)=>f.main.send(text,[],false,true,target,[],crypto.randomUUID(),f.cmd.callId,false,{peer:f.peer});
   send('Мой любимый цвет синий');
   await Bun.sleep(0);
-  expect(f.ask(question)).toContain('PRIVATE');
+  f.ask(input);
   send('Запомни это');
   expect(messages.at(-1)).toContain('Какой факт запомнить');
 });

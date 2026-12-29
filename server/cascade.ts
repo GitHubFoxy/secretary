@@ -216,7 +216,10 @@ export class Cascade {
     let user = (await input.finish()).trim();
     if (this.response !== r) return;
     this.resetInput();
-    if (!user) return this.done(r);
+    if (!user) {
+      this.submit?.fast?.('',r.id);
+      return this.done(r);
+    }
     if (user.length > 4000) throw new Error();
     const record = () => this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
     if (!this.submit) {

@@ -66,8 +66,8 @@ export class LiveTurns {
         this.pending.shift();
         this.socket=undefined;
         try{ws.close();}catch{}
+        submitFinal(this.submit,text.trim(),id);
         if(text.trim()){
-          submitFinal(this.submit,text.trim(),id);
           // A newer microphone turn may already be queued while Live drains this one.
           if(this.pending.length) this.submit.interrupt?.(id);
         }

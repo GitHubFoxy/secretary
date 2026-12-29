@@ -14,7 +14,8 @@ export type Submit = {
 
 // Native and Live have no dialogue model between transcription and Secretary.
 export function submitFinal(submit:Submit,text:string,id?:string) {
-  if (text && !(id && submit.fast?.(text,id))) submit(text,id);
+  if (id && submit.fast?.(text,id)) return;
+  if (text) submit(text,id);
 }
 type Reader=(text:string,signal:AbortSignal)=>Promise<Buffer>;
 

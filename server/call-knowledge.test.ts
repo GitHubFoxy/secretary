@@ -336,3 +336,14 @@ test('Перебитый обычный ответ не начинает озв�
   expect(f.spoken.join(' ')).not.toContain('Устаревший ответ');
   expect(f.events.filter(e=>e.kind==='secretaryAudio').map(e=>e.turnId)).toEqual([id]);
 });
+
+for(const route of ['native','cascade','pag'] as const) test(route+' пустой финал обрывает контекст без дублирования',async()=>{
+  const f=await start(route);
+  await f.say();
+  await f.say('');
+  expect(f.voice.transcript(f.cmd).messages).toHaveLength(2);
+  expect(f.heavy.length+f.prompts.length).toBe(0);
+  await f.say('Откуда ты это знаешь?');
+  expect(f.heavy.length+f.prompts.length).toBe(1);
+  expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
+});

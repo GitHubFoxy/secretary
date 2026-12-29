@@ -547,14 +547,21 @@ export class Session {
 
   callKnowledge(stream:{peer:import('./owner-memory').Peer},callId:string,clientMessageId:string,text:string) {
     this.requireAccess();
-    if (this.deleted || this.id!==SECRETARY_ID || !text.trim()) return '';
+    if (this.deleted || this.id!==SECRETARY_ID) return '';
+    if (!text.trim()) {
+      this.knowledgeClients.delete(stream);
+      this.facts.ownerMemory.rememberInput(stream.peer,'');
+      return '';
+    }
     const saved = this.db.transaction(()=>{
       const receipt = prepareReceipt(this.db,this.id,clientMessageId,messageDigest(text,[],[],false,true,callId));
       if (receipt.replay) return '';
       const answer = this.row.node_id===null && !this.turn && !this.queue.length &&
         knowledgeReply(this.db,text,Date.now(),this.knowledgeClient(stream),callId);
       if (!answer) {
-        // Native conversation may never write a user event, e.g. after interruption.
+        // Cascade can answer directly without Session.send or a new chat event.
+        // Leave an explicit memory command for the authorized preview in send.
+        if (!memoryRequest(text)) this.facts.ownerMemory.rememberInput(stream.peer,'');
         this.knowledgeClients.delete(stream);
         return null;
       }
