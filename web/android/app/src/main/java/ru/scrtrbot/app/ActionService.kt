@@ -55,7 +55,7 @@ class ActionService : AccessibilityService() {
     }
 
     private var snapshot: Pair<String, Snapshot>? = null
-    private var windowVersion = 0L
+    @Volatile private var windowVersion = 0L
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = onInterrupt()
     }
@@ -270,16 +270,32 @@ class ActionService : AccessibilityService() {
                         if (screen == null || version != windowVersion || !valid()) return@read done("blocked")
                         if (command.action == "inspect") return@read done("verified", screen)
                         if (screen != previous?.second) return@read done("blocked")
-                        val performed = when {
-                            screen.catalog != null && catalog != null -> catalog.perform(screen.catalog, command) {
-                                root(pkg)?.windowId == screen.window && version == windowVersion && valid()
+                        if (screen.catalog != null && catalog != null && app != null) {
+                            val host = HostAddress.get(activity) ?: return@read done("blocked")
+                            reader.execute {
+                                val result = try {
+                                    catalog.perform(screen.catalog, command) {
+                                        !cancelled.get() && root(pkg)?.windowId == screen.window &&
+                                            SelectedApp.resolve(activity, pkg) == app && unlocked() &&
+                                            HostAddress.get(activity) == host && version == windowVersion &&
+                                            System.currentTimeMillis() < expires && !cancelled.get()
+                                    }
+                                } catch (_: RuntimeException) { null }
+                                handler.post {
+                                    if (!cancelled.get()) guarded {
+                                        when (result) {
+                                            true -> observe(screen)
+                                            false -> done("blocked")
+                                            null -> done("unverified")
+                                        }
+                                    }
+                                }
                             }
-                            screen.demo != null && demo != null -> demo.perform(screen.demo, command) {
-                                performGlobalAction(GLOBAL_ACTION_BACK)
-                            }
-                            else -> false
+                            return@read
                         }
-                        if (!performed) return@read done("blocked")
+                        if (screen.demo == null || demo == null || !demo.perform(screen.demo, command) {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }) return@read done("blocked")
                         handler.postDelayed({ guarded { observe(screen) } }, 150)
                     }
                 }

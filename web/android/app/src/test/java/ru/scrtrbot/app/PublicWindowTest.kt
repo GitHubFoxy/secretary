@@ -114,6 +114,8 @@ class PublicWindowTest {
         assertEquals(listOf(heading, category, product, composition, amount).map { it.text },
             screen.elements.map { it.label })
         assertTrue(screen.elements.all { it.actions.isEmpty() })
+        assertEquals("249 ₽", read(heading, category, container, product,
+            amount.copy(text = "249\u00a0₽"))!!.elements.last().label)
         assertNull(read(heading, category, container, amount))
         assertNull(read(heading, category, container, product, amount.copy(parent = -1)))
         assertNull(read(heading, category, container, product, amount, amount))

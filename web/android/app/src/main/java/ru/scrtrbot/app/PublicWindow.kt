@@ -102,7 +102,7 @@ internal data class PublicScreen private constructor(
                             isProduct(label) -> if (" · " !in label) priceParent = node.parent
                             label.lowercase() !in categories && label != "Состав" -> return null
                         }
-                        elements += ControlElement("item_${++items}", label, emptyList())
+                        elements += ControlElement("item_${++items}", label.replace('\u00a0', ' '), emptyList())
                     }
                 }
             }
@@ -110,6 +110,8 @@ internal data class PublicScreen private constructor(
             return PublicScreen(window, pkg, nodes.toList(), section, targets, elements)
         }
     }
+
+    fun nodeAt(index: Int) = nodes[index]
 
     private fun query() = targets["search"]?.let { nodes[it] }?.takeIf { "input" in it.actions }?.text
 
@@ -184,65 +186,70 @@ internal class PublicWindow(
 ) {
     private val snapshot = AtomicReference<Pair<PublicScreen, List<Node>>?>()
 
+    private fun describe(node: Node, parent: Int, window: Int): PublicNode? {
+        if (!active() || !node.refresh() || node.windowId != window ||
+            node.packageName?.toString() != pkg ||
+            node.isPassword || node.isCheckable || node.isContentInvalid || node.error != null ||
+            node.canOpenPopup() || node.rangeInfo != null || node.isContextClickable ||
+            Build.VERSION.SDK_INT >= 34 && (node.isAccessibilityDataSensitive || node.containerTitle != null) ||
+            Build.VERSION.SDK_INT >= 36 && node.supplementalDescription != null ||
+            Build.VERSION.SDK_INT >= 30 && node.stateDescription != null ||
+            Build.VERSION.SDK_INT >= 28 && (node.paneTitle != null || node.tooltipText != null)) return null
+        val rect = Rect().also { node.getBoundsInScreen(it) }
+        if (node.childCount !in 0..160) return null
+        val type = node.className?.toString() ?: return null
+        val actions = mutableSetOf<String>()
+        val available = node.actionList
+        if (available.any { !it.label.isNullOrEmpty() || it.id >= 0x02000000 }) return null
+        fun supports(action: Node.AccessibilityAction) = action in available
+        val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else ""
+        when {
+            node.isEditable -> {
+                if (node.childCount != 0 || type != "android.widget.EditText" || hint !in searchHints ||
+                    node.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION) != InputType.TYPE_CLASS_TEXT ||
+                    !supports(Node.AccessibilityAction.ACTION_SET_TEXT)) return null
+                actions += "input"
+            }
+            node.isLongClickable || node.inputType != 0 || supports(Node.AccessibilityAction.ACTION_SET_TEXT) -> return null
+            node.isClickable -> {
+                if (node.childCount != 0 || type !in setOf("android.widget.Button", "android.widget.ImageButton", "android.widget.TextView") ||
+                    !supports(Node.AccessibilityAction.ACTION_CLICK)) return null
+                actions += "click"
+            }
+            node.isScrollable -> {
+                if (type !in lists) return null
+                if (supports(Node.AccessibilityAction.ACTION_SCROLL_FORWARD)) actions += "scroll_down"
+                if (supports(Node.AccessibilityAction.ACTION_SCROLL_BACKWARD)) actions += "scroll_up"
+                if (actions.isEmpty()) return null
+            }
+            type != "android.widget.TextView" && type !in containers -> return null
+        }
+        if (node.isEditable && !isSearch(node.viewIdResourceName, pkg)) return null
+        val text = node.text?.toString().orEmpty()
+        val description = node.contentDescription?.toString().orEmpty()
+        val decoration = type in containers && text.isEmpty() && description.isEmpty() &&
+            hint.isEmpty() && !node.isFocusable && !node.isClickable && !node.isScrollable &&
+            !supports(Node.AccessibilityAction.ACTION_CLICK) && !supports(Node.AccessibilityAction.ACTION_LONG_CLICK)
+        if (type in containers && !decoration && node.childCount == 0) return null
+        if ((!node.isVisibleToUser || !node.isEnabled || rect.isEmpty) &&
+            !(decoration && node.childCount == 0)) return null
+        val showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
+        if (showingHint && (!node.isEditable || text != hint)) return null
+        return PublicNode(type, if (showingHint) "" else text, description, hint, node.viewIdResourceName,
+            if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null, parent,
+            rect.left, rect.top, rect.right, rect.bottom, actions, node.isSelected, node.isFocused)
+    }
+
     fun read(): PublicScreen? {
         snapshot.set(null)
         val live = mutableListOf<Node>()
         val nodes = mutableListOf<PublicNode>()
         val window = root.windowId
         fun visit(node: Node, parent: Int, depth: Int): Boolean {
-            if (depth > 20 || nodes.size >= 160 || !active() || !node.refresh() || node.windowId != window ||
-                node.packageName?.toString() != pkg ||
-                node.isPassword || node.isCheckable || node.isContentInvalid || node.error != null ||
-                node.canOpenPopup() || node.rangeInfo != null || node.isContextClickable ||
-                Build.VERSION.SDK_INT >= 34 && (node.isAccessibilityDataSensitive || node.containerTitle != null) ||
-                Build.VERSION.SDK_INT >= 36 && node.supplementalDescription != null ||
-                Build.VERSION.SDK_INT >= 30 && node.stateDescription != null ||
-                Build.VERSION.SDK_INT >= 28 && (node.paneTitle != null || node.tooltipText != null)) return false
-            val rect = Rect().also { node.getBoundsInScreen(it) }
-            if (node.childCount !in 0..160) return false
-            val type = node.className?.toString() ?: return false
-            val actions = mutableSetOf<String>()
-            val available = node.actionList
-            if (available.any { !it.label.isNullOrEmpty() || it.id >= 0x02000000 }) return false
-            fun supports(action: Node.AccessibilityAction) = action in available
-            val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else ""
-            when {
-                node.isEditable -> {
-                    if (node.childCount != 0 || type != "android.widget.EditText" || hint !in searchHints ||
-                        node.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION) != InputType.TYPE_CLASS_TEXT ||
-                        !supports(Node.AccessibilityAction.ACTION_SET_TEXT)) return false
-                    actions += "input"
-                }
-                node.isLongClickable || node.inputType != 0 || supports(Node.AccessibilityAction.ACTION_SET_TEXT) -> return false
-                node.isClickable -> {
-                    if (node.childCount != 0 || type !in setOf("android.widget.Button", "android.widget.ImageButton", "android.widget.TextView") ||
-                        !supports(Node.AccessibilityAction.ACTION_CLICK)) return false
-                    actions += "click"
-                }
-                node.isScrollable -> {
-                    if (type !in lists) return false
-                    if (supports(Node.AccessibilityAction.ACTION_SCROLL_FORWARD)) actions += "scroll_down"
-                    if (supports(Node.AccessibilityAction.ACTION_SCROLL_BACKWARD)) actions += "scroll_up"
-                    if (actions.isEmpty()) return false
-                }
-                type != "android.widget.TextView" && type !in containers -> return false
-            }
-            if (node.isEditable && !isSearch(node.viewIdResourceName, pkg)) return false
-            val text = node.text?.toString().orEmpty()
-            val description = node.contentDescription?.toString().orEmpty()
-            val decoration = type in containers && text.isEmpty() && description.isEmpty() &&
-                hint.isEmpty() && !node.isFocusable && !node.isClickable && !node.isScrollable &&
-                !supports(Node.AccessibilityAction.ACTION_CLICK) && !supports(Node.AccessibilityAction.ACTION_LONG_CLICK)
-            if (type in containers && !decoration && node.childCount == 0) return false
-            if ((!node.isVisibleToUser || !node.isEnabled || rect.isEmpty) &&
-                !(decoration && node.childCount == 0)) return false
-            val showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
-            if (showingHint && (!node.isEditable || text != hint)) return false
+            if (depth > 20 || nodes.size >= 160) return false
             val index = nodes.size
+            nodes += describe(node, parent, window) ?: return false
             live += node
-            nodes += PublicNode(type, if (showingHint) "" else text, description, hint, node.viewIdResourceName,
-                if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null, parent,
-                rect.left, rect.top, rect.right, rect.bottom, actions, node.isSelected, node.isFocused)
             for (i in 0 until node.childCount) if (!active() || !visit(node.getChild(i) ?: return false, index, depth + 1)) return false
             return true
         }
@@ -258,7 +265,9 @@ internal class PublicWindow(
         if (current != screen) return false
         val index = current.target(command) ?: return false
         val node = live[index]
-        if (!active() || !authorized()) return false
+        val expected = current.nodeAt(index)
+        if (!active() || !authorized() || describe(node, expected.parent, current.window) != expected ||
+            !active() || !authorized()) return false
         return when (command.action) {
             "click", "back" -> node.performAction(Node.ACTION_CLICK)
             "input" -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
