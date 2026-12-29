@@ -70,7 +70,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
     current=undefined;
     tail=Promise.resolve();
   }
-  function reply(text:string,turnId?:string) {
+  function reply(text:string,turnId?:string,parentTurnId?:string) {
     const signal=AbortSignal.any([control.signal,playback.signal]);
     if(signal.aborted || !text.trim()) return;
     if(turnId) {
@@ -89,12 +89,12 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
           const pcm=await reader(chunk,deadline);
           if(deadline.aborted || !pcm.length || pcm.length%2) throw Error();
           for(let i=0;i<pcm.length && !signal.aborted;i+=24000)
-            event({kind:'secretaryAudio',turnId:id,audio:pcm.subarray(i,i+24000).toString('base64')});
+            event({kind:'secretaryAudio',turnId:id,parentTurnId,audio:pcm.subarray(i,i+24000).toString('base64')});
           sent=true;
         }
         if(!sent) throw Error();
       } finally {
-        if((sent || turnId) && !signal.aborted) event({kind:'secretaryEnd',turnId:id});
+        if((sent || turnId) && !signal.aborted) event({kind:'secretaryEnd',turnId:id,parentTurnId});
       }
     }).catch(()=>{
       if(!signal.aborted) event({kind:'task',message:'Не удалось озвучить ответ. Он сохранён в истории.'});
@@ -107,7 +107,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
       // The agent may finish after a new utterance has already replaced playback.
       current=id;
       const generation=playback.signal;
-      const localReply=(answer:string)=>{if(!generation.aborted) reply(answer);};
+      const localReply=(answer:string)=>{if(!generation.aborted) reply(answer,undefined,id);};
       const target=Object.assign(calls.target(cmd,send),{localReply,signal:control.signal});
       session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}

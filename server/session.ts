@@ -545,7 +545,7 @@ export class Session {
     return client;
   }
 
-  callKnowledge(stream:object,callId:string,clientMessageId:string,text:string) {
+  callKnowledge(stream:{peer:import('./owner-memory').Peer},callId:string,clientMessageId:string,text:string) {
     this.requireAccess();
     if (this.deleted || this.id!==SECRETARY_ID || !text.trim()) return '';
     const saved = this.db.transaction(()=>{
@@ -566,6 +566,7 @@ export class Session {
       return {events,text:answer.text};
     })();
     if (!saved) return saved;
+    this.facts.ownerMemory.rememberInput(stream.peer,'');
     for (const {event,cursor} of saved.events) this.publish(event,cursor);
     return saved.text;
   }

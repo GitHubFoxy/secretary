@@ -12,8 +12,7 @@ export function playback(context, changed) {
     };
     item.start = Math.max(next, context.currentTime);
     source.start(item.start, item.offset);
-    item.onStart?.(item.start);
-    item.onStart = undefined;
+    item.onStart?.(item.start, item.offset);
     next = item.start + item.buffer.duration - item.offset;
   }
   function stopNode(item) {

@@ -33,7 +33,7 @@ function valid(q:Query) {
 function stats(enabled:boolean) {
   return {enabled, total:0, eligible:0, fast:0, agent:0, routed:0, correct:0, covered:0, fastCorrect:0,
     falsePositives:0, correctDate:0, correctContent:0, sourceQueries:0, correctSource:0,
-    answers:0, calls:0, missing:0, duplicates:0, leaks:0, wrongMarkers:0, failures:0, fastMs:[] as number[], agentMs:[] as number[]};
+    answers:0, calls:0, asrLoss:0, missing:0, duplicates:0, leaks:0, wrongMarkers:0, failures:0, fastMs:[] as number[], agentMs:[] as number[]};
 }
 type Stats = ReturnType<typeof stats>;
 
@@ -52,7 +52,7 @@ function report(s:Stats) {
     fastPrecision:ratio(s.fastCorrect,s.fast), falsePositiveRate:ratio(s.falsePositives,s.total-s.eligible),
     dateAccuracy:ratio(s.correctDate,s.eligible), contentAccuracy:ratio(s.correctContent,s.eligible),
     sourceFollowUpAccuracy:ratio(s.correctSource,s.sourceQueries),
-    missing:s.missing, duplicates:s.duplicates, leaks:s.leaks, wrongMarkers:s.wrongMarkers, failures:s.failures,
+    asrLoss:s.asrLoss, missing:s.missing, duplicates:s.duplicates, leaks:s.leaks, wrongMarkers:s.wrongMarkers, failures:s.failures,
     fast:latency(s.fastMs), ordinary:latency(s.agentMs),
   };
 }
@@ -107,6 +107,17 @@ async function bench(home:string, dialogues:Query[][], channel='text') {
       const callRoute = voice && voiceKnowledge(voice,sessions,cmd,peer);
       const speech = voice && Object.assign(voice.target(cmd,peer),{localReply(){}});
       for (const q of dialogue) {
+        if (!q.text.trim()) {
+          s.asrLoss++;
+          s.failures++;
+          s.total++;
+          if (s.enabled && q.key!==null) {
+            s.eligible++;
+            if (q.source) s.sourceQueries++;
+          }
+          if (s.enabled) outcomes.push({fast:false,ok:false});
+          continue;
+        }
         calls = inputs = 0;
         replies.length = 0;
         leaked = false;
@@ -204,9 +215,9 @@ try {
     if (hash!==data.inputSha256 || data.samples.length!==dialogues.length) throw Error('Другая выборка');
     const notes = dialogues.map((dialog,i)=>dialog.map((q,j)=>{
       const sample=data.samples[i][j];
-      if (data.samples[i].length!==dialog.length || q.text!==sample.reference || !sample.transcript.trim())
+      if (data.samples[i].length!==dialog.length || q.text!==sample.reference || typeof sample.transcript!=='string')
         throw Error('Несовпадение ходов');
-      return {...q,text:'[Голосовое 0:03] '+sample.transcript};
+      return {...q,text:sample.transcript.trim() ? '[Голосовое 0:03] '+sample.transcript : ''};
     }));
     const voice = await bench(home,notes,'voice-note');
     const finals=dialogues.map((dialog,i)=>dialog.map((q,j)=>({...q,text:data.samples[i][j].transcript})));

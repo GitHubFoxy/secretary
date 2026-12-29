@@ -120,3 +120,15 @@ test('Отмена обрывает уточнения только своей �
   f.route.cancel(id);
   expect(f.ask(source)).toContain('PRIVATE');
 });
+
+test('После быстрого ответа память не предлагает сохранить прежнюю реплику',async()=>{
+  using f=await fixture();
+  const messages:any[]=[];
+  const target=Object.assign(f.calls.target(f.cmd,f.peer),{localReply:(text:string)=>messages.push(text)});
+  const send=(text:string)=>f.main.send(text,[],false,true,target,[],crypto.randomUUID(),f.cmd.callId,false,{peer:f.peer});
+  send('Мой любимый цвет синий');
+  await Bun.sleep(0);
+  expect(f.ask(question)).toContain('PRIVATE');
+  send('Запомни это');
+  expect(messages.at(-1)).toContain('Какой факт запомнить');
+});

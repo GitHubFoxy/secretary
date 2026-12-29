@@ -9,7 +9,7 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:Sessions,
   const active = calls.requireActive(cmd,send);
   const stream = {};
   active.knowledgeStream = stream;
-  let context = {};
+  let context = {peer:send};
   let last:string|undefined;
   const route = (text:string,turnId:string):string|null => {
     if (active.lifetime.signal.aborted || active.knowledgeStream!==stream ||
@@ -19,6 +19,6 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:Sessions,
     return sessions.get(SECRETARY_ID).callKnowledge(context,cmd.callId,turnId,text);
   };
   return Object.assign(route,{cancel(id:string){
-    if (last===id) context={};
+    if (last===id) context={peer:send};
   }});
 }

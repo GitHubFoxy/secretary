@@ -520,3 +520,41 @@ test('При потере фокуса задержка измеряется о�
   expect(m.updates.filter(u=>u.latency)).toHaveLength(1);
   m.call.stop();
 });
+
+test('Первый поздний пакет прошлого поручения не попадает в очередь и замер нового ответа',()=>{
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const old = m.turns[0];
+  m.receive({kind:'done',turnId:old});
+  m.feed(speech,12);
+  m.receive({...localChunk('late'),parentTurnId:old});
+  m.feed(silence,32);
+  const turnId = m.turns[1];
+  m.receive({kind:'secretaryStart',turnId});
+  m.receive({kind:'done',turnId});
+  m.receive(localChunk('foreign'));
+  expect(m.sources).toHaveLength(0);
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(0);
+  m.receive(localChunk(turnId));
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(1);
+  m.call.stop();
+});
+
+test('Возврат фокуса до слышимого окна уточняет оценку начала звука',()=>{
+  const m = mock();
+  m.feed(speech,12);
+  m.feed(silence,32);
+  const [turnId] = m.turns;
+  m.receive({kind:'done',turnId});
+  m.receive(localChunk(turnId,btoa('\0\0'.repeat(2400)+'\0\x10'.repeat(2400))));
+  m.context.currentTime = 0.05;
+  m.call.focus(false);
+  m.call.focus(true);
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(2);
+  m.context.currentTime = 0.16;
+  m.call.focus(false);
+  m.call.focus(true);
+  expect(m.updates.filter(u=>u.latency)).toHaveLength(2);
+  m.call.stop();
+});

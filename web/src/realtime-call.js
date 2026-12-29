@@ -94,10 +94,12 @@ export function realtimeCall(api, context, update, fail) {
       lastPacket = context.currentTime;
       if (interrupted || quiet >= 0.2) return;
     }
-    output.add(buffer, onset < 0 ? undefined : start => {
-      if (!first) return;
-      first = false;
-      const sound = performance.now() + 1000 * (start + onset / rate - context.currentTime + (context.baseLatency || 0) + (context.outputLatency || 0));
+    const measure = first && onset >= 0;
+    if (measure) first = false;
+    // A focus change may reschedule a block before its first audible sample.
+    output.add(buffer, !measure ? undefined : (start, offset) => {
+      if (offset > onset / rate) return;
+      const sound = performance.now() + 1000 * (start + onset / rate - offset - context.currentTime + (context.baseLatency || 0) + (context.outputLatency || 0));
       update({latency:[Math.round(sound - ended), Math.round(sound - committed)]});
     });
     localPlaying = local;
@@ -105,9 +107,10 @@ export function realtimeCall(api, context, update, fail) {
     state();
   }
 
-  function event({kind, audio, message, turnId:id, utterances}) {
+  function event({kind, audio, message, turnId:id, parentTurnId, utterances}) {
     if (closed) return;
     if (kind === 'ready' && utterances) live = gemini = false;
+    if (parentTurnId && (parentTurnId !== turnId || closedLocal.has(parentTurnId))) return;
     if (kind === 'secretaryStart') {
       if (id && id === turnId && pending && !closedLocal.has(id)) localTurn = id;
       return;
@@ -123,7 +126,7 @@ export function realtimeCall(api, context, update, fail) {
       return;
     }
     if (kind === 'secretaryAudio') {
-      if (!id || closedLocal.has(id)) return;
+      if (!id || closedLocal.has(id) || (localTurn && id !== localTurn)) return;
       openLocal.add(id);
       deferred.push(audio);
       flushLocal();
