@@ -471,11 +471,12 @@
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
   let phoneState = {active:false, pending:false, apps:[], ready:false};
+  let menuScan = false;
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
-  androidPlugin?.controlInfo().then(info => phoneAllApk = info?.allApps === true).catch(() => {});
+  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+  $: phone = {...phoneState, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     request:current?.secretary ? message.trim() : '',
     busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};

@@ -27,6 +27,7 @@ private val legacy = listOf(
 
 @CapacitorPlugin(name = "AndroidActions")
 class AndroidActionsPlugin : Plugin() {
+    private var scan: MenuScan? = null
     private var dialog: AlertDialog? = null
     private var pending: PluginCall? = null
     private var service: ActionService? = null
@@ -48,6 +49,7 @@ class AndroidActionsPlugin : Plugin() {
     }
 
     private fun revoke() {
+        scan?.cancel()
         val active = service ?: return
         service = null
         token = null
@@ -65,6 +67,7 @@ class AndroidActionsPlugin : Plugin() {
 
     override fun handleOnPause() {
         // The socket lives in the background WebView while the selected app is in front.
+        scan?.paused()
         if (pending != null) revoke()
         super.handleOnPause()
     }
@@ -89,7 +92,41 @@ class AndroidActionsPlugin : Plugin() {
 
     @PluginMethod
     fun controlInfo(call: PluginCall) {
-        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28))
+        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28)
+            .put("menuScan", Build.VERSION.SDK_INT >= 34))
+    }
+
+    @PluginMethod
+    fun cancelMenu(call: PluginCall) = activity.runOnUiThread {
+        scan?.cancel()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun scanMenu(call: PluginCall) = activity.runOnUiThread {
+        if (Build.VERSION.SDK_INT < 34 || scan != null || service != null || MainActivity.resumed !== activity)
+            return@runOnUiThread call.reject("Сначала завершите управление и откройте Secretary на Android 14 или новее")
+        host = HostAddress.get(activity)
+        val active = ActionService.current
+        if (!trusted() || active == null || !active.unlocked())
+            return@runOnUiThread call.reject("Включите «Действия Secretary» в специальных возможностях")
+        val pkg = if (BuildConfig.CONTROL_LAB) "sample.catalog" else SelectedApp.ROSTICS
+        val app = SelectedApp.resolve(activity, pkg)
+            ?: return@runOnUiThread call.reject("Установите официальное приложение Rostic’s")
+        bridge.removeWebViewListener(navigation)
+        bridge.addWebViewListener(navigation)
+        val prefs = activity.getSharedPreferences("host", 0)
+        prefs.registerOnSharedPreferenceChangeListener(preferences)
+        val reader = MenuScan(activity, active, app, ::trusted) { reason, items ->
+            scan = null
+            prefs.unregisterOnSharedPreferenceChangeListener(preferences)
+            host = null
+            call.resolve(JSObject().put("reason", reason).put("items", JSArray(items.map {
+                JSObject().put("name", it.first).put("price", it.second)
+            })))
+        }
+        scan = reader
+        reader.confirm()
     }
 
     @PluginMethod

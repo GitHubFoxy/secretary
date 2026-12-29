@@ -105,6 +105,9 @@ class ActionService : AccessibilityService() {
         return true
     }
 
+    internal var menuWindowCheck: (() -> Unit)? = null
+    internal fun stopVisible() = stop?.isShown == true
+
     fun stopControl() {
         revoke = null
         snapshot = null
@@ -139,6 +142,7 @@ class ActionService : AccessibilityService() {
                     AccessibilityEvent.WINDOWS_CHANGE_REMOVED) != 0)) {
             snapshot = null
             windowVersion++
+            menuWindowCheck?.invoke()
         }
         guarded { pending?.invoke(event) }
     }

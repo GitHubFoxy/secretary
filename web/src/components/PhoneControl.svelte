@@ -1,13 +1,15 @@
 <script>
   import {needsRostics, phoneLaunch, phoneTarget} from '../phone-request.js';
+  import MenuScan from './MenuScan.svelte';
   import Icon from './Icon.svelte';
 
   let { phone, connected, onphone, onback } = $props();
+  let scanning = $state(false);
   let edited = $state();
   $effect(() => { if (!phone.ready) edited = undefined; });
   const request = $derived(edited ?? phone.request);
   let all = $state(false);
-  const available = $derived(connected && phone.host && phone.apk && phone.eligible);
+  const available = $derived(!scanning && connected && phone.host && phone.apk && phone.eligible);
   const title = $derived(
     !connected ? 'Нет связи с Host'
     : !phone.host ? 'Обновите Host'
@@ -50,6 +52,10 @@
           <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.allApk ? 'Выборочно и все приложения' : phone.active && !phone.legacy ? 'Выборочно' : 'Проверка при выборе приложений'}</dd>
         </dl>
       </section>
+
+      {#if phone.menuReader && phone.eligible && !phone.pending && !phone.active}
+        <MenuScan reader={phone.menuReader} bind:scanning />
+      {/if}
 
       {#if phone.ready}
         <section class="space-y-3 rounded-2xl bg-neutral-900 p-4">
