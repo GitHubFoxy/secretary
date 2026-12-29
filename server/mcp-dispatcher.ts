@@ -201,7 +201,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     [
       'send',
       isSecretary
-        ? independentVoice ? 'Отправить задачу Specialist. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Specialist по name и folder и сразу запускает задачу (harness, model, reasoning — из настройки владельца для новых Specialists, иначе как у тебя).' : specialistDelivery
+        ? specialistDelivery
         : remote ? 'Создать Worker на своей Node по name или отправить сообщение своему Worker по id. Папка и настройки наследуются.'
         : 'Отправить задачу Worker. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Worker по name (folder необязателен, по умолчанию твоя папка; worktree: true создаёт отдельный worktree от HEAD без незакоммиченных файлов; harness, model, reasoning наследуются).',
       {

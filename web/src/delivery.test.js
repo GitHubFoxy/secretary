@@ -285,3 +285,27 @@ test('удалённый чат получает кадры без загруз�
     expect(command.files).toEqual([]);
   }
 });
+
+test('потерянный ACK не задерживает защищённую серию и не подтверждает её первый элемент', async () => {
+  const ack = Promise.withResolvers();
+  let items;
+  const sent = [];
+  const delivery = createDelivery({
+    supportsReceipts:()=>true, supportsOptimistic:()=>true,
+    onChange:value=>items=value,
+    request:command=>{
+      sent.push(command.text);
+      if (command.text === 'раз') return ack.promise;
+      return Promise.resolve();
+    },
+  });
+  const series = ['раз','два','три','четыре'].map(text =>
+    delivery.send({sessionId:1,id:crypto.randomUUID(),text,images:[]}));
+  await Bun.sleep(0);
+  expect(sent).toEqual(['раз','два','три','четыре']);
+  expect(items[0].dispatching).toBe(true);
+  expect(items.slice(1).every(item=>item.acknowledged)).toBe(true);
+  ack.resolve();
+  await Promise.all(series);
+  expect(items.every(item=>item.acknowledged)).toBe(true);
+});

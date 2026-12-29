@@ -39,6 +39,9 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
         const protectedSend = supportsReceipts();
         if (uncertain.has(key) && (!uncertain.get(key) || !protectedSend)) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
         if (beginDispatch && !beginDispatch()) return false;
+        // WebSocket writes are synchronous and ordered. On receipt-aware Hosts only
+        // the write needs serialization, each message still awaits its own ACK.
+        if (protectedSend && !live && beginDispatch) finish();
         prepared.set(key, command);
         try {
           await request(command, 30000);

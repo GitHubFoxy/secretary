@@ -267,7 +267,10 @@ export class MessageQueue {
     if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
-        const retry = available.find(item => item.id < first.id && priority(item) <= priority(first) && retryDelay(this.launchState(item).failures) !== undefined);
+        const delegated = first.plainMessage && !first.ownerPriority && !first.ownerInput;
+        const retry = available.find(item => item.id < first.id &&
+          (priority(item) <= priority(first) || (delegated && item.plainMessage)) &&
+          retryDelay(this.launchState(item).failures) !== undefined);
         if (retry) return [retry];
       }
       return available.slice(0, 1);
@@ -283,7 +286,7 @@ export class MessageQueue {
     for (const item of this.available) {
       if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
       if (waiting.has(item) && !item.urgent) return item;
-      if (item.urgent || item.ownerPriority || item.ownerInput || (item.plainMessage && item.mode !== 'follow_up')) return;
+      if (item.urgent || item.ownerPriority || item.ownerInput || (item.plainMessage && item.mode === 'steer')) return;
     }
   }
 

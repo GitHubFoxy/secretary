@@ -166,7 +166,7 @@
   }
 
   function syncBottom() {
-    pinned = distance() <= 1;
+    pinned = distance() <= 32;
   }
 
   function layout() {
@@ -175,14 +175,15 @@
     if (loading || flight) return;
     if (outgoing && !replyAnchor?.isConnected) replyAnchor = content.querySelector(`[data-message="${CSS.escape(outgoing)}"]`);
     if (replyAnchor?.isConnected) alignReply();
-    else if (!scrollRequest && pinned) scroller.scrollTop = scroller.scrollHeight;
+    else if (pinned) scroller.scrollTop = scroller.scrollHeight;
     syncBottom();
   }
 
   $effect(() => {
-    // Отправка отменяет прежний переход, даже если вопрос ещё не появился в ленте.
+    const requested = scrollRequest;
+    if (requested && !untrack(() => pinned) && !outgoing) return;
     releaseAnchor();
-    outgoing = scrollRequest;
+    outgoing = requested;
   });
   $effect(() => {
     void messages;
@@ -202,7 +203,7 @@
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
     const list = scroller;
     const items = list.querySelectorAll('[data-message]');
-    const atBottom = pinned && !scrollRequest;
+    const atBottom = pinned && !outgoing;
     loading = true;
     const anchor = [...items].find(item => item.getBoundingClientRect().bottom > list.getBoundingClientRect().top);
     const offset = anchor?.offsetTop;
@@ -211,7 +212,7 @@
       await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
-      if (atBottom && pinned && !scrollRequest) list.scrollTop = list.scrollHeight;
+      if (atBottom && pinned && !outgoing) list.scrollTop = list.scrollHeight;
       else if (anchor?.isConnected) list.scrollTop += anchor.offsetTop - offset;
       else list.scrollTop += list.scrollHeight - height;
     } finally {

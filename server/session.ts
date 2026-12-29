@@ -521,7 +521,7 @@ export class Session {
   }
 
   sendLegacy(text:string, immediate = false, parent?:number) {
-    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, immediate ? 'interrupt' : 'follow_up', false, parent);
+    return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
   }
 
   clientReceipt(clientMessageId: string) {
