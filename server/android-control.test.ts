@@ -6,16 +6,19 @@ const search = {id:'search',label:'Поиск',actions:['input']};
 const coupon = {id:'coupon',label:'Острый купон',actions:['click']};
 const snapshot = () => ({screen:crypto.randomUUID(),elements:[search,coupon]});
 
-function setup() {
+const app = 'ru.kfc.kfc_delivery';
+const other = 'org.example.Shop2';
+
+function setup(protocol = 2) {
   const host = new AndroidActions();
   const events:any[] = [];
   const phone = (event:object) => events.push(event);
   const controller = new AbortController();
   const session:{androidTurn?:AbortSignal} = {androidTurn:controller.signal};
-  host.register(phone,[target,'telegram'],2);
+  host.register(phone,protocol === 3 ? [app,other] : [target,'telegram'],protocol);
   const capabilities = () => host.run({action:'capabilities'},undefined,session) as any;
   const {registration} = capabilities();
-  const run = (action:string,fields = {}) => host.run({action,target,registration,...fields},undefined,session);
+  const run = (action:string,fields = {}) => host.run({action,target:protocol === 3 ? app : target,registration,...fields},undefined,session);
   const reply = (data:object = {},status = 'verified') => host.reply(phone,events.at(-1).id,status,data);
   return {host,events,phone,session,controller,capabilities,registration,run,reply};
 }
@@ -183,4 +186,94 @@ test('отзыв старого хода не закрывает новое по
   controller.abort();
   expect(host.registrationFor(phone)).toBe(next?.registration);
   expect(events).toHaveLength(0);
+});
+
+test('v3 принимает только уникальные пакеты и не даёт доступ быстрому или голосовому вызову', () => {
+  const {host,phone,session,registration,capabilities,events,run} = setup(3);
+  const info = capabilities();
+  expect(info).toMatchObject({protocol:3,installed:[app,other],actions:['open','inspect','click','input','scroll_up','scroll_down','back']});
+  info.installed.push('org.extra');
+  for (const target of ['youtube','rostics_demo','org.extra',app.toUpperCase(),[app]])
+    expect(() => run('open',{target})).toThrow();
+  expect(() => run('swipe_up')).toThrow();
+  for (const source of [phone,undefined]) {
+    expect(host.run({action:'capabilities'},source)).toMatchObject({available:false,installed:[],actions:[],access:{capabilities:[],permissions:[]}});
+    expect(() => host.run({action:'open',target:app,registration},source,source && session)).toThrow();
+  }
+  expect(events).toHaveLength(0);
+  for (const installed of [[],...[app,'youtube',target,'a','a.','a..b','a.2b','a.b-c','а.b','a.b\n',null,7].map(t => [app,t])]) {
+    expect(() => host.register(phone,installed,3)).toThrow();
+    expect(capabilities().available).toBe(false);
+  }
+});
+
+test('v3 пустой open подтверждает только запуск, экран привязан к пакету и расходуется один раз', async () => {
+  const {host,phone,events,run,reply} = setup(3);
+  const verify = async (job:unknown, data:object) => {
+    const {id} = events.at(-1);
+    expect(host.check(phone,id).allowed).toBe(true);
+    expect(host.check(phone,id).allowed).toBe(false);
+    reply(data);
+    expect(await job).toMatchObject({status:'verified',...data});
+  };
+  const empty = {...snapshot(),elements:[]};
+  await verify(run('open'),empty);
+  expect(() => run('back',{screen:empty.screen})).toThrow();
+  const first = snapshot();
+  await verify(run('inspect'),first);
+  const fields = {screen:first.screen,element:'coupon'};
+  expect(() => run('click',{...fields,target:other})).toThrow();
+  expect(() => run('input',{screen:first.screen,element:'search',text:'1234'})).toThrow();
+  await verify(run('click',fields),snapshot());
+  expect(() => run('click',fields)).toThrow();
+  expect(events).toHaveLength(3);
+});
+
+test('v3 не раскрывает ответ без проверки, при смене устройства, лишних данных и неопределённом результате', async () => {
+  for (const reason of ['unchecked','second','empty','tree','private','duplicate']) {
+    const {host,phone,events,run,reply} = setup(3);
+    const first = snapshot();
+    const open = run('open');
+    expect(host.check(phone,events[0].id).allowed).toBe(true);
+    reply(first);
+    await open;
+    const job = run('back',{screen:first.screen});
+    const {id} = events[1];
+    expect(host.check(()=>{},id).allowed).toBe(false);
+    if (reason !== 'unchecked') expect(host.check(phone,id).allowed).toBe(true);
+    const second = () => {};
+    if (reason === 'second') host.register(second,[app],3);
+    const data = snapshot();
+    if (reason === 'private') data.elements = [{...coupon,label:'test@example.org'}];
+    if (reason === 'empty') data.elements = [];
+    if (reason === 'tree') Object.assign(data,{tree:'private'});
+    reply(reason === 'duplicate' ? first : data);
+    expect(await job).toEqual({status:'unverified',elapsedMs:expect.any(Number)});
+    host.remove(second);
+    expect(() => run('open')).toThrow();
+  }
+});
+
+test('v3 передаёт только параметры шага и после отказа не возвращает данные и не повторяет шаг', async () => {
+  const {host,phone,events,run,reply} = setup(3);
+  let screen = '';
+  for (const action of ['inspect','input','scroll_down','scroll_up','back','click']) {
+    const fields = action === 'inspect' ? {} : action === 'input' ? {screen,element:'search',text:'сырный соус'}
+      : action === 'click' ? {screen,element:'coupon'} : {screen};
+    const job = run(action,fields);
+    const frame = events.at(-1);
+    expect(frame).toEqual({id:expect.any(String),expires:expect.any(Number),type:'android_action',action,target:app,...fields});
+    expect(host.check(phone,frame.id).allowed).toBe(true);
+    if (action === 'click') {
+      reply({tree:'private'},'blocked');
+      expect(await job).toEqual({status:'blocked',elapsedMs:expect.any(Number)});
+      expect(() => run(action,fields)).toThrow();
+    } else {
+      const next = snapshot();
+      reply(next);
+      expect(await job).toMatchObject({status:'verified',...next});
+      screen = next.screen;
+    }
+  }
+  expect(events).toHaveLength(6);
 });

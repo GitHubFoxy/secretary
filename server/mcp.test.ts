@@ -2573,7 +2573,8 @@ test('#234 подтверждённая диктовка в основной ч�
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
 });
 
-test('Android v2 доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
+for (const [protocol,target] of [[2,'rostics_demo'],[3,'ru.kfc.kfc_delivery']] as const) {
+test('Android v' + protocol + ' доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
   const {sessions,android,callTool,calls,server,rpc} = setup();
   servers.push(server);
   const main = sessions.get(1);
@@ -2581,9 +2582,11 @@ test('Android v2 доступен только в принятом тексто�
   const screen = crypto.randomUUID();
   const phone = (event:any) => {
     events.push(event);
+    if (event.type !== 'android_action') return;
+    if (protocol === 3) expect(android.check(phone,event.id).allowed).toBe(true);
     android.reply(phone,event.id,'verified',{screen,elements:[]});
   };
-  android.register(phone,['rostics_demo'],2);
+  android.register(phone,[target],protocol);
   const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
   const start = () => {
     main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
@@ -2592,12 +2595,19 @@ test('Android v2 доступен только в принятом тексто�
   expect((await capabilities()).installed).toEqual([]);
   start();
   const tools = (await rpc(1,'tools/list')).body.result.tools;
-  expect(tools.find((t:any) => t.name === 'android_action').inputSchema.properties.target.enum).toContain('rostics_demo');
+  const schema = tools.find((t:any) => t.name === 'android_action').inputSchema.properties;
+  if (protocol === 2) expect(schema.target.enum).toContain(target);
+  else {
+    expect(target).toMatch(new RegExp(schema.target.pattern));
+    expect(schema.action.enum).not.toContain('swipe_up');
+  }
   const internal = createDispatcher(sessions,{android,device:phone});
   expect(JSON.stringify(internal.schemas())).not.toContain('rostics_demo');
   const info = await capabilities();
-  expect(info).toMatchObject({protocol:2,installed:['rostics_demo']});
-  const args = {target:'rostics_demo',registration:info.registration,action:'inspect'};
+  expect(info).toMatchObject({protocol,installed:[target]});
+  const args = {target,registration:info.registration,action:protocol === 3 ? 'open' : 'inspect'};
+  await expect(internal.execute('android_action',args)).rejects.toThrow();
+  expect(events).toHaveLength(0);
   expect((await callTool(1,'android_action',args)).data).toMatchObject({status:'verified',screen,elements:[]});
   calls[0].answer('готово');
   await flush();
@@ -2610,7 +2620,7 @@ test('Android v2 доступен только в принятом тексто�
   await flush();
 });
 
-for (const end of ['stop','interrupt','finish']) test('Android v2 отзывает незавершённое действие при ' + end, async () => {
+for (const end of ['stop','interrupt','finish']) test('Android v' + protocol + ' отзывает незавершённое действие при ' + end, async () => {
   const {sessions,android,callTool,calls,server} = setup();
   servers.push(server);
   const main = sessions.get(1);
@@ -2620,12 +2630,12 @@ for (const end of ['stop','interrupt','finish']) test('Android v2 отзывае
     if (event.type === 'android_action') sent.resolve(event.id);
     else revoked.push(event);
   };
-  const {registration} = android.register(phone,['rostics_demo'],2)!;
+  const {registration} = android.register(phone,[target],protocol)!;
   main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
   calls[0].start();
   const info = await callTool(1,'android_action',{action:'capabilities'});
   expect(info.data.registration).toBe(registration);
-  const result = callTool(1,'android_action',{action:'open',target:'rostics_demo',registration});
+  const result = callTool(1,'android_action',{action:'open',target,registration});
   const id = await sent.promise;
   expect(android.check(phone,id)).toEqual({allowed:true});
   if (end === 'stop') sessions.stop(1);
@@ -2642,6 +2652,7 @@ for (const end of ['stop','interrupt','finish']) test('Android v2 отзывае
   await flush();
   expect(revoked).toEqual([{type:'android_revoke',registration}]);
 });
+}
 
 for (const mode of [false,true]) test('медленное тело android_action не переходит в новый текстовый ход, reply_to_user=' + mode, async () => {
   const {sessions,android,calls,server,callTool} = setup();
