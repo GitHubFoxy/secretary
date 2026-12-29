@@ -269,7 +269,7 @@ export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, be
     } else api.audio(encode(samples), inputId);
     // Include preroll and pauses, leaving two seconds for transport before ASR expires.
     captured++;
-    if (vad.silence < VAD.silence) {
+    if (!vad.end) {
       if (cascade?.()) {
         if (captured * VAD.window < 58000) return;
         discarding = true;

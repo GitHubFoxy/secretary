@@ -558,3 +558,54 @@ test('Возврат фокуса до слышимого окна уточня�
   expect(m.updates.filter(u=>u.latency)).toHaveLength(2);
   m.call.stop();
 });
+
+test('одиночный слабый тон в паузе не отодвигает конец речи и не склеивает соседние реплики', () => {
+  const m = mock({mode:'cascade'});
+  m.feed(speech, 18);
+  m.feed(silence, 20);
+  m.feed(speech.map(x => x / 12), 1);
+  m.feed(silence, 11);
+  expect(m.commits).toBe(1);
+  m.feed(speech, 16);
+  m.feed(silence, 32);
+  expect(m.commits).toBe(2);
+  expect(new Set(m.turns).size).toBe(2);
+  m.call.stop();
+});
+
+test('продолжение после пауз 500 и 775 мс остаётся в одной реплике даже с тихим началом', () => {
+  const m = mock({mode:'cascade'});
+  m.feed(speech, 24);
+  for (const gap of [20,31]) {
+    m.feed(silence, gap);
+    m.feed(speech.map(x => x / 12), 3);
+    m.feed(speech, 12);
+    expect(m.commits).toBe(0);
+  }
+  m.feed(silence, 32);
+  expect(m.commits).toBe(1);
+  expect(new Set(m.packetIds).size).toBe(1);
+  m.call.stop();
+});
+
+test('тишина внутри последнего окна учитывается только при отсутствии продолжения через 775 мс', () => {
+  const partial = speech.slice();
+  partial.fill(0, 360);
+  for (const resume of [false, true]) {
+    const m = mock({mode:'cascade'});
+    m.feed(speech, 20);
+    m.feed(partial, 1);
+    m.feed(silence, 30);
+    expect(m.commits).toBe(0);
+    const boundary = silence.slice();
+    if (resume) boundary.set(speech.subarray(0,240), 360);
+    m.feed(boundary, 1);
+    expect(m.commits).toBe(resume ? 0 : 1);
+    if (resume) {
+      m.feed(speech, 15);
+      m.feed(silence, 32);
+      expect(m.commits).toBe(1);
+    }
+    m.call.stop();
+  }
+});

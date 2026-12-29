@@ -1,10 +1,12 @@
 // В изолированном audiobox: bun scripts/bench-voice-ws.ts [N=3 | --smoke]
+// --paired /baseline /run/new-dir [30] — три варианта Cascade на одной записи.
 // --smoke проверяет только обычный маршрут, по одному звонку на канал.
 // total в мс от конца речи до первого слышимого окна с учётом тишины в очереди.
 // packet — до получения пакета с этим окном. Воспроизведение моделируется на частоте PCM. Нет микрофона, динамика,
 // внешней сети, времени реальной модели или HTTP MCP. Live передаёт поток во время записи.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { VoiceCalls } from '../server/calls';
 import { localInput } from '../server/call-conversation';
 import type { Providers } from '../server/cascade';
@@ -66,7 +68,8 @@ function saveRecording(path:string,pcm:Buffer) {
 }
 
 async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string) {
-  const playback:Buffer[]=[];
+  const playback:Buffer[]=[], rendered:Buffer[]=[];
+  let usefulRender = 0, renderMs = 0;
   const root = mkdtempSync('/tmp/ws-call-');
   const db = openDatabase(':memory:');
   const live = route === 'Native Live';
@@ -89,7 +92,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
       options.onSessionId(options.resumeId ?? crypto.randomUUID());
       options.onDispatching();
       options.onAccepted();
-      let result = answer;
+      let result = full;
       if (options.mcpRole === 'specialist') {
         mentor++;
         assert.equal(text, transcript);
@@ -117,8 +120,9 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
   const day = new Date(Date.now() + 86400000).toISOString().slice(0,10);
   const key = 'plan';
   const expected = grantDataset(db, specialist.id, key, 'UTC', ['тренировка']);
-  publishKnowledge(db, specialist.id, {key, expected, entries:[{day, answer, source}],
+  const {revision} = publishKnowledge(db, specialist.id, {key, expected, entries:[{day, answer, source}],
     validUntil:new Date(Date.now()+3600000).toISOString()});
+  const full = day+'\n\n'+answer+'\n\nИсточник — Mentor · '+source+' · версия '+revision;
   sessions.setFastMode(fast);
 
   function asr() {
@@ -191,10 +195,17 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
     SECRETARY_REALTIME_MODEL:model, SECRETARY_REALTIME_KEY:'synthetic',
     SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/realtime',
   }, connect, new LiveTasks(sessions, db), new LiveChat(sessions, db), providers, undefined, undefined,
-  (text, signal) => {
-    readerStart ||= now();
+  async (text, signal) => {
+    const start = now();
+    readerStart ||= start;
     spoken.push(text);
-    return piperReport(text, signal);
+    const bytes = await piperReport(text, signal);
+    const end = now();
+    // A silent chunk alone cannot complete the time to first speech.
+    if (!usefulRender && audible(bytes) >= 0) usefulRender = end;
+    renderMs += end-start;
+    rendered.push(bytes);
+    return bytes;
   }, sessions);
 
   let owner: (event:object) => void;
@@ -233,7 +244,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
   let starts = 0, audibleAt = 0, queuedUntil = 0;
   const inputId = crypto.randomUUID();
   const started = now();
-  const timer = setTimeout(() => fail(Error('Таймаут звонка')), 30000);
+  const timer = setTimeout(() => fail(Error('Таймаут звонка')), 90000);
   ws.onerror = () => fail(Error('Ошибка loopback'));
   ws.onopen = () => { send('callStart'); send('realtimeStart', cmd); };
   ws.onmessage = ({data}) => {
@@ -258,7 +269,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
           if (fast) assert(starts === 1 && e.turnId === inputId);
           output.add(e.turnId);
           const bytes = Buffer.from(e.audio, 'base64');
-          if (recording) playback.push(bytes);
+          playback.push(bytes);
           if (!first) {
             const offset = audible(bytes);
             const play = Math.max(at, queuedUntil);
@@ -318,12 +329,17 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
     assert(wire.subarray(0,inputBytes).equals(Buffer.concat(sent)) && wire.subarray(inputBytes).every(x=>x===0));
     assert.deepEqual([secretary, mentor], fast ? [0,0] : [2,1]);
     assert.equal(starts, Number(fast));
-    assert.equal(spoken.length, 1);
-    assert(spoken[0].includes(answer) && first > commit);
+    assert.equal(spoken.join(' '), full.replace(/\s+/g,' '));
+    assert(spoken[0].includes(answer), 'Первая порция не содержит полного предложения');
+    assert(first >= usefulRender && usefulRender >= readerStart && readerStart >= asrEnd);
+    const audio = Buffer.concat(playback);
+    assert(audio.equals(Buffer.concat(rendered)), 'PCM с WS отличается от полного результата Piper');
     assert(!sessions.get(1).busy && !specialist.busy);
     assert.equal(sessions.get(1).queue.length + specialist.queue.length, 0);
-    if (recording) saveRecording(recording,Buffer.concat(playback));
-    return {route, fast, transcript, vad:commit-speechEnd, asr:asrEnd-asrStart,
+    if (recording) saveRecording(recording,audio);
+    return {route, fast, transcript, full, spoken, samples:audio.length/2,
+      tts:usefulRender-readerStart, renderMs, ws:first-usefulRender, playback:audibleAt-first,
+      vad:commit-speechEnd, asr:asrEnd-asrStart,
       beforeAsr:asrStart-commit, dispatch:readerStart-asrEnd, ttsWs:first-readerStart,
       leading, packet:first-speechEnd, total:audibleAt-speechEnd, secretary, mentor, cloud, responses:ends};
   } finally {
@@ -339,26 +355,67 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
 
 assert.equal(process.env.SECRETARY_TEST_LOCAL_AUDIO, '1', 'Запустите внутри audiobox');
 assert.equal(await voiceModel(), 'gigaam');
-const smoke = Bun.argv[2] === '--smoke';
-const n = smoke ? 1 : Number(Bun.argv[2] ?? 3);
-assert(Number.isSafeInteger(n) && (smoke || n >= 3));
-const pcm = inputPcm();
-const results = [];
-const folder = Bun.argv[3];
-if (folder) saveRecording(folder+'/input.wav',pcm);
-for (let i=0; i<n; i++) {
-  for (const route of routes) {
-    for (const fast of smoke ? [false] : i%2 ? [true,false] : [false,true]) {
-      const file = folder && i===0 ? folder+'/'+route.replace(' ','-')+(fast?'-fast':'-ordinary')+'.wav' : undefined;
-      const row = await trial(route, fast, pcm,file);
-      results.push(row);
-      console.log(JSON.stringify(row));
+// --paired /baseline /run/new-dir [30]. В обеих изолированных копиях нужен
+// этот же скрипт. В /baseline лежат server и web/src из архива 839f3c29.
+// Один вход, отдельный процесс на звонок. Порядок сбалансирован по позициям.
+async function paired() {
+  const baseline = resolve(Bun.argv[3],'scripts/bench-voice-ws.ts');
+  assert.notEqual(baseline,import.meta.path);
+  assert(readFileSync(baseline).equals(readFileSync(import.meta.path)));
+  const folder = resolve(Bun.argv[4]);
+  const count = Number(Bun.argv[5] ?? 30);
+  assert(Number.isSafeInteger(count) && count >= 3);
+  mkdirSync(folder,{mode:0o700});
+  const pcm = inputPcm();
+  saveRecording(folder+'/input.wav',pcm);
+  const variants = ['839f3c29-fast','fast','ordinary'];
+  let reference:string|undefined;
+  for (let i=0;i<count;i++) {
+    for (let j=0;j<variants.length;j++) {
+      const mode = variants[(i+j)%variants.length];
+      const script = mode===variants[0] ? baseline : import.meta.path;
+      const recording = (i+1)+'-'+mode+'.wav';
+      const child = Bun.spawnSync([process.execPath,script,'--sample',mode,folder+'/'+recording],
+        {stdin:pcm,stderr:'inherit'});
+      assert.equal(child.exitCode,0,recording);
+      const row = JSON.parse(child.stdout.toString());
+      reference ??= row.full;
+      assert.equal(row.full,reference,'Текст ответа изменился между звонками');
+      const line = JSON.stringify({round:i+1,mode,recording,...row});
+      appendFileSync(folder+'/results.jsonl',line+'\n');
+      console.log(line);
     }
   }
 }
-for (const route of routes) {
-  for (const fast of smoke ? [false] : [false,true]) {
-    const ms = results.filter(r => r.route===route && r.fast===fast).map(r=>r.total).sort((a,b)=>a-b);
-    console.log(JSON.stringify({route,fast,n:ms.length,p50_ms:ms[Math.ceil(n*.5)-1],p95_ms:ms[Math.ceil(n*.95)-1]}));
+
+if (Bun.argv[2]==='--paired') {
+  await paired();
+} else if (Bun.argv[2]==='--sample') {
+  const pcm = readFileSync(0);
+  const row = await trial('Cascade',Bun.argv[3]!=='ordinary',pcm,Bun.argv[4]);
+  console.log(JSON.stringify(row));
+} else {
+  const smoke = Bun.argv[2] === '--smoke';
+  const n = smoke ? 1 : Number(Bun.argv[2] ?? 3);
+  assert(Number.isSafeInteger(n) && (smoke || n >= 3));
+  const pcm = inputPcm();
+  const results = [];
+  const folder = Bun.argv[3];
+  if (folder) saveRecording(folder+'/input.wav',pcm);
+  for (let i=0; i<n; i++) {
+    for (const route of routes) {
+      for (const fast of smoke ? [false] : i%2 ? [true,false] : [false,true]) {
+        const file = folder && i===0 ? folder+'/'+route.replace(' ','-')+(fast?'-fast':'-ordinary')+'.wav' : undefined;
+        const row = await trial(route, fast, pcm,file);
+        results.push(row);
+        console.log(JSON.stringify(row));
+      }
+    }
+  }
+  for (const route of routes) {
+    for (const fast of smoke ? [false] : [false,true]) {
+      const ms = results.filter(r => r.route===route && r.fast===fast).map(r=>r.total).sort((a,b)=>a-b);
+      console.log(JSON.stringify({route,fast,n:ms.length,p50_ms:ms[Math.ceil(n*.5)-1],p95_ms:ms[Math.ceil(n*.95)-1]}));
+    }
   }
 }
