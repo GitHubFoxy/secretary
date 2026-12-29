@@ -28,4 +28,4 @@ audio() {
 (cd "$output/code" && sha256sum -c tests/voice-heldout.sha256)
 audio scripts/voice-samples.ts tests/voice-heldout.json /run/samples
 audio scripts/bench-knowledge-heldout.ts tests/voice-heldout.json /run/samples/results.json | tee "$output/paired.jsonl"
-audio scripts/bench-voice-ws.ts "${2:-3}" | tee "$output/channels.jsonl"
+audio scripts/bench-voice-ws.ts "${2:-3}" /run | tee "$output/channels.jsonl"

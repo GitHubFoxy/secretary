@@ -2,7 +2,7 @@
 // --smoke проверяет только обычный маршрут, по одному звонку на канал.
 // total в мс от конца речи до первого слышимого окна с учётом тишины в очереди.
 // packet — до получения пакета с этим окном. Воспроизведение моделируется на частоте PCM. Нет микрофона, динамика,
-// внешней сети, времени реальной модели или HTTP MCP. Native Live сам задаёт темп повторной передачи.
+// внешней сети, времени реальной модели или HTTP MCP. Live передаёт поток во время записи.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { VoiceCalls } from '../server/calls';
@@ -58,7 +58,15 @@ function audible(pcm: Buffer, last = false) {
   return index;
 }
 
-async function trial(route: Route, fast: boolean, pcm: Buffer) {
+// Preserve actual WS output, including any leading silence. Never synthesize a replacement.
+function saveRecording(path:string,pcm:Buffer) {
+  const result=Bun.spawnSync(['ffmpeg','-v','error','-n','-f','s16le','-ar',String(rate),'-ac','1',
+    '-i','pipe:0','-bitexact',path],{stdin:pcm});
+  assert.equal(result.exitCode,0);
+}
+
+async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string) {
+  const playback:Buffer[]=[];
   const root = mkdtempSync('/tmp/ws-call-');
   const db = openDatabase(':memory:');
   const live = route === 'Native Live';
@@ -250,6 +258,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
           if (fast) assert(starts === 1 && e.turnId === inputId);
           output.add(e.turnId);
           const bytes = Buffer.from(e.audio, 'base64');
+          if (recording) playback.push(bytes);
           if (!first) {
             const offset = audible(bytes);
             const play = Math.max(at, queuedUntil);
@@ -313,6 +322,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer) {
     assert(spoken[0].includes(answer) && first > commit);
     assert(!sessions.get(1).busy && !specialist.busy);
     assert.equal(sessions.get(1).queue.length + specialist.queue.length, 0);
+    if (recording) saveRecording(recording,Buffer.concat(playback));
     return {route, fast, transcript, vad:commit-speechEnd, asr:asrEnd-asrStart,
       beforeAsr:asrStart-commit, dispatch:readerStart-asrEnd, ttsWs:first-readerStart,
       leading, packet:first-speechEnd, total:audibleAt-speechEnd, secretary, mentor, cloud, responses:ends};
@@ -334,10 +344,13 @@ const n = smoke ? 1 : Number(Bun.argv[2] ?? 3);
 assert(Number.isSafeInteger(n) && (smoke || n >= 3));
 const pcm = inputPcm();
 const results = [];
+const folder = Bun.argv[3];
+if (folder) saveRecording(folder+'/input.wav',pcm);
 for (let i=0; i<n; i++) {
   for (const route of routes) {
     for (const fast of smoke ? [false] : i%2 ? [true,false] : [false,true]) {
-      const row = await trial(route, fast, pcm);
+      const file = folder && i===0 ? folder+'/'+route.replace(' ','-')+(fast?'-fast':'-ordinary')+'.wav' : undefined;
+      const row = await trial(route, fast, pcm,file);
       results.push(row);
       console.log(JSON.stringify(row));
     }
