@@ -8,6 +8,7 @@
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
+  import { transientError } from './transient-error.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
@@ -134,7 +135,7 @@
     try {
       await connection.request({type:'realtimeDecision', id:1, callId, streamId, token, ...decision});
     } catch (err) {
-      if (realtime.matches(item)) error = err.message;
+      if (realtime.matches(item)) showError(err.message);
     }
   }
 
@@ -145,7 +146,7 @@
     const callId = crypto.randomUUID(), id = callSession.id;
     const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
       if (activeCall?.callId === callId) {
-        error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
+        showError('Не удалось начать звонок. Проверьте соединение и повторите.');
         voiceMode = false;
       }
       return false;
@@ -168,7 +169,7 @@
     controller.abort(connected ? 'closed' : 'offline');
     // On disconnect the server closes this UUID. Never replay callEnd on another socket.
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
-      .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
+      .catch(err => { if (!err.disconnected) showError('Не удалось подтвердить завершение звонка.'); });
   }
   $: if (!voiceMode && activeCall) finishCall();
   function setCallView(view) {
@@ -199,7 +200,7 @@
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
   function openVoiceMode() {
-    if (composer?.recordingMedia()) { error = "Завершите запись сообщения перед звонком."; return; }
+    if (composer?.recordingMedia()) { showError("Завершите запись сообщения перед звонком."); return; }
     setCallView('full');
     if (voiceMode) return;
     speechError = '';
@@ -221,7 +222,7 @@
     if (profileOpen || settingsOpen || machineOpen || notesOpen || todoOpen || limitsOpen ||
         recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
         notesBusy || shareBusy || switching) {
-      error = 'Завершите запись или редактирование перед звонком.';
+      showError('Завершите запись или редактирование перед звонком.');
       return;
     }
     workingSheet?.close();
@@ -247,6 +248,7 @@
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
+  const showError = transientError(value => error = value);
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
@@ -272,7 +274,7 @@
   let composer, recordingActive = false, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
-    catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
+    catch (err) { showError(`Не удалось получить общий контент: ${err.message}`); }
   }
   async function applyShared(item, secretary) {
     shareBusy = true;
@@ -289,10 +291,10 @@
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
       if (files.length) composer.add(files);
-      if (item.error) error = item.error;
+      if (item.error) showError(item.error);
       await share.acknowledge({id:item.id});
       await loadShared();
-    } catch (err) { error = `Не удалось получить общий контент: ${err.message}`; shared = []; }
+    } catch (err) { showError(`Не удалось получить общий контент: ${err.message}`); shared = []; }
     finally { shareBusy = false; }
   }
   $: secretarySession = sessions.find(s => s.secretary);
@@ -484,7 +486,10 @@
     },
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
-  const command = value => connection.request(value).catch(err => { error = err.message; });
+  const command = value => {
+    const id = selected;
+    return connection.request(value).catch(err => { if (id === selected) showError(err.message); });
+  };
   async function queueCommand(type, messageId) {
     const id = selected, host = historyHost;
     try {
@@ -495,7 +500,7 @@
       if (host !== historyHost) return;
       if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && (!item.retrying || item.retry))) {
         queueErrors = new Map(queueErrors).set(messageId, {sessionId:id, message:deliveryError(err)});
-      } else error = err.message;
+      } else showError(err.message);
     }
   }
   function sendQueued(id) {
@@ -533,14 +538,14 @@
       if (replace) historyVersion++;
       if (missing) {
         replyTarget = null;
-        error = 'Ответ из уведомления недоступен';
+        showError('Ответ из уведомления недоступен');
       }
     },
   });
   let draftBusy = false;
   const drafts = createDrafts({inDelivery:(id, draftId) => preparing.some(item => item.sessionId === id && item.draftId === draftId) ||
       voiceMessages.some(item => item.id === id && item.draftId === draftId),
-    onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+    onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: showError});
   const scheduleDraft = drafts.schedule;
   function sessionHref(id) {
     const url = new URL(location.href);
@@ -572,6 +577,7 @@
     if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
+      showError();
       if (selected !== null) drafts.save(selected);
       memoryCard = null;
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
@@ -763,7 +769,7 @@
       speechError = msg.code === 'rate_limit_exceeded'
         ? 'Достигнут лимит озвучки. Ответ можно прочитать в чате.'
         : 'Озвучка недоступна. Ответ можно прочитать в чате.';
-      if (!voiceMode && !overlay) error = speechError;
+      if (!voiceMode && !overlay) showError(speechError);
     }
     if (msg.type === 'nodes') {
       nodes = msg.nodes;
@@ -794,35 +800,44 @@
     }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
-    if (msg.type === 'error') error = msg.message;
+    if (msg.type === 'error' && (msg.sessionId == null || msg.sessionId === selected)) showError(msg.message);
   }
   async function submit(immediate = false, video = null) {
     if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
-    const attachments = remote ? [] : images;
+    const attachments = video ? [video] : images;
     const text = video ? '' : message.trim();
-    if (!video && !text && !attachments.length) return;
+    if (!text && !attachments.length) return;
+    showError();
+    if (attachments.length && !canAttach) {
+      showError('Изображения на удалённой машине доступны только для Codex');
+      return;
+    }
+    if (remote && attachments.length && !ready) {
+      showError('Для отправки изображений подключите удалённую машину с Codex');
+      return;
+    }
     if (current.secretary && attachments.length && /^(?:секретарь[, ]+)?(?:запомни|забудь|(?:исправь|поправь|измени|сохрани) в памяти)|[,;.!—]\s*(?:и )?запомни/iu.test(text)) {
-      error = 'Отправьте команду памяти отдельно, без вложений.';
+      showError('Отправьте команду памяти отдельно, без вложений.');
       return;
     }
     if (text === '/compact') {
-      if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
-      if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
-      if (current?.status === 'running') { error = 'Сессия работает'; return; }
+      if (!connected) { showError('Для /compact нужно подключение к серверу'); return; }
+      if (attachments.length) { showError('Команду /compact нельзя отправить с вложениями'); return; }
+      if (current?.status === 'running') { showError('Сессия работает'); return; }
       const id = selected;
-      try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
+      try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { if (selected === id) showError(err.message); }
       return;
     }
     if (!video && !attachments.length && current.secretary && android.handle(text)) {
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
     }
-    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:video ? [video] : attachments, immediate};
+    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
     if (!video) {
       if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
       message = '';
-      if (!remote) images = [];
+      images = [];
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
@@ -981,7 +996,7 @@
     try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
-  function setHidden(session, hidden) { if (connected) { error = ''; command({type:'visibility', id:session.id, hidden}); } }
+  function setHidden(session, hidden) { if (connected) { showError(); command({type:'visibility', id:session.id, hidden}); } }
   function openSettings() { initialNodeId = undefined; settingsOpen = true; }
   function newThread(nodeId) {
     profileOpen = false;
@@ -989,14 +1004,14 @@
     settingsOpen = true;
   }
   function openRename() { newName = title; settingsOpen = false; renameOpen = true; }
-  function rename() { if (!connected || !newName.trim()) return; error = ''; command({type:'rename', id:selected, name:newName}); renameOpen = false; }
+  function rename() { if (!connected || !newName.trim()) return; showError(); command({type:'rename', id:selected, name:newName}); renameOpen = false; }
   async function createThread({harness, model, reasoning, name, folder, nodeId}) {
     if (!current) return;
     try {
       const {id} = await connection.request({type:'create', harness, model, reasoning, folder:folder.trim(), nodeId});
       if (name.trim()) await connection.request({type:'rename', id, name});
       settingsOpen = false; select(id);
-    } catch (err) { error = err.message; }
+    } catch (err) { showError(err.message); }
   }
   let profileAgent = null;
   let switchLocks = new Map();
@@ -1089,7 +1104,7 @@
       resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
     showProgress = value;
-    if (!saveProgress(value, routeHost)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
+    if (!saveProgress(value, routeHost)) showError('Настройка действует до перезагрузки. Хранилище браузера недоступно.');
   }
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
@@ -1138,6 +1153,7 @@
   $: current = sessions.find(s => s.id === selected);
   $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
+  $: canAttach = !remote || current.harness === 'codex';
   $: node = nodes.find(n => n.id === current?.node_id);
   $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
   $: readOnly = remote && (!nodesReady || !node);
@@ -1155,7 +1171,8 @@
     onlistening:() => { powerOpening = false; },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
-  $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
+  $: readingChat = chatVisible && (current.secretary || readSync);
+  $: chatVisible = current && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
@@ -1213,6 +1230,7 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
+      showError();
       if (power) {
         power.invalidate();
         window.removeEventListener('secretary-power', power.check);
@@ -1410,7 +1428,7 @@
           {#if memoryCard && !voiceMode && current?.secretary}
             {#key memoryCard}<OwnerMemory card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

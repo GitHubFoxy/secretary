@@ -1,14 +1,16 @@
 <script>
   import Icon from './Icon.svelte';
 
-  let { open = false, onclose, onadd } = $props();
+  let { open = false, imagesOnly = false, onclose, onadd } = $props();
 
   // capture открывает камеру сразу; без него Android WebView предлагает только выбор файла.
-  const options = [
+  const options = $derived([
     { label: 'Камера', icon: 'camera', accept: 'image/*', capture: 'environment' },
-    { label: 'Фото и видео', icon: 'image', accept: 'image/*,video/*' },
-    { label: 'Файл', icon: 'file' },
-  ];
+    ...imagesOnly ? [{ label: 'Фото', icon:'image', accept:'image/*' }] : [
+      { label: 'Фото и видео', icon: 'image', accept: 'image/*,video/*' },
+      { label: 'Файл', icon: 'file' },
+    ],
+  ]);
 </script>
 
 <svelte:window onkeydown={e => { if (open && e.key === 'Escape') onclose(); }} />
