@@ -390,7 +390,8 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  let uploadScope;
+  const delivery = createDelivery({ready:false, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -688,6 +689,11 @@
         lockHost();
         return;
       }
+      if (uploadScope !== undefined && uploadScope !== msg.uploadScope) {
+        lockHost();
+        return;
+      }
+      uploadScope = msg.uploadScope;
       hostChanged = false;
       experimentalMode = msg.experimentalMode === true;
       intermediateReports = msg.intermediateReports !== false;

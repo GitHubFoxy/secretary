@@ -2,7 +2,7 @@ export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
-export function createDelivery({ready = true, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
+export function createDelivery({ready = true, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
   function setReady(value) {
@@ -36,6 +36,16 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       for (;;) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
+        if (command.uploadScope) {
+          if (command.uploadScope !== uploadScope()) throw new Error('Изменился доступ к загрузке.');
+          // A paired cookie can change while the original socket remains open.
+          const check = await fetch('/files', {method:'HEAD', headers:{'X-Upload-Scope':command.uploadScope},
+            cache:'no-store', redirect:'error', signal:AbortSignal.timeout(15000)})
+            .catch(() => { throw new Error('Не удалось проверить доступ к загрузке. Нажмите «Повторить».'); });
+          if (cancelled()) return false;
+          if (!ready && !live) continue;
+          if (check.status !== 204 || command.uploadScope !== uploadScope()) throw new Error('Проверьте доступ к Host.');
+        }
         const protectedSend = supportsReceipts();
         if (uncertain.has(key) && (!uncertain.get(key) || !protectedSend)) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
         if (beginDispatch && !beginDispatch()) return false;
@@ -58,7 +68,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       if (deliveries.get(sessionId) === delivery) deliveries.delete(sessionId);
     }
   }
-  async function prepareAttachments(sent, progress) {
+  async function prepareAttachments(sent, progress, cancelled = () => false) {
     sent.images = sent.images.map(image => image.error && image.prepare
       ? {...image, error:'', processing:true, ready:image.prepare()} : image);
     if (sent.transcribe) {
@@ -75,17 +85,44 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return result.description?.replace('Кадры по порядку:', `Кадры по порядку, начиная с изображения ${start + 1}:`);
     }).filter(Boolean);
     if (results.length) progress?.();
+    const scope = uploadScope();
     const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
       const image = sent.images[index];
-      if (sent.remote || !file || image.uploaded) return;
-      try {
-        const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:AbortSignal.timeout(180000)});
-        if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
-        const uploaded = await response.json();
-        sent.images[index] = {...image, uploaded};
-        progress?.();
-      } catch (error) {
-        throw new Error(`Не удалось загрузить ${file.name}. ${error.message}`);
+      if (sent.remote || !file) return;
+      if (image.uploadScope && image.uploadScope !== scope) throw new Error('Изменился доступ к загрузке.');
+      if (image.uploaded) return;
+      const headers = {'Content-Type':file.type || 'application/octet-stream'};
+      if (scope) {
+        image.uploadScope = scope;
+        image.uploadId ??= crypto.randomUUID();
+        headers['X-Upload-Id'] = image.uploadId;
+        headers['X-Upload-Size'] = String(file.size);
+        headers['X-Upload-Scope'] = scope;
+      }
+      for (let attempt = 0; ; attempt++) {
+        if (cancelled()) return;
+        if (!ready || scope !== uploadScope()) throw new Error('Подключение изменилось. Нажмите «Повторить».');
+        try {
+          const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {
+            method:'POST', headers, body:file, redirect:'error', signal:AbortSignal.timeout(180000),
+          });
+          if ([401,403].includes(response.status)) throw new Error('Проверьте доступ к Host.');
+          if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+          const uploaded = await response.json();
+          if (!uploaded?.id || (scope && (!uploaded.file || uploaded.size !== file.size)))
+            throw new Error('Host не подтвердил загрузку.');
+          sent.images[index] = {...image, uploaded};
+          progress?.();
+          return;
+        } catch (error) {
+          const network = error instanceof TypeError || error.name === 'TimeoutError' || error instanceof SyntaxError;
+          if (network && scope && attempt === 0 && ready && !cancelled()) {
+            await new Promise(resolve => setTimeout(resolve, 600));
+            continue;
+          }
+          const reason = network ? 'Нет ответа от сервера загрузки. Нажмите «Повторить».' : error.message;
+          throw new Error(`Не удалось загрузить ${file.name}. ${reason}`);
+        }
       }
     }));
     const failure = attempts.find(result => result.status === 'rejected');
@@ -94,7 +131,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
-    return {...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
+    return {...(files.length && scope ? {uploadScope:scope} : {}), ...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
@@ -110,8 +147,9 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
+    const cancelled = () => !preparing.some(item => item.id === sent.id);
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, cancelled), beginDispatch, {cancelled})) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;

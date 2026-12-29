@@ -285,7 +285,13 @@
     if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return {file:true, name:file.name, size:file.size, type:file.type, ready:Promise.resolve({frames:[], file})};
     const video = file.type.startsWith('video/'), interval = Number(videoInterval);
     const prepare = async () => {
-      try { return video ? await prepareVideo(file, interval, hostFetch) : {frames:[await prepareImage(file)], file}; }
+      try {
+        if (video) return await prepareVideo(file, interval, hostFetch);
+        // Keep the original PNG independent of Android's temporary picker URI across retries.
+        const original = file.type === 'image/png'
+          ? new File([await file.arrayBuffer()], file.name, {type:file.type, lastModified:file.lastModified}) : file;
+        return {frames:[await prepareImage(original)], file:original};
+      }
       catch (error) { return {error:error.message}; }
     };
     return startPreparation({name:file.name, source:file, url:URL.createObjectURL(file), video, prepare});

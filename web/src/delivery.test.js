@@ -285,3 +285,78 @@ test('удалённый чат получает кадры без загруз�
     expect(command.files).toEqual([]);
   }
 });
+
+test('HTTP теряет ответ при живом WS, повтор сохраняет ключи, порядок и подпись', async () => {
+  const keys = [], commands = [];
+  let row;
+  const delivery = createDelivery({uploadScope:()=>'account', request:async cmd=>commands.push(cmd),
+    onChange:items=>row=items[0], revoke(){}, fetch:async (_, {headers,body})=>{
+      if (!body) return new Response(null,{status:204});
+      if (body.name==='b.png') {
+        keys.push(headers['X-Upload-Id']);
+        if (keys.length<3) throw new TypeError('Failed to fetch');
+      }
+      return Response.json({file:true,id:body.name,name:body.name,size:body.size,type:body.type});
+    }});
+  const images = ['a.png','b.png'].map(name=>({ready:Promise.resolve({file:new File(['png'],name,{type:'image/png'}),frames:[{data:name}]})}));
+  await delivery.send({sessionId:1,id:'msg',text:'подпись',images});
+  expect(keys.length).toBe(2);
+  expect(row.error).toContain('Повторить');
+  expect(commands).toHaveLength(0);
+  await Promise.all([delivery.retry('msg'),delivery.retry('msg')]);
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual(Array(3).fill(keys[0]));
+  expect(commands).toHaveLength(1);
+  expect(commands[0].text).toBe('подпись');
+  expect(commands[0].files.map(f=>f.id)).toEqual(['a.png','b.png']);
+});
+
+test('после загрузки отзыв доступа блокирует WS, повтор не загружает оригинал', async () => {
+  let allowed = false, uploads = 0, row;
+  const commands = [];
+  const delivery = createDelivery({uploadScope:()=>'a', request:async cmd=>commands.push(cmd),
+    onChange:items=>row=items[0], revoke(){}, fetch:async (_, {method})=>{
+      if (method==='HEAD') return new Response(null,{status:allowed?204:403});
+      uploads++;
+      return Response.json({file:true,id:'original',size:3});
+    }});
+  await delivery.send({sessionId:1,id:'m',text:'подпись',images:[
+    {ready:Promise.resolve({file:new File(['png'],'test.png'),frames:[]})},
+  ]});
+  expect(row.error).toContain('доступ');
+  expect(commands).toHaveLength(0);
+  allowed=true;
+  await delivery.retry('m');
+  expect(uploads).toBe(1);
+  expect(commands[0].id).toBe(1);
+});
+
+test('отмена во время сбоя исключает фоновый повтор и отправку', async () => {
+  let uploads=0, sends=0;
+  const delivery=createDelivery({uploadScope:()=>'a', request:async()=>sends++, revoke(){}, onChange(){},
+    fetch:async()=>{ uploads++; delivery.discard('m'); throw new TypeError('Failed to fetch'); }});
+  await delivery.send({sessionId:1,id:'m',text:'подпись',images:[
+    {ready:Promise.resolve({file:new File(['png'],'test.png'),frames:[]})},
+  ]});
+  expect([uploads,sends]).toEqual([1,0]);
+});
+
+test('потерянный ACK вложения не переходит к другому аккаунту при reconnect', async () => {
+  let scope='first', sends=0, checks=0, row;
+  const delivery=createDelivery({uploadScope:()=>scope, supportsReceipts:()=>true, revoke(){},
+    onChange:items=>row=items[0], fetch:async (_, {method})=>{
+      if (method==='HEAD') { checks++; return new Response(null,{status:204}); }
+      return Response.json({file:true,id:'original',size:3});
+    },
+    request:async()=>{
+      sends++;
+      delivery.setReady(false);
+      setTimeout(()=>{ scope='second'; delivery.setReady(true); },0);
+      throw Object.assign(Error(),{disconnected:true});
+    }});
+  await delivery.send({sessionId:1,id:'m',text:'подпись',images:[
+    {ready:Promise.resolve({file:new File(['png'],'test.png'),frames:[]})},
+  ]});
+  expect(row.uncertain).toBe(true);
+  expect([sends,checks]).toEqual([1,1]);
+});
