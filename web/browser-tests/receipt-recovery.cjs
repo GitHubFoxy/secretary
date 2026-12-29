@@ -9,6 +9,7 @@ const origin='https://fixture.invalid';
 (async()=>{
   fs.mkdirSync(shots,{recursive:true});
   const browser=await chromium.launch({executablePath,args:['--disable-dev-shm-usage']});
+  let lateReply, hold=false;
   const sent=[], checks=[], clients=new Map(), history=[];
   const png=fs.readFileSync(path.join(dist,'icon-192.png'));
   const emit=(ws,msg)=>ws.send(JSON.stringify(msg));
@@ -18,7 +19,11 @@ const origin='https://fixture.invalid';
   async function client(name,width) {
     const mobile=width<600;
     const page=await browser.newPage({viewport:{width,height:820},isMobile:mobile,hasTouch:mobile,serviceWorkers:'block'});
-    page.setDefaultTimeout(15000);
+    page.setDefaultTimeout(25000);
+    await page.addInitScript(()=>{
+      const later=window.setTimeout.bind(window);
+      window.setTimeout=(fn,ms,...args)=>later(fn,ms===30000?250:ms,...args);
+    });
     await page.route('**/*',route=>{
       const req=route.request(), url=new URL(req.url());
       if(url.origin!==origin) return route.abort();
@@ -39,15 +44,26 @@ const origin='https://fixture.invalid';
           const m={kind:cmd.files.length?'user':'uncertain',clientMessageId:cmd.clientMessageId,
             text:cmd.text,images:cmd.images,files:cmd.files,hostReceived:true,cursor:history.length+1};
           history.push(m);
+          if (sent.length>2) {
+            m.kind='user';
+            if (sent.length===3) {
+              hold=true;
+              lateReply=()=>{hold=false;emit(ws,{type:'reply',requestId:cmd.requestId});};
+            } else publish(m);
+            return;
+          }
           clients.delete(name);
           publish(m);
           return ws.close({code:1011});
         }
-        if(cmd.type==='messageReceipt') checks.push(cmd.clientMessageId);
+        if(cmd.type==='messageReceipt') {
+          checks.push(cmd.clientMessageId);
+          if (hold) return emit(ws,{type:'error',requestId:cmd.requestId,message:'offline'});
+        }
         emit(ws,{type:'reply',requestId:cmd.requestId,...(cmd.type==='read'?{messages:history,queue:[],hasMore:false}:
           cmd.type==='messageReceipt'?{received:history.some(m=>m.clientMessageId===cmd.clientMessageId)}:{text:''})});
       });
-      emit(ws,{type:'hello',replyHost:'test',replyCursor:0,uploadScope:name,messageReceipts:1,receiptLookup:1,optimisticMessages:1});
+      emit(ws,{type:'hello',replyHost:'test',replyCursor:0,uploadScope:name,messageReceipts:1,receiptLookup:1,idempotentChat:1,optimisticMessages:1});
       emit(ws,{type:'sessions',sessions:[{id:1,secretary:true,name:'Тестовый чат',harness:'codex',status:'idle'}]});
     });
     await page.goto(origin);
@@ -84,6 +100,19 @@ const origin='https://fixture.invalid';
     assert.equal(await input(pc).inputValue(),'Черновик следующего сообщения');
     assert.deepEqual(sent.map(c=>c.files.length),[0,3]);
     assert.deepEqual(checks,sent.map(c=>c.clientMessageId));
-    console.log('OK: 2 clients, 2 sends, 2 receipt checks, 3 PNG, draft retained');
+    await send(pc,'Проверка квитанции');
+    const status=pc.getByText('Проверяю приём на Host…');
+    await status.waitFor();
+    assert.equal(await pc.getByRole('button',{name:'Повторить',exact:true}).count(),0);
+    await pc.screenshot({path:path.join(shots,'pc-checking.png')});
+    lateReply();
+    await status.waitFor({state:'hidden'});
+    await pc.getByText('Проверка квитанции',{exact:true}).waitFor();
+    await send(phone,'История раньше подтверждения');
+    await pc.getByText('История раньше подтверждения',{exact:true}).waitFor();
+    await phone.waitForTimeout(600);
+    assert.equal(await phone.getByText('История раньше подтверждения',{exact:true}).count(),1);
+    assert.equal(sent.length,4);
+    console.log('OK: 2 clients, 4 sends, 3 PNG, draft retained, late ACK and history before ACK');
   } finally {await browser.close();}
 })();

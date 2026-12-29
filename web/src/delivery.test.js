@@ -394,3 +394,86 @@ test('нет квитанции — сохраняет сообщение и п�
   expect(items).toEqual([]);
   expect(sends).toBe(1);
 });
+
+function recovery({lookup,request,delays=[15,25,40],scope=()=>'owner'}) {
+  let items, uploads=0;
+  const delivery=createDelivery({lookup,request,delays,recoveryScope:scope,uploadScope:scope,
+    fetch:async(_,opts)=>{
+      if(opts.method==='HEAD') return new Response(null,{status:204});
+      uploads++;
+      return Response.json({file:true,id:'original',size:3});
+    },
+    supportsReceipts:()=>true,onChange:rows=>items=rows,revoke(){}});
+  return {delivery,items:()=>items,uploads:()=>uploads};
+}
+
+test('отрицательная квитанция после задержки допускает только тот же payload и ключ',async()=>{
+  const commands=[], ack=Promise.withResolvers();
+  const {delivery,uploads}=recovery({lookup:async()=>false,request:async command=>{
+    commands.push(command);
+    if(commands.length===1) throw Object.assign(Error(),{uncertain:true});
+    ack.resolve();
+  }});
+  await delivery.send({sessionId:1,id:'original',text:'точная подпись',images:[
+    {ready:Promise.resolve({file:new File(['png'],'test.png'),frames:[{data:'image'}]})},
+  ]});
+  expect(commands).toHaveLength(1);
+  await ack.promise;
+  expect(commands).toHaveLength(2);
+  expect(commands[1]).toEqual(commands[0]);
+  expect(uploads()).toBe(1);
+});
+
+for (const source of ['history','focus','late']) test('подтверждение отменяет таймер без дубля — '+source,async()=>{
+  let received=false, sends=0, late;
+  const {delivery,items}=recovery({lookup:async()=>received,request:async(_,timeout,callback)=>{
+    sends++; late=callback; throw Object.assign(Error(),{uncertain:true});
+  }});
+  await delivery.send({sessionId:1,id:'m',text:'сообщение',images:[]});
+  expect(items()[0]).toMatchObject({checking:true,error:'',cancellable:false});
+  expect(deliveryCaption(items()[0],true)).toContain('Проверяю');
+  if(source==='history') delivery.confirm(1,'m');
+  if(source==='focus') {received=true; delivery.wake();}
+  if(source==='late') late();
+  await Bun.sleep(65);
+  expect(items()).toEqual([]);
+  expect(sends).toBe(1);
+});
+
+test('недоступная сверка не разрешает повтор и после backoff возвращает ошибку',async()=>{
+  let sends=0;
+  const {delivery,items}=recovery({lookup:async()=>{throw Error('offline');},delays:[5,10],
+    request:async()=>{sends++;throw Object.assign(Error(),{uncertain:true});}});
+  await delivery.send({sessionId:1,id:'m',text:'подпись',images:[]});
+  const until=Date.now()+2000;
+  while (!items()[0].error && Date.now()<until) await Bun.sleep(10);
+  expect(items()[0].error).toContain('Host');
+  expect(items()[0].text).toBe('подпись');
+  expect(sends).toBe(1);
+});
+
+test('после перезапуска сверяет только ID своего Host, не воспроизводит команду из хранилища',async()=>{
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  const storage=Object.create(null);
+  Object.defineProperties(storage,{
+    setItem:{value:(k,v)=>storage[k]=v},removeItem:{value:k=>delete storage[k]},getItem:{value:k=>storage[k]},
+  });
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage});
+  try {
+    const {receiptChecks}=await import('./receipt-checks.js');
+    const seen=[],confirmed=[];
+    const create=owner=>receiptChecks({scope:()=>owner,lookup:async(session,id)=>{seen.push([session,id]);return true;},
+      confirm:(session,id)=>confirmed.push([session,id]),retry:()=>{throw Error('unexpected resend');}});
+    create('host-a').track(1,'id-a');
+    create('host-b').wake();
+    expect(seen).toEqual([]);
+    create('host-a').wake();
+    await Bun.sleep(0);
+    expect(seen).toEqual([[1,'id-a']]);
+    expect(confirmed).toEqual(seen);
+    expect(Object.keys(storage)).toEqual([]);
+  } finally {
+    if(descriptor) Object.defineProperty(globalThis,'localStorage',descriptor);
+    else delete globalThis.localStorage;
+  }
+});

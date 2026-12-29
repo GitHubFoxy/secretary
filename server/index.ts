@@ -24,7 +24,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { receivedQueueId } from './message-receipts';
+import { receivedMessage } from './message-receipts';
 import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
@@ -233,7 +233,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     session.requireAccess();
     const id = cmd.clientMessageId;
     if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Неверный ID сообщения');
-    return {received:receivedQueueId(db, session.id, id) !== undefined};
+    return {received:receivedMessage(db,session.id,id)};
   },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
@@ -284,9 +284,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
-    if (cmd.files?.length) {
+    if (cmd.files?.length || cmd.receiptScope) {
       const identity = connectionOwners.get(send);
-      if (!identity || !auth.active(identity) || (cmd.uploadScope && cmd.uploadScope !== auth.uploadScope(identity)))
+      if (!identity || !auth.active(identity) || (cmd.receiptScope && cmd.receiptScope !== auth.uploadScope(identity)) || (cmd.uploadScope && cmd.uploadScope !== auth.uploadScope(identity)))
         throw new Error('Доступ к загрузке отозван');
     }
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
@@ -300,7 +300,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -342,7 +342,7 @@ const server = Bun.serve({
       connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', receiptLookup:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

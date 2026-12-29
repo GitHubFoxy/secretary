@@ -1,17 +1,41 @@
+import {receiptChecks} from './receipt-checks.js';
+
 export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
-export function createDelivery({ready = true, lookup, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
+export function createDelivery({ready = true, lookup, recoveryScope, delays, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
+  const checks = receiptChecks({
+    scope:() => ready && supportsReceipts() && recoveryScope?.(), lookup, delays, confirm,
+    retry(id) {
+      const item = preparing.find(row=>row.id===id);
+      if (!item?.checking || item.immediate || item.sessionId!==1 || active.has(id) ||
+          !uncertain.get(id) || !prepared.has(id)) return false;
+      send(item);
+      return true;
+    },
+    failed(id) {
+      update(preparing.map(row=>row.id===id && row.checking
+        ? {...row, checking:false, error:'Host не подтвердил приём. Проверьте подключение.'} : row));
+    },
+  });
+  function confirm(session,id) {
+    const item = preparing.find(row=>row.id===id && row.sessionId===session);
+    if (!item || !(item.dispatching || item.uncertain || item.checking || item.acknowledged)) return;
+    forget(id);
+    update(preparing.filter(row=>row!==item));
+    item.images.forEach(image=>{ if (image.url) revoke(image.url); });
+  }
   function setReady(value) {
     ready = value;
     if (ready) {
       resume?.();
       resume = undefined;
+      checks.wake();
       if (lookup) for (const item of preparing) {
-        if (item.uncertain && !active.has(item.id)) reconcile(item);
+        if (item.uncertain && !checks.has(item.id) && !active.has(item.id)) reconcile(item);
       }
     }
   }
@@ -39,6 +63,7 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
         command = {...await prepare(), type:'send', id:sessionId, clientMessageId:key};
+        if (reconciled && recoveryScope?.() && supportsReceipts()) command.receiptScope = uploadScope();
       }
       await previous;
       let lost;
@@ -60,27 +85,37 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
           }
           // A negative lookup is not permission to automatically repeat an action.
           if (lost) throw lost;
+          if (checks.has(key) && received !== false) throw Object.assign(new Error('Нет квитанции'), {uncertain:true});
           if (!ready) continue;
         }
-        if (command.uploadScope) {
-          if (command.uploadScope !== uploadScope()) throw new Error('Изменился доступ к загрузке.');
+        if (command.receiptScope && (command.receiptScope !== uploadScope() || !recoveryScope?.()))
+          throw new Error('Изменился доступ к чату.');
+        const scope = command.uploadScope || (checks.has(key) && uncertain.has(key) ? uploadScope() : undefined);
+        if (scope) {
+          if (scope !== uploadScope()) throw new Error('Изменился доступ к загрузке.');
           // A paired cookie can change while the original socket remains open.
-          const check = await fetch('/files', {method:'HEAD', headers:{'X-Upload-Scope':command.uploadScope},
+          const check = await fetch('/files', {method:'HEAD', headers:{'X-Upload-Scope':scope},
             cache:'no-store', redirect:'error', signal:AbortSignal.timeout(15000)})
             .catch(() => { throw new Error('Не удалось проверить доступ к загрузке. Нажмите «Повторить».'); });
           if (cancelled()) return false;
           if (!ready && !live) continue;
-          if (check.status !== 204 || command.uploadScope !== uploadScope()) throw new Error('Проверьте доступ к Host.');
+          if (check.status !== 204 || scope !== uploadScope()) throw new Error('Проверьте доступ к Host.');
         }
         const protectedSend = supportsReceipts();
         if (uncertain.has(key) && (!uncertain.get(key) || !protectedSend)) throw Object.assign(new Error('Host не подтвердил безопасный повтор'), {uncertain:true});
         if (beginDispatch && !beginDispatch()) return false;
         prepared.set(key, command);
         try {
-          await request(command, 30000);
+          await request(command, 30000, checks.has(key) ? () => {
+            confirm(sessionId,key);
+            void lookup(sessionId,key).catch(()=>{});
+          } : undefined);
+          checks.forget(key);
           break;
         } catch (error) {
+          if (cancelled()) return false;
           if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
+          if (checks.has(key)) throw error;
           if (lookup && !live && (error.disconnected || error.uncertain)) {
             lost = error;
             continue;
@@ -165,7 +200,7 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
-    const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
+    const pending = {...sent, checking:false, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
       : [...preparing, pending]);
@@ -174,6 +209,7 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
       update(preparing.map(item => item.id === pending.id ? {...item, images:pending.images, uploadedCount} : item));
     }
     function beginDispatch() {
+      if (supportsReceipts()) checks.track(sent.sessionId,sent.id);
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, dispatching:true} : item));
       return true;
     }
@@ -181,6 +217,7 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
     const cancelled = () => !preparing.some(item => item.id === sent.id);
     try {
       if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, cancelled), beginDispatch, {cancelled, reconciled:() => { matched = true; }})) return;
+      if (cancelled()) return;
       if (!matched && supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
@@ -188,10 +225,18 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
       update(preparing.filter(item => item.id !== sent.id));
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
+      if (cancelled()) return;
+      if (checks.has(sent.id) && (err.uncertain || err.disconnected)) {
+        update(preparing.map(item=>item.id===sent.id
+          ? {...pending, checking:true, uncertain:true, protectedSend:uncertain.get(sent.id), cancellable:false} : item));
+        checks.delayed(sent.id);
+        return;
+      }
+      checks.forget(sent.id);
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
     }
   }
-  function forget(key) { prepared.delete(key); uncertain.delete(key); }
+  function forget(key) { checks.forget(key); prepared.delete(key); uncertain.delete(key); }
   function restore(id) {
     const item = preparing.find(entry => entry.id === id);
     if (item && !item.uncertain && !active.has(id)) { forget(id); update(preparing.filter(entry => entry.id !== id)); return item; }
@@ -207,5 +252,5 @@ export function createDelivery({ready = true, lookup, uploadScope = () => undefi
     const item = preparing.find(entry => entry.id === id && entry.error);
     if (item) return send(item);
   }
-  return {setReady, send, restore, retry, discard, submit, forget, prepareAttachments};
+  return {setReady, confirm, wake:checks.wake, send, restore, retry, discard, submit, forget, prepareAttachments};
 }

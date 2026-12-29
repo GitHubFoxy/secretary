@@ -4361,3 +4361,32 @@ test('поздний ACK steer после таймаута и завершени
     expect(restored.calls).toHaveLength(0);
   } finally { harnessTiming.remoteSteerDeadlineMs=saved; }
 });
+
+test('сверка и защищённый повтор в занятом чате не запускают второй ход', async()=>{
+  const {receivedMessage}=await import('./message-receipts');
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  const key=crypto.randomUUID();
+  const send=(text='уточнение')=>s.send(text,[],false,false,undefined,[],key,undefined,false,{steer:true,idempotent:true});
+  s.send('первый'); calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  let count=0;
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();count++;return ack.promise;});
+  expect(receivedMessage(db,1,key)).toBe(false);
+  send();
+  await tick();
+  expect(receivedMessage(db,1,key)).toBe(true);
+  expect(receivedMessage(db,2,key)).toBe(false);
+  send();
+  expect(()=>send('другой текст')).toThrow();
+  ack.resolve('accepted');
+  await tick();
+  calls[0].answer('ответ');
+  await tick();
+  send();
+  expect(count).toBe(1);
+  expect(calls).toHaveLength(1);
+  expect(history(s)).toEqual(['user первый','user уточнение']);
+  db.run('DELETE FROM message_receipts WHERE id=?',[key]);
+  expect(receivedMessage(db,1,key)).toBe(true);
+});

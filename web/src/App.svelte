@@ -390,7 +390,7 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  let uploadScope, receiptLookup = false;
+  let uploadScope, receiptLookup = false, idempotentChat = false;
   async function lookupReceipt(id, clientMessageId) {
     if (!receiptLookup) return;
     const replyHost = historyHost, epoch = connectionEpoch;
@@ -399,7 +399,9 @@
     if (result.received && selected === id) historyLoader.sync();
     return result.received;
   }
-  const delivery = createDelivery({ready:false, lookup:lookupReceipt, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  const delivery = createDelivery({ready:false, lookup:lookupReceipt,
+    recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
+    uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -702,6 +704,7 @@
         return;
       }
       receiptLookup = msg.receiptLookup === 1;
+      idempotentChat = msg.idempotentChat === 1;
       uploadScope = msg.uploadScope;
       hostChanged = false;
       experimentalMode = msg.experimentalMode === true;
@@ -1144,7 +1147,7 @@
   }
   $: for (const item of preparing) {
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
-    else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
+    else if (item.sessionId === selected && confirmed.has(item.id)) delivery.confirm(selected,item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
@@ -1221,6 +1224,7 @@
     const reconnect = () => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
+      delivery.wake();
       power?.check();
       updates.check();
     };
@@ -1234,6 +1238,7 @@
     };
     window.addEventListener('beforeunload', protectPending);
     window.addEventListener('online', reconnect);
+    window.addEventListener('focus', delivery.wake);
     document.addEventListener('visibilitychange', reconnect);
     const vv = window.visualViewport;
     // Blur can fire while Svelte removes the send button. Measure after the DOM update.
@@ -1253,7 +1258,7 @@
         window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
         window.removeEventListener('pagehide', cancelPowerLaunch);
       }
-      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); window.removeEventListener('focus', delivery.wake); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 

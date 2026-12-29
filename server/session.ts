@@ -539,7 +539,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; idempotent?:boolean; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode, independentVoice = false, parent?:number, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -565,7 +565,7 @@ export class Session {
     const receipt = digest === undefined ? undefined : prepareReceipt(this.db, this.id, clientMessageId as string, digest, creation);
     if (receipt?.replay) {
       // Legacy receipts prove duplication, but cannot identify a waiting message.
-      if (receipt.queueId === null) return;
+      if (receipt.queueId === null || (typeof ownerInput === 'object' && ownerInput.idempotent)) return;
       if (mode) return receipt.queueId;
       if (this.queue.peek().some(item => item.id === receipt.queueId)) this.resumePending();
       return;
