@@ -4,6 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FrameGrantTest {
+    @Test fun excludesColorTransparencyAndDenseImages() {
+        val black = -16777216
+        assertTrue(plainGlyph(intArrayOf(-1, -1, black)))
+        for (sample in listOf(0, -65536, -1)) assertFalse(plainGlyph(intArrayOf(-1, -1, sample)))
+        assertFalse(plainGlyph(intArrayOf(-1, black, black)))
+    }
     @Test fun onlyPricedPublicRows() {
         assertTrue(pricedMenuRow("Крылья · 249 ₽"))
         for (text in listOf("", "Профиль", "Код 1234", "QR", "249 ₽", "Крылья · 249 ₽\nАдрес", "Карта 249 ₽"))

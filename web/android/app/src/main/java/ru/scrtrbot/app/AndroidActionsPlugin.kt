@@ -71,6 +71,7 @@ class AndroidActionsPlugin : Plugin() {
     override fun handleOnPause() {
         // The socket lives in the background WebView while the selected app is in front.
         scan?.paused()
+        frames?.paused()
         if (pending != null) revoke()
         super.handleOnPause()
     }

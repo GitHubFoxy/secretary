@@ -56,12 +56,24 @@ internal class MenuFrames(
                 fail("window_changed")
                 return@change
             }
-            val n = root()
-            if (n == null || !allowed() || when {
-                pinned != null -> n.windowId != pinned || n.packageName != pkg
-                launching && n.packageName == pkg -> { pinned = n.windowId; false }
-                else -> n.packageName != service.packageName
-            }) fail("window_changed")
+            // Dismissing Secretary’s consent dialog also moves focus. Before
+            // launch the activity lifecycle handles leaving Secretary.
+            if (launching && changes and focus != 0) checkRoot { node ->
+                if (node != null && node.packageName != pkg && node.packageName != service.packageName)
+                    fail("window_changed")
+            }
+        }
+    }
+
+    fun paused() {
+        if (!launching && pinned == null) fail("window_changed")
+    }
+
+    private fun checkRoot(then: (Node?) -> Unit) {
+        if (closed) return
+        worker.execute {
+            val node = try { root() } catch (_: RuntimeException) { null }
+            ui.post { if (!closed) then(node) }
         }
     }
 
@@ -73,8 +85,7 @@ internal class MenuFrames(
 
     private fun allowed() = !closed && service.unlocked() && service.stopVisible() && trusted()
     private fun timely() = System.currentTimeMillis() < expires && SystemClock.elapsedRealtime() < end
-    private fun valid() = pending != null && timely() && allowed() &&
-        root()?.let { it.windowId == pinned && it.packageName == pkg } == true && timely()
+    private fun valid() = pending != null && pinned != null && timely() && allowed() && timely()
 
     fun close() {
         if (closed) return
@@ -114,12 +125,14 @@ internal class MenuFrames(
         ui.postDelayed({ fail("expired") }, timeout)
         if (!allowed() || !timely()) return fail("authorization")
         if (action == "open") {
-            val intent = service.packageManager.getLaunchIntentForPackage(pkg)
-            if (intent?.component != app.component || root()?.packageName != service.packageName ||
-                !allowed() || !timely()) return fail("authorization")
-            launching = true
-            try { service.startActivity(intent) } catch (_: RuntimeException) { return fail("authorization") }
-            ui.postDelayed(::awaitApp, 200)
+            checkRoot { source ->
+                val intent = service.packageManager.getLaunchIntentForPackage(pkg)
+                if (intent?.component != app.component || source?.packageName != service.packageName ||
+                    !allowed() || !timely()) return@checkRoot fail("authorization")
+                launching = true
+                try { service.startActivity(intent) } catch (_: RuntimeException) { return@checkRoot fail("authorization") }
+                ui.postDelayed(::awaitApp, 200)
+            }
         } else if (action == "screenshot") capture()
         else read { page ->
             val list = page.list
@@ -130,16 +143,15 @@ internal class MenuFrames(
         }
     }
 
-    private fun awaitApp() {
-        if (!allowed() || !timely()) return fail("authorization")
-        val n = root()
+    private fun awaitApp(): Unit = checkRoot { n ->
+        if (!allowed() || !timely()) return@checkRoot fail("authorization")
         if (pinned == null && (n == null || n.packageName == service.packageName)) {
             ui.postDelayed(::awaitApp, 120)
-            return
+            return@checkRoot
         }
-        if (n == null || n.packageName != pkg || pinned != null && pinned != n.windowId) return fail("window_changed")
+        if (n == null || n.packageName != pkg || pinned != null && pinned != n.windowId) return@checkRoot fail("window_changed")
         pinned = n.windowId
-        if (!valid()) return fail("window_changed")
+        if (!valid()) return@checkRoot fail("window_changed")
         launching = false
         grant.opened()
         finish(JSObject().put("status", "verified").put("screen", UUID.randomUUID().toString()).put("elements", JSArray()))
@@ -152,6 +164,7 @@ internal class MenuFrames(
             val page = try {
                 root()?.takeIf { it.refresh() && it.windowId == id && it.packageName == pkg }
                     ?.let { MenuFramePage.read(it) { !closed && timely() } }
+                    ?.takeIf { !closed && root()?.let { n -> n.windowId == id && n.packageName == pkg } == true }
             } catch (_: RuntimeException) { null }
             ui.post {
                 if (!valid()) fail("window_changed")
@@ -198,8 +211,14 @@ internal class MenuFrames(
         val pixels = Bitmap.createBitmap(box.width(), box.height(), Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(pixels)
-            canvas.drawColor(Color.BLACK)
-            for (rect in page.rows) canvas.drawBitmap(source, rect, rect, null)
+            canvas.drawColor(Color.WHITE)
+            for (rect in page.glyphs) {
+                if (closed || !timely()) return null
+                val samples = IntArray(rect.width() * rect.height())
+                source.getPixels(samples, 0, rect.width(), rect.left, rect.top, rect.width(), rect.height())
+                if (!plainGlyph(samples)) return null
+                canvas.drawBitmap(source, rect, rect, null)
+            }
         } finally { source.recycle() }
         try {
             for (quality in listOf(88, 75, 60, 45)) {

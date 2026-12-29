@@ -2,6 +2,8 @@ package ru.scrtrbot.app
 
 import android.annotation.TargetApi
 import android.graphics.Rect
+import android.graphics.RectF
+import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import java.security.MessageDigest
 
@@ -9,10 +11,33 @@ import java.security.MessageDigest
 @TargetApi(34)
 internal data class MenuFramePage(
     val list: Node, val area: Rect, val frame: Rect, val title: String,
-    val rows: List<Rect>, val forward: Boolean, val fingerprint: List<Byte>
+    val glyphs: List<Rect>, val forward: Boolean, val fingerprint: List<Byte>
 ) {
     companion object {
         private val privateField = Regex("password|address|phone|account|payment|checkout|profile|secret|token|otp|billing|email|login|парол|секрет|вход|платёж|платеж|авторизац|почта|паспорт|кошел[её]к|бонус|пин.код|qr.код", RegexOption.IGNORE_CASE)
+
+        // Android supplies text geometry. Never copy a whole TextView, including
+        // its padding, drawables, whitespace or an unspecified background.
+        private fun locations(node: Node, text: String, bounds: Rect): List<Rect>? {
+            val key = Node.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY
+            val args = Bundle().apply {
+                putInt(Node.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_START_INDEX, 0)
+                putInt(Node.EXTRA_DATA_TEXT_CHARACTER_LOCATION_ARG_LENGTH, text.length)
+            }
+            if (!node.refreshWithExtraData(key, args) || node.text?.toString() != text ||
+                node.isPassword || node.isAccessibilityDataSensitive) return null
+            val boxes = node.extras.getParcelableArray(key) ?: return null
+            if (boxes.size != text.length) return null
+            val result = mutableListOf<Rect>()
+            for (i in text.indices) {
+                if (text[i].isWhitespace()) continue
+                val box = boxes[i] as? RectF ?: return null
+                val rect = Rect().also { box.round(it) }
+                if (rect.isEmpty || rect.height() > 320 || !bounds.contains(rect) || rect.width() > rect.height() * 2) return null
+                result.add(rect)
+            }
+            return result
+        }
 
         fun read(root: Node, active: () -> Boolean): MenuFramePage? {
             val frame = Rect()
@@ -20,7 +45,7 @@ internal data class MenuFramePage(
             if (frame.isEmpty) return null
             val guard = MenuGuard(BuildConfig.CONTROL_LAB)
             val queue = ArrayDeque<Pair<Node, Boolean>>()
-            val rows = mutableListOf<Rect>()
+            val glyphs = mutableListOf<Rect>()
             val excluded = mutableListOf<Rect>()
             val digest = MessageDigest.getInstance("SHA-256")
             queue.add(root to false)
@@ -58,8 +83,10 @@ internal data class MenuFramePage(
                     if (inList && n.className == "android.widget.TextView" && n.isEnabled &&
                         !n.isClickable && !n.isLongClickable && !n.isCheckable &&
                         (n.contentDescription.isNullOrEmpty() || n.contentDescription.toString() == text) &&
-                        pricedMenuRow(text)) rows.add(bounds)
-                    else excluded.add(bounds)
+                        pricedMenuRow(text)) {
+                        glyphs.addAll(locations(n, text, bounds) ?: return null)
+                        if (glyphs.size > 1600) return null
+                    } else excluded.add(bounds)
                 }
                 for (i in 0 until children) queue.add((n.getChild(i) ?: return null) to (inList || n === list))
             }
@@ -69,14 +96,14 @@ internal data class MenuFramePage(
             if (!frame.contains(area) || area.width() < frame.width()/2 || area.height() < frame.height()/4) return null
             val title = guard.confirmed(area.top) ?: return null
             // Never encode unlabeled banners, arbitrary images or the list background.
-            if (rows.isEmpty()) return null
-            for (row in rows) {
+            if (glyphs.isEmpty()) return null
+            for (row in glyphs) {
                 if (!area.contains(row) || row.height() > area.height()/3 ||
                     excluded.any { Rect.intersects(it, row) }) return null
             }
-            rows.forEach { it.offset(-area.left, -area.top) }
+            glyphs.forEach { it.offset(-area.left, -area.top) }
             area.offset(-frame.left, -frame.top)
-            return MenuFramePage(target, area, frame, title, rows,
+            return MenuFramePage(target, area, frame, title, glyphs,
                 target.actionList.any { it.id == Node.ACTION_SCROLL_FORWARD }, digest.digest().toList())
         }
     }
