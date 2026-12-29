@@ -101,4 +101,41 @@ class PublicWindowTest {
         assertFalse(before.verifies(down, read(title, list, moved.copy(text = "Бургер"))!!))
         assertNull(read(title, list.copy(actions = setOf("scroll_up")), row)!!.target(down))
     }
+
+    @Test fun separatePriceRequiresAProductInTheSameContainer() {
+        val heading = title.copy(text = "Все купоны")
+        val category = title.copy(text = "Бургеры")
+        val container = PublicNode("android.widget.FrameLayout")
+        val product = title.copy(parent = 2, text = "Шефбургер Острый")
+        val composition = product.copy(text = "Состав: 5 шт. крыльев + сырный соус")
+        val amount = product.copy(text = "249 ₽")
+        val icon = PublicNode("android.widget.ImageView", parent = 2)
+        val screen = read(heading, category, container, product, composition, icon, amount)!!
+        assertEquals(listOf(heading, category, product, composition, amount).map { it.text },
+            screen.elements.map { it.label })
+        assertTrue(screen.elements.all { it.actions.isEmpty() })
+        assertNull(read(heading, category, container, amount))
+        assertNull(read(heading, category, container, product, amount.copy(parent = -1)))
+        assertNull(read(heading, category, container, product, amount, amount))
+        assertNull(read(heading, category, container, product, amount.copy(resource = "example.store:id/balance")))
+        assertNull(read(heading, category, container, product, icon.copy(description = "Оплата"), amount))
+        assertNull(read(heading, category, container, product, composition.copy(text = "Состав: сыр, пароль")))
+        assertNull(read(heading, category, container, product, amount.copy(text = "249 ₽ к оплате")))
+        assertNull(read(heading, category, container, product, amount.copy(text = "123456 ₽")))
+    }
+
+    @Test fun catalogSearchDoesNotExposeQueriesOrAcceptFreeFormText() {
+        val field = search.copy(hint = "Поиск по меню")
+        val before = read(title, field)!!
+        for (text in listOf("Острые крылья с сырным соусом", "Бургеры", "купоны", "Шефбургер")) {
+            val after = read(title, field.copy(text = text))!!
+            assertTrue(before.verifies(input.copy(text = text), after))
+            assertEquals(before.elements, after.elements)
+        }
+        assertNull(read(title, field.copy(resource = "example.store:id/message")))
+        for (text in listOf("купоны 1234", "Пароль", "Адрес", "Открой приложение", "Иван Петров")) {
+            assertNull(before.target(input.copy(text = text)))
+            assertNull(read(title, field.copy(text = text)))
+        }
+    }
 }

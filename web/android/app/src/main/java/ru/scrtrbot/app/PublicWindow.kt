@@ -5,21 +5,43 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo as Node
+import java.util.concurrent.atomic.AtomicReference
 
-private val sections = mapOf("Меню" to "menu", "Каталог" to "catalog", "Купоны" to "coupons", "Поиск" to "search")
-private val products = setOf("крылья", "стрипсы", "бургер", "картофель фри", "наггетсы", "сырный соус",
-    "острые крылья", "острые стрипсы", "острый бургер", "классический бургер")
-private val serving = Regex("""(.+?)(?: [1-9][0-9]? шт\.)?""")
-private val price = Regex("""[1-9][0-9]{0,3} ₽""")
+private val sections = mapOf(
+    "Меню" to "menu", "Каталог" to "catalog", "Купоны" to "coupons", "Поиск" to "search",
+    "Все купоны" to "coupons", "Каталог товаров" to "catalog", "Результаты поиска" to "search"
+)
+private val categories = setOf("новинки", "популярное", "акции", "комбо", "бакеты", "бургеры",
+    "роллы", "курица", "закуски", "соусы", "напитки", "десерты", "гарниры", "острое")
+private val products = setOf(
+    "крылья", "острые крылья", "крылышки", "острые крылышки", "крылья острые", "куриные крылья",
+    "стрипсы", "острые стрипсы", "стрипсы острые", "оригинальные стрипсы", "ножки", "острые ножки",
+    "наггетсы", "куриные наггетсы", "курица", "куриное филе", "булочка", "сыр", "салат", "томаты",
+    "бургер", "острый бургер", "классический бургер", "чизбургер", "чизбургер де люкс", "шефбургер",
+    "острый шефбургер", "шефбургер острый", "шефбургер оригинальный", "твистер", "острый твистер",
+    "твистер оригинальный", "твистер острый", "айтвистер", "боксмастер", "острый боксмастер",
+    "баскет", "бакет", "баскет дуэт", "комбо", "ролл", "картофель фри", "картофель по-деревенски",
+    "картофель фри малый", "картофель фри стандартный", "картофель фри большой", "фри",
+    "соус", "сырный соус", "соус сырный", "чесночный соус", "соус барбекю", "кетчуп",
+    "напиток", "кола", "вода", "кофе", "чай", "мороженое"
+)
+private val serving = Regex("""(?:([1-9][0-9]?) шт\.? )?([А-Яа-яЁё -]+?)(?: ([1-9][0-9]?) шт\.?)?""")
+private val countedProducts = setOf("крыльев", "острых крыльев", "стрипсов", "острых стрипсов", "наггетсов")
+private val price = Regex("""[1-9][0-9]{0,3}[  ]?₽""")
+private val searchHints = setOf("Поиск", "Поиск по меню", "Поиск по каталогу", "Найти в меню", "Поиск товаров")
+private val searchTerms = products + categories + setOf("купоны", "купон", "острые", "острый", "сырный",
+    "острые крылья с сырным соусом", "острые стрипсы с сырным соусом", "острые купоны", "без наггетсов")
 
-private fun isQuery(text: String) = text.matches(Regex("[А-Яа-яЁё ]{1,40}")) && text.lowercase() in products
+private fun isQuery(text: String) = text.length in 1..40 && '-' !in text && text.lowercase() in searchTerms
 
 private fun isProduct(label: String): Boolean {
-    val parts = label.split(" · ")
+    val parts = label.removePrefix("Состав: ").split(" · ")
     if (parts.size > 2 || parts.size == 2 && !price.matches(parts[1])) return false
-    return parts.first().split(", ").all {
-        val name = serving.matchEntire(it)?.groupValues?.get(1) ?: return false
-        isQuery(name)
+    return parts.first().split(", ", " + ").all {
+        val (before, name, after) = serving.matchEntire(it)?.destructured ?: return false
+        val product = name.lowercase()
+        (before.isEmpty() || after.isEmpty()) &&
+            (product in products || before.isNotEmpty() && product in countedProducts)
     }
 }
 
@@ -42,12 +64,16 @@ internal data class PublicScreen private constructor(
             val targets = mutableMapOf<String, Int>()
             val elements = mutableListOf<ControlElement>()
             var items = 0
+            var priceParent: Int? = null
             for ((i, node) in nodes.withIndex()) {
                 val label = node.text.ifEmpty { node.description }
+                val followsProduct = priceParent == node.parent
+                if (label.isNotEmpty() || node.actions.isNotEmpty()) priceParent = null
+                if (node.type in containers && (label.isNotEmpty() || node.actions.isNotEmpty())) return null
                 if (node.parent !in -1 until i || label.length > 120 || node.resource?.substringAfter(":id/")?.contains(unsafeId) == true) return null
                 if ("input" in node.actions) {
                     if (!isSearch(node.resource, pkg) ||
-                        node.hint != "Поиск" || node.description !in setOf("", "Поиск") ||
+                        node.hint !in searchHints || node.description.isNotEmpty() && node.description !in searchHints ||
                         node.text.isNotEmpty() && !isQuery(node.text)) return null
                     if (targets.put("search", i) != null) return null
                     elements += ControlElement("search", "Поиск", listOf("input"))
@@ -71,7 +97,11 @@ internal data class PublicScreen private constructor(
                         elements += ControlElement("title", label, emptyList())
                     }
                     label.isNotEmpty() -> {
-                        if (!isProduct(label)) return null
+                        when {
+                            price.matches(label) -> if (!followsProduct) return null
+                            isProduct(label) -> if (" · " !in label) priceParent = node.parent
+                            label.lowercase() !in categories && label != "Состав" -> return null
+                        }
                         elements += ControlElement("item_${++items}", label, emptyList())
                     }
                 }
@@ -143,19 +173,25 @@ private fun isSearch(resource: String?, pkg: String) =
 
 private val unsafeId = Regex("pass|pin|otp|secret|auth|login|account|profile|address|phone|email|card|pay|buy|purchase|order|cart|basket|billing|transfer|accept|approve|subscribe|register|sign_in|checkout|confirm|permission|allow|delete|send|submit|token|code|credential|personal|balance|wallet|form", RegexOption.IGNORE_CASE)
 private val containers = setOf("android.view.View", "android.view.ViewGroup", "android.widget.FrameLayout",
-    "android.widget.LinearLayout", "android.widget.RelativeLayout", "androidx.constraintlayout.widget.ConstraintLayout")
+    "android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.ImageView",
+    "android.widget.Space", "android.widget.Toolbar", "android.widget.SearchView", "androidx.appcompat.widget.Toolbar",
+    "androidx.appcompat.widget.SearchView", "androidx.coordinatorlayout.widget.CoordinatorLayout",
+    "com.android.internal.policy.DecorView", "androidx.constraintlayout.widget.ConstraintLayout")
 private val lists = setOf("android.widget.ScrollView", "android.widget.ListView", "androidx.recyclerview.widget.RecyclerView")
 
-internal class PublicWindow(private val root: Node, private val pkg: String) {
-    private val live = mutableListOf<Node>()
+internal class PublicWindow(
+    private val root: Node, private val pkg: String, private val active: () -> Boolean = { true }
+) {
+    private val snapshot = AtomicReference<Pair<PublicScreen, List<Node>>?>()
 
     fun read(): PublicScreen? {
-        live.clear()
+        snapshot.set(null)
+        val live = mutableListOf<Node>()
         val nodes = mutableListOf<PublicNode>()
         val window = root.windowId
         fun visit(node: Node, parent: Int, depth: Int): Boolean {
-            if (depth > 20 || nodes.size >= 160 || !node.refresh() || node.windowId != window ||
-                node.packageName?.toString() != pkg || !node.isVisibleToUser || !node.isEnabled ||
+            if (depth > 20 || nodes.size >= 160 || !active() || !node.refresh() || node.windowId != window ||
+                node.packageName?.toString() != pkg ||
                 node.isPassword || node.isCheckable || node.isContentInvalid || node.error != null ||
                 node.canOpenPopup() || node.rangeInfo != null || node.isContextClickable ||
                 Build.VERSION.SDK_INT >= 34 && (node.isAccessibilityDataSensitive || node.containerTitle != null) ||
@@ -163,7 +199,7 @@ internal class PublicWindow(private val root: Node, private val pkg: String) {
                 Build.VERSION.SDK_INT >= 30 && node.stateDescription != null ||
                 Build.VERSION.SDK_INT >= 28 && (node.paneTitle != null || node.tooltipText != null)) return false
             val rect = Rect().also { node.getBoundsInScreen(it) }
-            if (rect.isEmpty || node.childCount !in 0..160) return false
+            if (node.childCount !in 0..160) return false
             val type = node.className?.toString() ?: return false
             val actions = mutableSetOf<String>()
             val available = node.actionList
@@ -172,7 +208,7 @@ internal class PublicWindow(private val root: Node, private val pkg: String) {
             val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString().orEmpty() else ""
             when {
                 node.isEditable -> {
-                    if (node.childCount != 0 || type != "android.widget.EditText" || hint != "Поиск" ||
+                    if (node.childCount != 0 || type != "android.widget.EditText" || hint !in searchHints ||
                         node.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION) != InputType.TYPE_CLASS_TEXT ||
                         !supports(Node.AccessibilityAction.ACTION_SET_TEXT)) return false
                     actions += "input"
@@ -194,7 +230,12 @@ internal class PublicWindow(private val root: Node, private val pkg: String) {
             if (node.isEditable && !isSearch(node.viewIdResourceName, pkg)) return false
             val text = node.text?.toString().orEmpty()
             val description = node.contentDescription?.toString().orEmpty()
-            if (type in containers && (text.isNotEmpty() || description.isNotEmpty())) return false
+            val decoration = type in containers && text.isEmpty() && description.isEmpty() &&
+                hint.isEmpty() && !node.isFocusable && !node.isClickable && !node.isScrollable &&
+                !supports(Node.AccessibilityAction.ACTION_CLICK) && !supports(Node.AccessibilityAction.ACTION_LONG_CLICK)
+            if (type in containers && !decoration && node.childCount == 0) return false
+            if ((!node.isVisibleToUser || !node.isEnabled || rect.isEmpty) &&
+                !(decoration && node.childCount == 0)) return false
             val showingHint = Build.VERSION.SDK_INT >= 26 && node.isShowingHintText
             if (showingHint && (!node.isEditable || text != hint)) return false
             val index = nodes.size
@@ -202,18 +243,22 @@ internal class PublicWindow(private val root: Node, private val pkg: String) {
             nodes += PublicNode(type, if (showingHint) "" else text, description, hint, node.viewIdResourceName,
                 if (Build.VERSION.SDK_INT >= 33) node.uniqueId else null, parent,
                 rect.left, rect.top, rect.right, rect.bottom, actions, node.isSelected, node.isFocused)
-            for (i in 0 until node.childCount) if (!visit(node.getChild(i) ?: return false, index, depth + 1)) return false
+            for (i in 0 until node.childCount) if (!active() || !visit(node.getChild(i) ?: return false, index, depth + 1)) return false
             return true
         }
         if (!visit(root, -1, 0)) return null
-        return PublicScreen.parse(window, pkg, nodes)
+        val screen = PublicScreen.parse(window, pkg, nodes) ?: return null
+        if (!active()) return null
+        snapshot.set(screen to live)
+        return screen
     }
 
     fun perform(screen: PublicScreen, command: ControlCommand, authorized: () -> Boolean = { true }): Boolean {
-        val index = screen.target(command) ?: return false
-        if (read() != screen) return false
+        val (current, live) = snapshot.getAndSet(null) ?: return false
+        if (current != screen) return false
+        val index = current.target(command) ?: return false
         val node = live[index]
-        if (!authorized()) return false
+        if (!active() || !authorized()) return false
         return when (command.action) {
             "click", "back" -> node.performAction(Node.ACTION_CLICK)
             "input" -> node.performAction(Node.ACTION_SET_TEXT, Bundle().apply {
