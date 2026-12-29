@@ -6,6 +6,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -33,6 +34,8 @@ internal class MenuScan(
     private var engine: MenuOcr? = null
     private val pages = MenuPages()
     private var pinned: Int? = null
+    private var lastPage: List<Pair<String, Int>>? = null
+    private var retry = 0
     private var arrived = false
     private var owned = false
     @Volatile private var closed = false
@@ -133,7 +136,7 @@ internal class MenuScan(
 
     private fun capture() {
         val current = root() ?: return cancel()
-        if (scanList(current) == null) return finish("unsupported")
+        val view = scanList(current) ?: return finish("unsupported")
         val window = current.windowId
         if (window != pinned) return cancel()
         try {
@@ -143,32 +146,49 @@ internal class MenuScan(
                     override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
                         val buffer = result.hardwareBuffer
                         val image = try {
-                            if (root() == null) return cancel()
+                            if (!samePage(view)) return cancel()
                             Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
                         } catch (_: RuntimeException) { null } finally { buffer.close() }
                         if (image == null) return finish("capture_denied")
+                        if (image.width != view.width || image.height != view.height) {
+                            image.recycle()
+                            return finish("unsupported")
+                        }
                         worker.execute {
                             val items = try {
                                 if (closed) return@execute
-                                val pixels = image.copy(Bitmap.Config.ARGB_8888, false) ?: error("bitmap")
+                                val box = view.area
+                                val crop = Bitmap.createBitmap(image, box.left, box.top, box.width(), box.height())
+                                val pixels = try { crop.copy(Bitmap.Config.ARGB_8888, false) ?: error("bitmap") }
+                                    finally { if (crop !== image) crop.recycle() }
                                 try {
                                     val ocr = engine ?: MenuOcr(activity.applicationContext).also { engine = it }
                                     if (closed) return@execute
                                     ocr.read(pixels)
                                 } finally { pixels.recycle() }
                             } catch (_: Exception) { null } finally { image.recycle() }
-                            ui.post { if (items == null) finish("ocr_error") else next(items) }
+                            ui.post { if (items == null) finish("ocr_error") else next(items, view) }
                         }
                     }
                 })
         } catch (_: RuntimeException) { finish("capture_denied") }
     }
 
-    private fun next(items: List<Pair<String, Int>>) {
+    private fun samePage(view: MenuWindow) = root()?.let { scanList(it) } == view
+
+    private fun next(items: List<Pair<String, Int>>, view: MenuWindow) {
         val current = root() ?: return cancel()
+        val checked = scanList(current) ?: return finish("unsupported")
+        if (checked != view) return cancel()
+        if (items == lastPage && retry++ < 2) {
+            ui.postDelayed(::capture, 1200)
+            return
+        }
+        retry = 0
+        lastPage = items
         pages.add(items)?.let { return finish(if (it == "unreadable" && pages.count > 0) "partial" else it) }
         // Only a unique native scroll action. Never fall back to a tap or arbitrary swipe.
-        val list = scanList(current)?.list ?: return finish("partial")
+        val list = checked.list
         if (root() == null || !list.refresh() || list.windowId != pinned) return cancel()
         if (list.actionList.none { it.id == Node.ACTION_SCROLL_FORWARD })
             return finish(if (pages.count > 1 && list.actionList.any { it.id == Node.ACTION_SCROLL_BACKWARD }) "end" else "partial")
@@ -176,8 +196,12 @@ internal class MenuScan(
         ui.postDelayed(::capture, 900)
     }
 
-    private data class MenuWindow(val list: Node?)
+    private data class MenuWindow(val list: Node, val title:String, val area:Rect, val width:Int, val height:Int)
     private fun scanList(current: Node): MenuWindow? {
+        val frame = Rect()
+        current.window?.getBoundsInScreen(frame) ?: return null
+        if (frame.isEmpty) return null
+        val guard = MenuGuard(BuildConfig.CONTROL_LAB)
         val queue = ArrayDeque<Node>()
         queue.add(current)
         var list: Node? = null
@@ -187,6 +211,12 @@ internal class MenuScan(
             if (++visited > 500 || node.windowId != pinned || node.packageName?.toString() != pkg ||
                 node.isPassword || node.isEditable && node.isFocused || node.isAccessibilityDataSensitive) return null
             if (!node.isVisibleToUser) continue
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            val heading = !node.isClickable && !node.isEditable && bounds.top >= frame.top &&
+                bounds.bottom <= frame.top + frame.height() / 4 && (node.isHeading || node.className == "android.widget.TextView")
+            guard.see(node.text?.toString().orEmpty(), heading)
+            guard.see(node.contentDescription?.toString().orEmpty(), heading)
             if (node.isScrollable && node.actionList.any { it.id == Node.ACTION_SCROLL_FORWARD || it.id == Node.ACTION_SCROLL_BACKWARD }) {
                 if (list != null) return null
                 list = node
@@ -194,6 +224,11 @@ internal class MenuScan(
             if (node.childCount + queue.size > 500) return null
             for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
         }
-        return MenuWindow(list)
+        val title = guard.confirmed() ?: return null
+        val area = Rect()
+        list?.getBoundsInScreen(area) ?: return null
+        if (!area.intersect(frame) || area.width() < frame.width() / 2 || area.height() < frame.height() / 4) return null
+        area.offset(-frame.left, -frame.top)
+        return MenuWindow(list, title, area, frame.width(), frame.height())
     }
 }
