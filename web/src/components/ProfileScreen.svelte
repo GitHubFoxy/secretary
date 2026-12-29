@@ -62,8 +62,9 @@
   }
   let screen = $state(untrack(() => initialMachines ? 'nodes' : initialScreen));
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
-  let detail;
-  const history = [];
+  let detail, list = $state();
+  let profileTop = 0;
+  let proceduresButton;
   let editorDirty = $state(false);
   let specialistModel = $state(undefined);
   let editedOwner = $state(null);
@@ -74,19 +75,23 @@
   $effect(() => { dirty = editorDirty || nameChanged; });
 
   async function open(next, button) {
-    history.push({screen, button});
+    if (list) profileTop = list.scrollTop;
+    else proceduresButton = button;
     screen = next;
     await tick();
     detail?.querySelector('header button:not([hidden] *)')?.focus();
   }
 
   async function back() {
-    const previous = history.pop();
-    if (!previous) return onback();
+    if (initialAgent != null || initialMachines || screen === initialScreen) return onback();
     editorDirty = false;
-    screen = previous.screen;
+    const previous = screen;
+    screen = previous === 'procedures' ? 'skills' : 'main';
     await tick();
-    previous.button.focus({preventScroll:true});
+    if (list) {
+      list.scrollTop = profileTop;
+      list.querySelector(`[data-screen="${previous}"]`)?.focus({preventScroll:true});
+    } else proceduresButton?.focus({preventScroll:true});
   }
 
   async function editName() {
@@ -119,6 +124,8 @@
       ownerStatus = `Не удалось сохранить: ${error.message}`;
     } finally {
       ownerSaving = false;
+      await tick();
+      if (document.activeElement === document.body) nameInput?.focus();
     }
   }
 
@@ -142,7 +149,7 @@
 </script>
 
 {#snippet row(target, label, hint = '', disabled = false)}
-  <button type="button" class="row" {disabled} onclick={event => open(target, event.currentTarget)}>
+  <button type="button" class="row" data-screen={target} {disabled} onclick={() => open(target)}>
     <span class="min-w-0 flex-1">{label}{#if hint}<small>{hint}</small>{/if}</span>
     <Icon name="chevron" class="size-4 shrink-0 -rotate-90 text-neutral-400" />
   </button>
@@ -199,12 +206,12 @@
   {/if}
 </div>
 
-<div hidden={screen !== 'main' || initialAgent != null}>
+{#if screen === 'main' && initialAgent == null}
   <div class="page">
     {@render heading('Профиль', () => {
       if (!ownerSaving && (!nameChanged || confirm('Выйти без сохранения имени?'))) onback();
     })}
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div bind:this={list} class="min-h-0 flex-1 overflow-y-auto">
       <div class="mx-auto grid max-w-2xl gap-5 p-3 sm:p-5">
         <section>
           <h2>Личные данные</h2>
@@ -333,7 +340,7 @@
       </div>
     </div>
   </div>
-</div>
+{/if}
 
 <style>
   .page { display:flex; flex-direction:column; height:100dvh; padding-bottom:var(--voice-preview-bottom, 0px); overflow-wrap:anywhere }

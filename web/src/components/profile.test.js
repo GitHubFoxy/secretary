@@ -48,6 +48,7 @@ test('ошибка оставляет черновик имени, отмена 
   await settle();
   expect(doc.body.textContent).toContain('Не удалось сохранить');
   expect(input.value).toBe('Нина');
+  expect(doc.activeElement).toBe(input);
   doc.querySelector('form button[type=button]').click();
   await settle();
   expect(doc.activeElement).toBe(edit());
@@ -62,7 +63,7 @@ test('из профиля возврат ведёт к выбранной стр
   expect(doc.activeElement.getAttribute('aria-label')).toBe('Назад');
   doc.activeElement.click();
   await settle();
-  expect(doc.activeElement).toBe(row);
+  expect(doc.activeElement.textContent).toContain('Машины');
 });
 
 for (const initialScreen of ['schedules', 'calls']) {

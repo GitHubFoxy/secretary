@@ -1,5 +1,5 @@
 <script>
-  import { getContext } from 'svelte';
+  import { getContext, tick } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
   import AgentSkills from './AgentSkills.svelte';
@@ -29,23 +29,40 @@
       await load();
     } catch (e) { error = String(e); }
   }
-  function back() {
-    if (selected) selected = null;
-    else if (managed) { managed = false; error = ''; }
-    else onback();
+  let scroller, backButton, managedButton = $state();
+  let listTop = 0;
+  function showSkill(skill) {
+    listTop = scroller.scrollTop;
+    selected = skill;
+    scroller.scrollTop = 0;
+    backButton.focus();
+  }
+  async function back() {
+    if (selected) {
+      const name = selected.name;
+      selected = null;
+      await tick();
+      scroller.scrollTop = listTop;
+      scroller.querySelector(`[data-skill="${CSS.escape(name)}"]`)?.focus({preventScroll:true});
+    } else if (managed) {
+      managed = false;
+      error = '';
+      await tick();
+      managedButton.focus();
+    } else onback();
   }
 </script>
 <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
   <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
-    <button class="icon-btn" aria-label="Назад" onclick={back}><Icon name="back" /></button>
+    <button bind:this={backButton} class="icon-btn" aria-label="Назад" onclick={back}><Icon name="back" /></button>
     <h1 class="px-1 text-sm font-medium text-neutral-100">{selected?.name || (managed ? 'Навыки Secretary' : 'Навыки')}</h1>
   </header>
-  <div class="mx-auto w-full max-w-2xl flex-1 overflow-y-auto p-4">
+  <div bind:this={scroller} class="mx-auto w-full max-w-2xl flex-1 overflow-y-auto p-4">
     {#if managed && error}<p role="alert" class="mb-3 text-red-400">{error}</p>{/if}
     {#if !managed}
       <div class="mx-auto max-w-2xl">
         <div class="mb-5 flex flex-wrap gap-2 border-b border-neutral-800 pb-3">
-          <button class="btn-ghost" onclick={() => { managed = true; load(); }}>Навыки Secretary и версии</button>
+          <button bind:this={managedButton} class="btn-ghost" onclick={() => { managed = true; backButton.focus(); load(); }}>Навыки Secretary и версии</button>
           <button class="btn-ghost" onclick={onprocedures}>Процедурные навыки и предложения</button>
         </div>
         {#key JSON.stringify([agent?.id, agent?.folder, agent?.harness, agent?.model, agent?.hidden, agent?.orphaned_worker])}
@@ -70,7 +87,7 @@
     {:else}
       <p class="mb-3 text-xs text-neutral-400">Здесь хранятся файлы и версии Secretary. Доступность для текущего агента проверяется отдельно.</p>
       {#each skills as skill}
-        <button class="block w-full border-b border-neutral-800 py-3 text-left" onclick={() => selected = skill}>
+        <button class="block w-full border-b border-neutral-800 py-3 text-left" data-skill={skill.name} onclick={() => showSkill(skill)}>
           <span class="block text-sm">{skill.name}</span><span class="block text-xs text-neutral-400">{description(skill.content)}</span><span class="text-xs text-neutral-500">{new Date(skill.date).toLocaleString('ru-RU')}</span>
         </button>
       {:else}<p class="text-sm text-neutral-500">Навыков пока нет</p>{/each}
