@@ -97,7 +97,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let memoryCard = null, chatShortcut = null;
+  let memoryCard = null, chatCard = null;
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
@@ -150,6 +150,7 @@
       }
       return false;
     });
+    chatCard = null;
     voiceOpenedAt = performance.now();
     activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
     memoryCard = null;
@@ -334,7 +335,7 @@
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
-    chatShortcut = null;
+    chatCard = null;
     memoryCard = null;
     pendingNodes = undefined;
     connection.disconnect();
@@ -450,7 +451,7 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
-      chatShortcut = null;
+      chatCard = null;
       memoryCard = null;
       pendingNodes = undefined;
       android.reset();
@@ -575,7 +576,7 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
-      chatShortcut = null;
+      chatCard = null;
       memoryCard = null;
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
@@ -640,13 +641,13 @@
       if (msg.type === 'nodes') pendingNodes = msg;
       return;
     }
-    if (msg.type === 'ownerShortcut' && !msg.callId) {
-      if (!hostChanged && connected && current?.secretary) chatShortcut = msg;
-      return;
-    }
     if (msg.type === 'ownerMemory' || msg.type === 'ownerShortcut') {
-      if (!hostChanged && connected && (msg.callId ? activeCall?.callId===msg.callId : current?.secretary && !activeCall))
-        memoryCard = msg;
+      if (hostChanged || !connected) return;
+      if (msg.callId) {
+        if (activeCall?.callId === msg.callId) memoryCard = msg;
+      } else if (current?.secretary && (!activeCall || msg.type === 'ownerShortcut')) {
+        chatCard = msg;
+      }
       return;
     }
     if (msg.type === 'android_action') return android.receive(msg);
@@ -1029,7 +1030,7 @@
       openSecretary();
     }
     if (callId) memoryCard = null;
-    else chatShortcut = null;
+    else chatCard = null;
     if (voiceMode) setCallView(destination === 'calls' ? 'full' : 'ball');
     if (destination === 'notes') notesOpen = true;
     if (destination === 'chats') drawerOpen = true;
@@ -1431,10 +1432,8 @@
               <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          {#if chatShortcut && current?.secretary}
-            {#key chatShortcut}<OwnerCard onopen={openShortcut} card={chatShortcut} request={cmd=>connection.request(cmd)} close={()=>chatShortcut=null} calling={voiceMode}/>{/key}
-          {:else if memoryCard && !voiceMode && current?.secretary}
-            {#key memoryCard}<OwnerCard onopen={openShortcut} card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
+          {#if chatCard && current?.secretary}
+            {#key chatCard}<OwnerCard onopen={openShortcut} card={chatCard} request={cmd=>connection.request(cmd)} close={()=>chatCard=null} calling={voiceMode}/>{/key}
           {/if}
           <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
