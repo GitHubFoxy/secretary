@@ -4,7 +4,11 @@ import android.accessibilityservice.AccessibilityService
 import android.annotation.TargetApi
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityEvent
 import android.graphics.PixelFormat
 import android.os.Handler
 import android.os.Looper
@@ -45,7 +49,13 @@ internal class MenuFrames(
     private var end = 0L
 
     init {
-        service.menuWindowCheck = {
+        service.frameWindowChange = change@{ id, changes ->
+            // Reject even if a different application has already switched back.
+            val focus = AccessibilityEvent.WINDOWS_CHANGE_ACTIVE or AccessibilityEvent.WINDOWS_CHANGE_FOCUSED
+            if (pinned != null && !launching && (changes and focus != 0 || id == pinned)) {
+                fail("window_changed")
+                return@change
+            }
             val n = root()
             if (n == null || !allowed() || when {
                 pinned != null -> n.windowId != pinned || n.packageName != pkg
@@ -58,7 +68,7 @@ internal class MenuFrames(
     private fun root(): Node? {
         val window = service.windows.singleOrNull { it.type == Window.TYPE_APPLICATION } ?: return null
         if (!window.isActive || !window.isFocused || window.isInPictureInPictureMode) return null
-        return service.rootInActiveWindow?.takeIf { it.refresh() && it.windowId == window.id && !it.isPassword }
+        return service.rootInActiveWindow?.takeIf { it.windowId == window.id && !it.isPassword }
     }
 
     private fun allowed() = !closed && service.unlocked() && service.stopVisible() && trusted()
@@ -69,7 +79,7 @@ internal class MenuFrames(
     fun close() {
         if (closed) return
         closed = true
-        service.menuWindowCheck = null
+        service.frameWindowChange = null
         worker.shutdown()
         previous = null
         finish(blocked("authorization"))
@@ -113,7 +123,7 @@ internal class MenuFrames(
         } else if (action == "screenshot") capture()
         else read { page ->
             val list = page.list
-            if (page != previous || !page.forward || !list.refresh() || list.windowId != pinned ||
+            if (page != previous || !page.forward || list.windowId != pinned ||
                 list.packageName != pkg || !list.isScrollable || list.actionList.none { it.id == Node.ACTION_SCROLL_FORWARD } ||
                 !valid() || !list.performAction(Node.ACTION_SCROLL_FORWARD)) return@read fail("screen_changed")
             ui.postDelayed(::capture, 900)
@@ -130,6 +140,7 @@ internal class MenuFrames(
         if (n == null || n.packageName != pkg || pinned != null && pinned != n.windowId) return fail("window_changed")
         pinned = n.windowId
         if (!valid()) return fail("window_changed")
+        launching = false
         grant.opened()
         finish(JSObject().put("status", "verified").put("screen", UUID.randomUUID().toString()).put("elements", JSArray()))
     }
@@ -139,7 +150,7 @@ internal class MenuFrames(
         val id = pinned
         worker.execute {
             val page = try {
-                root()?.takeIf { it.windowId == id && it.packageName == pkg }
+                root()?.takeIf { it.refresh() && it.windowId == id && it.packageName == pkg }
                     ?.let { MenuFramePage.read(it) { !closed && timely() } }
             } catch (_: RuntimeException) { null }
             ui.post {
@@ -182,8 +193,14 @@ internal class MenuFrames(
         if (closed || image.width != page.frame.width() || image.height != page.frame.height()) return null
         val box = page.area
         val part = Bitmap.createBitmap(image, box.left, box.top, box.width(), box.height())
-        val pixels = try { part.copy(Bitmap.Config.ARGB_8888, false) ?: return null }
+        val source = try { part.copy(Bitmap.Config.ARGB_8888, false) ?: return null }
             finally { if (part !== image) part.recycle() }
+        val pixels = Bitmap.createBitmap(box.width(), box.height(), Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(pixels)
+            canvas.drawColor(Color.BLACK)
+            for (rect in page.rows) canvas.drawBitmap(source, rect, rect, null)
+        } finally { source.recycle() }
         try {
             for (quality in listOf(88, 75, 60, 45)) {
                 if (closed || !timely()) return null
@@ -209,27 +226,40 @@ internal class MenuFrames(
             setTextColor(Color.WHITE)
             text = "Передать этот кадр через Host модели Secretary? Провайдер может его хранить. Если видны личные данные, нажмите СТОП."
         })
-        panel.addView(ImageView(service).apply {
+        val picture = ImageView(service).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setImageBitmap(bitmap)
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        panel.addView(picture, LinearLayout.LayoutParams(-1, 0, 1f))
+        fun visible(): Boolean {
+            val rect = Rect()
+            return preview === panel && picture.isShown && picture.width > 0 &&
+                picture.height >= 120 * service.resources.displayMetrics.density &&
+                picture.getLocalVisibleRect(rect) && rect == Rect(0, 0, picture.width, picture.height)
+        }
         val stop = Button(service).apply {
             text = "СТОП"
             setOnClickListener { fail("authorization") }
         }
         val allow = Button(service).apply {
             text = "Разрешить кадр"
+            isEnabled = false
+            setOnTouchListener { _, event ->
+                event.flags and MotionEvent.FLAG_WINDOW_IS_PARTIALLY_OBSCURED != 0
+            }
             filterTouchesWhenObscured = true
             setOnClickListener {
-                if (preview !== panel || !isEnabled) return@setOnClickListener
+                if (!isEnabled || !visible()) return@setOnClickListener fail("protected")
                 isEnabled = false
                 read { checked ->
                     if (checked != page || !valid()) return@read fail("screen_changed")
                     previous = page
                     val more = grant.approved(page.forward)
                     val data = Base64.encodeToString(jpeg, Base64.NO_WRAP)
-                    if (!valid()) return@read fail("window_changed")
-                    finish(JSObject().put("status", "verified").put("image", data).put("more", more))
+                    ui.post {
+                        if (!valid() || !visible()) fail("window_changed")
+                        else finish(JSObject().put("status", "verified").put("image", data).put("more", more))
+                    }
                 }
             }
         }
@@ -238,6 +268,11 @@ internal class MenuFrames(
         val params = WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_SECURE, PixelFormat.OPAQUE)
         preview = panel
-        try { manager.addView(panel, params) } catch (_: RuntimeException) { fail("protected") }
+        try {
+            manager.addView(panel, params)
+            ui.postDelayed({
+                if (visible() && valid()) allow.isEnabled = true else fail("protected")
+            }, 500)
+        } catch (_: RuntimeException) { fail("protected") }
     }
 }

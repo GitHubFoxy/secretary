@@ -23,3 +23,7 @@ internal class FrameGrant {
         private val envelope = setOf("action", "target", "token", "expires", "id")
     }
 }
+
+// Accessibility labels only. No recognition engine or image input.
+internal fun pricedMenuRow(text: String): Boolean =
+    text.length in 1..160 && text.none { it.isISOControl() } && parseMenu(text).size == 1

@@ -4,6 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FrameGrantTest {
+    @Test fun onlyPricedPublicRows() {
+        assertTrue(pricedMenuRow("Крылья · 249 ₽"))
+        for (text in listOf("", "Профиль", "Код 1234", "QR", "249 ₽", "Крылья · 249 ₽\nАдрес", "Карта 249 ₽"))
+            assertFalse(text, pricedMenuRow(text))
+    }
     @Test fun onlyOneLaunchAndOneFirstFrame() {
         val grant = FrameGrant()
         assertFalse(grant.begin("screenshot", emptySet()))
