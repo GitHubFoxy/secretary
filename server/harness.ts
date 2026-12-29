@@ -4,7 +4,7 @@ import type { Image } from './images';
 import type { Role } from './external-mcp';
 
 // Only a definite refusal permits retry. After dispatch, a missing ACK means uncertain delivery.
-export type Steer = (text: string, onDispatching: () => void) => Promise<'accepted' | 'rejected'>;
+export type Steer = (text: string, onDispatching: () => void, images?: Image[]) => Promise<'accepted' | 'rejected'>;
 
 // One turn of a harness. Session owns the queue and history; the adapter only speaks the harness protocol.
 // Contract, in order: onSessionId and onEvent any time; onDispatching right before the message is written to the
@@ -27,7 +27,7 @@ export type TurnOptions = {
   onModel?: (model: string, reasoning?: string) => void;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
-  onSteer?: (send: Steer | null) => void;
+  onSteer?: (send: Steer | null, supportsImages?: boolean) => void;
   onPreview?: (text: string | null) => void;
   onDispatching: () => void;
   onAccepted: () => void;

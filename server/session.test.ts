@@ -2855,7 +2855,7 @@ test('steer: долгий ход получает отчёт и уточнени
   const next = parent.sendDelegated('новое задание', 'follow_up');
   child.send('анализ'); calls[1].start(); calls[1].answer('вывод');
   await tick();
-  const report = parent.queue.list()[0];
+  const report = parent.queue.list().find(item => item.report)!;
   expect(report.report?.id).toBe(child.id);
   expect(report.mode).toBe('steer');
   expect(parent.deliveryStatus(report.id)).toBe('dispatching');
@@ -3636,7 +3636,7 @@ test('браузер: приоритетное уточнение не выте�
     return 'accepted';
   });
   await tick();
-  expect(received).toEqual(['priority','B']);
+  expect(received).toEqual(['B','priority']);
   calls[0].answer('готово'); await tick();
   expect(calls).toHaveLength(1);
 });
@@ -4329,4 +4329,86 @@ test('Новая папка на Node до создания Specialist, отка
   await create({parentId:s.id,folder:'/Users/u/worker'});
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
+});
+
+test('в активном ходе Owner опережает поручение и серию отчётов, каждый отчёт сохраняется', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    seen.push(text);
+    return 'accepted';
+  });
+  const a = s.enqueueReport('A');
+  s.sendDelegated('задача','steer');
+  s.send('раз',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  const b = s.enqueueReport('B');
+  s.send('два',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  await tick();
+  expect(seen).toEqual(['раз','два','задача','A\n\nB']);
+  expect(history(s)).toEqual(['user старт','user раз','user два','user задача','user A','user B']);
+  for (const item of [a,b]) expect(s.deliveryStatus(item.id)).toBe('accepted');
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('без steer фото Owner и следующее сообщение идут перед поручением и отчётом', async () => {
+  const {create,calls} = setup();
+  const s = await create();
+  s.send('старт');
+  calls[0].start();
+  s.enqueueReport('отчёт');
+  s.sendDelegated('задача','steer');
+  s.send('фото',[{type:'image/png', data:'iVBORw0KGgo='}],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('текст',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  for (const text of ['фото','текст','задача','отчёт']) {
+    calls.at(-1)!.answer('ок');
+    await tick();
+    expect(calls.at(-1)!.text).toBe(text);
+    calls.at(-1)!.start();
+  }
+});
+
+test('фото и кадры видео по умолчанию попадают в активный ход с поддержкой изображений', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  const seen:unknown[] = [];
+  calls[0].options.onSteer!(async (text, dispatch, images) => {
+    dispatch();
+    seen.push([text,images]);
+    return 'accepted';
+  },true);
+  const photo = {type:'image/png', data:'iVBORw0KGgo='};
+  const frame = {...photo,video:{seconds:4,time:1}};
+  const key = crypto.randomUUID();
+  const send = () => s.send('фото',[photo],false,false,undefined,[],key,undefined,false,{});
+  send();
+  send();
+  s.send('ролик',[frame],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  s.send('уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  expect(seen).toEqual([['фото',[photo]],['ролик',[frame]],['уточнение',[]]]);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(s.queue.list()).toEqual([]);
+});
+
+test('обрыв после передачи группы отчётов оставляет отдельные неопределённые квитанции', async () => {
+  const {sessions,calls} = setup();
+  const s = sessions.get(1);
+  s.send('старт');
+  calls[0].start();
+  calls[0].options.onSteer!(async (_, dispatch) => {
+    dispatch();
+    throw Error('EOF');
+  });
+  const a = s.enqueueReport('A');
+  const b = s.enqueueReport('B');
+  await tick();
+  expect(history(s)).toEqual(['user старт','delivery_uncertain A','delivery_uncertain B']);
+  for (const item of [a,b]) expect(s.deliveryStatus(item.id)).toBe('uncertain');
+  expect(s.queue.list()).toEqual([]);
 });

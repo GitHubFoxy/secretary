@@ -27,9 +27,9 @@ import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import type { Turn, TurnOptions } from './harness';
 import { nodeImages, validateImages } from './images';
-import { filePath, validateFiles, type FileAttachment } from './files';
+import { validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
-import { TurnInbox } from './turn-inbox';
+import { TurnInbox, harnessText } from './turn-inbox';
 export type { DeliveryMode } from './queue';
 import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
@@ -574,7 +574,9 @@ export class Session {
     if (images.length && this.row.node_id !== null && !this.canSendImages())
       throw Error('Подключите Node с поддержкой изображений и повторите отправку');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
-    if (chatSteer && this.turn) {
+    // Keep legacy receipt digests stable when default routing changes.
+    if (typeof ownerInput === 'object' && ownerInput.steer !== false && clientMessageId &&
+        !immediate && !voice && !callId && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
@@ -627,6 +629,7 @@ export class Session {
     const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction || !!control,
+      ownerPriority: !!ownerInput || dictation,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       route: reportRoute(delegated, independentVoice),
@@ -738,7 +741,7 @@ export class Session {
           this.db.query('UPDATE schedules SET next_run=NULL WHERE session_id=?').run(session.id);
         const turn = session.turn;
         this.reports.cancelSession(session.id);
-        session.queue.dropAll(item => turn && (turn.inbox.dispatched === item || (turn.delivery !== 'waiting' && turn.items.includes(item)))
+        session.queue.dropAll(item => turn && (turn.inbox.dispatched?.includes(item) || (turn.delivery !== 'waiting' && turn.items.includes(item)))
           ? 'delivery_uncertain' : 'cancelled', afterCommit);
         if (turn) {
           this.db.query('INSERT OR IGNORE INTO stopping_sessions VALUES (?)').run(session.id);
@@ -1034,7 +1037,7 @@ export class Session {
       }
       if (!review && !compact && !pilot && !memory && turn.directOwner && item && this.ownerProcedures)
         turn.applied = this.facts.evolution.instruction(item.text);
-      const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
+      const text = compact ? '/compact' : history + memory + hint + harnessText(items);
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
       if(localReply) context.systemPrompt=items[0].callReport ? CALL_RESULT_PROMPT : CONVERSATION_PROMPT;
@@ -1085,8 +1088,8 @@ export class Session {
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
-          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
+        onSteer: localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : (channel, supportsImages) => {
+          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel, supportsImages);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
         onModel: (model,reasoning) => {

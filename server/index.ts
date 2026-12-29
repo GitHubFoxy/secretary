@@ -282,7 +282,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',peer:send});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
