@@ -196,17 +196,26 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
     SECRETARY_REALTIME_MODEL:model, SECRETARY_REALTIME_KEY:'synthetic',
     SECRETARY_REALTIME_ENDPOINT:'wss://mock.invalid/realtime',
   }, connect, new LiveTasks(sessions, db), new LiveChat(sessions, db), providers, undefined, undefined,
-  async (text, signal) => {
+  (text, signal) => {
     const start = now();
     readerStart ||= start;
     spoken.push(text);
-    const bytes = await piperReport(text, signal);
-    const end = now();
-    // A silent chunk alone cannot complete the time to first speech.
-    if (!usefulRender && audible(bytes) >= 0) usefulRender = end;
-    renderMs += end-start;
-    rendered.push(bytes);
-    return bytes;
+    const reading = piperReport(text,signal);
+    function renderedBlock(bytes:Buffer) {
+      if (!usefulRender && audible(bytes)>=0) usefulRender=now();
+      rendered.push(bytes);
+    }
+    const result = reading.then(bytes=>{
+      renderMs += now()-start;
+      if (!reading.onPcm) renderedBlock(bytes);
+      return bytes;
+    });
+    // Preserve the production streaming contract. An async wrapper would
+    // silently discard the onPcm hook and benchmark whole-buffer delivery.
+    if (!reading.onPcm) return result;
+    return Object.assign(result,{onPcm(emit:(bytes:Buffer)=>void){
+      reading.onPcm!(bytes=>{renderedBlock(bytes);emit(bytes);});
+    }});
   }, sessions);
 
   let owner: (event:object) => void;
