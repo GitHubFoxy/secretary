@@ -95,6 +95,9 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
+// Этот отказ возникает только после проверки повтора, до записи сообщения.
+export class NodeImagesRejected extends Error {}
+
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
@@ -574,7 +577,7 @@ export class Session {
     this.requireAccess();
     if (images.length && this.row.node_id !== null) {
       const error = nodeImageError(this.nodeImageLimit(), images.length);
-      if (error) throw new Error(error);
+      if (error) throw new NodeImagesRejected(error);
     }
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {

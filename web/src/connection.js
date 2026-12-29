@@ -23,7 +23,7 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       waiting.delete(message.requestId);
       if (answer.timer != null) cancel(answer.timer);
       if (message.type === 'reply') answer.resolve(message);
-      else answer.reject(new Error(message.message));
+      else answer.reject(Object.assign(new Error(message.message), {nodeImagesRejected:message.nodeImagesRejected === true}));
     };
     current.onclose = () => {
       if (socket !== current || stopped) return;

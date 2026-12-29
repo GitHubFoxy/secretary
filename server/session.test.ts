@@ -14,7 +14,7 @@ import { openDatabase, recall, writeEvent } from './database';
 import { draftState, getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
-import type { Session } from './session';
+import { NodeImagesRejected, type Session } from './session';
 import { ReportRoute } from './queue';
 import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
@@ -893,6 +893,7 @@ test('Host проверяет текущий лимит Node до записи �
   const send = () => session.send('серия', photos, false, false, undefined, [], id);
   Object.assign(node, {maxImages:4});
   expect(sessions.nodes[0].maxImages).toBe(4);
+  expect(send).toThrow(NodeImagesRejected);
   expect(send).toThrow('4');
   node.online = false;
   expect(send).toThrow('подключите');

@@ -48,7 +48,8 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
           await request(command, 30000);
           break;
         } catch (error) {
-          if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
+          if (error.nodeImagesRejected) uncertain.delete(key);
+          else if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
           if (live || !error.disconnected || !protectedSend || ready) throw error;
         }
       }

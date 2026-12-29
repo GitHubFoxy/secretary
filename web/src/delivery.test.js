@@ -302,3 +302,32 @@ for (const remote of [false, true]) test(`слишком большой набо
   expect(draft.images).toHaveLength(20);
   expect(draft.text).toBe('подпись');
 });
+
+test('после обрыва только явный отказ Node после проверки квитанции разрешает вернуть фото', async () => {
+  for (const nodeImagesRejected of [false, true]) {
+    const commands = [], lost = Promise.withResolvers();
+    const delivery = createDelivery({supportsReceipts:() => true, onChange:() => {},
+      request:async command => {
+        commands.push(command);
+        if (commands.length === 1) {
+          delivery.setReady(false);
+          lost.resolve();
+          throw Object.assign(Error(), {disconnected:true});
+        }
+        throw Object.assign(Error('Лимит 4'), {nodeImagesRejected});
+      }});
+    const id = crypto.randomUUID();
+    const images = Array.from({length:20}, (_,i) => ({ready:Promise.resolve({frames:[{data:String(i)}]})}));
+    const pending = delivery.send({id, sessionId:1, remote:true, images, text:'подпись'});
+    await lost.promise;
+    await Bun.sleep(0);
+    delivery.setReady(true);
+    await pending;
+    expect(commands).toEqual([commands[0], commands[0]]);
+    const draft = delivery.restore(id);
+    if (nodeImagesRejected) {
+      expect(draft.text).toBe('подпись');
+      expect(draft.images).toHaveLength(20);
+    } else expect(draft).toBeUndefined();
+  }
+});

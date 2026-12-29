@@ -22,7 +22,13 @@ for (const mobile of [false, true]) test(`Лимит фото при переп�
     const emit = event => ws.send(JSON.stringify(event));
     ws.onMessage(data => {
       const cmd = JSON.parse(data);
-      if (cmd.type === 'send') sent.push(cmd);
+      if (cmd.type === 'send') {
+        sent.push(cmd);
+        if (sent.length === 1) {
+          update(4);
+          return emit({type:'error', requestId:cmd.requestId, nodeImagesRejected:true, message:'Node сменилась, лимит 4'});
+        }
+      }
       emit({type:'reply', requestId:cmd.requestId, text:'', messages:[], queue:[]});
     });
     update = (maxImages, online=true) => emit({type:'nodes', nodes:[
@@ -65,7 +71,18 @@ for (const mobile of [false, true]) test(`Лимит фото при переп�
   update(20);
   await send();
   await page.waitForFunction(() => !document.querySelector('#message').value);
+  await page.getByText('Node сменилась, лимит 4').waitFor();
+  await page.getByRole('button', {name:'Повторить', exact:true}).click();
+  await page.getByText(/Лимит изображений.*4.*20/).waitFor();
   assert.equal(sent.length,1);
+  await page.getByText('Вернуть в поле ввода').click();
+  await previews.nth(19).waitFor({state:'attached'});
+  assert.equal(await area.inputValue(),'подпись');
+  assert.deepEqual(await previews.evaluateAll(all => all.map(i => i.alt)),files.map(f => f.name));
+  update(20);
+  await send();
+  await page.waitForFunction(() => !document.querySelector('#message').value);
+  assert.equal(sent.length,2);
   assert.equal(sent[0].images.length,20);
   assert.equal(sent[0].text,'подпись');
 });
