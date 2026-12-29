@@ -1,6 +1,23 @@
 import {parseAndroid, inspectionReason} from '../../server/android-command.js';
 
+function refusal(reason) {
+  switch (reason) {
+    case 'sensitive': case 'protected': return 'Экран защищён или содержит личные данные. Чтение запрещено.';
+    case 'expired': return 'Срок доступа истёк. Подтвердите доступ заново.';
+    case 'authorization': case 'access_revoked': case 'check_denied': return 'Нет разрешения на чтение.';
+    case 'locked': return 'Телефон заблокирован.';
+    case 'screen_changed': case 'window_changed': case 'wrong_package': case 'not_foreground':
+      return 'Окно изменилось. Чтение остановлено.';
+    case 'not_ready': case 'no_root': case 'empty': case 'timeout':
+      return 'Экран пока недоступен. Дождитесь загрузки меню.';
+    case 'unverified': return 'Результат не подтверждён. Не повторяйте действие.';
+    case 'price_unverified': return 'Не удалось надёжно определить цену.';
+    default: return 'Не удалось подтвердить безопасную разметку меню.';
+  }
+}
+
 export function androidActions(plugin, request, show, change = () => {}) {
+  let lastRefusal;
   let screenshot = false, enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
   function publish() {
     change({...(screenshot && {screenshot:true}), active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
@@ -36,6 +53,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   }
   function reset() {
     generation++;
+    lastRefusal = undefined;
     screenshot = enabled = allApps = false;
     token = registration = apps = legacy = nextMessage = undefined;
     publish();
@@ -102,7 +120,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
       return grant;
     },
     revokedByHost(id) {
-      if (registration && registration === id) revoke('Управление завершено');
+      if (registration && registration === id) revoke(lastRefusal ? 'Доступ завершён. ' + lastRefusal : 'Управление завершено');
     },
     leaveSession() {
       if (token) revoke('Доступ отключён при смене чата');
@@ -148,6 +166,14 @@ export function androidActions(plugin, request, show, change = () => {}) {
         // A duplicate capture must neither scroll again nor retain pixels for replay.
         executions.set(id, {version, frame, result:screenshot ? null : result});
         reply = await result;
+        if (version !== generation) return;
+        if (reply.reason) {
+          lastRefusal = refusal(reply.reason);
+          show(lastRefusal);
+        } else if (reply.status === 'verified' && lastRefusal) {
+          lastRefusal = undefined;
+          show('Управление активно');
+        }
       }
       if (version !== generation) return;
       await request({type:'androidReply', id, ...reply}, 5000).catch(() => {

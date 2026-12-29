@@ -14,7 +14,9 @@
     !connected ? 'Нет связи с Host'
     : !phone.host ? 'Обновите Host'
     : !phone.apk ? 'Нужен Secretary для Android'
-    : !phone.eligible ? 'Откройте основной чат вне звонка'
+    : phone.calling ? 'Управление недоступно во время звонка'
+    : !phone.main ? 'Управление доступно в основном чате'
+    : !phone.eligible ? 'Чат доступен только для чтения'
     : phone.pending ? 'Ждём подтверждения'
     : !phone.active ? 'Доступ выключен'
     : phone.legacy ? 'Включён режим жестов и Lab'
@@ -41,6 +43,11 @@
         </div>
         {#if phone.active || phone.pending}
           <p class="mt-2 text-xs text-neutral-400">«Стоп» отзывает доступ. Уже начатое действие может завершиться.</p>
+        {/if}
+        {#if !phone.main && !phone.calling && !phone.pending && !phone.active}
+          <p class="mt-2 text-neutral-300">Черновик останется в этом чате. В основном чате вы сможете выбрать приложение и подтвердить доступ.</p>
+          <button class="mt-3 min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
+            disabled={!phone.canSwitch} onclick={() => onphone('main')}>Перейти в основной чат</button>
         {/if}
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-t border-neutral-800 pt-3 text-right text-xs">
           <dt class="text-left text-neutral-400">Связь</dt>
@@ -111,7 +118,7 @@
         </section>
       {/if}
 
-      {#if !phone.active && !phone.pending}
+      {#if phone.eligible && !phone.active && !phone.pending}
         <section class="space-y-3">
           <h2 class="font-medium">Как включить доступ</h2>
           <ol class="list-decimal space-y-2 pl-5 text-neutral-300 marker:text-teal-300">

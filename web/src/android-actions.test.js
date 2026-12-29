@@ -405,6 +405,7 @@ test('все приложения требуют отдельного согла
 
 test('inspect передаёт только код отказа, без текста и дерева экрана', async () => {
   const replies = [];
+  const notices = [];
   let reason = 'screen_changed';
   const client = androidActions({
     addListener:async () => ({remove(){}}), disable:async () => {},
@@ -414,7 +415,7 @@ test('inspect передаёт только код отказа, без текс
     if (cmd.type === 'androidCheck') return {allowed:true};
     if (cmd.type === 'androidState') return {registration:'once'};
     if (cmd.type === 'androidReply') replies.push(cmd);
-  }, () => {});
+  }, text => notices.push(text));
   await client.configure('all');
   const inspect = id => client.receive({id,target:'org.example.catalog',action:'inspect',expires:Date.now()+5000});
   await inspect('1');
@@ -424,6 +425,11 @@ test('inspect передаёт только код отказа, без текс
   await inspect('3');
   reason = 'expired';
   await inspect('4');
+  expect(notices.at(-1)).toContain('истёк');
+  expect(notices.join(' ')).not.toContain('private');
+  client.revokedByHost('once');
+  await Bun.sleep(0);
+  expect(notices.at(-1)).toContain('истёк');
   expect(replies).toEqual([
     {type:'androidReply',id:'1',status:'blocked',reason:'screen_changed'},
     {type:'androidReply',id:'2',status:'blocked'},

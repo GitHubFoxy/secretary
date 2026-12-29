@@ -11,6 +11,13 @@ export function needsRostics(text, apps) {
   return rostics.test(text) && !apps.includes('ru.kfc.kfc_delivery');
 }
 
+// Offer a shortcut without intercepting an ordinary chat message.
+export function offerMenu(text, {eligible, apk, active, pending}, restricted) {
+  return !!(eligible && apk && !restricted && !active && !pending && rostics.test(text) &&
+    /^(?:открой|покажи|посмотри|проверь|сравни|прочитай)\s/iu.test(text) &&
+    /(?:меню|цен[ыу]|купоны)/iu.test(text) && !/сайт|интернет|онлайн|браузер|https?:|\n/iu.test(text));
+}
+
 export function phoneRoute(text, {eligible,ready,apps,host,allApps}, restricted) {
   const cmd = phoneCommand(text);
   if (cmd === 'off') return 'off';

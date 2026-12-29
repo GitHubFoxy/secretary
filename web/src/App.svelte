@@ -1,7 +1,7 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {phoneLaunch, phoneRoute} from './phone-request.js';
+  import {offerMenu, phoneLaunch, phoneRoute} from './phone-request.js';
   import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
@@ -481,6 +481,9 @@
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
   $: phone = {...phoneState, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+    main:!!current?.secretary, calling:voiceMode,
+    canSwitch:connected && sessionsReceived && !hostChanged && !voiceMode && !recordingActive &&
+      !switching && !shareBusy && !current?.secretary && !!secretarySession,
     request:current?.secretary ? message.trim() : '',
     busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};
@@ -490,6 +493,12 @@
     openProfile();
   }
   function onphone(mode, text) {
+    if (mode === 'main') {
+      if (!profileOpen || !phone.canSwitch || phone.active || phone.pending) return;
+      openSecretary();
+      openPhone();
+      return;
+    }
     if (mode === 'launch') {
       if (!profileOpen || !connected || !current?.secretary || readOnly || voiceMode) return;
       const request = phoneLaunch(phone, text);
@@ -1456,7 +1465,7 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current?.secretary && !voiceMode}
+      {#if (current?.secretary || androidPlugin) && !voiceMode}
         <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openPhone(); }}>Управление телефоном →</button>
       {/if}
       {#if voiceMode && current?.secretary}
@@ -1527,6 +1536,9 @@
           {/if}
           {#if chatCard && current?.secretary}
             {#key chatCard}<OwnerCard onopen={openShortcut} card={chatCard} request={cmd=>connection.request(cmd)} close={()=>chatCard=null} calling={voiceMode}/>{/key}
+          {/if}
+          {#if connected && phone.host && offerMenu(message.trim(), phone, phone.busy || recordingActive)}
+            <button class="min-h-11 w-full rounded-xl bg-teal-400/10 px-3 text-sm text-teal-200" onclick={openPhone}>Открыть Rostic’s на телефоне после подтверждения →</button>
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
