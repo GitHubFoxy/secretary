@@ -83,9 +83,18 @@ async function check(browser, mode) {
   const closed = await measure('closed');
   await keyboard(true);
   const reopened = await measure('reopened');
+  await list.evaluate(el => {
+    el.dispatchEvent(new Event('touchmove',{bubbles:true}));
+    el.scrollTop = el.scrollHeight - el.clientHeight - 200;
+  });
+  const near = await measure('near');
+  await keyboard(false);
+  await measure('clamped');
+  await keyboard(true);
+  const restored = await measure('restored');
   await page.close();
   assert.deepEqual(errors, []);
-  return {initial,opened,reading,closed,reopened};
+  return {initial,opened,reading,closed,reopened,near,restored};
 }
 
 (async () => {
@@ -99,6 +108,7 @@ async function check(browser, mode) {
     }
     for (const [mode, result] of Object.entries(results)) {
       const {initial,opened,reading,closed,reopened} = result;
+      assert.ok(Math.abs(result.near.scrollTop-result.restored.scrollTop)<=1, mode + ': позиция рядом с концом');
       assert.ok(initial.remaining <= 1, mode + ': список изначально внизу');
       assert.ok(opened.gap >= 0 && opened.remaining <= 1, mode + ': конец ответа виден');
       assert.ok(reading.scrollTop < opened.scrollTop - keyboardHeight, mode + ': пролистали вверх');

@@ -860,6 +860,8 @@ export class Session {
   }
 
   emit(event: unknown) {
+    if (this.turn && this.id !== SECRETARY_ID && event && typeof event === 'object' && !('personalChat' in event))
+      event = {...event, personalChat:this.personalChat};
     const cursor = writeEvent(this.db, this.id, event);
     this.publish(event, cursor);
   }

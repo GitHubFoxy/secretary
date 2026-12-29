@@ -18,7 +18,7 @@
   let content = $state();
   let pinned = $state(true);
   let loading = false;
-  let replyAnchor, outgoing;
+  let replyAnchor, outgoing, readingTop;
   let flight = $state(false);
   let landing = $state(false);
   let frame;
@@ -28,6 +28,7 @@
   }
   onDestroy(cancelFlight);
   function releaseAnchor() {
+    readingTop = undefined;
     outgoing = null;
     replyAnchor = null;
     cancelFlight();
@@ -166,7 +167,11 @@
   }
 
   function syncBottom() {
+    // Closing the keyboard may clamp scrollTop to a shorter scroll range.
+    // Keep the intended position until it fits again or the reader moves.
+    if (readingTop != null && scroller.scrollHeight - scroller.clientHeight < readingTop - 1) return;
     pinned = distance() <= 32;
+    readingTop = pinned || outgoing || replyAnchor || flight ? undefined : scroller.scrollTop;
   }
 
   let availableHeight;
@@ -178,6 +183,7 @@
     // Если читали конец ленты, при сжатии важнее сохранить его, чем верх вопроса.
     const height = scroller.clientHeight - bottomInset;
     if (outgoing && pinned && height < availableHeight) releaseAnchor();
+    if (readingTop != null && height < availableHeight) scroller.scrollTop = readingTop;
     availableHeight = height;
     if (outgoing && !replyAnchor?.isConnected) replyAnchor = content.querySelector(`[data-message="${CSS.escape(outgoing)}"]`);
     if (replyAnchor?.isConnected) alignReply();
