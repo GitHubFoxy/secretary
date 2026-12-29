@@ -1,4 +1,5 @@
 import {shop} from './agent';
+import {phone} from './phone';
 import { realpathSync } from 'node:fs';
 import { networkInterfaces, homedir } from 'node:os';
 
@@ -21,7 +22,8 @@ for (const name of Object.keys(adapters) as (keyof typeof adapters)[]) {
     options.onDispatching();
     if (!options.resumeId) options.onSessionId(crypto.randomUUID());
     options.onAccepted();
-    const answer = await shop(text, async args => {
+    const scenario = process.env.SECRETARY_TEST_PHONE === "1" ? phone : shop;
+    const answer = await scenario(text, async args => {
       signal.throwIfAborted();
       const response = await fetch(mcpUrl, {
         method:'POST', signal, headers:{authorization:'Bearer ' + mcpToken, 'content-type':'application/json'},
