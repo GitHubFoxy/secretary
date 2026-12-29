@@ -3,7 +3,7 @@ const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const [, , dist, executablePath] = process.argv;
+const [, , dist, executablePath, scenario, shot] = process.argv;
 
 (async () => {
   const browser = await chromium.launch({executablePath, args:['--disable-dev-shm-usage']});
@@ -22,8 +22,11 @@ const [, , dist, executablePath] = process.argv;
         const name = url.searchParams.get('name');
         assert.ok(key);
         posts.push(name);
+        console.log('POST', name, key, request.headers()['x-upload-scope'],Date.now());
+        if (scenario==='503' && name==='b.png' && posts.filter(n=>n===name).length===1)
+          return route.fulfill({status:503,headers:{'Retry-After':'1'}});
         files.set(key,{file:true,id:key,name,size:png.length,type:'image/png'});
-        if (name==='b.png' && posts.filter(n=>n===name).length<=2) return route.abort('connectionreset');
+        if (scenario!=='503' && name==='b.png' && posts.filter(n=>n===name).length<=2) return route.abort('connectionreset');
         return route.fulfill({json:files.get(key)});
       }
       const asset = path.join(dist,url.pathname==='/'?'index.html':url.pathname);
@@ -33,7 +36,7 @@ const [, , dist, executablePath] = process.argv;
       const emit = obj=>ws.send(JSON.stringify(obj));
       ws.onMessage(data=>{
         const cmd = JSON.parse(data);
-        if (cmd.type==='send') messages.push(cmd);
+        if (cmd.type==='send') { messages.push(cmd); console.log('send',cmd.clientMessageId); }
         emit({type:'reply',requestId:cmd.requestId,...(cmd.type==='read'?{messages:[],queue:[],hasMore:false}:{text:''})});
       });
       emit({type:'hello',replyHost:'test',replyCursor:0,uploadScope:'fixture',messageReceipts:1});
@@ -44,17 +47,27 @@ const [, , dist, executablePath] = process.argv;
     await page.locator('input[accept="image/*,video/*"]').setInputFiles(['a.png','b.png'].map(name=>({name,mimeType:'image/png',buffer:png})));
     await page.locator('textarea:visible').first().fill('Подпись');
     await page.getByRole('button',{name:'Отправить',exact:true}).tap();
-    await page.getByText(/Не удалось загрузить b.png/).waitFor();
-    assert.equal(messages.length,0);
-    await page.getByRole('button',{name:'Повторить',exact:true}).tap();
-    await page.getByText(/Не удалось загрузить b.png/).waitFor({state:'hidden'});
+    const input=page.locator('textarea:visible').first();
+    if (scenario==='503') {
+      await input.fill('Следующий черновик');
+      await Promise.race([page.getByText(/Не удалось загрузить b.png/).waitFor(),
+        page.getByText('Подпись',{exact:true}).waitFor({state:'hidden'})]);
+      if (shot) await page.screenshot({path:shot});
+      assert.equal(await input.inputValue(),'Следующий черновик');
+      assert.equal(messages.length,1);
+    } else {
+      await page.getByText(/Не удалось загрузить b.png/).waitFor();
+      assert.equal(messages.length,0);
+      await page.getByRole('button',{name:'Повторить',exact:true}).tap();
+      await page.getByText(/Не удалось загрузить b.png/).waitFor({state:'hidden'});
+    }
     await page.getByText('Подпись',{exact:true}).waitFor({state:'hidden'});
     assert.equal(messages.length,1);
     assert.equal(messages[0].id,1);
     assert.equal(messages[0].text,'Подпись');
     assert.deepEqual(messages[0].files.map(file=>file.name),['a.png','b.png']);
     assert.equal(files.size,2);
-    assert.equal(posts.length,4);
+    assert.equal(posts.length,scenario==='503'?3:4);
     console.log('OK',posts,messages.length);
   } finally { await browser.close(); }
 })();

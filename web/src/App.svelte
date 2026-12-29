@@ -402,7 +402,7 @@
   const delivery = createDelivery({ready:false, lookup:lookupReceipt,
     confirmRequest:(id,key) => connection.confirmSend(id,key),
     recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
-    uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+    uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -954,7 +954,7 @@
           try {
             return await delivery.prepareAttachments(sent, () => {
               update({images:sent.images, uploadedCount:sent.images.filter(image => image.uploaded).length});
-            });
+            }, undefined, signal);
           } catch (error) {
             update({images:sent.images});
             throw error;

@@ -621,3 +621,109 @@ test('разрыв WS во время HEAD фото сохраняет поря�
   expect(writes).toEqual(['текст','текст','фото']);
   expect(uploads()).toBe(1);
 });
+
+function uploadFixture(post,scope='device') {
+  const posts=[], commands=[], access={scope,host:'one'};
+  let rows;
+  const delivery=createDelivery({uploadScope:()=>access.scope,uploadHost:()=>access.host,
+    onChange:items=>rows=items,revoke(){},request:async cmd=>commands.push(cmd),
+    fetch:async(_,opts)=>{
+      if(opts.method==='HEAD') return new Response(null,{status:204});
+      posts.push({key:opts.headers['X-Upload-Id'],name:opts.body.name,time:Date.now()});
+      return post(opts,posts.length) ?? Response.json({file:true,id:opts.body.name,size:3});
+    }});
+  const send=(names=['b'])=>delivery.send({sessionId:1,id:'original',text:'подпись',images:names.map(name=>({
+    ready:Promise.resolve({file:new File(['png'],name),frames:[]}),
+  }))});
+  return {send,delivery,posts,commands,access,row:()=>rows[0]};
+}
+
+for(const retry of ['1','Mon, 01 Jan 2024 00:00:01 GMT']) test('503 сохраняет ключи и ждёт Retry-After '+retry,async()=>{
+  let failed=false;
+  const {send,posts,commands}=uploadFixture(({body})=>{
+    if(body.name==='b' && !failed) {
+      failed=true;
+      return new Response(null,{status:503,headers:{'Retry-After':retry,Date:'Mon, 01 Jan 2024 00:00:00 GMT'}});
+    }
+  });
+  await send(['a','b']);
+  expect(posts.map(p=>p.name)).toEqual(['a','b','b']);
+  expect(posts[2].key).toBeTruthy();
+  expect(posts[2].key).toBe(posts[1].key);
+  expect(posts[2].time-posts[1].time).toBeGreaterThanOrEqual(1000);
+  expect(commands).toHaveLength(1);
+  expect(commands[0].clientMessageId).toBe('original');
+  expect(commands[0].files.map(f=>f.id)).toEqual(['a','b']);
+});
+
+test('постоянный 503 ограничен, ручное восстановление не загружает успешный файл',async()=>{
+  let busy=true;
+  const {send,posts,commands,row,delivery}=uploadFixture(({body})=>{
+    if(busy && body.name==='b') return new Response(null,{status:503});
+  });
+  await send(['a','b']);
+  expect(posts.map(p=>p.name)).toEqual(['a','b','b','b']);
+  expect(row().error).toContain('позже');
+  expect(commands).toHaveLength(0);
+  busy=false;
+  await delivery.retry('original');
+  expect(posts.map(p=>p.name)).toEqual(['a','b','b','b','b']);
+  expect(new Set(posts.map(p=>p.key)).size).toBe(2);
+  expect(commands.map(c=>c.clientMessageId)).toEqual(['original']);
+});
+
+test('длинный Retry-After сохраняет вложение и не обходится кнопкой повтора',async()=>{
+  const {send,posts,commands,row,delivery}=uploadFixture(()=>new Response(null,{status:503,headers:{'Retry-After':'60'}}));
+  await send();
+  await delivery.retry('original');
+  expect(posts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+  expect(row().images[0].retryAt).toBeGreaterThan(posts[0].time+59000);
+  expect(delivery.restore('original').text).toBe('подпись');
+});
+
+for(const status of [401,403,503]) test('нет автоповтора при отказе доступа или без scope '+status,async()=>{
+  const {send,posts,commands,row}=uploadFixture(()=>new Response(null,{status}),status===503?null:'device');
+  await send();
+  expect(posts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+  expect(row().error).toBeTruthy();
+});
+
+for(const field of ['host','scope']) test('смена '+field+' во время 503 блокирует повтор',async()=>{
+  const {send,delivery,posts,commands,access}=uploadFixture(()=>{
+    access[field]='changed';
+    return new Response(null,{status:503});
+  });
+  await send();
+  await delivery.retry('original');
+  expect(posts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+});
+
+for(const active of [true,false]) test('отмена останавливает POST или ожидание 503, активен='+active,async()=>{
+  const started=Promise.withResolvers();
+  let signal;
+  const {send,delivery,posts,commands,row}=uploadFixture(opts=>{
+    signal=opts.signal;
+    started.resolve();
+    if(active) return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+    return new Response(null,{status:503,headers:{'Retry-After':'4'}});
+  });
+  const result=send();
+  await started.promise;
+  await Bun.sleep(10);
+  delivery.discard('original');
+  await result;
+  expect(signal.aborted).toBe(true);
+  expect(row()).toBeUndefined();
+  expect(posts).toHaveLength(1);
+  expect(commands).toHaveLength(0);
+},1500);
+
+test('отказ в доступе запрещает и ожидающий повтор соседнего файла',async()=>{
+  const {send,posts,commands}=uploadFixture(({body})=>new Response(null,{status:body.name==='a'?503:403}));
+  await send(['a','b']);
+  expect(posts.map(p=>p.name)).toEqual(['a','b']);
+  expect(commands).toHaveLength(0);
+});
