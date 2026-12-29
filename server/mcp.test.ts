@@ -2339,6 +2339,10 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   const input=crypto.randomUUID(),phrase=crypto.randomUUID();
   link.submit(phrase,input);link.submit(phrase,input);
   expect(calls.length).toBe(1);
+  const initial=calls[0].options.systemPrompt!;
+  expect(initial).toContain('list и send');
+  expect(initial).toContain('follow_up');
+  expect(initial).not.toMatch(/call_task|\bread\b|steer|report_issue|skill_propose/);
   const names=async()=> (await rpc(1,'tools/list')).body.result.tools.map((t:any)=>t.name);
   expect(await names()).toEqual(['list','send']);
   expect((await callTool(1,'list')).isError).toBe(true);
@@ -2358,6 +2362,8 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   calls[1].answer(evidence);
   await flush();
   expect(calls[2].text).toContain(evidence);
+  expect(calls[2].options.systemPrompt).toContain('Не запускай поручение заново');
+  expect(calls[2].options.systemPrompt).not.toContain('NO_REPLY');
   expect(spoken).toEqual([]);
   calls[2].start();
   const final=crypto.randomUUID();
@@ -2402,7 +2408,13 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   try{
     const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
     const ready=rt.start(cmd,owner);
-    if(route==='Native'){ws.onopen();receive('session.updated');}
+    if(route==='Native'){
+      ws.onopen();
+      expect(sent[0].session.instructions).toContain('Распознай');
+      expect(sent[0].session.instructions).not.toContain('delegate');
+      expect(sent[0].session.tools).toBeUndefined();
+      receive('session.updated');
+    }
     await ready;
     const stream=rt.stream(cmd,owner),id=crypto.randomUUID();
     async function ordinary(){
@@ -2442,6 +2454,9 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       expect(output.some(e=>e.kind==='audio' && e.turnId===id)).toBe(false);
       await ordinary();
       expect(calls).toHaveLength(1);
+      expect(prompts[0].messages[0].content).toContain('вызови delegate');
+      expect(prompts[1].messages[0].content).toContain('независимый общий вопрос');
+      expect(prompts[1].messages.map((m:any)=>m.role)).toEqual(['system','user']);
       expect(prompts.map(p=>p.id)).toEqual(Array(2).fill(pipeline.llm));
       expect(JSON.stringify(prompts)).not.toContain(phrase);
       expect(JSON.stringify(prompts)).not.toContain(answer);
@@ -2466,7 +2481,7 @@ import {LiveTurns} from './live-turns';
 test('Live: позднее ASR не попадает в следующую реплику',async()=>{
   const sockets:any[]=[],sent:any[]=[];
   const live=new LiveTurns(()=>{},'call','stream',new Set(),'gpt-live-1',()=>{
-    const ws:any={readyState:1,bufferedAmount:0,send(){},close(){}};
+    const ws:any={readyState:1,bufferedAmount:0,send(data:string){ws.first ??= JSON.parse(data);},close(){}};
     sockets.push(ws);
     return ws;
   },(text,id)=>sent.push([text,id]),()=>{});
@@ -2481,6 +2496,8 @@ test('Live: позднее ASR не попадает в следующую ре�
     for(const [i,id] of ids.entries()){
       const socket=sockets[i];
       socket.onopen();
+      expect(socket.first.session.instructions).toContain('Распознай');
+      expect(socket.first.session.instructions).not.toContain('делегируй');
       receive(socket,'session.started');
       if(i)receive(sockets[0],'session.input_transcript.delta','лишнее');
       receive(socket,'session.input_transcript.delta',id);

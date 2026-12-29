@@ -1,5 +1,5 @@
 import { geoRequest, geoTool } from './geo';
-import {CONVERSATION_PROMPT} from './persona';
+import {CALL_RESULT_PROMPT, CONVERSATION_PROMPT} from './persona';
 import type { Jobs } from './jobs';
 import type { Route } from './subscriptions';
 import type { SwitchPolicy } from './switch';
@@ -1018,7 +1018,7 @@ export class Session {
       const text = compact ? '/compact' : history + memory + hint + items.map(item => [item.text, ...item.files.map(file => `Файл: ${filePath(file)} (${file.name}, ${file.size} байт)`)].filter(Boolean).join('\n')).filter(Boolean).join('\n\n');
       const images: Image[] = items.flatMap(item => item.images);
       const { experimentalMode, ...context } = this.turnContext(target, !!(callId && speechTarget), items.some(item => !!item.callId || !!item.callReport), compact);
-      if(localReply) context.systemPrompt=CONVERSATION_PROMPT;
+      if(localReply) context.systemPrompt=items[0].callReport ? CALL_RESULT_PROMPT : CONVERSATION_PROMPT;
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
