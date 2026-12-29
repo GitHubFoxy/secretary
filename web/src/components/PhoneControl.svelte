@@ -40,7 +40,7 @@
         <dl class="mt-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-t border-neutral-800 pt-3 text-right text-xs">
           <dt class="text-left text-neutral-400">Связь</dt>
           <dd class:text-teal-300={connected}>{connected ? 'Подключено' : 'Нет соединения'}</dd>
-          <dt class="text-left text-neutral-400">Web</dt><dd>v3</dd>
+          <dt class="text-left text-neutral-400">Web</dt><dd>v3 · v4</dd>
           <dt class="text-left text-neutral-400">Host</dt>
           <dd>{!connected ? 'Нет данных' : phone.host ? 'Совместим' : 'Требуется обновление'}</dd>
           <dt class="text-left text-neutral-400">APK</dt>
