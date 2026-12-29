@@ -1,3 +1,5 @@
+import {prepareFolder} from './new-folder';
+import {existsSync,symlinkSync} from 'node:fs';
 import { createDispatcher } from './mcp-dispatcher';
 import { publishUnread, replies, replyHello, unreadCounts } from './replies';
 import { CALL_PROMPT } from './persona';
@@ -20,7 +22,7 @@ import { Sessions } from './sessions';
 
 type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
-function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void) {
+function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void, prepareLocalFolder?:typeof prepareFolder) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
@@ -32,7 +34,7 @@ function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secre
     fail: (error?: Error) => reject(error ?? new Error('spawn failed')),
   }));
   const sessions = new Sessions(db, {
-    nodes: nodes?.(turn),
+    prepareLocalFolder, nodes: nodes?.(turn),
     turns: { claude: turn, codex: turn, opencode: turn, agy: turn },
     checkModel: async (_, model) => { if (model === 'bad') throw new Error('Unsupported model'); },
     publish,
@@ -1085,9 +1087,13 @@ test('revoke закрывает очередь, гонку создания и �
     method: 'POST', body, headers: { 'content-length': String(body.length) },
   }))).json();
   const { create, sessions } = setup(db, undefined, () => nodes);
-  const socket = { send: () => 1, close() {} };
+  const socket = { send: (raw:string) => {
+    const frame=JSON.parse(raw);
+    if(frame.type==='prepareFolder') nodes.receive(id,socket,JSON.stringify({type:'folderReady',requestId:frame.requestId,ok:true}));
+    return 1;
+  }, close() {} };
   nodes.connect(id, socket);
-  nodes.receive(id, socket, JSON.stringify({ type: 'hello', platform: 'linux', home: '/', harnesses: ['claude'] }));
+  nodes.receive(id, socket, JSON.stringify({ type: 'hello', prepareFolder:true, platform: 'linux', home: '/', harnesses: ['claude'] }));
   const s = await create({ nodeId: id });
   s.send('в пути');
   s.send('ждёт');
@@ -4285,4 +4291,42 @@ test('#234 поздний MCP не отвечает за владельца на
   expect(main.geoReminders({op:'read'})).toMatchObject([{text:'Купить молоко'}]);
   calls[0].end(true);
   await tick();
+});
+
+test('Новая папка Specialist создаётся один раз, исчезнувшая не восстанавливается',async()=>{
+  const {create,db}=setup(undefined,undefined,undefined,undefined,prepareFolder);
+  const root=mkdtempSync(join(homedir(),'folder-'));
+  try {
+    const folder=join(root,'new','arg');
+    const s=await create({folder,parentId:1});
+    expect(existsSync(folder)).toBe(true);
+    rmSync(folder,{recursive:true});
+    await expect(create({folder})).rejects.toThrow('прежней');
+    await expect(create({folder:join(folder,'child')})).rejects.toThrow('прежней');
+    await expect(create({folder:join(tmpdir(),crypto.randomUUID())})).rejects.toThrow('домашней');
+    const restored=setup(db,undefined,undefined,undefined,prepareFolder);
+    restored.sessions.get(s.id).send('test');
+    expect(existsSync(folder)).toBe(false);
+    symlinkSync(tmpdir(),join(root,'link'));
+    await expect(create({folder:join(root,'link','escape-'+crypto.randomUUID())})).rejects.toThrow();
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
+
+test('Новая папка на Node до создания Specialist, отказ без сессии, Worker не создаёт папки',async()=>{
+  const paths:string[]=[];
+  const {create,sessions}=setup(openDatabase(':memory:'),undefined,turn=>({
+    list:()=>[{id:'n',home:'/Users/u',platform:'darwin',online:true,name:'Mac',harnesses:['claude']}],
+    turn:()=>turn,
+    async prepareFolder(id,folder) {
+      paths.push(id+folder);
+      if(folder.endsWith('blocked')) throw Error('blocked');
+    },
+  }));
+  const n=sessions.list().length;
+  await expect(create({nodeId:'n',folder:'/Users/u/blocked'})).rejects.toThrow('blocked');
+  expect(sessions.list()).toHaveLength(n);
+  const s=await create({nodeId:'n',folder:'/Users/u/arg',parentId:1});
+  await create({parentId:s.id,folder:'/Users/u/worker'});
+  s.send('test');
+  expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
 });

@@ -1,3 +1,4 @@
+import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
 import { VoiceProviders } from './voice-providers';
@@ -83,6 +84,7 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
+  prepareLocalFolder: prepareFolder,
   textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
   nodes,

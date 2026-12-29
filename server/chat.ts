@@ -162,6 +162,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   if (/агент завершился без подтверждения|не удалось сжать контекст/i.test(clean)) return clean;
   if (/database is locked|database is busy|sqlite.*locked/.test(lower)) return 'База данных временно занята — попробуйте повторить через пару секунд.';
   if (/^session_worktree_missing/.test(lower)) return 'Рабочая копия Worker отсутствует. Восстановите исходный worktree в той же папке и повторите отправку. Очередь сохранена.';
+  if (lower.includes('workspace routing discovery')) return 'Codex не смог подключиться к рабочей области. Проверьте сеть и вход в Codex на машине специалиста.';
   if (/^session_folder_missing/.test(lower)) return 'Папка сессии отсутствует. Восстановите её по прежнему пути и повторите отправку.';
   if (/^cli_missing/.test(lower)) return 'Программа агента не найдена. Проверьте установку и PATH службы на машине исполнения.';
   if (/posix_spawn|enoent|no such file or directory|executable not found/.test(lower)) return 'Не удалось запустить агента: нет папки Session или программы на Host. Проверьте папку и установку, затем повторите.';
