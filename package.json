@@ -7,7 +7,7 @@
     "test:changed": "bun scripts/test-changed.ts",
     "verify": "bun scripts/verify.ts verify",
     "test:server": "bun scripts/verify.ts server",
-    "test:web": "cd web && bun test",
+    "test:web": "cd web && bun test --no-env-file",
     "check:build": "bash scripts/check-web-build.sh"
   }
 }
