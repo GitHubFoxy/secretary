@@ -15,10 +15,16 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
     const owner = scope();
     if (!owner) return;
     const existing = checks.get(id);
-    if (existing && (!existing.stopped || existing.owner!==owner)) return;
+    if (existing && existing.owner!==owner) return;
+    if (existing && !existing.stopped) {
+      existing.probes=0;
+      schedule(existing);
+      return;
+    }
     // A user-initiated retry after exhaustion gets its own check budget.
-    const entry = {session,id,owner,attempt:0};
+    const entry = {session,id,owner,attempt:0,probes:0};
     checks.set(id,entry);
+    schedule(entry);
     try { localStorage.setItem(storageKey(owner,id), JSON.stringify([session,Date.now()])); } catch {}
   }
   function current(entry) {
@@ -26,6 +32,16 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
   }
   function schedule(entry) {
     if (!current(entry) || entry.timer != null || entry.stopped) return;
+    // While the send RPC is still pending, probe only. Its timeout starts
+    // a separate retry budget and only a definitive miss can authorize replay.
+    if (entry.probes != null) {
+      if (entry.probes >= delays.length) return;
+      entry.timer = setTimeout(() => {
+        entry.timer = undefined;
+        check(entry);
+      }, delays[entry.probes++]);
+      return;
+    }
     if (entry.attempt >= delays.length) {
       entry.stopped = true;
       if (!entry.restored) failed(entry.id);
@@ -56,6 +72,9 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
   function delayed(id) {
     const entry=checks.get(id);
     if (!entry) return;
+    clearTimeout(entry.timer);
+    entry.timer=undefined;
+    delete entry.probes;
     if (entry.attempt) schedule(entry);
     else check(entry);
   }

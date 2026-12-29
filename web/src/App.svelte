@@ -400,6 +400,7 @@
     return result.received;
   }
   const delivery = createDelivery({ready:false, lookup:lookupReceipt,
+    confirmRequest:(id,key) => connection.confirmSend(id,key),
     recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
     uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});

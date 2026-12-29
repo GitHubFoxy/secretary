@@ -477,3 +477,39 @@ test('после перезапуска сверяет только ID свое�
     else delete globalThis.localStorage;
   }
 });
+
+test('открытый WS без первого ACK освобождается по квитанции до таймаута, без reconnect', async()=>{
+  const {createConnection}=await import('./connection.js');
+  const sent=[], requests=[], timers=[];
+  let socket;
+  class Socket {
+    constructor(){socket=this;this.readyState=1;}
+    send(data){
+      const cmd=JSON.parse(data);
+      requests.push(cmd);
+      if (cmd.type==='send' && sent.push(cmd.clientMessageId)===1) return;
+      queueMicrotask(()=>this.onmessage({data:JSON.stringify({type:'reply',requestId:cmd.requestId,received:true})}));
+    }
+    close(){}
+  }
+  const connection=createConnection({url:'ws://example.invalid',WebSocketImpl:Socket,onClose(){},onMessage(){},
+    schedule(fn){const timer={fn};timers.push(timer);return timer;},cancel(t){t.cancelled=true;}});
+  connection.connect();
+  const delivery=createDelivery({request:connection.request,confirmRequest:connection.confirmSend,
+    recoveryScope:()=>'host-device',uploadScope:()=>'device',supportsReceipts:()=>true,delays:[5,10],
+    lookup:async(id,clientMessageId)=>(await connection.request({type:'messageReceipt',id,clientMessageId})).received,
+    onChange(){},revoke(){}});
+  const send=id=>delivery.send({sessionId:1,id,text:id,images:[]});
+  const batch=Promise.all([send('a'),send('b')]);
+  const until=Date.now()+1500;
+  while (sent.length<2 && Date.now()<until) await Bun.sleep(10);
+  expect(sent).toEqual(['a','b']);
+  await batch;
+  expect(requests.map(m=>m.type)).toEqual(['send','messageReceipt','send']);
+  expect(timers[0].cancelled).toBe(true);
+  timers[0].fn();
+  socket.onmessage({data:JSON.stringify({type:'reply',requestId:requests[0].requestId})});
+  expect(connection.pending).toBe(false);
+  expect(sent).toEqual(['a','b']);
+  connection.stop();
+});

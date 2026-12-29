@@ -58,6 +58,14 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   return {
     connect, disconnect,
     get pending() { return waiting.size > 0; },
+    confirmSend(sessionId,clientMessageId) {
+      for (const [requestId, pending] of waiting) {
+        if (!pending.send || pending.send.id !== sessionId || pending.send.key !== clientMessageId) continue;
+        waiting.delete(requestId);
+        if (pending.timer != null) cancel(pending.timer);
+        pending.resolve({type:'reply',requestId,received:true});
+      }
+    },
     request(command, timeout = 0, onLateReply) {
       if (!socket || socket.readyState !== 1 || !canRequest()) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();
@@ -71,7 +79,9 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
           }
           reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true}));
         }, timeout) : null;
-        waiting.set(requestId, {resolve, reject, timer});
+        const send = command.type==='send' && onLateReply && command.clientMessageId
+          ? {id:command.id,key:command.clientMessageId} : null;
+        waiting.set(requestId, {resolve, reject, timer, send});
         try { socket.send(JSON.stringify({...command, requestId})); }
         catch (error) {
           waiting.delete(requestId);

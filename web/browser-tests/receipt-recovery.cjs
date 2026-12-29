@@ -46,6 +46,7 @@ const origin='https://fixture.invalid';
           history.push(m);
           if (sent.length>2) {
             m.kind='user';
+            if (sent.length===5) return; // Stay online, no broadcast or send reply.
             if (sent.length===3) {
               hold=true;
               lateReply=()=>{hold=false;emit(ws,{type:'reply',requestId:cmd.requestId});};
@@ -117,6 +118,14 @@ const origin='https://fixture.invalid';
     await pc.screenshot({path:path.join(shots,'pc-recovered.png')});
     await phone.screenshot({path:path.join(shots,'phone-recovered.png')});
     assert.equal(sent.length,4);
-    console.log('OK: 2 clients, 4 sends, 3 PNG, draft retained, late ACK and history before ACK');
+    const originalSocket=clients.get('desktop');
+    await pc.evaluate(()=>{window.fastAck=false;});
+    await send(pc,'Первое без ответа WS');
+    await send(pc,'Следующее в том же чате');
+    await phone.getByText('Следующее в том же чате',{exact:true}).waitFor({timeout:15000});
+    assert.equal(clients.get('desktop'),originalSocket);
+    assert.equal(sent.length,6);
+    assert.ok(checks.includes(sent[4].clientMessageId));
+    console.log('OK: 2 clients, 6 sends, 3 PNG, draft retained, late ACK, history before ACK, open WS recovery');
   } finally {await browser.close();}
 })();

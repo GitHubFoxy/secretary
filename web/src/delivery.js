@@ -4,7 +4,7 @@ export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
-export function createDelivery({ready = true, lookup, recoveryScope, delays, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
+export function createDelivery({ready = true, lookup, confirmRequest, recoveryScope, delays, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
   const checks = receiptChecks({
@@ -24,6 +24,7 @@ export function createDelivery({ready = true, lookup, recoveryScope, delays, upl
   function confirm(session,id) {
     const item = preparing.find(row=>row.id===id && row.sessionId===session);
     if (!item || !(item.dispatching || item.uncertain || item.checking || item.acknowledged)) return;
+    confirmRequest?.(session,id);
     forget(id);
     update(preparing.filter(row=>row!==item));
     item.images.forEach(image=>{ if (image.url) revoke(image.url); });
