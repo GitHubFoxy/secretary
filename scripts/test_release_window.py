@@ -40,3 +40,6 @@ class Window(unittest.TestCase):
         output.unlink()
         self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
         self.assertFalse(output.exists())
+
+if __name__ == "__main__":
+    unittest.main()
