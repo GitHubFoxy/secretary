@@ -22,3 +22,17 @@ export function phoneRoute(text, {eligible,ready,apps,host,allApps}, restricted)
   if (restricted) return 'blocked';
   if (!host || !ready || (!allApps && needsRostics(text, apps))) return 'profile';
 }
+
+export function phoneTarget(phone, text) {
+  if (phone.allApps && rostics.test(text)) return 'Rostic’s (ru.kfc.kfc_delivery)';
+  if (phone.allApps) return 'Одно приложение из просьбы';
+  return phone.apps.map(app => app === 'ru.kfc.kfc_delivery' ? 'Rostic’s (' + app + ')' : app).join(', ');
+}
+
+export function phoneLaunch(phone, text) {
+  const request = text.trim();
+  if (!phone.ready || !phone.active || !phone.host || !phone.apk || !phone.eligible || phone.busy ||
+      !request || /^[\/]|^(?:дал|дала|разрешил[аи]?|готово|да|ок|спасибо)[.!…\s]*$/iu.test(request) ||
+      phoneCommand(request) || (!phone.allApps && (!phone.apps.length || needsRostics(request, phone.apps)))) return;
+  return 'На моём телефоне · ' + phoneTarget(phone, request) + '\n' + request;
+}

@@ -1,5 +1,6 @@
 <script>
   import { getContext } from 'svelte';
+  import DownloadCard from './DownloadCard.svelte';
   const openArtifact = getContext('openArtifact');
   import RetryPhoto from './RetryPhoto.svelte';
   import Visual from './Visual.svelte';
@@ -242,16 +243,7 @@
             {@const src = fileUrl(file)}
             <div class="mb-3 flex flex-col items-start gap-2">
               {#snippet download()}
-                <!-- ?download: сервер отдаёт файл как вложение, и Android WebView передаёт его системному загрузчику. -->
-                <a href={src + '?download'} download={file.name} class="flex max-w-full items-center gap-2 rounded-lg bg-neutral-800 px-3 py-2 text-neutral-100 hover:bg-neutral-700">
-                  <Icon name="file" class="size-6 shrink-0" />
-                  <span class="min-w-0">
-                    <span class="block break-all text-sm">{file.name}</span>
-                    <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
-                  </span>
-                  <Icon name="download" class="ml-2 size-5 shrink-0 text-neutral-400" />
-                  <span class="sr-only">Скачать</span>
-                </a>
+                <DownloadCard {file} />
               {/snippet}
               {#if isImage(file.type)}
                 <ChatImage {src} original={src} name={file.name} fallback={download} />

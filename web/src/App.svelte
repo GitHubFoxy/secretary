@@ -1,7 +1,7 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {phoneRequest, phoneRoute} from './phone-request.js';
+  import {phoneLaunch, phoneRoute} from './phone-request.js';
   import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
@@ -49,6 +49,7 @@
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
+  import { createDownloads } from './downloads.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -355,6 +356,9 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const downloadMethods = Capacitor.PluginHeaders?.find(plugin => plugin.name === 'Downloads')?.methods ?? [];
+  const downloads = setContext('downloads', createDownloads(hostFetch,
+    Capacitor.isNativePlatform() ? registerPlugin('Downloads') : null, () => { downloadsOpen = true; }, downloadMethods.map(method => method.name)));
   const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
@@ -418,7 +422,7 @@
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
     if (overlay || notesBusy || notesOpen || machineOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
-        appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
+        appsOpen || downloadsOpen || downloads.busy() || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
@@ -483,19 +487,38 @@
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
   let phoneState = {active:false, pending:false, apps:[], ready:false};
+  let menuScan = false;
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
-  androidPlugin?.controlInfo().then(info => phoneAllApk = info?.allApps === true).catch(() => {});
+  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
-    request:current?.secretary && phoneRequest(message) ? message.trim() : '',
+  $: phone = {...phoneState, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+    request:current?.secretary ? message.trim() : '',
+    busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};
   $: if (!profileOpen) profilePhone = false;
   function openPhone() {
     profilePhone = true;
     openProfile();
   }
-  function onphone(mode) {
+  function onphone(mode, text) {
+    if (mode === 'launch') {
+      if (!profileOpen || !connected || !current?.secretary || readOnly || voiceMode) return;
+      const request = phoneLaunch(phone, text);
+      if (!request) return;
+      const grant = android.takeMessageRegistration();
+      if (!grant) return;
+      const id = crypto.randomUUID();
+      const sent = {id, sessionId:selected, text:request, images:[], immediate:false};
+      if (message.trim() === text.trim()) {
+        sent.draftId = drafts.take(selected);
+        message = '';
+      }
+      profileOpen = false;
+      scrollRequest = id;
+      void delivery.send(sent, grant);
+      return;
+    }
     if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
     if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
@@ -862,6 +885,10 @@
     const text = video ? '' : message.trim();
     if (!text && !attachments.length) return;
     showError();
+    if (phone.ready && phone.eligible && !attachments.length && !text.startsWith('/')) {
+      openPhone();
+      return;
+    }
     const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
       current.status === 'running' || !!queue.length);
     if (route) {
@@ -904,9 +931,7 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    const grant = !video && current.secretary && !immediate && !attachments.length && connected
-      ? android.takeMessageRegistration() : undefined;
-    await delivery.send(sent, grant);
+    await delivery.send(sent);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
@@ -1284,6 +1309,7 @@
     }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
+    window.addEventListener('pagehide', downloads.cancelAll);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
@@ -1299,7 +1325,7 @@
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
-      if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+      if (downloads.busy() || voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -1327,6 +1353,7 @@
         window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
         window.removeEventListener('pagehide', cancelPowerLaunch);
       }
+      window.removeEventListener('pagehide', downloads.cancelAll); downloads.cancelAll();
       window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>

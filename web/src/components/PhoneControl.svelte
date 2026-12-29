@@ -1,10 +1,15 @@
 <script>
-  import {needsRostics} from '../phone-request.js';
+  import {needsRostics, phoneLaunch, phoneTarget} from '../phone-request.js';
+  import MenuScan from './MenuScan.svelte';
   import Icon from './Icon.svelte';
 
   let { phone, connected, onphone, onback } = $props();
+  let scanning = $state(false);
+  let edited = $state();
+  $effect(() => { if (!phone.ready) edited = undefined; });
+  const request = $derived(edited ?? phone.request);
   let all = $state(false);
-  const available = $derived(connected && phone.host && phone.apk && phone.eligible);
+  const available = $derived(!scanning && connected && phone.host && phone.apk && phone.eligible);
   const title = $derived(
     !connected ? 'Нет связи с Host'
     : !phone.host ? 'Обновите Host'
@@ -48,14 +53,37 @@
         </dl>
       </section>
 
-      {#if phone.request}
+      {#if phone.menuReader && phone.eligible && !phone.pending && !phone.active}
+        <MenuScan reader={phone.menuReader} bind:scanning />
+      {/if}
+
+      {#if phone.ready}
+        <section class="space-y-3 rounded-2xl bg-neutral-900 p-4">
+          <h2 class="font-medium">Secretary → {phoneTarget(phone, request)}</h2>
+          <label class="block">Просьба
+            <textarea class="mt-2 block w-full rounded-xl bg-neutral-950 p-3 text-base" rows="3"
+              value={request} oninput={event => edited = event.currentTarget.value}
+              placeholder="Например, посмотри цены и сравни купоны"></textarea>
+          </label>
+          {#if !phone.allApps && needsRostics(request, phone.apps)}
+            <p>Нажмите «Стоп» и выберите Rostic’s.</p>
+          {:else if phone.busy}
+            <p>Дождитесь окончания работы в чате и уберите вложения.</p>
+          {:else if !phoneLaunch(phone, request)}
+            <p>Укажите, что сделать в приложении. Подтверждать доступ сообщением не нужно.</p>
+          {/if}
+          <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
+            disabled={!available || !phoneLaunch(phone, request)} onclick={() => onphone('launch', request)}>Запустить на телефоне</button>
+          <p class="text-xs text-neutral-400">Просьба появится в основном чате. Доступ на один запрос.</p>
+        </section>
+      {:else if phone.request && !phone.active}
         <section>
           <h2 class="mb-2 font-medium">Черновик в чате</h2>
           <blockquote class="max-h-28 overflow-y-auto border-l-2 border-teal-600 pl-3 whitespace-pre-wrap text-neutral-300">{phone.request}</blockquote>
           {#if !phone.allApps && needsRostics(phone.request, phone.apps)}
             <p class="mt-2 text-amber-200">Выберите официальный Rostic’s. Если его нет в списке или экран не распознан, проверить цены не получится.</p>
           {/if}
-          <p class="mt-2 text-xs text-neutral-400">Отправьте просьбу вручную после возврата в чат.</p>
+          <p class="mt-2 text-xs text-neutral-400">После выбора приложения проверьте просьбу и нажмите «Запустить на телефоне».</p>
         </section>
       {/if}
 

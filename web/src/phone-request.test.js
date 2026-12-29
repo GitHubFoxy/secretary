@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {phoneCommand} from '../../server/android-command.js';
-import {phoneRequest, phoneRoute} from './phone-request.js';
+import {phoneRequest, phoneRoute, phoneLaunch} from './phone-request.js';
 
 const request = 'Покажи цены Rostic’s на телефоне';
 const phone = {eligible:true, host:true, ready:true, apps:['ru.kfc.kfc_delivery']};
@@ -36,4 +36,16 @@ test('покупка телефона и описание команды не з
     expect(phoneRoute(text,{...phone,ready:false})).toBeUndefined();
   for (const text of ['[Голосовое 1:05] /android apps\n\nкомментарий','Фото\n /android on','[Голосовое 0:05] /android off'])
     expect(phoneRoute(text,phone)).toBe('blocked');
+});
+
+test('запуск привязан к показанной просьбе, без кодовой фразы', () => {
+  const grant = {...phone, active:true, apk:true};
+  expect(phoneLaunch(grant,'посмотри цены')).toBe('На моём телефоне · Rostic’s (ru.kfc.kfc_delivery)\nпосмотри цены');
+  for (const text of ['дал','Дала!','Ок','  ','/android on','/compact'])
+    expect(phoneLaunch(grant,text)).toBeUndefined();
+  for (const flag of ['ready','active','host','apk','eligible'])
+    expect(phoneLaunch({...grant,[flag]:false}, request)).toBeUndefined();
+  expect(phoneLaunch({...grant,busy:true},request)).toBeUndefined();
+  expect(phoneLaunch({...grant,apps:['com.test']},request)).toBeUndefined();
+  expect(phoneLaunch({...grant,allApps:true,apps:[]},request)).toContain(request);
 });

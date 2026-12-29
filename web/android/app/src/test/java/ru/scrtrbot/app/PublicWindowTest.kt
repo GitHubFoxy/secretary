@@ -205,4 +205,61 @@ class PublicWindowTest {
             assertNull(read(title, field.copy(text = text)))
         }
     }
+
+    private val web = PublicNode("android.webkit.WebView", description = "Купоны")
+    private val heading = PublicNode("android.view.View", text = "Купоны", parent = 0)
+    private val product = title.copy(text = "Острые крылья 5 шт. + сырный соус", parent = 0)
+    private val amount = title.copy(text = "249 ₽", parent = 0)
+
+    @Test fun webCatalogIsReadOnlyEvenWithRecognizedLabels() {
+        val page = read(web, heading, product, amount)!!
+        assertEquals(listOf("Купоны", product.text, "249 ₽"), page.elements.map { it.label })
+        assertTrue(page.elements.all { it.actions.isEmpty() })
+        for (command in listOf(click, input, down, back)) assertNull(page.target(command))
+        assertNotEquals(page, read(web, heading, product, amount.copy(text = "299 ₽")))
+        assertNull(read(web, heading, amount))
+        assertNull(read(web, heading, product, amount, amount))
+        assertNull(read(web, heading, product, amount, title.copy(text = "Номер телефона")))
+        assertNull(read(web.copy(description = "https://example.test"), heading, product, amount))
+        assertNull(read(web, heading, product, amount, button.copy(text = "Подробнее", parent = 0)))
+        assertNull(read(web, heading, product, amount, search.copy(parent = 0)))
+        assertNull(read(web, heading, product, amount, product.copy(text = "Иван")))
+        assertNull(read(web, heading, product, amount, product.copy(description = "Секрет")))
+        assertNull(read(web, heading, product, amount, web))
+        assertNull(read(web, heading, web.copy(parent = 0), product.copy(parent = 2), amount.copy(parent = 2)))
+        assertNull(read(web, heading, product.copy(parent = -1), amount))
+        assertNull(read(web, heading.copy(text = "Справка"), product, amount))
+    }
+
+    @Test fun separateNamesAndPricesMayHavePassiveWrappers() {
+        val wrapper = PublicNode("android.view.View", parent = 0)
+        val name = product.copy(text = "Купон: Острые стрипсы с сырным соусом", parent = 2)
+        val cost = amount.copy(parent = 4)
+        for (root in listOf(web, PublicNode("android.widget.LinearLayout"))) {
+            val page = read(root, heading.copy(type = "android.widget.TextView"), wrapper, name, wrapper, cost)!!
+            assertEquals(listOf("Купоны", name.text, cost.text), page.elements.map { it.label })
+        }
+        assertNull(read(web, heading, wrapper, name.copy(text = "Купон: пароль"), wrapper, cost))
+        assertNull(read(web, heading, wrapper, name.copy(text = "Купон 123456"), wrapper, cost))
+    }
+
+    @Test fun failuresNeverReportContent() {
+        fun reason(vararg nodes: PublicNode): String {
+            var code = "unsupported_layout"
+            assertNull(PublicScreen.parse(7, "example.store", nodes.toList()) { code = it })
+            return code
+        }
+        assertEquals("not_ready", reason())
+        assertEquals("not_ready", reason(web, heading.copy(text = "Загрузка…")))
+        assertEquals("not_ready", reason(web, heading))
+        assertEquals("sensitive", reason(web, heading, product, amount, search))
+        assertEquals("sensitive", reason(web, heading, product, amount.copy(text = "Оплатить 249 ₽")))
+        assertEquals("sensitive", reason(web, heading, product.copy(resource = "example.store:id/password")))
+        assertEquals("unknown_label", reason(web, heading, product.copy(text = "Неизвестный товар"), amount))
+        assertEquals("price_unverified", reason(web, heading, amount))
+        assertEquals("price_unverified", reason(web, heading, product))
+        assertEquals("missing_title", reason(web, product, amount))
+        assertEquals("webview", reason(web, heading, web.copy(parent = 0)))
+        assertEquals("unknown_screen", reason(web, heading.copy(text = "Справка"), product, amount))
+    }
 }

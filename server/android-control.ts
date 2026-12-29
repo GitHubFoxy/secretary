@@ -1,3 +1,5 @@
+import {inspectionReason} from './android-command.js';
+
 export const demoTarget = 'rostics_demo';
 export const controlActions = ['open','inspect','click','input','scroll_up','scroll_down','back'];
 const elementId = /^[a-z][a-z0-9_]{0,39}$/;
@@ -85,7 +87,11 @@ export class AndroidControl {
         return {status,screen,elements};
       }
     }
-    if (status === 'blocked') return {status};
+    if (status === 'blocked' || status === 'unverified') {
+      const reason = action === 'inspect' && turn === this.owner && this.available(turn) && inspectionReason(data?.reason);
+      if (status === 'unverified') this.uncertain = true;
+      return reason ? {status, reason} : {status};
+    }
     this.uncertain = true;
     return {status:status === 'timeout' || status === 'disconnected' ? status : 'unverified'};
   }

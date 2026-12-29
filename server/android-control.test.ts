@@ -420,3 +420,40 @@ test('v4 не наследует ход v3, при двух устройства
   expect(await job).toMatchObject({status:'disconnected'});
   expect(events.at(-1)).toEqual({type:'android_revoke',registration:next});
 });
+
+test('причина отключения видна только тому ходу, который получил доступ', () => {
+  for (const reason of ['disconnected', 'revoked']) {
+    const host = new AndroidActions();
+    const device = () => {};
+    const grant = host.register(device,[],4,true)!;
+    const turn = new AbortController().signal;
+    host.prepareTurn(device,grant.registration)!(turn);
+    if (reason === 'revoked') host.register(device,null);
+    else host.remove(device);
+    const query = (androidTurn:AbortSignal) => host.run({action:'capabilities'},undefined,{androidTurn});
+    expect(query(turn)).toMatchObject({devices:0,available:false,reason});
+    expect(query(new AbortController().signal)).not.toHaveProperty('reason');
+  }
+});
+
+test('inspect сохраняет регистрацию после отказа и выдаёт только известные причины', async () => {
+  const {host,phone,events,run,reply,capabilities} = setup(3);
+  for (const reason of ['screen_changed', 'unsupported_layout', 'not_ready', 'authorization', 'tree_limit', 'custom_action',
+    'hidden_node', 'unknown_control', 'unknown_label', 'missing_title', 'price_unverified', 'private payload']) {
+    const job = run('inspect');
+    expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
+    reply({reason,raw:'sensitive text'},'blocked');
+    expect(await job).toEqual({status:'blocked',elapsedMs:expect.any(Number),
+      ...(reason === 'private payload' ? {} : {reason})});
+    expect(capabilities().available).toBe(true);
+  }
+});
+
+test('неподтверждённое чтение сообщает истечение срока и закрывает дальнейшие действия', async () => {
+  const {host,phone,events,run,reply,capabilities} = setup(3);
+  const job = run('inspect');
+  expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
+  reply({reason:'expired', raw:'private'}, 'unverified');
+  expect(await job).toEqual({status:'unverified',reason:'expired',elapsedMs:expect.any(Number)});
+  expect(capabilities().available).toBe(false);
+});
