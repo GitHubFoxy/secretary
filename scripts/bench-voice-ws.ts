@@ -26,7 +26,8 @@ import { VAD } from '../web/src/voice-vad.js';
 
 const routes = ['Cascade', 'PAG', 'Native', 'Native Live'] as const;
 type Route = typeof routes[number];
-const phrase = 'Какая у меня завтра тренировка?';
+const devices = Bun.argv[2]==='--devices';
+const phrase = devices ? 'Включи вот это видео с мака на телевизоре и кондиционер а то жарко.' : 'Какая у меня завтра тренировка?';
 const opening = 'Лёгкая разминка пять минут.';
 const answer = opening+' Затем три подхода по десять приседаний с минутой отдыха. В конце пять минут растяжки.';
 const source = 'Тестовый журнал Сапфир';
@@ -123,7 +124,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
   const expected = grantDataset(db, specialist.id, key, 'UTC', ['тренировка']);
   const {revision} = publishKnowledge(db, specialist.id, {key, expected, entries:[{day, answer, source}],
     validUntil:new Date(Date.now()+3600000).toISOString()});
-  const full = day+'\n\n'+answer+'\n\nИсточник — Mentor · '+source+' · версия '+revision;
+  const full = devices ? 'Имитация. LG — воспроизведение с позиции Helium подтверждено. Кондиционер — охлаждение подтверждено.' : day+'\n\n'+answer+'\n\nИсточник — Mentor · '+source+' · версия '+revision;
   sessions.setFastMode(fast);
 
   function asr() {
@@ -142,7 +143,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
         asrStart = now();
         transcript = await local.finish();
         asrEnd = now();
-        assert.equal(transcript.toLowerCase().replace(/[.?!]/g, ''), phrase.toLowerCase().slice(0,-1));
+        if(!devices) assert.equal(transcript.toLowerCase().replace(/[.?!]/g, ''), phrase.toLowerCase().slice(0,-1));
         return transcript;
       },
     };
@@ -269,8 +270,11 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
           if (live) assert(e.utterances);
           ready.resolve();
           break;
+        case 'devicePending':
+          assert(devices && fast && !done && e.turnId===inputId);
+          break;
         case 'secretaryStart':
-          assert(fast && !done && e.turnId === inputId);
+          assert(fast && (devices || !done) && e.turnId === inputId);
           starts++;
           break;
         case 'thinking': break;
@@ -340,7 +344,7 @@ async function trial(route: Route, fast: boolean, pcm: Buffer, recording?:string
     assert.deepEqual([secretary, mentor], fast ? [0,0] : [2,1]);
     assert.equal(starts, Number(fast));
     assert.equal(spoken.join(' '), full.replace(/\s+/g,' '));
-    assert(spoken[0].includes(opening), 'Первая порция не содержит полного предложения');
+    assert(spoken[0].includes(devices ? 'Имитация.' : opening), 'Первая порция не содержит полного предложения');
     assert(first >= usefulRender && usefulRender >= readerStart && readerStart >= asrEnd);
     const audio = Buffer.concat(playback);
     assert(audio.equals(Buffer.concat(rendered)), 'PCM с WS отличается от полного результата Piper');
@@ -398,7 +402,19 @@ async function paired() {
   }
 }
 
-if (Bun.argv[2]==='--paired') {
+if (devices) {
+  process.env.SECRETARY_FAST_VIRTUAL='1';
+  process.env.SECRETARY_FAST_ALLOW='video,cool';
+  const folder=resolve(Bun.argv[3]);
+  mkdirSync(folder,{mode:0o700});
+  const pcm=inputPcm();
+  saveRecording(folder+'/input.wav',pcm);
+  for(const route of routes) {
+    const row=await trial(route,true,pcm,folder+'/'+route.replace(' ','-')+'.wav');
+    appendFileSync(folder+'/results.jsonl',JSON.stringify(row)+'\n');
+    console.log(JSON.stringify(row));
+  }
+} else if (Bun.argv[2]==='--paired') {
   await paired();
 } else if (Bun.argv[2]==='--sample') {
   const pcm = readFileSync(0);

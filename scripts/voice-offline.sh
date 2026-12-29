@@ -25,6 +25,10 @@ audio() {
     --ro-bind "$(command -v bun)" /tools/bun --setenv SECRETARY_TEST_LOCAL_AUDIO 1 \
     --setenv HOME /tmp/home --setenv PATH /tools:/usr/bin --chdir /project bun "$@"
 }
+if [[ ${3:-} == devices ]]; then
+  audio scripts/bench-voice-ws.ts --devices /run/devices
+  exit
+fi
 (cd "$output/code" && sha256sum -c tests/voice{,4}-heldout.sha256)
 if [[ ${3:-} == paired ]]; then
   mkdir "$output/base"

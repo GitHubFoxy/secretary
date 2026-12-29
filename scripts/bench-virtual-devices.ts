@@ -20,7 +20,7 @@ function stats(ms:number[]) {
   return {n:ms.length, p50_ms:rank(.5), p95_ms:rank(.95)};
 }
 
-async function bench(n:number) {
+async function bench(n:number,baseline:boolean) {
   const { VirtualDevices } = await import('../server/virtual-devices');
   const { virtualRoom } = await import('../server/device-actions');
   const { openDatabase } = await import('../server/database');
@@ -76,7 +76,7 @@ async function bench(n:number) {
         onChange() {}, async checkModel() {},
       });
       sessions.load(folder);
-      sessions.setFastMode(fast);
+      sessions.setFastMode(baseline || fast);
       const session = sessions.get(1);
       const peer = () => {};
       const id = crypto.randomUUID();
@@ -102,8 +102,8 @@ async function bench(n:number) {
   }
 
   for (const scenario of cases) {
-    const modes:Mode[] = ['fast','ordinary'];
-    if (scenario.plan.length>1) modes.push('sequential');
+    const modes:Mode[] = baseline ? ['ordinary'] : ['fast','ordinary'];
+    if (!baseline && scenario.plan.length>1) modes.push('sequential');
     const samples = {fast:[] as number[],ordinary:[] as number[],sequential:[] as number[]};
     for (let i=0;i<n;i++) {
       const order = modes.slice(i%modes.length).concat(modes.slice(0,i%modes.length));
@@ -124,11 +124,11 @@ const n = Number(Bun.argv[2] ?? 30);
 assert(Number.isSafeInteger(n) && n>=30, 'Нужно не менее 30 повторов');
 if (Bun.argv[3]==='--child') {
   assert(process.env.SECRETARY_FAST_VIRTUAL==='1' && process.env.SECRETARY_FAST_ALLOW==='video,cool');
-  await bench(n);
+  await bench(n,Bun.argv[4]==='--baseline');
 } else {
   const home = mkdtempSync(join(tmpdir(),'bench-virtual-'));
   try {
-    const child = Bun.spawn([process.execPath,import.meta.path,String(n),'--child'],{
+    const child = Bun.spawn([process.execPath,import.meta.path,String(n),'--child',Bun.argv[3] ?? ''],{
       cwd:home, stdout:'inherit', stderr:'inherit',
       env:{HOME:home,TMPDIR:home,SECRETARY_HARNESSES:'claude',
         SECRETARY_FAST_VIRTUAL:'1',SECRETARY_FAST_ALLOW:'video,cool'},
