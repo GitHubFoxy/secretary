@@ -149,10 +149,12 @@ export class Speech {
   private spoken = '';
   constructor(private publish: (message: object) => void, private speak = synthesize) {}
   stop() { this.controller?.abort(); this.controller = undefined; this.prefix = this.spoken = ''; }
-  start(localOnly=false) {
+  start(localOnly=false, lifetime?:AbortSignal) {
     this.stop();
-    this.controller = new AbortController();
-    const {signal} = this.controller;
+    if (lifetime?.aborted) return;
+    const controller = this.controller = new AbortController();
+    const {signal} = controller;
+    lifetime?.addEventListener('abort',()=>controller.abort(),{once:true,signal});
     this.queue = localOnly ? Promise.resolve<Selection>({engine:'piper',voice:voices.piper[0].id}) : selection().catch(error => this.fail(signal, error));
   }
   private fail(signal: AbortSignal, error: unknown) {
