@@ -25,6 +25,8 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo as Window
 import android.widget.Button
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ActionService : AccessibilityService() {
     companion object {
@@ -32,6 +34,7 @@ class ActionService : AccessibilityService() {
             private set
     }
 
+    private val reader = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private var pending: ((AccessibilityEvent) -> Unit)? = null
     private var finish: ((String) -> Unit)? = null
@@ -122,6 +125,7 @@ class ActionService : AccessibilityService() {
     }
     override fun onDestroy() {
         disconnect()
+        reader.shutdownNow()
         super.onDestroy()
     }
     override fun onInterrupt() { revoke?.invoke() }
@@ -156,7 +160,9 @@ class ActionService : AccessibilityService() {
         val previous = snapshot
         snapshot = null
         val version = windowVersion
+        val cancelled = AtomicBoolean()
         fun done(status: String, screen: Snapshot? = null) {
+            if (cancelled.getAndSet(true)) return
             handler.removeCallbacksAndMessages(null)
             pending = null
             finish = null
@@ -168,28 +174,43 @@ class ActionService : AccessibilityService() {
         finish = { done(it) }
         handler.postDelayed({ done("unverified") }, (expires - System.currentTimeMillis()).coerceIn(1, 4500))
 
-        fun read(root: AccessibilityNodeInfo, catalog: PublicWindow?, demo: CouponWindow?): Snapshot? {
-            if (app != null) {
-                val screen = catalog?.read()
-                    ?: return if (command.action == "open") Snapshot(pkg, root.windowId, emptyList()) else null
-                return Snapshot(pkg, screen.window, screen.elements, catalog = screen)
+        // A slow accessibility provider must never queue STOP behind a tree traversal.
+        fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit) {
+            fun live() = !cancelled.get() && System.currentTimeMillis() < expires
+            reader.execute {
+                if (!live()) return@execute
+                try {
+                    val root = root(pkg)
+                    val catalog = if (root != null && app != null) PublicWindow(root, pkg, ::live) else null
+                    val demo = if (root != null && pkg == DEMO) CouponWindow(root) else null
+                    val screen = when {
+                        root == null -> null
+                        catalog != null -> catalog.read()?.let { Snapshot(pkg, it.window, it.elements, catalog = it) }
+                            ?: if (command.action == "open") Snapshot(pkg, root.windowId, emptyList()) else null
+                        demo != null -> demo.read()?.let { Snapshot(pkg, it.window, it.elements, demo = it) }
+                        else -> Snapshot(pkg, root.windowId, emptyList())
+                    }
+                    if (!live()) return@execute
+                    val current = screen?.takeIf { root(pkg)?.windowId == it.window }
+                    handler.post {
+                        if (!cancelled.get()) guarded { consume(current, catalog, demo) }
+                    }
+                } catch (_: RuntimeException) {
+                    handler.post { done("unverified") }
+                }
             }
-            val screen = demo?.read() ?: return null
-            return Snapshot(pkg, screen.window, screen.elements, demo = screen)
         }
 
         // Only observations are polled. Never resubmit an action, even after an uncertain result.
         fun observe(before: Snapshot? = null) {
             if (!valid() || before != null && version != windowVersion) return done("unverified")
-            val root = root(pkg)
-            if (before != null && root?.windowId != before.window) return done("unverified")
-            if (root != null) {
-                if (pkg != DEMO && app == null) return done("verified")
-                val screen = read(root, if (app != null) PublicWindow(root, pkg) else null, if (pkg == DEMO) CouponWindow(root) else null)
-                if (screen != null && root(pkg)?.windowId == screen.window && (before == null || before.verifies(command, screen)) && valid())
-                    return done("verified", screen)
+            val started = windowVersion
+            read { screen, _, _ ->
+                if (!valid() || before != null && version != windowVersion) return@read done("unverified")
+                if (screen != null && started == windowVersion && (before == null || before.verifies(command, screen)))
+                    return@read done("verified", if (app != null || pkg == DEMO) screen else null)
+                handler.postDelayed({ guarded { observe(before) } }, 120)
             }
-            handler.postDelayed({ guarded { observe(before) } }, 120)
         }
 
         fun swipe() {
@@ -245,24 +266,22 @@ class ActionService : AccessibilityService() {
                 else -> {
                     if (command.action != "inspect" && (previous == null || previous.first != command.screen))
                         return@guarded done("blocked")
-                    val root = root(pkg) ?: return@guarded done("blocked")
-                    val catalog = if (app != null) PublicWindow(root, pkg) else null
-                    val demo = if (pkg == DEMO) CouponWindow(root) else null
-                    val screen = read(root, catalog, demo) ?: return@guarded done("blocked")
-                    if (root(pkg)?.windowId != screen.window || !valid()) return@guarded done("blocked")
-                    if (command.action == "inspect") return@guarded done("verified", screen)
-                    if (screen != previous?.second) return@guarded done("blocked")
-                    val performed = when {
-                        screen.catalog != null && catalog != null -> catalog.perform(screen.catalog, command) {
-                            root(pkg)?.windowId == screen.window && version == windowVersion && valid()
+                    read { screen, catalog, demo ->
+                        if (screen == null || version != windowVersion || !valid()) return@read done("blocked")
+                        if (command.action == "inspect") return@read done("verified", screen)
+                        if (screen != previous?.second) return@read done("blocked")
+                        val performed = when {
+                            screen.catalog != null && catalog != null -> catalog.perform(screen.catalog, command) {
+                                root(pkg)?.windowId == screen.window && version == windowVersion && valid()
+                            }
+                            screen.demo != null && demo != null -> demo.perform(screen.demo, command) {
+                                performGlobalAction(GLOBAL_ACTION_BACK)
+                            }
+                            else -> false
                         }
-                        screen.demo != null && demo != null -> demo.perform(screen.demo, command) {
-                            performGlobalAction(GLOBAL_ACTION_BACK)
-                        }
-                        else -> false
+                        if (!performed) return@read done("blocked")
+                        handler.postDelayed({ guarded { observe(screen) } }, 150)
                     }
-                    if (!performed) return@guarded done("blocked")
-                    handler.postDelayed({ guarded { observe(screen) } }, 150)
                 }
             }
         }
