@@ -21,9 +21,9 @@ export async function phone(text:string, call:Call) {
   let screen = '';
   const scroll = text === 'Проверь прокрутку на телефоне';
   const actions = scroll ? ['open','inspect','click','scroll_down','inspect','back'] : ['open','inspect','click','input','back'];
-  for (const action of actions) {
+  for (const [index,action] of actions.entries()) {
     // Let the synthetic ScrollView finish its animation before observing it again.
-    if (scroll && action === 'inspect' && screen) await Bun.sleep(850);
+    if (actions[index-1] === "scroll_down") await Bun.sleep(850);
     const args:Record<string,string> = {target,action,registration};
     if (action !== 'open' && action !== 'inspect') args.screen = screen;
     if (action === 'click') args.element = target === 'sample.catalog' ? 'coupons' : 'help';
