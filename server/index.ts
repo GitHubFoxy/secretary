@@ -286,8 +286,9 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   send: (cmd, send) => {
     if (cmd.files?.length || cmd.receiptScope) {
       const identity = connectionOwners.get(send);
-      if (!identity || !auth.active(identity) || (cmd.receiptScope && cmd.receiptScope !== auth.uploadScope(identity)) || (cmd.uploadScope && cmd.uploadScope !== auth.uploadScope(identity)))
-        throw new Error('Доступ к загрузке отозван');
+      const scope = identity && auth.active(identity) && auth.uploadScope(identity);
+      if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
+        throw new Error('Доступ к отправке отозван');
     }
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64

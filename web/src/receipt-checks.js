@@ -13,7 +13,10 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
   }
   function track(session, id) {
     const owner = scope();
-    if (!owner || checks.has(id)) return;
+    if (!owner) return;
+    const existing = checks.get(id);
+    if (existing && (!existing.stopped || existing.owner!==owner)) return;
+    // A user-initiated retry after exhaustion gets its own check budget.
     const entry = {session,id,owner,attempt:0};
     checks.set(id,entry);
     try { localStorage.setItem(storageKey(owner,id), JSON.stringify([session,Date.now()])); } catch {}

@@ -22,7 +22,7 @@ const origin='https://fixture.invalid';
     page.setDefaultTimeout(25000);
     await page.addInitScript(()=>{
       const later=window.setTimeout.bind(window);
-      window.setTimeout=(fn,ms,...args)=>later(fn,ms===30000?250:ms,...args);
+      window.setTimeout=(fn,ms,...args)=>later(fn,window.fastAck && ms===30000?250:ms,...args);
     });
     await page.route('**/*',route=>{
       const req=route.request(), url=new URL(req.url());
@@ -100,6 +100,8 @@ const origin='https://fixture.invalid';
     assert.equal(await input(pc).inputValue(),'Черновик следующего сообщения');
     assert.deepEqual(sent.map(c=>c.files.length),[0,3]);
     assert.deepEqual(checks,sent.map(c=>c.clientMessageId));
+    // Only shorten the WS timeout after the PNG workers have finished.
+    for (const page of [phone,pc]) await page.evaluate(()=>{window.fastAck=true;});
     await send(pc,'Проверка квитанции');
     const status=pc.getByText('Проверяю приём на Host…');
     await status.waitFor();
@@ -112,6 +114,8 @@ const origin='https://fixture.invalid';
     await pc.getByText('История раньше подтверждения',{exact:true}).waitFor();
     await phone.waitForTimeout(600);
     assert.equal(await phone.getByText('История раньше подтверждения',{exact:true}).count(),1);
+    await pc.screenshot({path:path.join(shots,'pc-recovered.png')});
+    await phone.screenshot({path:path.join(shots,'phone-recovered.png')});
     assert.equal(sent.length,4);
     console.log('OK: 2 clients, 4 sends, 3 PNG, draft retained, late ACK and history before ACK');
   } finally {await browser.close();}
