@@ -199,20 +199,27 @@ export class Realtime {
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
     },cmd.callId);
     let link:ReturnType<typeof conversation>|undefined;
-    const release=()=>{link?.close();this.active=undefined;};
+    const release=()=>{
+      if(this.active!==stream) return;
+      this.active=undefined;
+      if(submit) call.knowledgeStream=undefined;
+      link?.close();
+    };
     const owner=()=>{
       if(this.active!==stream) return;
       return link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined);
     };
     const submit:Submit|undefined=this.sessions ? (text,id)=>owner()?.submit(text,id) : undefined;
-    if(submit && this.sessions){
+    const activate=()=>{
+      if(!submit || !this.sessions){this.active=stream;return;}
       const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send);
+      this.active=stream;
       submit.interrupt=id=>{
         if(id) lookup.cancel(id);
         link?.interrupt(id);
       };
       submit.fast=(text,id)=>{
-        if(this.active!==stream || call.lifetime.signal.aborted) return true;
+        if(this.active!==stream || call.lifetime.signal.aborted || !call.turnIds.has(id)) return true;
         try {
           const answer=lookup(text,id);
           if(answer===null) return false;
@@ -223,7 +230,7 @@ export class Realtime {
         }
         return true;
       };
-    }
+    };
     const local=cmd.model===localModel && !!submit && !!this.reader;
     const pipeline=local ? {mode:'cascade' as const,asr:localModel,llm:localModel,tts:localModel} : cmd.model;
     if (typeof pipeline === 'object' && pipeline?.mode === 'cascade') {
@@ -231,7 +238,7 @@ export class Realtime {
       if (!providers || !this.tasks) throw new Error('Голосовой звонок недоступен');
       stream = new Cascade(providers,pipeline,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
         release,this.tasks,call.turnIds,this.chat,tools,submit);
-      this.active = stream;
+      activate();
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
     }
@@ -247,7 +254,7 @@ export class Realtime {
     if(config.live && submit){
       stream=new LiveTurns(send,cmd.callId,cmd.streamId,call.turnIds,config.model,
         ()=>this.connect(config.url,config.key),submit,release);
-      this.active=stream;
+      activate();
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId,utterances:true});
       return;
     }
@@ -255,7 +262,7 @@ export class Realtime {
       this.emit, release, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,
       !config.live && this.tasks ? {reader:this.reader ?? undefined,native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined,submit);
-    this.active = stream;
+    activate();
     return stream.start(cmd.voice);
   }
 

@@ -1,14 +1,16 @@
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {afterEach,expect,spyOn,test} from 'bun:test';
 import {openDatabase} from './database';
 import {VoiceCalls} from './calls';
 import {Realtime} from './realtime';
-import * as knowledge from './voice-knowledge';
+import {grantDataset,publishKnowledge} from './knowledge';
 import type {Providers} from './cascade';
-import type {Sessions} from './sessions';
+import {Sessions} from './sessions';
 
 const pcm=Buffer.alloc(4800,12).toString('base64');
 const question='Какая завтра тренировка?';
-const answer='**Прогулка**. Источник Маяк.';
 const flush=()=>Bun.sleep(0);
 const cleanup:Array<()=>void>=[];
 afterEach(()=>{while(cleanup.length) cleanup.pop()!();});
@@ -19,14 +21,26 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
   const events:any[]=[],sent:any[]=[],spoken:string[]=[],heavy:any[]=[],prompts:any[]=[],tts:string[]=[];
   const finals:string[][]=[],sockets:any[]=[];
   const owner=(e:object)=>events.push(e);
-  const sessions={db,get:()=>({send:(...args:any[])=>heavy.push(args)})} as unknown as Sessions;
-  const factory=spyOn(knowledge,'voiceKnowledge').mockImplementation(()=> Object.assign((text:string,id:string)=>{
+  const sessions=new Sessions(db,{turns:{claude:async()=>false},checkModel:async()=>{},onChange(){},onEvent(){}});
+  const root=mkdtempSync(join(tmpdir(),'call-secretary-'));
+  cleanup.push(()=>rmSync(root,{recursive:true,force:true}));
+  sessions.load(root);
+  sessions.setFastMode(true);
+  db.run("INSERT INTO sessions(id,folder,harness,model,status) VALUES(2,'/synthetic/plan','claude','opus','idle')");
+  grantDataset(db,2,'plan','UTC',['тренировка']);
+  const day=new Date(Date.now()+86400000).toISOString().slice(0,10);
+  publishKnowledge(db,2,{key:'plan',expected:0,validUntil:new Date(Date.now()+3600000).toISOString(),
+    entries:[{day,answer:'**Прогулка**.',source:'Маяк'}]});
+  const session=sessions.get(1);
+  spyOn(session,'send').mockImplementation((...args)=>{heavy.push(args);return undefined;});
+  const lookup=session.callKnowledge.bind(session);
+  spyOn(session,'callKnowledge').mockImplementation((stream,callId,id,text)=>{
     finals.push([text,id]);
     if(text==='Длинный') return 'Начало. '+'Хвост. '.repeat(60);
     if(text==='Повтор') return '';
     if(text==='Ошибка') throw Error('Приватная ошибка');
-    return text===question ? answer : null;
-  },{cancel(){}}));
+    return lookup(stream,callId,id,text);
+  });
   const llm=route==='pag'?'voice-pag/sample':'dialogue';
   let transcript:Promise<string>=Promise.resolve(question);
   const cloud:Providers={
@@ -59,16 +73,16 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
   const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:route==='live'?'default':'marin'};
   voice.start(cmd,owner);
   const close=()=>{rt.close(owner);voice.close(owner);};
-  cleanup.push(()=>{close();factory.mockRestore();db.close();});
+  cleanup.push(()=>{close();db.close();});
   const receive=(type:string,data={},ws=sockets.at(-1))=>ws.onmessage({data:JSON.stringify({type,...data})});
   const ready=rt.start(cmd,owner);
   if(route==='native'){sockets[0].onopen();receive('session.updated');}
   await ready;
   const stream=rt.stream(cmd,owner);
-  function begin(text:string|Promise<string>=question) {
+  function begin(text:string|Promise<string>=question,target=stream) {
     const id=crypto.randomUUID();
     transcript=Promise.resolve(text);
-    stream.audio(pcm,id);
+    target.audio(pcm,id);
     return id;
   }
   const complete=(id:string,text=question)=>receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:text});
@@ -84,21 +98,25 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     await flush();
     return id;
   }
-  return {events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,factory,cmd,voice,sessions,owner,llm};
+  return {events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,rt,day,cmd,voice,sessions,owner,llm};
 }
 
 for(const route of ['native','cascade','pag'] as const){
   test(route+' проверяет финал один раз, читает локально и не передаёт ответ в следующий ход',async()=>{
     const f=await start(route);
     const id=await f.say();
-    expect(f.factory).toHaveBeenCalledTimes(1);
-    expect(f.factory.mock.calls[0][0]).toBe(f.voice);
-    expect(f.factory.mock.calls[0][1]).toBe(f.sessions);
-    expect(f.factory.mock.calls[0][3]).toBe(f.owner);
+    const call=f.voice.requireActive(f.cmd,f.owner);
+    expect(call.turnIds.has(id)).toBe(true);
+    expect(call.finalized.has(id)).toBe(true);
+    const messages=f.voice.transcript(f.cmd).messages;
+    expect(messages.map(m=>m.role)).toEqual(['user','assistant']);
+    expect(messages[0].text).toBe(question);
+    expect(messages[1].text).toContain(f.day);
+    expect(messages[1].text).toContain('Маяк');
     expect(f.finals).toEqual([[question,id]]);
     expect(f.events.filter(e=>e.turnId===id).map(e=>e.kind).filter(k=>k!=='thinking'))
       .toEqual(['secretaryStart','done','secretaryAudio','secretaryEnd']);
-    expect(f.spoken).toEqual(['Прогулка. Источник Маяк.']);
+    expect(f.spoken.join(' ')).toMatch(/Прогулка.*Маяк/s);
     expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
     const next=await f.say('Почему небо голубое?');
     if(route==='native'){
@@ -114,8 +132,20 @@ for(const route of ['native','cascade','pag'] as const){
       expect(f.heavy[0][6]).toBe(delegated);
       expect(f.finals.map(x=>x[1])).toEqual([id,next,delegated]);
     }
-    expect(f.factory).toHaveBeenCalledTimes(1);
+    expect([...call.finalized]).toEqual(f.finals.map(x=>x[1]));
     expect(JSON.stringify([f.sent,f.prompts,f.tts,f.events])).not.toMatch(/Маяк|Прогулка|тренировка/);
+  });
+
+  test(route+' уточняет источник в том же потоке без внешнего ответа',async()=>{
+    const f=await start(route);
+    await f.say();
+    await f.say('Откуда ты это знаешь?');
+    const messages=f.voice.transcript(f.cmd).messages;
+    expect(messages).toHaveLength(4);
+    expect(messages[3].text).toContain('Маяк');
+    expect(messages[3].text).not.toContain('Прогулка');
+    expect(f.events.filter(e=>e.kind==='secretaryEnd')).toHaveLength(2);
+    expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
   });
 
   test(route+' повтор и ошибка проверки не разрешают обычную доставку',async()=>{
@@ -193,7 +223,7 @@ test('Live передаёт PCM до commit один раз, отбрасыва�
   while(!f.spoken.length && performance.now()<deadline) await Bun.sleep(20);
   delta('Лишнее');
   expect(f.finals).toEqual([[question,id]]);
-  expect(f.spoken).toEqual(['Прогулка. Источник Маяк.']);
+  expect(f.spoken.join(' ')).toMatch(/Прогулка.*Маяк/s);
   expect(f.heavy).toHaveLength(0);
   expect(f.sent.filter(e=>e.audio && Buffer.from(e.audio,'base64').some(Boolean))).toHaveLength(6);
 },5000);
@@ -253,4 +283,42 @@ test('После завершения звонка опоздавший фина
   late.resolve(question);
   await flush();
   expect([f.finals,f.spoken,f.heavy,f.prompts,f.tts]).toEqual([[],[],[],[],[]]);
+});
+
+test('Закрытие потока при действующем звонке исключает поздний ASR и перенос контекста',async()=>{
+  const f=await start('cascade');
+  await f.say();
+  const late=Promise.withResolvers<string>();
+  const id=f.begin(late.promise);
+  f.stream.commit(id);
+  await flush();
+  f.rt.close(f.owner);
+  const call=f.voice.requireActive(f.cmd,f.owner);
+  expect(call.knowledgeStream).toBeUndefined();
+  const cmd={...f.cmd,streamId:crypto.randomUUID()};
+  await f.rt.start(cmd,f.owner);
+  late.resolve(question);
+  await flush();
+  expect(call.finalized.has(id)).toBe(false);
+  const next=f.rt.stream(cmd,f.owner);
+  const source=f.begin('Откуда ты это знаешь?',next);
+  next.commit(source);
+  await flush();
+  expect(f.finals).toHaveLength(2);
+  expect(f.finals[1][1]).toBe(source);
+  expect(f.voice.transcript(cmd).messages).toHaveLength(2);
+  expect(f.heavy.length+f.prompts.length).toBe(1);
+});
+
+test('Native отбрасывает финал без регистрации turnId, включая обычный маршрут',async()=>{
+  const f=await start('native');
+  const call=f.voice.requireActive(f.cmd,f.owner);
+  const id=f.begin();
+  f.stream.commit(id);
+  f.receive('input_audio_buffer.committed',{item_id:id});
+  expect(call.turnIds.delete(id)).toBe(true);
+  f.complete(id);
+  await flush();
+  expect(call.finalized.has(id)).toBe(false);
+  expect([f.finals,f.heavy,f.spoken,f.voice.transcript(f.cmd).messages]).toEqual([[],[],[],[]]);
 });
