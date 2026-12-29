@@ -4,6 +4,7 @@ export function deliveryError(error) {
 
 export function createDelivery({ready = true, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
+  const uploads = new Map();
   let preparing = [], resume, waiting;
   function setReady(value) {
     ready = value;
@@ -58,7 +59,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       if (deliveries.get(sessionId) === delivery) deliveries.delete(sessionId);
     }
   }
-  async function prepareAttachments(sent, progress) {
+  async function prepareAttachments(sent, progress, signal) {
     sent.images = sent.images.map(image => image.error && image.prepare
       ? {...image, error:'', processing:true, ready:image.prepare()} : image);
     if (sent.transcribe) {
@@ -75,11 +76,12 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return result.description?.replace('Кадры по порядку:', `Кадры по порядку, начиная с изображения ${start + 1}:`);
     }).filter(Boolean);
     if (results.length) progress?.();
+    signal?.throwIfAborted();
     const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
       const image = sent.images[index];
       if (!file || image.uploaded) return;
       try {
-        const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:AbortSignal.timeout(180000)});
+        const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:signal ? AbortSignal.any([signal, AbortSignal.timeout(180000)]) : AbortSignal.timeout(180000)});
         if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
         const uploaded = await response.json();
         sent.images[index] = {...image, uploaded};
@@ -98,6 +100,8 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   }
   async function send(sent) {
     if (active.has(sent.id)) return;
+    const controller = new AbortController();
+    uploads.set(sent.id, controller);
     const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
       ? preparing.map(item => item.id === sent.id ? pending : item)
@@ -111,7 +115,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress, controller.signal), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;
@@ -120,7 +124,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       sent.images.forEach(image => { if (image.url) revoke(image.url); });
     } catch (err) {
       update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, error:deliveryError(err), uncertain:uncertain.has(sent.id), protectedSend:uncertain.get(sent.id)} : item));
-    }
+    } finally { uploads.delete(sent.id); }
   }
   function forget(key) { prepared.delete(key); uncertain.delete(key); }
   function restore(id) {
@@ -130,6 +134,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   function discard(id) {
     const item = preparing.find(entry => entry.id === id);
     if (!item || (active.has(id) && !item.cancellable)) return;
+    uploads.get(id)?.abort();
     forget(id);
     update(preparing.filter(entry => entry.id !== id));
     item.images.forEach(image => { if (image.url) revoke(image.url); });

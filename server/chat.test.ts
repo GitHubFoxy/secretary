@@ -299,3 +299,13 @@ test('oversized history stays outside the cross-thread cache', () => {
   const page = {messages:[{kind:'user' as const, text:'x'.repeat(1024 * 1024), cursor:9}], hasMore:false};
   expect(validatePage(page, '', 5)).toBe(page);
 });
+
+test('only the poster travels to chat, without dropping agent frames or unrelated images', () => {
+  const db = new Database(':memory:');
+  const frames = [0,2,4].map(time=>({originalId:'clip',video:{seconds:6,time},type:'image/webp',data:'AA=='}));
+  const photo = {type:'image/jpeg',data:'AA=='};
+  const event = {type:'user',images:[...frames,photo], message:{content:'video'}};
+  expect(chatMessage(event,'',1,db)).toMatchObject({images:[frames[0],photo]});
+  expect(chatMessage(event)).toMatchObject({images:[...frames,photo]});
+  db.close();
+});

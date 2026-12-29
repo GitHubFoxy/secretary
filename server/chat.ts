@@ -253,7 +253,12 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files };
   const answer = agentAnswer(event);
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
-  const images: Image[] = event?.images || [];
+  // The chat displays one poster. Keep all frames in storage and agent transcripts.
+  const source: Image[] = event?.images || [];
+  const images = db && Array.isArray(source) ? source.filter(image =>
+    !image.video || !image.originalId || !image.video.time ||
+    !source.some(first => first.originalId === image.originalId && first.video?.time === 0)
+  ) : source;
   const files: FileAttachment[] = event?.files || [];
   const queued = event?.queueId != null && event.mode ? {queueId:event.queueId} : {};
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};

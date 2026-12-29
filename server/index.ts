@@ -425,7 +425,7 @@ function handleRequest(request: Request, server: any) {
       return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
     if (stored && request.method === 'GET')
-      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview')).then(response => response ?? new Response('Not found', {status:404}));
+      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview'), request.headers.has('If-Range') ? null : request.headers.get('Range')).then(response => response ?? new Response('Not found', {status:404}));
     if (url.pathname === '/movie-picker/api/history') return moviePickerApi(request);
     if (url.pathname.startsWith('/movie-picker/')) return new Response('Not found', { status: 404 });
     if (url.pathname === '/voice/turn' && request.method === 'POST') {

@@ -149,7 +149,7 @@
                 {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
                 <span class="relative my-2 block w-fit">
                   {#if src}
-                    <MediaPlayer {src} video />
+                    <MediaPlayer {src} video poster={image.data ? 'data:' + image.type + ';base64,' + image.data : ''} />
                   {:else}
                     <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
                   {/if}
