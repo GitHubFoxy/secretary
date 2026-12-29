@@ -2640,3 +2640,25 @@ test('read, raw и recall поручения не раскрывают личн�
   expect((await callTool(s.id,'recall',{query:'PRIVATEANSWER'})).data).toEqual([]);
   expect(JSON.stringify((await callTool(s.id,'recall',{query:'TASKMARKER'})).data)).toContain('TASKMARKER');
 });
+
+test('preview_html скрывает личный документ в поручении той же Session',async()=>{
+  const root=await mkdtemp(join(tmpdir(),'html-scope-'));
+  try {
+    const {sessions,calls,server}=setup(root);
+    servers.push(server);
+    const s=await sessions.create({folder:root,parentId:1,harness:'claude',model:'test',reasoning:null});
+    const path=join(root,'source.html');
+    await writeFile(path,'<p>PRIVATE</p>');
+    s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    calls[0].start();
+    const {id}=s.previewHtml(root,{action:'create',title:'Private'},path) as {id:string};
+    expect(s.previewHtml(root,{action:'list'})).toHaveLength(1);
+    calls[0].answer('done');
+    await flush();
+    sessions.sendToSpecialist(s.id,'TASK',{delegated:true});
+    calls[1].start();
+    expect(s.previewHtml(root,{action:'list'})).toEqual([]);
+    expect(()=>s.previewHtml(root,{action:'checkout',id})).toThrow('Документ не найден');
+    expect(()=>s.previewHtml(root,{action:'update',id,baseVersion:1},path)).toThrow('Документ не найден');
+  } finally {await rm(root,{recursive:true,force:true});}
+});

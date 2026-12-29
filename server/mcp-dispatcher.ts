@@ -413,8 +413,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       async ({ sessions, callerId, root }: ToolContext, args: any) => {
         if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('Укажите path');
         const caller = sessions.get(callerId);
+        const personal = caller.personalChat;
         const file = await storeFile(hostPath(args.path.trim(), caller.info.folder), root);
-        caller.showFiles([file], typeof args.caption === 'string' ? args.caption.trim() : '');
+        caller.showFiles([file], typeof args.caption === 'string' ? args.caption.trim() : '', personal);
         return { name: file.name, size: file.size };
       },
     ],

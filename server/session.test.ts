@@ -4690,3 +4690,21 @@ test('новое поручение Worker не возобновляет ста�
   expect(next.calls[0].options.resumeId).toBeNull();
   expect(next.calls[0].text).toBe('TASK-NEW');
 });
+
+test('сжатие личного контекста и поздний файл не попадают в сырой отчёт',async()=>{
+  const {create,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const origin=s.personalChat;
+  calls[0].answer('PRIVATE-END');
+  await tick();
+  s.showFiles([], 'PRIVATE-FILE',origin);
+  const compact=s.compact();
+  calls[1].start();
+  calls[1].options.onEvent({type:'system',subtype:'compact_boundary',text:'PRIVATE-COMPACT'});
+  calls[1].end(true);
+  await compact;
+  expect(JSON.stringify(s.events())).toContain('PRIVATE-COMPACT');
+  expect(JSON.stringify(s.eventsForMcp(100,0))).not.toContain('PRIVATE');
+});

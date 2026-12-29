@@ -674,9 +674,9 @@ export class Session {
     await this.runTurn([], true);
   }
 
-  showFiles(files: FileAttachment[], text: string) {
+  showFiles(files: FileAttachment[], text: string, personalChat = this.personalChat) {
     if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
-    this.emit({ type: 'agent_files', text, files, personalChat:this.personalChat });
+    this.emit({ type: 'agent_files', text, files, personalChat });
   }
 
   get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
@@ -841,8 +841,17 @@ export class Session {
 
   previewHtml(root:string, args:any, file?:string) {
     const {result,event,cursor} = this.db.transaction(() => {
+      // Access follows the creation card, including after an owner restores an older version.
+      const cards = this.id === SECRETARY_ID || args.action === 'create' ? null :
+        new Set(this.db.query<{id:string},[number,number]>(`
+          SELECT json_extract(json,'$.id') AS id FROM events
+          WHERE session_id=? AND json_extract(json,'$.type')='html_document'
+            AND json_extract(json,'$.version')=1 AND json_extract(json,'$.personalChat')=?
+        `).all(this.id,Number(this.personalChat)).map(row=>row.id));
+      if ((args.action==='checkout' || args.action==='update') && cards && !cards.has(args.id)) throw Error('Документ не найден');
       const result = editArtifact(this.db,this.id,root,args,file);
-      if (Array.isArray(result) || args.action === 'checkout') return {result};
+      if (Array.isArray(result)) return {result:cards ? result.filter(item=>cards.has(item.id)) : result};
+      if (args.action === 'checkout') return {result};
       const event = {type:'html_document',...result,personalChat:this.personalChat};
       return {result,event,cursor:writeEvent(this.db,this.id,event)};
     })();
@@ -995,7 +1004,8 @@ export class Session {
       this.queue.publishQueue();
       return;
     }
-    const route = items[0]?.route ?? ReportRoute.Parent;
+    // Compact operates on the last thread. An unclassified thread stays private.
+    const route = compact && this.id !== SECRETARY_ID ? ReportRoute.Owner : items[0]?.route ?? ReportRoute.Parent;
     // A harness thread contains previous prompts and replies. Routing only the
     // output cannot protect a private turn from a subsequent delegated prompt.
     const personal = personalRoute(route);
