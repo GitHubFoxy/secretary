@@ -11,7 +11,7 @@ type Active = {
 };
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
-  last:number; ready:boolean;
+  last:number; ready:boolean; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
@@ -136,6 +136,25 @@ export class Nodes {
     this.links.set(id,link);
   }
 
+  async prepareFolder(id:string,folder:string) {
+    const link=this.links.get(id);
+    if (!link?.ready) throw Error('Для создания Specialist подключите Node');
+    const pending=link.folders;
+    if (!pending) return; // Older agents support existing directories only.
+    const requestId=crypto.randomUUID();
+    await new Promise<void>((resolve,reject)=>{
+      const finish=(ok:boolean)=>{
+        clearTimeout(timer);
+        pending.delete(requestId);
+        if (ok) resolve();
+        else reject(Error('Node не подтвердила папку. Проверьте подключение и права. Новую папку можно создать внутри домашней папки.'));
+      };
+      const timer=setTimeout(()=>finish(false),10000);
+      pending.set(requestId,finish);
+      this.write(link,{type:'prepareFolder',requestId,folder});
+    });
+  }
+
   disconnect(id:string,socket:Socket) {
     const link = this.links.get(id);
     if (link?.socket===socket) this.close(link);
@@ -145,6 +164,7 @@ export class Nodes {
     if (this.links.get(link.id)!==link) return;
     this.links.delete(link.id);
     clearInterval(link.timer);
+    for (const finish of link.folders?.values() ?? []) finish(false);
     for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
     link.socket.close();
     if (link.ready) this.changed();
@@ -166,12 +186,14 @@ export class Nodes {
         if (msg.type!=='hello' || !clean(msg.platform,64) || !clean(msg.home,4096) || !validNodeFolder(msg.home,msg.platform) ||
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
+        if (msg.prepareFolder===true) link.folders=new Map();
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
+      if (msg.type==='folderReady') return link.folders?.get(msg.requestId)?.(msg.ok===true);
       const turn=link.active.get(msg.turnId);
       if (!turn) return;
       if (msg.type==='mcp') return void this.proxy(link,turn,msg);

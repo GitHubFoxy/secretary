@@ -1,3 +1,5 @@
+import {homedir} from 'node:os';
+import {sep} from 'node:path';
 import {recordNotice} from './notification-log';
 import { Jobs } from './jobs';
 import { SwitchPolicy } from './switch';
@@ -5,6 +7,7 @@ import { subscriptions, type Subscriptions } from './subscriptions';
 import { recoverVoice } from './voice-operations';
 import { discardCheckouts, resumeCheckouts } from './artifacts';
 import { saveNote } from './notes';
+import { prepareFolder } from './new-folder';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
@@ -31,6 +34,7 @@ type Options = {
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
+    prepareFolder?(id:string,folder:string):Promise<void>;
     onRevoke?: (id: string) => void;
     list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
@@ -349,6 +353,14 @@ export class Sessions {
         if (!validNodeFolder(settings.folder, this.requireNode(nodeId).platform))
           throw new Error('Нужен абсолютный путь на выбранной машине');
         folder = settings.folder;
+      }
+      if (!parent || parent.id === SECRETARY_ID) {
+        if (nodeId !== null) {
+          await this.options.nodes?.prepareFolder?.(nodeId,folder);
+          reservation?.check();
+          this.requireNode(nodeId);
+          parent && this.get(parent.id).requireAccess();
+        } else if (folder.startsWith(homedir() + sep)) prepareFolder(folder);
       }
     } catch (cause) {
       throw new SessionCreationRejected(cause instanceof Error ? cause.message : String(cause), { cause });
