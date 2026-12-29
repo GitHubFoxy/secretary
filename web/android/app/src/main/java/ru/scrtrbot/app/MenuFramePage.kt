@@ -45,6 +45,7 @@ internal data class MenuFramePage(
             if (frame.isEmpty) return null
             val guard = MenuGuard(BuildConfig.CONTROL_LAB)
             val queue = ArrayDeque<Pair<Node, Boolean>>()
+            val area = Rect()
             val glyphs = mutableListOf<Rect>()
             val excluded = mutableListOf<Rect>()
             val digest = MessageDigest.getInstance("SHA-256")
@@ -74,6 +75,7 @@ internal data class MenuFramePage(
                     if (list != null || !n.isEnabled || n.actionList.none {
                         it.id == Node.ACTION_SCROLL_FORWARD || it.id == Node.ACTION_SCROLL_BACKWARD
                     }) return null
+                    area.set(bounds)
                     list = n
                 }
                 val children = n.childCount
@@ -84,15 +86,21 @@ internal data class MenuFramePage(
                         !n.isClickable && !n.isLongClickable && !n.isCheckable &&
                         (n.contentDescription.isNullOrEmpty() || n.contentDescription.toString() == text) &&
                         pricedMenuRow(text)) {
-                        glyphs.addAll(locations(n, text, bounds) ?: return null)
+                        val row = locations(n, text, bounds)
+                        // A scroll can clip the first or last line. Mask the entire
+                        // line, including its price. Never infer missing glyphs.
+                        if (row == null || row.any { !area.contains(it) }) {
+                            if (bounds.top > area.top && bounds.bottom < area.bottom) return null
+                            excluded.add(bounds)
+                        } else glyphs.addAll(row)
                         if (glyphs.size > 1600) return null
                     } else excluded.add(bounds)
                 }
                 for (i in 0 until children) queue.add((n.getChild(i) ?: return null) to (inList || n === list))
             }
             val target = list ?: return null
-            val area = Rect()
-            target.getBoundsInScreen(area)
+            val currentArea = Rect().also { target.getBoundsInScreen(it) }
+            if (area != currentArea) return null
             if (!frame.contains(area) || area.width() < frame.width()/2 || area.height() < frame.height()/4) return null
             val title = guard.confirmed(area.top) ?: return null
             // Never encode unlabeled banners, arbitrary images or the list background.
