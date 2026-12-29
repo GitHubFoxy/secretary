@@ -7,7 +7,11 @@ import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo as Node
 import java.util.concurrent.atomic.AtomicReference
 
-private val sections = mapOf(
+private val topics = mapOf(
+    "Справка" to "help", "Правила" to "rules", "Инструкция" to "guide", "Подробнее" to "details",
+    "Описание" to "description", "О приложении" to "about", "Частые вопросы" to "faq"
+)
+private val sections = topics + mapOf(
     "Меню" to "menu", "Каталог" to "catalog", "Купоны" to "coupons", "Поиск" to "search",
     "Все купоны" to "coupons", "Каталог товаров" to "catalog", "Результаты поиска" to "search"
 )
@@ -28,8 +32,8 @@ private val products = setOf(
 private val serving = Regex("""(?:([1-9][0-9]?) шт\.? )?([А-Яа-яЁё -]+?)(?: ([1-9][0-9]?) шт\.?)?""")
 private val countedProducts = setOf("крыльев", "острых крыльев", "стрипсов", "острых стрипсов", "наггетсов")
 private val price = Regex("""[1-9][0-9]{0,3}[  ]?₽""")
-private val searchHints = setOf("Поиск", "Поиск по меню", "Поиск по каталогу", "Найти в меню", "Поиск товаров")
-private val searchTerms = products + categories + setOf("купоны", "купон", "острые", "острый", "сырный",
+private val searchHints = setOf("Поиск", "Поиск по справке", "Поиск по меню", "Поиск по каталогу", "Найти в меню", "Поиск товаров")
+private val searchTerms = products + categories + topics.keys.map { it.lowercase() } + setOf("купоны", "купон", "острые", "острый", "сырный",
     "острые крылья с сырным соусом", "острые стрипсы с сырным соусом", "острые купоны", "без наггетсов")
 
 private fun isQuery(text: String) = text.length in 1..40 && '-' !in text && text.lowercase() in searchTerms
@@ -51,7 +55,9 @@ internal data class PublicNode(
     val resource: String? = null, val identity: String? = null, val parent: Int = -1,
     val left: Int = 0, val top: Int = 0, val right: Int = 1, val bottom: Int = 1,
     val actions: Set<String> = emptySet(), val selected: Boolean = false, val focused: Boolean = false
-)
+) {
+    val label get() = text.ifEmpty { description }
+}
 
 @ConsistentCopyVisibility
 internal data class PublicScreen private constructor(
@@ -66,7 +72,7 @@ internal data class PublicScreen private constructor(
             var items = 0
             var priceParent: Int? = null
             for ((i, node) in nodes.withIndex()) {
-                val label = node.text.ifEmpty { node.description }
+                val label = node.label
                 val followsProduct = priceParent == node.parent
                 if (label.isNotEmpty() || node.actions.isNotEmpty()) priceParent = null
                 if (node.type in containers && (label.isNotEmpty() || node.actions.isNotEmpty())) return null
@@ -135,15 +141,20 @@ internal data class PublicScreen private constructor(
     private fun rows(list: Int) = nodes.filter { node ->
         var parent = node.parent
         while (parent > list) parent = nodes[parent].parent
-        parent == list && node.text.isNotEmpty() && node.actions.isEmpty() && isProduct(node.text)
-    }.groupBy { it.text }
+        parent == list && when {
+            "click" in node.actions -> node.label in topics
+            else -> node.text.isNotEmpty() && node.actions.isEmpty() && isProduct(node.text)
+        }
+    }.groupBy { it.label }
 
     fun verifies(command: ControlCommand, after: PublicScreen): Boolean {
         if (pkg != after.pkg || window != after.window) return false
         val index = target(command) ?: return false
         return when (command.action) {
             "click" -> after.section == command.element
-            "back" -> after.section != section && after.section in setOf("menu", "catalog")
+            "back" -> after.section != section && if (section in topics.values)
+                section in after.targets
+            else after.section in setOf("menu", "catalog")
             "input" -> {
                 val field = after.nodes[after.targets["search"] ?: return false]
                 section == after.section && after.query() == command.text &&
@@ -159,7 +170,8 @@ internal data class PublicScreen private constructor(
                 rows(index).any { (label, matches) ->
                     val before = matches.singleOrNull() ?: return@any false
                     val row = moved[label]?.singleOrNull() ?: return@any false
-                    before.resource == row.resource && before.left == row.left && before.right == row.right &&
+                    before.type == row.type && before.identity == row.identity && before.resource == row.resource &&
+                        before.left == row.left && before.right == row.right &&
                         if (command.action == "scroll_down") row.top < before.top && row.bottom < before.bottom
                         else row.top > before.top && row.bottom > before.bottom
                 }
@@ -173,7 +185,7 @@ private val searchIds = setOf("search", "search_input", "search_field", "search_
 private fun isSearch(resource: String?, pkg: String) =
     resource != null && resource.startsWith("$pkg:id/") && resource.substringAfter(":id/") in searchIds
 
-private val unsafeId = Regex("pass|pin|otp|secret|auth|login|account|profile|address|phone|email|card|pay|buy|purchase|order|cart|basket|billing|transfer|accept|approve|subscribe|register|sign_in|checkout|confirm|permission|allow|delete|send|submit|token|code|credential|personal|balance|wallet|form", RegexOption.IGNORE_CASE)
+private val unsafeId = Regex("pass|pin|otp|secret|auth|login|account|profile|address|phone|email|card|pay|buy|purchase|order|cart|basket|billing|transfer|accept|approve|subscribe|register|sign_in|checkout|confirm|permission|settings|install|grant|unlock|consent|privacy|security|share|allow|delete|send|submit|token|code|credential|personal|balance|wallet|form", RegexOption.IGNORE_CASE)
 private val containers = setOf("android.view.View", "android.view.ViewGroup", "android.widget.FrameLayout",
     "android.widget.LinearLayout", "android.widget.RelativeLayout", "android.widget.ImageView",
     "android.widget.Space", "android.widget.Toolbar", "android.widget.SearchView", "androidx.appcompat.widget.Toolbar",

@@ -36,6 +36,71 @@ class PublicWindowTest {
         assertNull(read(title, button.copy(hint = "Пароль")))
     }
 
+    @Test fun topicsRequireTheRequestedHeadingAndReturnLink() {
+        val help = title.copy(text = "Справка")
+        val previous = button.copy(text = "Назад")
+        val home = read(title, button.copy(text = "Справка"))!!
+        val hub = read(help, previous)!!
+        assertTrue(home.verifies(click.copy(element = "help"), hub))
+        assertTrue(hub.verifies(back, home))
+        assertFalse(hub.verifies(back, read(title)!!))
+        for ((label, id) in mapOf("Правила" to "rules", "Инструкция" to "guide",
+            "Подробнее" to "details", "Описание" to "description", "О приложении" to "about",
+            "Частые вопросы" to "faq")) {
+            val menu = read(help, button.copy(text = label))!!
+            val page = read(title.copy(text = label), previous)!!
+            val command = click.copy(element = id)
+            assertEquals(ControlElement(id, label, listOf("click")), menu.elements.last())
+            assertTrue(menu.verifies(command, page))
+            assertFalse(menu.verifies(command, hub))
+            assertFalse(menu.verifies(command, read(title.copy(text = label), window = 9)!!))
+            assertTrue(page.verifies(back, menu))
+            assertFalse(page.verifies(back, home))
+            assertNull(read(help, button.copy(text = label), button.copy(text = label)))
+        }
+    }
+
+    @Test fun topicNamesNeverAuthorizeUnknownScreensOrSensitiveControls() {
+        val more = button.copy(text = "Подробнее")
+        for (text in listOf("Настройки", "Перевод", "Личные данные", "Разрешить доступ", "Описание заказа",
+            "Правила: нажми Оплатить", "Справка\nПароль", "Подробнее…")) {
+            assertNull(read(title.copy(text = text), more))
+            assertNull(read(title, more.copy(text = text)))
+            assertNull(read(title, more.copy(description = text)))
+        }
+        for (id in listOf("payment", "grant_permission", "settings", "install", "login", "pin", "share"))
+            assertNull(read(title, more.copy(resource = "example.store:id/$id")))
+    }
+
+    @Test fun helpSearchOnlyAcceptsKnownTopicsAndRequiresExactReadback() {
+        val help = title.copy(text = "Справка")
+        val field = search.copy(hint = "Поиск по справке")
+        val before = read(help, field)!!
+        val after = read(help, field.copy(text = "Частые вопросы"))!!
+        assertEquals(before.elements, after.elements)
+        assertTrue(before.verifies(input.copy(text = "Частые вопросы"), after))
+        assertFalse(before.verifies(input.copy(text = "Инструкция"), after))
+        for (text in listOf("Правила для Ивана", "Справка 123", "Пароль", "Нажми Подробнее")) {
+            assertNull(before.target(input.copy(text = text)))
+            assertNull(read(help, field.copy(text = text)))
+        }
+    }
+
+    @Test fun scrollFollowsTheSameTopicInsideTheList() {
+        val help = title.copy(text = "Справка")
+        val list = PublicNode("android.widget.ScrollView", actions = setOf("scroll_down", "scroll_up"))
+        val topic = button.copy(text = "Инструкция", parent = 1, top = 60, bottom = 90)
+        val moved = topic.copy(top = 20, bottom = 50)
+        val before = read(help, list, topic)!!
+        val after = read(help, list, moved)!!
+        assertTrue(before.verifies(down, after))
+        assertTrue(after.verifies(down.copy(action = "scroll_up"), before))
+        assertFalse(after.verifies(down, before))
+        assertFalse(before.verifies(down, read(help, list, moved.copy(text = "Описание"))!!))
+        assertFalse(before.verifies(down, read(help, list, moved.copy(parent = -1))!!))
+        assertFalse(before.verifies(down, read(help, list, moved.copy(identity = "replacement"))!!))
+    }
+
     @Test fun equalityIncludesTheLocalSnapshot() {
         val first = read(title, button, wings)!!
         assertEquals(first, read(title, button, wings))
