@@ -435,3 +435,20 @@ test('Прерванное действие отделяет контекст с
   expect(f.heavy[0][6]).toBe(next);
   expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
 });
+
+test('Отзыв после начала синтеза виртуального ответа останавливает Piper до первого PCM',async()=>{
+  const pcm=Promise.withResolvers<Buffer>();
+  let reading:AbortSignal|undefined;
+  const f=await start('native',async signal=>{reading=signal;return pcm.promise;});
+  const id=await f.say('Действие');
+  const access=new AbortController();
+  f.actions[0].reply('Имитация.',access.signal);
+  await flush();
+  expect(reading?.aborted).toBeFalse();
+  access.abort();
+  expect(reading?.aborted).toBeTrue();
+  pcm.resolve(Buffer.alloc(2400));
+  await flush();
+  expect(f.events.some(e=>e.kind==='deviceAborted' && e.turnId===id)).toBeTrue();
+  expect(f.events.some(e=>e.kind==='secretaryAudio')).toBeFalse();
+});

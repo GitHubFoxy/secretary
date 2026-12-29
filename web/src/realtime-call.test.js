@@ -674,3 +674,21 @@ test('Отмена отложенного действия после done до 
   expect(m.sources).toHaveLength(0);
   m.call.stop();
 });
+
+test('Отзыв права удаляет уже запланированный PCM своей команды и отсекает поздний звук',()=>{
+  const m=mock({mode:'cascade'});
+  m.feed(speech,16);
+  m.feed(silence,32);
+  const [turnId]=m.turns;
+  m.receive({kind:'devicePending',turnId});
+  m.receive({kind:'done',turnId});
+  m.receive({kind:'secretaryStart',turnId});
+  m.receive(localChunk(turnId));
+  m.receive({kind:'deviceAborted',turnId:'other'});
+  expect(m.sources[0].stopped).toBeFalsy();
+  m.receive({kind:'deviceAborted',turnId});
+  expect(m.sources[0].stopped).toBeTrue();
+  m.receive(localChunk(turnId));
+  expect(m.sources).toHaveLength(1);
+  m.call.stop();
+});

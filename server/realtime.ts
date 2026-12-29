@@ -200,9 +200,11 @@ export class Realtime {
     },cmd.callId);
     let link:ReturnType<typeof conversation>|undefined;
     let closeKnowledge:(()=>void)|undefined;
+    let detachPlayback:(()=>void)|undefined;
     const release=()=>{
       if(this.active!==stream) return;
       this.active=undefined;
+      detachPlayback?.();
       closeKnowledge?.();
       link?.close();
     };
@@ -213,7 +215,18 @@ export class Realtime {
     const submit:Submit|undefined=this.sessions ? (text,id)=>owner()?.submit(text,id) : undefined;
     const activate=()=>{
       if(!submit || !this.sessions){this.active=stream;return;}
-      const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send,(text,id)=>owner()?.reply(text,id));
+      const lookup=voiceKnowledge(this.calls,this.sessions,cmd,send,(text,id,access)=>{
+        if(access) {
+          const revoke=()=>{
+            link?.interrupt(id);
+            send({type:'realtime',kind:'deviceAborted',callId:cmd.callId,streamId:cmd.streamId,turnId:id});
+          };
+          detachPlayback?.();
+          access.addEventListener('abort',revoke,{once:true});
+          detachPlayback=()=>access.removeEventListener('abort',revoke);
+        }
+        owner()?.reply(text,id);
+      });
       closeKnowledge=lookup.close;
       this.active=stream;
       submit.interrupt=id=>{

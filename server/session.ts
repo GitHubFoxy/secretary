@@ -551,9 +551,12 @@ export class Session {
 
   private readonly devices = process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : undefined;
 
-  private actionGeneration=0;
+  private actionLifetime=new AbortController();
   cancelDevices(peer?:object) {
-    if(!peer) this.actionGeneration++;
+    if(!peer) {
+      this.actionLifetime.abort();
+      this.actionLifetime=new AbortController();
+    }
     this.devices?.cancel(peer);
   }
 
@@ -574,8 +577,8 @@ export class Session {
       return {cursor:writeEvent(this.db,this.id,input),cleared};
     })();
     this.facts.ownerMemory.rememberInput(peer,'');
-    const generation=this.actionGeneration;
-    const authorized=()=>generation===this.actionGeneration && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
+    const lifetime=this.actionLifetime.signal;
+    const authorized=()=>!lifetime.aborted && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
       (!voice || (!voice.signal.aborted && voice.active()));
     voice?.pending?.();
     const result=this.devices.execute(request,peer,authorized,voice?.signal,callId);
@@ -591,7 +594,7 @@ export class Session {
       })();
       this.publish(event,cursor);
       if(batch) this.onReplies?.(batch);
-      if(voice && authorized()) voice.reply(text);
+      if(voice && authorized()) voice.reply(text,lifetime);
       else voice?.end?.();
     }).catch(()=>{
       voice?.end?.();
@@ -712,8 +715,10 @@ export class Session {
       if(direct && (!mode || chatSteer) && typeof ownerInput==='object') {
         const legacy:VoiceActions|undefined=voice && callId && target?.signal && !target.localReply ? {
           signal:target.signal,active:()=>!target.signal!.aborted,
-          reply:text=>{
-            this.publish({type:'speech_start',speechTarget:target,localOnly:true});
+          reply:(text,lifetime)=>{
+            const signal=AbortSignal.any([target.signal!,lifetime!]);
+            const output=Object.assign((message:object)=>target(message),{owner:direct,signal});
+            this.publish({type:'speech_start',speechTarget:output,localOnly:true});
             this.publish({type:'speech_event',event:{type:'owner_reply',text,callId}});
             this.publish({type:'speech_end',interrupted:false});
           }

@@ -2,7 +2,7 @@ import type {VoiceCalls} from './calls';
 import {SECRETARY_ID} from './session-id';
 
 type Send = (event:object)=>void;
-export type VoiceActions = {interrupted?:boolean; pending?:()=>void; end?:()=>void; signal:AbortSignal; reply:(text:string)=>void; active:()=>boolean};
+export type VoiceActions = {interrupted?:boolean; pending?:()=>void; end?:()=>void; signal:AbortSignal; reply:(text:string,lifetime?:AbortSignal)=>void; active:()=>boolean};
 type VoiceSession = {
   callKnowledge(context:{peer:Send},callId:string,id:string,text:string,actions?:VoiceActions):string|null;
 };
@@ -10,7 +10,7 @@ type VoiceSession = {
 // Bind the final transcript to the authenticated socket and the stream that accepted it.
 // null delegates once. An empty string consumes a replay or an asynchronous action.
 export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSession},
-  cmd:{id:number;callId:string;streamId:string},send:Send,speak?:(text:string,id:string)=>void) {
+  cmd:{id:number;callId:string;streamId:string},send:Send,speak?:(text:string,id:string,lifetime?:AbortSignal)=>void) {
   const active = calls.requireActive(cmd,send);
   const stream = new AbortController();
   if (active.knowledgeStream instanceof AbortController) active.knowledgeStream.abort();
@@ -50,11 +50,11 @@ export function voiceKnowledge(calls:VoiceCalls,sessions:{get(id:number):VoiceSe
       active.turnIds.has(turnId);
     // Only the deferred branch may speak through this callback.
     let accepted=false;
-    const reply=(answer:string)=>{
+    const reply=(answer:string,access?:AbortSignal)=>{
       if (!accepted || !current() || !answer.trim()) return;
       running=false;
       pending=undefined;
-      speak(answer,turnId);
+      speak(answer,turnId,access);
     };
     try {
       const status=(kind:string)=>{
