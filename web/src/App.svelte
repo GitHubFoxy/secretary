@@ -455,7 +455,7 @@
       connectionEpoch++;
       memoryCard = null;
       pendingNodes = undefined;
-      phoneHost = false;
+      phoneHost = phoneAllHost = false;
       android.reset();
       geo.connect(null);
       clearTimeout(attemptTimer);
@@ -466,15 +466,17 @@
       connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
-  let androidStatus = '', phoneHost = false, profilePhone = false;
+  let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
   let phoneState = {active:false, pending:false, apps:[], ready:false};
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
+  androidPlugin?.controlInfo().then(info => phoneAllApk = info?.allApps === true).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, host:phoneHost, apk:!!androidPlugin, status:androidStatus,
+  $: phone = {...phoneState, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     request:current?.secretary && phoneRequest(message) ? message.trim() : '',
     eligible:!!current?.secretary && !voiceMode && !readOnly};
   function onphone(mode) {
+    if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
     if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
       androidStatus = '';
@@ -695,6 +697,7 @@
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
       phoneHost = msg.androidControl === 3;
+      phoneAllHost = msg.androidAllApps === true;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);

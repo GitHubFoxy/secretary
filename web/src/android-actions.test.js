@@ -355,3 +355,50 @@ test('прежний APK не может заменить выбор пакет�
   client.handle('/android apps');
   expect(await ready.promise).toContain('Обновите APK');
 });
+
+test('все приложения требуют отдельного согласия, не раскрывают список и не переживают отзыв', async () => {
+  const unknown = 'example.installed.later';
+  const registrations = [], actions = [];
+  let state, consent;
+  const client = androidActions({
+    addListener:async () => ({remove(){}}), disable:async () => {},
+    enable:async ({token}) => ({token,...consent}),
+    execute:async ({target}) => {
+      actions.push(target);
+      return {status:'verified',screen:crypto.randomUUID(),elements:[]};
+    },
+  }, async cmd => {
+    if (cmd.type === 'androidCheck') return {allowed:true};
+    if (cmd.type === 'androidState' && cmd.installed) {
+      registrations.push(cmd);
+      return {registration:'once'};
+    }
+  }, () => {}, s => state = s);
+  const open = () => client.receive({id:crypto.randomUUID(),target:unknown,action:'open',expires:Date.now()+5000});
+  consent = {protocol:3,installed:['example.selected']};
+  await client.configure('all');
+  expect(state.active).toBe(false);
+  await client.configure('apps');
+  await open();
+  expect(actions).toEqual([]);
+  await client.configure('off');
+  consent = {protocol:4,installed:[],allApps:true};
+  await client.configure('apps');
+  expect(state.active).toBe(false);
+  await client.configure('all');
+  expect(state.allApps).toBe(true);
+  expect(client.takeMessageRegistration()).toBe('once');
+  expect(client.takeMessageRegistration()).toBeUndefined();
+  await open();
+  client.revokedByHost('once');
+  await open();
+  expect(actions).toEqual([unknown]);
+  expect(state.allApps).toBe(false);
+  expect(registrations).toEqual([
+    {type:'androidState',protocol:3,installed:['example.selected']},
+    {type:'androidState',protocol:4,installed:[],allApps:true},
+  ]);
+  consent.installed = [unknown];
+  await client.configure('all');
+  expect(registrations).toHaveLength(2);
+});

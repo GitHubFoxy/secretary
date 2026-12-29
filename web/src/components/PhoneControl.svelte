@@ -3,6 +3,7 @@
   import Icon from './Icon.svelte';
 
   let { phone, connected, onphone, onback } = $props();
+  let all = $state(false);
   const available = $derived(connected && phone.host && phone.apk && phone.eligible);
   const title = $derived(
     !connected ? 'Нет связи с Host'
@@ -43,7 +44,7 @@
           <dt class="text-left text-neutral-400">Host</dt>
           <dd>{!connected ? 'Нет данных' : phone.host ? 'Совместим' : 'Требуется обновление'}</dd>
           <dt class="text-left text-neutral-400">APK</dt>
-          <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.active && !phone.legacy ? 'Совместим' : 'Проверка при выборе приложений'}</dd>
+          <dd>{!phone.apk ? 'Нет плагина · откройте или обновите приложение' : phone.allApk ? 'Выборочно и все приложения' : phone.active && !phone.legacy ? 'Выборочно' : 'Проверка при выборе приложений'}</dd>
         </dl>
       </section>
 
@@ -51,7 +52,7 @@
         <section>
           <h2 class="mb-2 font-medium">Черновик в чате</h2>
           <blockquote class="max-h-28 overflow-y-auto border-l-2 border-teal-600 pl-3 whitespace-pre-wrap text-neutral-300">{phone.request}</blockquote>
-          {#if needsRostics(phone.request, phone.apps)}
+          {#if !phone.allApps && needsRostics(phone.request, phone.apps)}
             <p class="mt-2 text-amber-200">Выберите официальный Rostic’s. Если его нет в списке или экран не распознан, проверить цены не получится.</p>
           {/if}
           <p class="mt-2 text-xs text-neutral-400">Отправьте просьбу вручную после возврата в чат.</p>
@@ -61,6 +62,9 @@
       {#if phone.active}
         <section>
           <h2 class="mb-2 font-medium">Разрешённые приложения</h2>
+          {#if phone.allApps}
+            <p class="text-teal-200">Все приложения, включая новые · один запрос</p>
+          {:else}
           <ul class="flex flex-wrap gap-2">
             {#each phone.apps as app}
               <li class="rounded-xl bg-teal-500/10 px-3 py-2 text-teal-200">{app}</li>
@@ -68,6 +72,7 @@
               <li class="text-neutral-400">Список пуст</li>
             {/each}
           </ul>
+          {/if}
         </section>
       {/if}
 
@@ -76,10 +81,23 @@
           <h2 class="font-medium">Как включить доступ</h2>
           <ol class="list-decimal space-y-2 pl-5 text-neutral-300 marker:text-teal-300">
             <li>В настройках Android откройте «Специальные возможности» (Accessibility) и включите службу Secretary.</li>
-            <li>Вернитесь сюда и выберите только нужные приложения, например Rostic’s. Подтвердите доступ на телефоне.</li>
+            <li>Вернитесь сюда, выберите режим и подтвердите доступ на телефоне.</li>
           </ol>
+          <label class="flex min-h-11 items-center justify-between gap-3 rounded-xl bg-neutral-900 px-3">
+            Все приложения
+            <input type="checkbox" role="switch" class="size-6 accent-teal-300" bind:checked={all}
+              disabled={!available || !phone.allApk || !phone.allHost} />
+          </label>
+          {#if !phone.allHost || !phone.allApk}
+            <p class="text-xs text-neutral-400">Для режима «Все приложения» обновите { !phone.allHost ? 'Host' : 'APK' }. Выборочный режим доступен с совместимым APK.</p>
+          {/if}
+          <p class="text-neutral-300">{all ? 'Включая новые установки. Список приложений не передаётся.' : 'Только выбранные приложения. Host получит имена пакетов.'} На один запрос. Только безопасные элементы. Без паролей, оплаты и системных разрешений.</p>
           <button class="min-h-12 w-full rounded-xl bg-teal-300 font-medium text-neutral-950 disabled:bg-neutral-800 disabled:text-neutral-400"
-            disabled={!available} onclick={() => onphone('apps')}>Выбрать приложения</button>
+            disabled={!available || (all && (!phone.allHost || !phone.allApk))} onclick={() => {
+              const mode = all ? 'all' : 'apps';
+              all = false;
+              onphone(mode);
+            }}>{all ? 'Подтвердить на телефоне' : 'Выбрать приложения'}</button>
         </section>
       {:else if phone.active && !phone.pending}
         <p class="text-neutral-400">Чтобы изменить список или выдать доступ заново, нажмите «Стоп», затем выберите приложения.</p>

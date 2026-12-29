@@ -1,16 +1,16 @@
 import {parseAndroid} from '../../server/android-command.js';
 
 export function androidActions(plugin, request, show, change = () => {}) {
-  let enabled = false, generation = 0, token, registration, apps, legacy, nextMessage;
+  let enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
   function publish() {
-    change({active:enabled, pending:!!token && !enabled, legacy:!!legacy, apps:apps ?? legacy ?? [], ready:!!nextMessage});
+    change({active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
   }
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
   async function execute(frame, version) {
     try {
-      if (apps && !apps.includes(frame.target)) return {status:'blocked'};
+      if (!allApps && apps && !apps.includes(frame.target)) return {status:'blocked'};
       const scoped = apps || frame.target === 'rostics_demo';
       if (scoped) {
         const check = await request({type:'androidCheck', id:frame.id}, 3000);
@@ -27,7 +27,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   }
   function reset() {
     generation++;
-    enabled = false;
+    enabled = allApps = false;
     token = registration = apps = legacy = nextMessage = undefined;
     publish();
     return plugin?.disable();
@@ -48,6 +48,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
     }
   }
   async function configure(mode) {
+    if (!['all','apps','on','off'].includes(mode)) return;
     if (!plugin) return show('Требуется APK с действиями Android');
     if (mode === 'off') return revoke('Действия отключены');
     const disabled = reset();
@@ -57,21 +58,26 @@ export function androidActions(plugin, request, show, change = () => {}) {
     try {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
-      const universal = mode === 'apps';
-      const consent = await plugin.enable({token, protocol:universal ? 3 : 2});
+      const all = mode === 'all', universal = all || mode === 'apps';
+      const requested = all ? 4 : universal ? 3 : 2;
+      const consent = await plugin.enable({token, protocol:requested});
       if (version !== generation) return;
-      if (consent.token !== token || universal !== (consent.protocol === 3)) throw new Error('Обновите APK Secretary');
       const {installed, protocol} = consent;
-      if (universal && (!Array.isArray(installed) || !installed.length)) throw Error('Выберите приложения на телефоне');
-      const state = await request({type:'androidState', installed, protocol}, 5000);
+      if (consent.token !== token || all !== (consent.allApps === true) ||
+          (universal ? protocol !== requested : ![undefined,1,2].includes(protocol)))
+        throw new Error('Обновите APK Secretary');
+      if (!Array.isArray(installed) || (all ? installed.length : universal && !installed.length))
+        throw Error('Проверьте доступ на телефоне');
+      const state = await request({type:'androidState', installed, protocol, ...(all && {allApps:true})}, 5000);
       if (version !== generation) return;
       registration = state?.registration;
       if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
       if (universal) { apps = installed; nextMessage = registration; }
       else legacy = installed;
+      allApps = all;
       enabled = true;
       publish();
-      show((apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
+      show(all ? 'Все приложения · один запрос · только безопасные действия' : (apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
       if (version === generation) await revoke(error.message);
     }
