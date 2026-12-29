@@ -123,7 +123,7 @@ export class Session {
   }
 
   private reportRecipient(turn: ActiveTurn) {
-    if (turn.route === ReportRoute.IndependentVoice) return;
+    if (turn.route === ReportRoute.IndependentVoice || turn.route === ReportRoute.Owner) return;
     if (this.row.parent_id) return this.row.parent_id;
     if (turn.route === ReportRoute.Secretary && isSpecialist(this.row) && !isInternal(this.row)) return SECRETARY_ID;
   }
@@ -627,13 +627,16 @@ export class Session {
         return;
       }
     }
+    const ownerPriority = !!ownerInput || dictation;
     const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction || !!control,
-      ownerPriority: !!ownerInput || dictation,
+      ownerPriority,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
       origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
-      route: reportRoute(delegated, independentVoice),
+      // A Specialist created by Secretary normally reports to its parent, except in a direct chat.
+      route: ownerPriority && this.row.parent_id === SECRETARY_ID && !independentVoice
+        ? ReportRoute.Owner : reportRoute(delegated, independentVoice),
       plainMessage:true, clientMessageId, callId, mode,
       commit: receipt === undefined ? undefined : pendingId => {
         if (resetContext) {

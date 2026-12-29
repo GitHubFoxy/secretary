@@ -13,7 +13,7 @@ export type SpeechTarget = ((message: object) => void) & {localReply?:(text:stri
 export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
 
 // Stored in the existing delegated columns of active_turns and schedules.
-export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2 }
+export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2, Owner = 3 }
 
 export function reportRoute(delegated: boolean, independentVoice: boolean) {
   if (independentVoice) return ReportRoute.IndependentVoice;
@@ -77,7 +77,7 @@ export class MessageQueue {
       if (!saved.launching && !row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -212,7 +212,7 @@ export class MessageQueue {
     const saved = this.db.transaction(() => {
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
-        delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
+        ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));

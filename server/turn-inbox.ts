@@ -24,8 +24,8 @@ export class TurnInbox {
 
   offer(item: Message) {
     if (this.closed) return;
-    // Worker reports can join a delegated turn, but never a private voice turn.
-    if (item.route !== this.route && (item.plainMessage || this.route === ReportRoute.IndependentVoice)) return;
+    // Only background reports can cross into a delegated turn.
+    if (item.route !== this.route && (item.plainMessage || this.route !== ReportRoute.Secretary)) return;
     this.waiting.add(item);
     this.pump();
   }

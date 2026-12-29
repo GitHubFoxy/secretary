@@ -4456,7 +4456,7 @@ test('подтверждённая диктовка в Specialist опережа
   const {LiveChat} = await import('./live-chat');
   const {sessions,db,calls,create} = setup();
   const s = await create({parentId:1});
-  s.send('старт');
+  s.send('старт',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
   calls[0].start();
   const seen:string[] = [];
   calls[0].options.onSteer!(async (text,dispatch) => {
@@ -4470,6 +4470,37 @@ test('подтверждённая диктовка в Specialist опережа
   expect(s.queue.list().find(m => m.text === 'диктовка')?.ownerInput).toBe(false);
   await tick();
   chat.send('диктовка','ключ',s.id);
-  expect(seen).toEqual(['диктовка','задача']);
+  expect(seen).toEqual(['диктовка']);
+  calls[0].answer('личный ответ');
+  await tick();
+  expect(calls[1].text).toBe('задача');
   expect(calls[0].options.interrupt.aborted).toBe(false);
+});
+
+test('личный ответ Specialist с parent_id=1 не попадает в отчёт о поручении, включая перезапуск', async () => {
+  const {sessions,create,calls,db} = setup();
+  const s = await create({parentId:1});
+  sessions.sendToSpecialist(s.id,'поручение',{delegated:true});
+  calls[0].start();
+  const seen:string[] = [];
+  calls[0].options.onSteer!(async (text,dispatch) => { dispatch(); seen.push(text); return 'accepted'; });
+  s.send('личное',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  expect(seen).toEqual([]);
+  calls[0].answer('итог поручения');
+  await tick();
+  const personal = calls.find(c=>c.text==='личное')!;
+  const report = calls.find(c=>c.text.includes('] итог поручения'))!;
+  report.start();
+  report.answer('NO_REPLY');
+  personal.start();
+  await tick();
+  const restored = setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending();
+  restored.calls[0].start();
+  restored.calls[0].answer('личный ответ');
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.sessions.chatHistory(1,20).filter(m=>m.kind==='report')).toMatchObject([{text:'итог поручения'}]);
+  expect(restored.sessions.chatHistory(s.id,20).at(-1)).toMatchObject({text:'личный ответ'});
 });
