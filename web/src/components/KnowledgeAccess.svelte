@@ -112,7 +112,7 @@
         <button class="btn min-h-11" disabled={busy}>Разрешить публикацию</button>
       </form>
     {:else if data}
-      <p class="text-neutral-400">Выберите, чьи данные Secretary может использовать для быстрых ответов в чате. Сам режим включается отдельно в профиле.</p>
+      <p class="text-neutral-400">Выберите, чьи данные Secretary может использовать для быстрых ответов в чате и звонках. Сам режим включается отдельно в профиле.</p>
       {#if data.specialists.length}
         <button class="btn min-h-11" disabled={busy} onclick={start}>Выдать разрешение</button>
       {:else}

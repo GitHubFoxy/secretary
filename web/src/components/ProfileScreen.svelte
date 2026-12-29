@@ -168,7 +168,7 @@
         </form>
         <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
           <span><span id="fast-title">Быстрый режим</span>
-            <span id="fast-description" class="mt-1 block text-xs text-neutral-400">В чате Secretary отвечает по актуальным данным специалистов и показывает источник. Остальные вопросы обрабатывает как обычно.</span>
+            <span id="fast-description" class="mt-1 block text-xs text-neutral-400">В чате и звонках Secretary отвечает по данным специалистов и указывает источник. Личные ответы озвучивает только локально.</span>
           </span>
           <input type="checkbox" role="switch" class={switchClass} aria-labelledby="fast-title" aria-describedby="fast-description"
             checked={fastMode} disabled={!connected} onclick={event => {
@@ -178,7 +178,7 @@
         </label>
         {#if knowledgeHost}
           <div class="rounded-xl border border-neutral-800 bg-neutral-900/50">
-            {@render row('Разрешения специалистов', 'Данные для быстрых ответов в чате', () => (screen = 'knowledge'))}
+            {@render row('Разрешения специалистов', 'Данные для быстрых ответов в чате и звонках', () => (screen = 'knowledge'))}
           </div>
         {/if}
         <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">

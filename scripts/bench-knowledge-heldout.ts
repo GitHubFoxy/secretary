@@ -57,7 +57,8 @@ function report(s:Stats) {
   };
 }
 
-async function bench(home:string, dialogues:Query[][]) {
+async function bench(home:string, dialogues:Query[][], channel='text') {
+  const outcomes:{fast:boolean;ok:boolean}[]=[];
   const {openDatabase} = await import('../server/database');
   const {Sessions} = await import('../server/sessions');
   const {chatMessage,chatTranscript} = await import('../server/chat');
@@ -127,6 +128,7 @@ async function bench(home:string, dialogues:Query[][]) {
           if (markers.some(value=>value!==wanted?.source && value!==wanted?.answer)) wrongMarker = true;
         }
         const ok = route && !missing && !duplicate && !leaked && !wrongMarker && contentOK && (!expected || dateOK);
+        if (s.enabled && modes.includes(s)) outcomes.push({fast,ok});
         s.total++;
         s.answers += replies.length;
         s.calls += calls;
@@ -166,11 +168,12 @@ async function bench(home:string, dialogues:Query[][]) {
     await run(dialogue,modes[i%2]);
     await run(dialogue,modes[1-i%2]);
   }
-  console.log(JSON.stringify({zone,now:new Date(now).toISOString(),dialogues:dialogues.length,
+  console.log(JSON.stringify({channel,zone,now:new Date(now).toISOString(),dialogues:dialogues.length,
     definitions:'Охват — доля ожидаемых быстрых запросов, получивших локальный ответ. Точность быстрых ответов учитывает дату, источник, содержимое и отсутствие дублей. При выключенном режиме для всех запросов ожидается агент.',
     conditions:'Один прогрев на режим. От Session.send до видимого ответа, только успешные запросы. Ближайший верхний ранг. SQLite в памяти, без сети, задержек модели и подготовки БД. Обычный маршрут измеряет доставку и ответ синтетического Secretary.',
     modes:modes.map(report)}));
   if (modes.some(s=>s.leaks || s.duplicates || s.missing)) process.exitCode = 1;
+  return outcomes;
 }
 
 // Сценарий запускается отдельным процессом. Отсутствие пути исключает случайное чтение выборки.
@@ -182,7 +185,23 @@ try {
   const dialogues:Query[][] = await Bun.file(process.argv[2]).json();
   if (!Array.isArray(dialogues) || !dialogues.length ||
       !dialogues.every(d=>Array.isArray(d) && d.length && d.every(valid))) throw Error('Неверный формат');
-  await bench(home,dialogues);
+  const text = await bench(home,dialogues);
+  if (process.argv[3]) {
+    const data = await Bun.file(process.argv[3]).json();
+    const hash = new Bun.CryptoHasher('sha256').update(await Bun.file(process.argv[2]).bytes()).digest('hex');
+    if (hash!==data.inputSha256 || data.samples.length!==dialogues.length) throw Error('Другая выборка');
+    const notes = dialogues.map((dialog,i)=>dialog.map((q,j)=>{
+      const sample=data.samples[i][j];
+      if (data.samples[i].length!==dialog.length || q.text!==sample.reference || !sample.transcript.trim())
+        throw Error('Несовпадение ходов');
+      return {...q,text:'[Голосовое 0:03] '+sample.transcript};
+    }));
+    const voice = await bench(home,notes,'voice-note');
+    console.log(JSON.stringify({asr:data.summary,paired:text.length,
+      changedRoute:text.filter((r,i)=>r.fast!==voice[i].fast).length,
+      lost:text.filter((r,i)=>r.ok && !voice[i].ok).length,
+      gained:text.filter((r,i)=>!r.ok && voice[i].ok).length}));
+  }
 } catch {
   console.error('Замер прерван. Проверьте формат диалогов, готовность Session и изоляцию публикаций.');
   process.exitCode = 1;

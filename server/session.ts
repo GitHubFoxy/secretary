@@ -95,6 +95,11 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
+// A voice note with a typed caption is a compound request. Keep it intact.
+function knowledgeInput(text:string) {
+  return /^\[Голосовое [0-9]+:[0-5][0-9]\] ([^\r\n]+)$/u.exec(text)?.[1] ?? text;
+}
+
 export class Session {
   private retry?: ReturnType<typeof setTimeout>;
 
@@ -640,16 +645,13 @@ export class Session {
         this.emit({type:'owner_reply',text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
-      // Voice notes share the chat transport. A typed caption plus transcript is a
-      // compound request and must be handled intact by Secretary.
-      const note = /^\[Голосовое [0-9]+:[0-5][0-9]\] ([^\r\n]+)$/u.exec(text);
       const legacyCall = !!callId && voice && !!target?.signal && !target.localReply && !target.signal.aborted;
       let batch: ReturnType<typeof flushReplies> | undefined;
       const events = this.db.transaction(() => {
         const local = card?.message ?? geoRequest(this.db, clientMessageId, text);
         const fast = !local && !this.turn && !this.queue.length && ((!voice && !callId) || legacyCall) && !parent &&
           !delegated && !immediate && !independentVoice && !mode && this.row.node_id === null
-          ? knowledgeReply(this.db,note?.[1] ?? text,Date.now(),this.knowledgeClient(peer),callId) : undefined;
+          ? knowledgeReply(this.db,knowledgeInput(text),Date.now(),this.knowledgeClient(peer),callId) : undefined;
         const answer = local ?? fast?.text;
         if (!answer) return;
         receipt!.commit(null);
@@ -1091,7 +1093,7 @@ export class Session {
       if(localReply) context.systemPrompt=items[0].callReport ? CALL_RESULT_PROMPT : CONVERSATION_PROMPT;
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
-          const hint = knowledgeHint(this.db,item.text);
+          const hint = knowledgeHint(this.db,knowledgeInput(item.text));
           if (hint) context.systemPrompt = (context.systemPrompt ?? '')+'\n'+hint;
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
           if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
