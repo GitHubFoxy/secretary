@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 
 const question = 'Какая у меня завтра тренировка?';
 const plan = 'Лёгкий бег 35 минут и растяжка 10 минут.';
-const ordinary = 'Ответ учебного агента.';
 const model = 'ru_RU-dmitri-medium';
 
 // Запускается только в пустом HOME дочернего процесса Bun.
@@ -53,7 +52,7 @@ async function host() {
     options.onSessionId(options.resumeId ?? crypto.randomUUID());
     options.onDispatching();
     options.onAccepted();
-    options.onEvent({type:'result',result:ordinary});
+    options.onEvent({type:'result',result:plan});
     return true;
   };
   globalThis.fetch = async () => { throw Error('Нет сети'); };
@@ -146,6 +145,7 @@ async function measure(browser, env, wav, out, name, call, fast) {
     }
     assert(url,'Host не запустился');
     page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+    page.setDefaultTimeout(90000);
     await page.context().addCookies([{url,name:'secretary',value:readFileSync(join(dir,'cookie'),'utf8'),httpOnly:true}]);
     await page.route('**/*', route => {
       const request = new URL(route.request().url());
@@ -176,7 +176,7 @@ async function measure(browser, env, wav, out, name, call, fast) {
         if (bounds.top < 0 || bounds.bottom > document.querySelector('#message').getBoundingClientRect().top) return false;
         if (window.timing.visible) return true;
         requestAnimationFrame(() => { window.timing.visible ??= performance.now(); });
-      },fast ? plan : ordinary);
+      },plan);
       await page.getByText(question,{exact:true}).waitFor();
     }
     const t = await page.evaluate(() => window.timing);
@@ -188,6 +188,9 @@ async function measure(browser, env, wav, out, name, call, fast) {
     assert(ms > 0);
     await page.screenshot({path:join(out,name+'.png')});
     return {name,ms,...(call && {vadMs:Math.round(t.commit-t.end),afterCommitMs:Math.round(t.sound-t.commit)})};
+  } catch (error) {
+    if (page && !page.isClosed()) await page.screenshot({path:join(out,name+'-error.png')}).catch(() => {});
+    throw error;
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       const exit = once(child,'exit');
@@ -209,19 +212,20 @@ async function main() {
   const env = {PATH:process.env.PATH,MODELS:resolve(models),TZ:'Asia/Krasnoyarsk',LANG:'C.UTF-8'};
   const wav = execFileSync(join(env.MODELS,'tts/piper/piper'),['-m',join(env.MODELS,'tts',model+'.onnx'),
     '--noise_scale','0','--noise_w','0','-f','-'],{input:question+'\n',env:{...env,HOME:out}});
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium',env:{...env,HOME:out},
+  const launch = () => chromium.launch({executablePath:'/usr/bin/chromium',env:{...env,HOME:out},
     args:['--mute-audio','--autoplay-policy=no-user-gesture-required','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']});
   const rows = [];
-  try {
-    for (let i=1;i<=n;i++) {
-      for (const [mode,call,fast] of [['ordinary',false,false],['fast',false,true],['local',true,true]]) {
+  for (let i=1;i<=n;i++) {
+    for (const [mode,call,fast] of [['ordinary',false,false],['fast',false,true],['local-ordinary',true,false],['local-fast',true,true]]) {
+      const browser = await launch();
+      try {
         const row = await measure(browser,env,wav,out,mode+'-'+i,call,fast);
         rows.push(row);
         console.log(row);
         writeFileSync(join(out,'results.json'),JSON.stringify(rows,null,2));
-      }
+      } finally { await browser.close(); }
     }
-  } finally { await browser.close(); }
+  }
 }
 
 if (process.argv[2] === '--host' && typeof Bun !== 'undefined') await host();
