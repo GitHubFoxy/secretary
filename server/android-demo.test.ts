@@ -118,10 +118,11 @@ test('остановка хода завершает ожидание без о�
   const {controller,run,reply,events} = setup();
   const job = run('open');
   controller.abort();
-  expect(await job).toEqual({status:'unverified',elapsedMs:expect.any(Number)});
+  expect(await job).toEqual({status:'disconnected',elapsedMs:expect.any(Number)});
   reply(snapshot());
   expect(() => run('open')).toThrow();
-  expect(events).toHaveLength(1);
+  expect(events).toHaveLength(2);
+  expect(events[1].type).toBe('android_revoke');
 });
 
 test('потерянный ответ не разрешает повторить open', async () => {
@@ -141,5 +142,45 @@ test('даже неиспользованное согласие из capabiliti
   session.androidTurn = new AbortController().signal;
   expect(capabilities().installed).not.toContain(target);
   expect(() => run('open')).toThrow();
+  expect(events).toHaveLength(0);
+});
+
+test('androidCheck привязан к активной команде demo, сокету и исходному ходу', async () => {
+  const {host,phone,session,run,reply,events} = setup();
+  const job = run('open');
+  const {id} = events[0];
+  expect(host.check(phone,id)).toEqual({allowed:true});
+  expect(host.check(()=>{},id)).toEqual({allowed:false});
+  expect(host.check(phone,crypto.randomUUID())).toEqual({allowed:false});
+  reply(snapshot());
+  await job;
+  expect(host.check(phone,id)).toEqual({allowed:false});
+  const next = run('inspect');
+  session.androidTurn = new AbortController().signal;
+  expect(host.check(phone,events[1].id)).toEqual({allowed:false});
+  reply(snapshot());
+  expect(await next).toMatchObject({status:'unverified'});
+});
+
+test('verified без полного экрана отклоняется для open и мутаций', async () => {
+  for (const action of ['open','click','back']) {
+    const {run,reply} = setup();
+    const first = snapshot();
+    const inspect = run('inspect');
+    reply(first);
+    await inspect;
+    const job = run(action, action === 'open' ? {} : {screen:first.screen,...(action === 'click' && {element:'coupon'})});
+    reply();
+    expect(await job).toMatchObject({status:'unverified'});
+  }
+});
+
+test('отзыв старого хода не закрывает новое подключение того же сокета', () => {
+  const {host,phone,controller,events,registration} = setup();
+  const next = host.register(phone,[target],2);
+  expect(next?.registration).toBeString();
+  expect(next?.registration).not.toBe(registration);
+  controller.abort();
+  expect(host.registrationFor(phone)).toBe(next?.registration);
   expect(events).toHaveLength(0);
 });

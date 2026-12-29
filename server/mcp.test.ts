@@ -2604,7 +2604,83 @@ test('Android v2 доступен только в принятом тексто�
   start();
   expect((await callTool(1,'android_action',{...args,action:'back',screen})).isError).toBe(true);
   expect((await callTool(1,'android_action',args)).isError).toBe(true);
-  expect(events).toHaveLength(1);
+  expect(events).toHaveLength(2);
+  expect(events[1]).toEqual({type:'android_revoke',registration:info.registration});
+  calls[1].answer('готово');
+  await flush();
+});
+
+for (const end of ['stop','interrupt','finish']) test('Android v2 отзывает незавершённое действие при ' + end, async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const sent = Promise.withResolvers<string>();
+  const revoked:object[] = [];
+  const phone = (event:any) => {
+    if (event.type === 'android_action') sent.resolve(event.id);
+    else revoked.push(event);
+  };
+  const {registration} = android.register(phone,['rostics_demo'],2)!;
+  main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  calls[0].start();
+  const info = await callTool(1,'android_action',{action:'capabilities'});
+  expect(info.data.registration).toBe(registration);
+  const result = callTool(1,'android_action',{action:'open',target:'rostics_demo',registration});
+  const id = await sent.promise;
+  expect(android.check(phone,id)).toEqual({allowed:true});
+  if (end === 'stop') sessions.stop(1);
+  else if (end === 'interrupt') main.interrupt();
+  else {
+    calls[0].answer('готово');
+    await flush();
+  }
+  expect(android.check(phone,id)).toEqual({allowed:false});
+  expect(android.registrationFor(phone)).toBeUndefined();
+  android.reply(phone,id,'verified',{screen:crypto.randomUUID(),elements:[]});
+  expect((await result).isError).toBe(true);
+  if (end !== 'finish') calls[0].end(false);
+  await flush();
+  expect(revoked).toEqual([{type:'android_revoke',registration}]);
+});
+
+for (const mode of [false,true]) test('медленное тело android_action не переходит в новый текстовый ход, reply_to_user=' + mode, async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const {registration} = android.register(e => events.push(e),['telegram'])!;
+  main.send('первый');
+  calls[0].start();
+  const headers = {host:server.url.host,authorization:'Bearer ' + calls[0].options.mcpToken};
+  const delayed = () => {
+    let stream!:ReadableStreamDefaultController;
+    const body = new ReadableStream({start(c) { stream = c; }});
+    const result = server.fetch(new Request(server.url + 'mcp/1',{method:'POST',headers,body}));
+    return () => {
+      stream.enqueue(Buffer.from(JSON.stringify({id:1,method:'tools/call',params:{
+        name:'android_action',arguments:{target:'telegram',action:'open',registration},
+      }})));
+      stream.close();
+      return result;
+    };
+  };
+  const idle = delayed();
+  const next = delayed();
+  calls[0].answer('готово');
+  await flush();
+  const response = await idle();
+  if (mode) expect(response.status).toBe(401);
+  else {
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).result.isError).toBe(true);
+  }
+  main.send('второй');
+  calls[1].start();
+  expect(calls[1].options.mcpToken).not.toBe(calls[0].options.mcpToken);
+  expect((await next()).status).toBe(401);
+  expect((await callTool(1,'list')).isError).toBe(false);
+  expect(events).toHaveLength(0);
   calls[1].answer('готово');
   await flush();
 });

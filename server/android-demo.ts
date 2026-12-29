@@ -22,9 +22,15 @@ export class Demo {
   private owner?: AbortSignal;
   private uncertain = false;
 
-  available(turn?:AbortSignal, claim = false) {
+  claim(turn:AbortSignal, revoke:()=>void) {
+    if (this.owner || turn.aborted) return;
+    this.owner = turn;
+    turn.addEventListener('abort',revoke,{once:true});
+    return () => turn.removeEventListener('abort',revoke);
+  }
+
+  available(turn?:AbortSignal) {
     if (!turn || turn.aborted || this.uncertain) return false;
-    if (claim) this.owner ??= turn;
     return this.owner === turn;
   }
 
@@ -47,9 +53,8 @@ export class Demo {
     return {...(mutation && {screen}), ...(targeted && {element}), ...(action === 'input' && {text})};
   }
 
-  finish(action:string, status:string, data:any, turn?:AbortSignal) {
+  finish(status:string, data:any, turn?:AbortSignal) {
     if (status === 'verified' && turn === this.owner && this.available(turn)) {
-      if (!Object.keys(data).length && action !== 'inspect') return {status};
       const {screen,elements} = data;
       if (Object.keys(data).length === 2 && typeof screen === 'string' && uuid.test(screen) &&
           this.seen.size < 1024 && !this.seen.has(screen.toLowerCase()) &&

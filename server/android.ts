@@ -20,11 +20,11 @@ export const textAndroidSchema = {
   text:{type:'string',description:'Только для input. Поисковый запрос из букв и пробелов.',minLength:1,maxLength:40},
 };
 
-type Registration = {id:string; installed:string[]; protocol:number; demo?:Demo};
+type Registration = {id:string; installed:string[]; protocol:number; demo?:Demo; release?:()=>void};
 
 export class AndroidActions {
   private devices = new Map<Send, Registration>();
-  private pending = new Map<Send, {id:string, finish:(status:string, data?:object) => void}>();
+  private pending = new Map<Send, {id:string, allowed?:()=>boolean, finish:(status:string, data?:object) => void}>();
 
   register(send: Send, installed: unknown, protocol:unknown = 1) {
     this.remove(send);
@@ -33,7 +33,9 @@ export class AndroidActions {
     const apps = targets.filter(t => installed.includes(t));
     const demo = protocol === 2 && installed.includes(demoTarget) ? new Demo() : undefined;
     if (protocol === 2 && apps.length + Number(!!demo) !== installed.length) throw Error('Недопустимые приложения Android');
-    this.devices.set(send, {id:crypto.randomUUID(), installed:apps, protocol, demo});
+    const registration = crypto.randomUUID();
+    this.devices.set(send, {id:registration, installed:apps, protocol, demo});
+    return {registration};
   }
 
   registrationFor(send: Send) {
@@ -41,8 +43,14 @@ export class AndroidActions {
   }
 
   remove(send: Send) {
+    this.devices.get(send)?.release?.();
     this.devices.delete(send);
     this.pending.get(send)?.finish('disconnected');
+  }
+
+  check(send: Send, id:unknown) {
+    const job = this.pending.get(send);
+    return {allowed:!!job && job.id === id && !!job.allowed?.()};
   }
 
   reply(send: Send, id: string, status: string, data:object = {}) {
@@ -57,7 +65,14 @@ export class AndroidActions {
     const device = source ?? (this.devices.size === 1 ? this.devices.keys().next().value : undefined);
     const current = device && this.devices.get(device);
     const turn = !source ? session?.androidTurn : undefined;
-    const demo = current?.demo?.available(turn, action === 'capabilities') ? current.demo : undefined;
+    if (action === 'capabilities' && device && current?.demo && turn) {
+      current.release ??= current.demo.claim(turn, () => {
+        if (this.devices.get(device) !== current) return;
+        this.remove(device);
+        device({type:'android_revoke',registration:current.id});
+      });
+    }
+    const demo = current?.demo?.available(turn) ? current.demo : undefined;
     const installed = current?.installed.slice() ?? [];
     const availableActions = actions.slice();
     if (demo) {
@@ -94,20 +109,18 @@ export class AndroidActions {
     const start = performance.now();
     const expires = Date.now()+5000;
     return new Promise((resolve, reject) => {
-      const stop = () => finish('unverified');
+      const allowed = activeDemo && (() => Date.now() < expires && activeDemo.available(session?.androidTurn));
       const finish = (status:string, data:object = {}, error?:unknown) => {
         if (this.pending.get(device)?.id !== id) return;
-        turn?.removeEventListener('abort',stop);
         clearTimeout(timer);
         this.pending.delete(device);
         if (activeDemo && status === 'verified' && Date.now() >= expires) status = 'timeout';
-        const result = activeDemo?.finish(action,status,data,session?.androidTurn) ?? {status};
+        const result = activeDemo?.finish(status,data,session?.androidTurn) ?? {status};
         if (error !== undefined && !activeDemo) return reject(error);
         resolve({...result, elapsedMs:Math.round(performance.now() - start)});
       };
       const timer = setTimeout(() => finish('timeout'), !activeDemo && action === 'open' ? 10000 : 5000);
-      this.pending.set(device, {id, finish});
-      if (activeDemo) turn?.addEventListener('abort',stop);
+      this.pending.set(device, {id, finish, allowed});
       try {
         device({type:'android_action', id, action, target, expires, ...params});
       } catch (error) {

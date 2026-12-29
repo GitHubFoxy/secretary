@@ -50,6 +50,8 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const reauthorize = () => {
+        if (msg.params?.name === 'android_action' && sessions.get(callerId).jobItem !== turnItem)
+          throw Error('Ход изменился');
         if (['job_start','job_read'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
           throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');

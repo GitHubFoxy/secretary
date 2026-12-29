@@ -178,6 +178,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
   androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol),
+  androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },

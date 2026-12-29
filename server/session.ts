@@ -55,6 +55,7 @@ function repeatedIntro(turn: ActiveTurn, text: string) {
 }
 
 type ActiveTurn = {
+  android?: AbortController;
   unrestrictedCodex?: boolean;
   returnPrimary?: boolean;
   delegationIntro?: string;
@@ -230,8 +231,15 @@ export class Session {
 
   get androidTurn() {
     const item = this.acceptedItem;
-    if (this.id === SECRETARY_ID && item?.ownerInput && this.requestSource === item.id && !this.turn?.userInterrupt)
-      return this.turn?.stop.signal;
+    const turn = this.turn;
+    if (!turn || this.id !== SECRETARY_ID || !item?.ownerInput || this.requestSource !== item.id || turn.userInterrupt) return;
+    if (!turn.android) {
+      const android = turn.android = new AbortController();
+      const revoke = () => android.abort();
+      turn.stop.signal.addEventListener('abort', revoke, {once:true});
+      turn.interrupt.signal.addEventListener('abort', revoke, {once:true});
+    }
+    return turn.android.signal;
   }
 
   get requestSource() {
@@ -1231,6 +1239,7 @@ export class Session {
           }
         } else completed = await run(options, text, images);
       } finally {
+        turn.android?.abort();
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
