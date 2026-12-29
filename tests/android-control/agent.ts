@@ -55,7 +55,7 @@ export async function shop(text:string, call:Call):Promise<string> {
       return 'Корзина уже заполнена или её состав непонятен. Ничего не добавлял.';
     observe();
     for (let page = 0; cards.size < 4 && page < 4; page++) {
-      await step('scroll_down');
+      await step(cards.has('4') ? 'scroll_up' : 'scroll_down');
       await step('inspect');
       observe();
     }
@@ -66,7 +66,9 @@ export async function shop(text:string, call:Call):Promise<string> {
     const [[id,chosen]] = matches;
     const button = 'add_' + id;
     for (let page = 0; (!label(button) || !label('coupon_' + id)) && page < 4; page++) {
-      await step('scroll_up');
+      const visible = elements.map(e => /^coupon_([1-4])$/.exec(e.id)?.[1]).filter(Boolean).map(Number);
+      if (!visible.length) throw Error('Нет видимых купонов');
+      await step(Number(id) < Math.min(...visible) ? 'scroll_up' : 'scroll_down');
       await step('inspect');
       observe();
     }

@@ -19,6 +19,7 @@ for (const name of Object.keys(adapters) as (keyof typeof adapters)[]) {
     if (!options.secretary || !mcpUrl || !mcpToken || images.length) return false;
     const signal = AbortSignal.any([interrupt,stop]);
     options.onDispatching();
+    if (!options.resumeId) options.onSessionId(crypto.randomUUID());
     options.onAccepted();
     const answer = await shop(text, async args => {
       signal.throwIfAborted();

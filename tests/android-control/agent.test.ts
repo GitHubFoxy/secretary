@@ -6,8 +6,8 @@ const strips = 'Острые стрипсы 6 шт., картофель фри, 
 const nuggets = 'Острые крылья 3 шт., наггетсы 4 шт., сырный соус · 229 ₽';
 const burger = 'Классический бургер, картофель фри, сырный соус · 199 ₽';
 
-function fixture(labels = [wings,strips,nuggets,burger], stop = '') {
-  let screen = 0, page = 0, item = 0, cart = false;
+function fixture(labels = [wings,strips,nuggets,burger], stop = '', page = 0) {
+  let screen = 0, item = 0, cart = false;
   const calls:string[] = [];
   async function call(args:Record<string,string>) {
     const {action,element} = args;
@@ -65,4 +65,18 @@ test('отказ, потеря ответа и несовпадение корз
     expect(await shop(request,call)).not.toContain('Проверил корзину');
     expect(calls.filter(s => s.startsWith('add_'))).toHaveLength(reason === 'scroll_down' ? 0 : 1);
   }
+});
+
+test('каталог открывается на второй странице, новый запрос не дублирует покупку',async () => {
+  const {call,calls} = fixture(undefined,'',1);
+  expect(await shop(request,call)).toContain('один купон №1');
+  expect(calls).toContain('scroll_up');
+  expect(await shop(request,call)).toContain('Ничего не добавлял');
+  expect(calls.filter(s => s.startsWith('add_'))).toEqual(['add_1']);
+});
+
+test('предел цены из русского запроса исключает все варианты',async () => {
+  const {call,calls} = fixture();
+  expect(await shop(request+' до 100 ₽',call)).toContain('Подходящих нет');
+  expect(calls).not.toContain('add_1');
 });
