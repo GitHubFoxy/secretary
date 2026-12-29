@@ -97,7 +97,7 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let memoryCard = null;
+  let memoryCard = null, chatShortcut = null;
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
@@ -334,6 +334,7 @@
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
+    chatShortcut = null;
     memoryCard = null;
     pendingNodes = undefined;
     connection.disconnect();
@@ -449,6 +450,7 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
+      chatShortcut = null;
       memoryCard = null;
       pendingNodes = undefined;
       android.reset();
@@ -573,6 +575,7 @@
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
       if (selected !== null) drafts.save(selected);
+      chatShortcut = null;
       memoryCard = null;
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
@@ -635,6 +638,10 @@
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
+      return;
+    }
+    if (msg.type === 'ownerShortcut' && !msg.callId) {
+      if (!hostChanged && connected && current?.secretary) chatShortcut = msg;
       return;
     }
     if (msg.type === 'ownerMemory' || msg.type === 'ownerShortcut') {
@@ -1013,10 +1020,16 @@
   }
 
   let profileStart = 'main';
-  function openShortcut(destination) {
-    if (!connected || hostChanged || !current?.secretary || profileOpen || settingsOpen || notesOpen || notesBusy ||
-        machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen) return;
-    memoryCard = null;
+  function openShortcut({destination,callId}) {
+    if (!connected || hostChanged || profileOpen || settingsOpen || notesOpen || notesBusy ||
+        machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen)
+      return 'Сначала закройте открытый экран или редактор.';
+    if (!current?.secretary && destination === 'notes') {
+      if (composer?.busyForUpdate() || !sessions.some(s => s.secretary)) return 'Вернитесь в основной чат, чтобы открыть его заметки.';
+      openSecretary();
+    }
+    if (callId) memoryCard = null;
+    else chatShortcut = null;
     if (voiceMode) setCallView(destination === 'calls' ? 'full' : 'ball');
     if (destination === 'notes') notesOpen = true;
     if (destination === 'chats') drawerOpen = true;
@@ -1418,7 +1431,9 @@
               <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          {#if memoryCard && !voiceMode && current?.secretary}
+          {#if chatShortcut && current?.secretary}
+            {#key chatShortcut}<OwnerCard onopen={openShortcut} card={chatShortcut} request={cmd=>connection.request(cmd)} close={()=>chatShortcut=null} calling={voiceMode}/>{/key}
+          {:else if memoryCard && !voiceMode && current?.secretary}
             {#key memoryCard}<OwnerCard onopen={openShortcut} card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
           {/if}
           <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

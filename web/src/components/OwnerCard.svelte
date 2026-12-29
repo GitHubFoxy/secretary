@@ -2,10 +2,11 @@
   import OwnerMemory from './OwnerMemory.svelte';
   import { nativeOnly } from '../call-route.js';
 
-  let {card,request,close,onopen}=$props();
-  const blocked = card.destination==='chat' && card.callId
+  let {card,request,close,onopen,calling=false}=$props();
+  let error=$state('');
+  const blocked = $derived(card.destination==='chat' && (calling || card.callId)
     ? 'Модель основного чата можно сменить после звонка.'
-    : card.destination==='calls' && nativeOnly ? 'В этой версии режим звонка задан заранее.' : '';
+    : card.destination==='calls' && nativeOnly ? 'В этой версии режим звонка задан заранее.' : '');
 </script>
 
 {#if card.type === 'ownerShortcut'}
@@ -13,10 +14,11 @@
     {#if blocked}
       <p class="flex-1">{blocked}</p>
     {:else}
-      <button class="min-h-11 flex-1 rounded-lg bg-neutral-100 px-3 font-medium text-neutral-950" onclick={()=>onopen(card.destination)}>{card.label}</button>
+      <button class="min-h-11 flex-1 rounded-lg bg-neutral-100 px-3 font-medium text-neutral-950" onclick={()=>error=onopen(card)}>{card.label}</button>
     {/if}
     <button class="min-h-11 px-2" onclick={close}>Закрыть</button>
   </section>
+  {#if error}<p role="status">{error}</p>{/if}
 {:else}
   <OwnerMemory {card} {request} {close}/>
 {/if}
