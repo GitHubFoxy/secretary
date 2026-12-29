@@ -236,3 +236,23 @@ test('revalidate the same history but always take the new queue, forget version 
   requests[2].resolve({messages:rows(6)});
   await fresh;
 });
+
+test('reconstruct the validated suffix, refresh the queue and forget versions on Host change', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({version:'a1',messages:rows(1,4,8)});
+  await open;
+  const sync = loader.sync();
+  expect(requests[1].query.pageVersion).toBe('a1');
+  requests[1].resolve({base:'a1',keep:2,messages:rows(11),queue:['new'],version:'a2'});
+  await sync;
+  expect(view.messages).toEqual(rows(1,4,8,11));
+  expect(view.queue).toEqual(['new']);
+  loader.reset();
+  view.messages = [];
+  const other = loader.open();
+  expect(requests[2].query.pageVersion).toBe('');
+  requests[2].resolve({messages:rows(9)});
+  await other;
+  expect(view.messages).toEqual(rows(9));
+});

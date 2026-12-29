@@ -42,7 +42,7 @@
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import { applySwitchReply, decisionLocks } from './model-switch.js';
-  import { previewSessions, sessionEdits } from './session-edits.js';
+  import { applySessionDelta, previewSessions, sessionEdits } from './session-edits.js';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
@@ -445,6 +445,7 @@
       cancelPowerLaunch();
       if (edits.size && !hostChanged) error = 'Связь прервалась. Сверим изменения после подключения.';
       sessionChanges.clear();
+      sessionRevision = undefined; repairing = false;
       drawerError = '';
       connectionEpoch++;
       pendingNodes = undefined;
@@ -584,7 +585,7 @@
       returnToChat = null;
       reportState = saved.reportState;
       history = saved.history.map(m => receipts.apply(selected, m));
-      historyLoader.reset(saved.position);
+      historyLoader.reset(saved.position, true);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
       historyLoaded = true;
@@ -592,11 +593,11 @@
       historyLoader.sync();
     } else {
       reportState = new Map();
-      historyLoader.reset();
+      historyLoader.reset(undefined, true);
       historyLoader.open();
     }
   }
-  let sessionsReceived = false;
+  let sessionsReceived = false, sessionRevision, repairing = false;
   function restoreSessionFromUrl() {
     if (!sessionsReceived) return;
     const requested = useSessionUrl ? sessionFromUrl() : null;
@@ -761,10 +762,24 @@
       revoked = msg.revoked ?? [];
       nodesReady = true;
     }
-    if (msg.type === 'sessions') {
-      sessions = msg.sessions;
+    if (msg.type === 'sessions' || msg.type === 'sessionDelta') {
+      const next = msg.type === 'sessions' ? msg.sessions : applySessionDelta(sessions, sessionRevision, msg);
+      if (!next) {
+        if (!repairing) {
+          repairing = true;
+          connection.request({type:'refreshSessions'}, 10000).catch(() => {
+            repairing = false;
+            if (connected) error = 'Не удалось обновить список чатов';
+          });
+        }
+        return;
+      }
+      repairing = false;
+      sessionRevision = msg.revision;
+      sessions = next;
+      sessionChanges.observe(sessions);
       drawerError = '';
-      decisions.sync(msg.sessions);
+      decisions.sync(sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();

@@ -22,6 +22,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
+import { sessionFeed } from './session-feed';
 import { validatePage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
@@ -72,7 +73,8 @@ let speechOwner: ((message: object) => void) | undefined;
 let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
-const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
+const feed = sessionFeed();
+const publishSessions = () => feed.publish(sessions.list());
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
@@ -214,9 +216,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    if (cmd.deltas === 1) feed.enable(send);
+    const before = Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined;
+    const page = chatPage(db, session.id, before, cmd.refreshCalls, !before && cmd.deltas === 1 ? 30 : 20);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...validatePage(page, cmd.pageVersion), queue:session.queue.list()};
+    return {...validatePage(page, cmd.pageVersion, cmd.deltas === 1 ? session.id : undefined), queue:session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -279,7 +283,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   ping: () => ({}),
-  refreshSessions: (_, send) => { send({type:'sessions', sessions:sessions.list()}); },
+  refreshSessions: (_, send) => { feed.full(send, sessions.list()); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
   create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
@@ -309,12 +313,13 @@ const server = Bun.serve({
       socket.send(JSON.stringify(nodesEvent()));
       socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
-      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
+      feed.full(socket.data as Client, sessions.list());
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
     },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      feed.close(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);

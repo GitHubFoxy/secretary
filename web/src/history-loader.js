@@ -7,10 +7,12 @@ export function createHistoryLoader({selected, history, target, request, setQueu
   let confirmed = false;
   let session = selected();
   const boundaries = new Map();
-  let generation = 0, timer, cached;
+  let generation = 0, timer;
+  // Never display another thread's cached page until this Host validates it.
+  const pagesBySession = new Map();
 
-  function reset(position) {
-    cached = undefined;
+  function reset(position, sameHost = false) {
+    if (!sameHost) pagesBySession.clear();
     generation++;
     clearTimeout(timer);
     resumeCursor = position ? history().at(-1)?.cursor : undefined;
@@ -45,15 +47,29 @@ export function createHistoryLoader({selected, history, target, request, setQueu
     const token = ++generation;
     const id = selected();
     const current = () => token === generation && selected() === id;
-    const previous = cached?.id === id ? cached : undefined;
+    const previous = pagesBySession.get(id);
     const read = (options = {}) => request({type:'read', id, ...options,
-      ...(!options.before && {pageVersion:previous?.version ?? ''})}, 15000);
+      ...(!options.before && {deltas:1, pageVersion:previous?.version ?? ''})}, 15000);
     function firstPage(page) {
       if (page.unchanged && previous && previous.version === page.version) {
         return {...previous, queue:page.queue};
       }
-      if (current()) cached = page.version ? {id, version:page.version, messages:page.messages,
-        refreshedCalls:page.refreshedCalls, hasMore:page.hasMore} : undefined;
+      if (page.base) {
+        if (!previous || previous.version !== page.base || !Number.isInteger(page.keep) ||
+            page.keep < 1 || page.keep > previous.messages.length) {
+          if (current()) pagesBySession.delete(id);
+          throw Error('Нужна полная история');
+        }
+        page = {...page, messages:[...previous.messages.slice(-page.keep), ...page.messages]};
+      }
+      if (current()) {
+        pagesBySession.delete(id);
+        if (page.version) {
+          if (pagesBySession.size >= 3) pagesBySession.delete(pagesBySession.keys().next().value);
+          pagesBySession.set(id, {version:page.version, messages:page.messages,
+            refreshedCalls:page.refreshedCalls, hasMore:page.hasMore});
+        }
+      }
       return page;
     };
     loading(mode);

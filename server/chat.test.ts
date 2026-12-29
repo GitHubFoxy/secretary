@@ -281,3 +281,16 @@ test('history validation covers changed content even when the last cursor does n
   expect(validatePage(page, first.version)).toMatchObject(page);
   expect(validatePage(page, undefined)).toEqual(page);
 });
+
+test('only an exact overlapping suffix can replace a full history window', () => {
+  const page = (...ids:number[]) => ({messages:ids.map(cursor => ({cursor,kind:'user' as const,text:'x'.repeat(1100)})),hasMore:true});
+  const first = validatePage(page(1,4,8), '', 9);
+  if (!('version' in first)) throw Error('missing version');
+  const next = page(4,8,11);
+  expect(validatePage(next, first.version, 9)).toMatchObject({base:first.version,keep:2,messages:[next.messages[2]]});
+  expect(validatePage(next, first.version, 10)).toMatchObject(next);
+  expect(validatePage(next, 'missing', 9)).toMatchObject(next);
+  expect(validatePage(page(11,12), first.version, 9)).toMatchObject(page(11,12));
+  next.messages[1].text += '!';
+  expect(validatePage(next, first.version, 9)).toMatchObject(next);
+});

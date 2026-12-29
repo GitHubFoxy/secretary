@@ -7,6 +7,26 @@ const { createHash } = require('node:crypto');
 const home = fs.mkdtempSync('/tmp/burst-');
 fs.symlinkSync(__dirname + '/fixtures/burst.py', home + '/claude');
 const url = 'http://127.0.0.1:38001';
+if (process.argv[2] === 'traffic') {
+  fs.mkdirSync(home + '/.secretary');
+  execFileSync(
+    'bun',
+    [
+      '-e',
+      `
+ import {openDatabase} from './server/database'
+ const db=openDatabase(process.env.HOME+'/.secretary/secretary.sqlite')
+ db.transaction(()=>{
+ for(let i=1;i<=32;i++) {
+ db.run("INSERT INTO sessions(id,parent_id,harness,model,folder,status,name) VALUES(?,?,'claude','opus','/tmp','idle',?)",[i,i<=2?null:2,'Тред '+i])
+ if(i===3||i===4)for(let j=1;j<=120;j++)db.run("INSERT INTO events VALUES(?,?,'2026-01-01')",[i,JSON.stringify({type:'user',message:{content:'Тред '+i+' запись '+j+' '+'план '.repeat(100)}})])
+ }
+ })()
+ `,
+    ],
+    { env: { ...process.env, HOME: home } },
+  );
+}
 const host = spawn(execFileSync('which', ['bun'], { encoding: 'utf8' }).trim(), ['server/index.ts'], {
   stdio: ['ignore', 'pipe', 'inherit'],
   env: {
@@ -156,10 +176,177 @@ async function checkUI(browser, token) {
   await page.close();
 }
 
+async function traffic(browser, token) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+  await page.context().addCookies([{ url, name: 'secretary', value: token }]);
+  await page.addInitScript(() => {
+    window.stats = [];
+    const WS = WebSocket;
+    window.WebSocket = class extends WS {
+      constructor(...args) {
+        super(...args);
+        window.ws = this;
+      }
+      set onmessage(f) {
+        super.onmessage = (e) =>
+          setTimeout(() => {
+            const m = JSON.parse(e.data);
+            stats.push([m.type, new TextEncoder().encode(e.data).length]);
+            if (m.type === 'reply' && m.requestId === window.lost) {
+              window.drops++;
+              return;
+            }
+            f(e);
+            if (m.type === 'reply' && m.requestId === window.read)
+              requestAnimationFrame(() => (window.loaded = performance.now()));
+          }, 80);
+      }
+      send(raw) {
+        const m = JSON.parse(raw);
+        stats.push(['>' + m.type, new TextEncoder().encode(raw).length]);
+        if (m.type === 'read') window.read = m.requestId;
+        if (m.type === window.drop) {
+          window.lost = m.requestId;
+          window.drop = null;
+        }
+        setTimeout(() => {
+          if (this.readyState === 1) super.send(raw);
+        }, 80);
+      }
+    };
+    window.drops = 0;
+  });
+  page.setDefaultTimeout(6000);
+  page.on('pageerror', (err) => console.error(err.message));
+  await page.goto(url);
+  await page.waitForFunction(() => window.loaded);
+  await delay(500);
+  const start = () =>
+    page.evaluate(() => {
+      stats.length = 0;
+      window.loaded = 0;
+      window.begin = performance.now();
+    });
+  const result = async (mode, ms) => {
+    await delay(250);
+    console.log(
+      JSON.stringify({
+        mode,
+        ms,
+        ...(await page.evaluate(() => ({
+          saving: document.body.textContent.includes('Сохраняем…'),
+          n: stats.length,
+          b: stats.reduce((n, f) => n + f[1], 0),
+          frames: stats.map((f) => f[0]),
+        }))),
+      }),
+    );
+  };
+  const first = new Set();
+  const go = async (id) => {
+    await start();
+    await page.evaluate((id) => {
+      history.pushState(null, '', '/?session=' + id);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, id);
+    await page.waitForFunction(
+      (id) => window.loaded && document.body.textContent.includes('Тред ' + id + ' запись 120 '),
+      id,
+    );
+    const ms = await page.evaluate(() => Math.round(performance.now() - begin));
+    await result(first.has(id) ? 'worker' : 'long', ms);
+    first.add(id);
+  };
+  const cdp = await page.context().newCDPSession(page);
+  const sleep = async (i) => {
+    await page.context().setOffline(true);
+    await page.evaluate(() => ws.close());
+    await page.getByText('Нет связи', { exact: true }).first().waitFor();
+    await start();
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' });
+    sql(
+      "INSERT INTO events VALUES(3,'" +
+        JSON.stringify({ type: 'user', message: { content: 'После сна ' + i } }) +
+        "','2026-01-01')",
+    );
+    const wake = performance.now();
+    await page.context().setOffline(false);
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' });
+    await page.waitForFunction((i) => window.loaded && document.body.textContent.includes('После сна ' + i), i);
+    await result('resume', Math.round(performance.now() - wake));
+  };
+  for (let i = 0; i < Number(process.argv[3] || 20); i++) {
+    await go(3);
+    if (i + 1 < Number(process.argv[3] || 20)) {
+      await page.goto(url);
+      await page.waitForFunction(() => window.loaded);
+      await delay(250);
+      first.clear();
+    }
+  }
+  await go(4);
+  for (let i = 0; i < Number(process.argv[3] || 20); i++) {
+    await go(3);
+    await sleep(i);
+    await go(4);
+  }
+  await page.goto(url);
+  await page.locator('#message').waitFor();
+  await delay(500);
+  for (let i = 0; i < Number(process.argv[3] || 20); i++) {
+    const text = 'Тест ' + i;
+    await page.locator('#message').fill(text);
+    await start();
+    const ms = await page.evaluate(
+      async ({ text, i }) => {
+        if (i === 0) window.drop = 'send';
+        window.begin = performance.now();
+        document.querySelector('[aria-label="Отправить"]').click();
+        await new Promise((resolve) => {
+          function poll() {
+            if ([...document.querySelectorAll('[data-message]')].some((n) => n.textContent.includes(text))) resolve();
+            else requestAnimationFrame(poll);
+          }
+          requestAnimationFrame(poll);
+        });
+        return Math.round(performance.now() - begin);
+      },
+      { text, i },
+    );
+    await page.getByText('OK-' + text, { exact: true }).waitFor();
+    await result('send', ms);
+  }
+  await page.getByRole('button', { name: 'Список сессий' }).click();
+  await delay(250);
+  await start();
+  const hide = await page.evaluate(async () => {
+    window.drop = 'visibility';
+    const b = document.querySelector('[aria-label^="Скрыть сессию Тред 2 "]');
+    const t = performance.now();
+    b.click();
+    await new Promise((resolve) => {
+      function poll() {
+        if (!b.isConnected) resolve();
+        else requestAnimationFrame(poll);
+      }
+      requestAnimationFrame(poll);
+    });
+    return Math.round(performance.now() - t);
+  });
+  await result('hide', hide);
+  assert.equal(await page.evaluate(() => drops), 2);
+  assert.equal(sql('select hidden from sessions where id=2'), '1');
+  assert.equal(
+    sql("select count(*) from events where session_id=1 and json_extract(json,'$.type')='user'"),
+    String(Number(process.argv[3] || 20)),
+  );
+  await page.close();
+}
 async function run(browser) {
   await started;
   const token = require('node:crypto').randomBytes(32).toString('hex');
   sql("insert into devices values ('" + createHash('sha256').update(token).digest('hex') + "')", 'auth');
+  if (process.argv[2] === 'traffic') return traffic(browser, token);
   if (process.argv[2] === 'ui') return checkUI(browser, token);
   for (let j = 1; j <= 16; j++) {
     const event = JSON.stringify({ type: 'user', message: { content: 'Пример ' + j + ' ' + 'план '.repeat(60) } });

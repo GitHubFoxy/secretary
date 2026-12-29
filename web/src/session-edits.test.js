@@ -1,5 +1,5 @@
 import {expect, test} from 'bun:test';
-import {sessionEdits, previewSessions} from './session-edits.js';
+import {sessionEdits, previewSessions, applySessionDelta} from './session-edits.js';
 
 function setup() {
   const requests = [], errors = [];
@@ -46,4 +46,27 @@ test('old ACK cannot remove a new edit after reconnect, timeout requests a snaps
   expect(render({id:2}).saving).toBeUndefined();
   expect(refreshed()).toBe(1);
   expect(requests).toHaveLength(2);
+});
+
+test('a missing revision or an unknown session needs a fresh snapshot', () => {
+  const rows = [{id:2}, {id:3}];
+  const changed = [{id:2,hidden:true}];
+  expect(applySessionDelta(rows,1,{revision:2,changed})).toEqual([...changed,rows[1]]);
+  expect(applySessionDelta(rows,1,{revision:3,changed})).toBeNull();
+  expect(applySessionDelta(rows,1,{revision:2,changed:[{id:7}]})).toBeNull();
+});
+
+test('confirmed visibility releases a lost ACK without undoing a later edit', async () => {
+  const {state, requests, errors, render} = setup();
+  const original = {id:2, hidden:true};
+  const action = state.submit(hide);
+  state.observe([original]);
+  expect(render(original)).toBe(original);
+  const restore = state.submit({...hide, hidden:false});
+  requests[0].reject({uncertain:true});
+  await action;
+  expect(render(original)).toMatchObject({saving:true,hidden:false});
+  expect(errors).toHaveLength(0);
+  requests[1].resolve({});
+  await restore;
 });

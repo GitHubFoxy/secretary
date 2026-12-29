@@ -380,8 +380,8 @@ export function chatHistory(db: Database, sessionId: number, limit: number, afte
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {
-  const messages = recentMessages(db, sessionId, 21, 'chat', before);
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, limit = 20) {
+  const messages = recentMessages(db, sessionId, limit + 1, 'chat', before);
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
@@ -391,15 +391,32 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
+  return {messages: messages.slice(-limit), hasMore: messages.length > limit, ...(refreshedCalls.length && {refreshedCalls})};
 }
 
-// Validate the entire projection, including edits and receipts with unchanged cursors.
-// The queue is sent separately on every read.
-export function validatePage(page: ReturnType<typeof chatPage>, known: unknown) {
+// Keep fingerprints only. Losing this bounded cache just costs one full read.
+// Cursors need not be consecutive: other threads and filtered events share the sequence.
+const windows = new Map<string, {session:number; hashes:string[]}>();
+const digest = (json:string) => new Bun.CryptoHasher('sha256').update(json).digest('hex');
+
+export function validatePage(page: ReturnType<typeof chatPage>, known: unknown, session?: number) {
   if (typeof known !== 'string') return page;
   const json = JSON.stringify(page);
   if (json.length < 1024) return page;
-  const version = new Bun.CryptoHasher('sha256').update(json).digest('hex');
-  return known === version ? {unchanged:true, version} : {...page, version};
+  const version = digest(json);
+  if (known === version) return {unchanged:true, version};
+  if (session !== undefined) {
+    const old = windows.get(known);
+    const hashes = page.messages.map(row => digest(JSON.stringify(row)));
+    if (windows.size >= 128) windows.delete(windows.keys().next().value!);
+    windows.set(version, {session, hashes});
+    if (old?.session === session && hashes.length) {
+      const start = old.hashes.indexOf(hashes[0]);
+      const keep = old.hashes.length - start;
+      if (start >= 0 && keep <= hashes.length && old.hashes.slice(start).every((hash,i) => hash === hashes[i])) {
+        return {...page, base:known, keep, messages:page.messages.slice(keep), version};
+      }
+    }
+  }
+  return {...page, version};
 }
