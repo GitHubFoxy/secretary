@@ -61,7 +61,7 @@ function canLaunch(item: Message, failures: number | null, mode: Selection) {
 export class MessageQueue {
   private items: Message[];
 
-  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false, parentId: number | null = null) {
+  constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
     // A legacy interrupted queue has no receipt proving why launch stopped.
     if (interruptedOnHost) {
       db.query('UPDATE pending_messages SET launch_failures = ? WHERE session_id = ? AND launch_failures IS NULL').run(legacyInterrupted, sessionId);
@@ -81,7 +81,7 @@ export class MessageQueue {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
       const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
-      if (saved.ownerRoute === undefined && parentId === SECRETARY_ID && item.route === ReportRoute.Parent && fromOwner(item))
+      if (sessionId !== SECRETARY_ID && item.route === ReportRoute.Parent && fromOwner(item))
         item.route = ReportRoute.Owner;
       return item;
     });

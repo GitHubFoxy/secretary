@@ -88,7 +88,9 @@ for (const scenario of ['Secretary','Specialist','delegated']) {
     try {
       if (delegated) sessions.sendToSpecialist(s.id,'LONG',{delegated:true});
       else s.send('LONG',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
-      const gate = s.enqueueReport('gate');
+      const gate = scenario === 'Specialist'
+        ? s.send('gate',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{})!
+        : s.enqueueReport('gate').id;
       await until(()=>wire().length===2);
       s.enqueueReport('R1');
       task(1);
@@ -100,7 +102,7 @@ for (const scenario of ['Secretary','Specialist','delegated']) {
       // The client lost its reply and repeats the identical photo command.
       owner(2);
       writeFileSync(join(folder,'release'),'');
-      await until(()=>s.deliveryStatus(gate.id)==='accepted');
+      await until(()=>s.deliveryStatus(gate)==='accepted');
       if (delegated) expect(wire()).toHaveLength(2);
       else await until(()=>s.clientReceipt(keys[3]).delivery==='accepted');
       if (main) await until(()=>s.queue.length===0);
@@ -150,5 +152,41 @@ test('обрыв Codex до ACK фото не повторяет его и не 
   expect(rows('steer.log').map(row=>row.input[0].text)).toEqual(['EOF']);
   expect(rows('calls.log').map(row=>row.text)).toEqual(['LONG','O2','M1','R1']);
   expect(s.queue.length).toBe(0);
+  db.close();
+},20000);
+
+test('четыре личных ответа Specialist остаются у владельца, Secretary получает только отчёт задания', async()=>{
+  const folder=join(root,'private');
+  mkdirSync(folder);
+  const db=openDatabase(':memory:');
+  const reports:string[]=[];
+  const sessions=new Sessions(db,{
+    turns:{codex:codexTurn,claude:async(options,text)=>{
+      reports.push(text.split('] ').at(-1)!);
+      options.onDispatching();
+      options.onAccepted();
+      options.onEvent({type:'result',result:'NO_REPLY'});
+      return true;
+    }},
+    checkModel:async()=>{},onChange(){},onEvent(){},
+  });
+  db.run("INSERT INTO sessions (id,parent_id,harness,model,folder,status) VALUES (1,NULL,'claude','test',?,'idle')",[folder]);
+  sessions.load(folder);
+  const s=await sessions.create({folder,parentId:1,harness:'codex',model:'test',reasoning:null});
+  const markers=['PRIVATE-1','PRIVATE-2','PRIVATE-3','PRIVATE-4'];
+  const idle=()=>s.info.status==='idle' && !s.queue.length && sessions.get(1).info.status==='idle';
+  for (const text of markers) {
+    s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    await until(idle);
+  }
+  sessions.sendToSpecialist(s.id,'TASK-ONLY',{delegated:true});
+  await until(idle);
+  const inputs=readFileSync(join(folder,'calls.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line).text);
+  const answers=sessions.chatHistory(s.id,30).map(m=>m.text).filter(text=>text?.startsWith('ANSWER '));
+  expect(inputs).toEqual([...markers,'TASK-ONLY']);
+  expect(answers).toEqual(inputs.map(text=>'ANSWER '+text));
+  expect(reports).toEqual(['ANSWER TASK-ONLY']);
+  const rpc=readFileSync(join(folder,'rpc.log'),'utf8').trim().split('\n').map(line=>JSON.parse(line).method);
+  expect(rpc).toEqual(['thread/start','thread/resume','thread/resume','thread/resume','thread/start']);
   db.close();
 },20000);

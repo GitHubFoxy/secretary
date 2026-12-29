@@ -3644,7 +3644,7 @@ test('браузер: приоритетное уточнение не выте�
 test('браузер: отмена предыдущего сообщения на Node разблокирует уточнения без нового ввода', async () => {
   const {create, calls} = machines();
   const remote = await create({nodeId:'n'});
-  remote.send('A');
+  remote.send('A', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
   calls[0].start();
   const received:string[] = [];
   calls[0].options.onSteer!(async (text, dispatch) => {
@@ -4610,4 +4610,41 @@ test('явный маршрут поручения Secretary сохраняет 
   restored.calls[0].answer('итог');
   await tick();
   expect(restored.calls[1].text).toContain('] итог');
+});
+
+for (const parentId of [1,null]) test('личный steer и поручение возобновляют только свой контекст после рестарта, parent='+parentId,async()=>{
+  const {db,sessions,create,calls}=setup();
+  const s=await create({parentId});
+  const owner=(target:Session,text:string)=>target.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  owner(s,'PRIVATE-A');
+  calls[0].start();
+  const received:string[]=[];
+  calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();received.push(text);return 'accepted';});
+  sessions.sendToSpecialist(s.id,'TASK-A',{delegated:true});
+  owner(s,'PRIVATE-B');
+  await tick();
+  expect(received).toEqual(['PRIVATE-B']);
+  calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(calls[1].text).toBe('TASK-A');
+  expect(calls[1].options.resumeId).toBeNull();
+  calls[1].start();
+  calls[0].options.onEvent({type:'result',result:'LATE-PRIVATE'});
+  calls[1].answer('TASK-RESULT');
+  await tick();
+  expect(calls[2].text).toContain('] TASK-RESULT');
+  calls[2].start();
+  calls[2].answer('NO_REPLY');
+  await tick();
+  const next=setup(Database.deserialize(db.serialize()));
+  const restored=next.sessions.get(s.id);
+  owner(restored,'PRIVATE-C');
+  expect(next.calls[0].options.resumeId).toBe('thread-1');
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-END');
+  await tick();
+  next.sessions.sendToSpecialist(s.id,'TASK-B',{delegated:true});
+  expect(next.calls[1].options.resumeId).toBe('thread-2');
+  expect(next.calls[1].text).toBe('TASK-B');
+  expect(next.sessions.chatHistory(1,30).filter(m=>m.kind==='report').map(m=>m.text)).toEqual(['TASK-RESULT']);
 });
