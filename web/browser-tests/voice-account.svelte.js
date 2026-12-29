@@ -10,12 +10,13 @@ export async function checkVoiceAccount() {
   const host = 'fixture';
   const secret = 'fixture-only-123';
   let active = false, hostConfigured = false;
+  let account = 'voice-openai/' + crypto.randomUUID() + '/';
   const realtime = realtimeTransport(async cmd => {
     requests.push(cmd.type);
     if (cmd.type === 'voiceAccount') return new Promise((resolve,reject) => pending.push({cmd,resolve,reject}));
-    if (cmd.type === 'realtimeModels') return {models:hostConfigured ? [{id:'host',voices:['a']}] : active ? [{id:'native',voices:['a','b']}] : []};
+    if (cmd.type === 'realtimeModels') return {models:hostConfigured ? [{id:'host',voices:['a']}] : active ? [{id:account+'native',voices:['a','b']}] : []};
     if (cmd.type === 'cascadeCatalog') return {
-      asr:[{id:'host-asr'}], llm:hostConfigured ? [{id:'voice-pag/one'}] : [{id:'one'},{id:'two'}], tts:active ? [{id:'tts',voices:['c','d']}] : [],
+      asr:[{id:'host-asr'}], llm:hostConfigured ? [{id:'voice-pag/one'}] : [{id:'one'},{id:'two'}], tts:active ? [{id:account+'tts',voices:['c','d']}] : [],
     };
     throw Error('Unexpected request');
   });
@@ -110,7 +111,17 @@ export async function checkVoiceAccount() {
     await click('Сменить ключ');
     field().value=secret;
     await click('Заменить ключ');
+    const previous = savedRoute(host);
+    account = 'voice-openai/' + crypto.randomUUID() + '/';
     await answer(take('connect','e'),true,'replaced');
+    check(visible('Сохранённый выбор недоступен') && button('Native').disabled, 'Старые модели недоступны');
+    check(savedRoute(host).id.tts===previous.id.tts && savedRoute(host).other.id===previous.other.id, 'Смена ключа не меняет выбор');
+    await click('Cascade');
+    check(savedRoute(host).id.tts===account+'tts', 'Повторный выбор Cascade');
+    await select('Модель Native','native');
+    await frame();
+    check(savedRoute(host).id===account+'native', 'Повторный выбор Native');
+    await click('Cascade');
     hostConfigured=true;
     window.confirm=()=>false;
     await click('Отключить');
@@ -120,7 +131,7 @@ export async function checkVoiceAccount() {
     await answer(take('disconnect','replaced'),false,'f');
     check(!button('PAG') && visible('PAG · через Host'),'PAG доступен только через Host');
     check(button('Native').disabled && button('Cascade').disabled,'Нет автоматической замены недоступного маршрута');
-    check(savedRoute(host).other.id==='native','Сохранённый Native остаётся до ручной замены');
+    check(savedRoute(host).other.id===account+'native','Сохранённый Native остаётся до ручной замены');
     await select('Модель Native','host');
     await frame();
     check(savedRoute(host).id==='host','Модель Host после отключения');
