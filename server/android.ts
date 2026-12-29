@@ -38,14 +38,15 @@ const packageSchema = {
   target:{type:'string',maxLength:maxPackageLength,pattern:packageName.source,description:'Точное имя пакета. В v3 только из installed. В v4 не угадывай и не перебирай пакеты.'},
 };
 
-type Registration = {id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
+type Registration = {turn?:AbortSignal; id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
 
 export class AndroidActions {
+  private ended = new WeakMap<AbortSignal,string>();
   private devices = new Map<Send, Registration>();
   private pending = new Map<Send, {id:string, allowed?:()=>boolean, finish:(status:string, data?:object) => void}>();
 
   register(send: Send, installed: unknown, protocol:unknown = 1, allApps?:unknown) {
-    this.remove(send);
+    this.remove(send, 'revoked');
     if (protocol === 4) {
       if (allApps !== true || !Array.isArray(installed) || installed.length !== 0)
         throw Error('Для Android v4 нужны allApps: true и пустой installed');
@@ -86,11 +87,12 @@ export class AndroidActions {
   private claim(device:Send, current:Registration, turn:AbortSignal | undefined) {
     const revoke = () => {
       if (this.devices.get(device) !== current) return;
-      this.remove(device);
+      this.remove(device, 'revoked');
       device({type:'android_revoke',registration:current.id});
     };
     // An accepted owner request can be restricted or already interrupted.
     if (!turn || turn.aborted) return revoke();
+    current.turn = turn;
     current.release ??= current.control?.claim(turn,revoke);
   }
 
@@ -102,7 +104,9 @@ export class AndroidActions {
     return this.devices.get(send)?.id;
   }
 
-  remove(send: Send) {
+  remove(send: Send, reason: 'revoked'|'disconnected' = 'disconnected') {
+    const turn = this.devices.get(send)?.turn;
+    if (turn && !turn.aborted) this.ended.set(turn, reason);
     this.devices.get(send)?.release?.();
     this.devices.delete(send);
     this.pending.get(send)?.finish('disconnected');
@@ -139,6 +143,7 @@ export class AndroidActions {
     };
     if (action === 'capabilities') {
       return {
+        ...(!current && turn && this.ended.has(turn) ? {reason:this.ended.get(turn)} : {}),
         devices:this.devices.size, installed, ...(allApps && {allApps:true}), actions:availableActions.slice(), permission:'AccessibilityService',
         available, busy:!!device && this.pending.has(device), registration:available ? current.id : undefined,
         protocol:current?.protocol, access:available ? access : {capabilities:[],permissions:[]},

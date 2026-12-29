@@ -27,6 +27,7 @@ private val legacy = listOf(
 
 @CapacitorPlugin(name = "AndroidActions")
 class AndroidActionsPlugin : Plugin() {
+    private var scan: MenuScan? = null
     private var dialog: AlertDialog? = null
     private var pending: PluginCall? = null
     private var service: ActionService? = null
@@ -48,6 +49,7 @@ class AndroidActionsPlugin : Plugin() {
     }
 
     private fun revoke() {
+        scan?.cancel()
         val active = service ?: return
         service = null
         token = null
@@ -65,6 +67,7 @@ class AndroidActionsPlugin : Plugin() {
 
     override fun handleOnPause() {
         // The socket lives in the background WebView while the selected app is in front.
+        scan?.paused()
         if (pending != null) revoke()
         super.handleOnPause()
     }
@@ -89,7 +92,41 @@ class AndroidActionsPlugin : Plugin() {
 
     @PluginMethod
     fun controlInfo(call: PluginCall) {
-        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28))
+        call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28)
+            .put("menuScan", Build.VERSION.SDK_INT >= 34))
+    }
+
+    @PluginMethod
+    fun cancelMenu(call: PluginCall) = activity.runOnUiThread {
+        scan?.cancel()
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun scanMenu(call: PluginCall) = activity.runOnUiThread {
+        if (Build.VERSION.SDK_INT < 34 || scan != null || service != null || MainActivity.resumed !== activity)
+            return@runOnUiThread call.reject("Сначала завершите управление и откройте Secretary на Android 14 или новее")
+        host = HostAddress.get(activity)
+        val active = ActionService.current
+        if (!trusted() || active == null || !active.unlocked())
+            return@runOnUiThread call.reject("Включите «Действия Secretary» в специальных возможностях")
+        val pkg = if (BuildConfig.CONTROL_LAB) "sample.catalog" else SelectedApp.ROSTICS
+        val app = SelectedApp.resolve(activity, pkg)
+            ?: return@runOnUiThread call.reject("Установите официальное приложение Rostic’s")
+        bridge.removeWebViewListener(navigation)
+        bridge.addWebViewListener(navigation)
+        val prefs = activity.getSharedPreferences("host", 0)
+        prefs.registerOnSharedPreferenceChangeListener(preferences)
+        val reader = MenuScan(activity, active, app, ::trusted) { reason, items ->
+            scan = null
+            prefs.unregisterOnSharedPreferenceChangeListener(preferences)
+            host = null
+            call.resolve(JSObject().put("reason", reason).put("items", JSArray(items.map {
+                JSObject().put("name", it.first).put("price", it.second)
+            })))
+        }
+        scan = reader
+        reader.confirm()
     }
 
     @PluginMethod
@@ -190,11 +227,12 @@ class AndroidActionsPlugin : Plugin() {
         val expires = call.getLong("expires")
         val command = ControlCommand(call.getString("action").orEmpty(), call.getString("screen"),
             call.getString("element"), call.getString("text"))
-        fun blocked() = call.resolve(JSObject().put("status", "blocked"))
+        fun blocked(reason: String = "authorization") = call.resolve(JSObject().put("status", "blocked").put("reason", reason))
         val key = call.getString("target") ?: return@runOnUiThread blocked()
         if (active == null || grant == null || grant != call.getString("token") || !trusted() ||
             id.isNullOrBlank() || id.length > 128 || expires == null || consumed.size >= 4096 ||
-            !consumed.add(id) || expires <= System.currentTimeMillis()) return@runOnUiThread blocked()
+            !consumed.add(id)) return@runOnUiThread blocked()
+        if (expires <= System.currentTimeMillis()) return@runOnUiThread blocked("expired")
 
         val apps = allApps
         val target = if (apps == null) {
@@ -207,9 +245,10 @@ class AndroidActionsPlugin : Plugin() {
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
         fun canLeave(pkg: String): Boolean = pkg == activity.packageName ||
             (apps?.canLeave(pkg) ?: allowed.any { it.pkg == pkg && available(it) })
-        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements ->
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements, reason ->
             if (status == "verified") apps?.verified(key)
             val result = JSObject().put("status", status)
+            if (reason != null) result.put("reason", reason)
             if (screen != null) {
                 result.put("screen", screen)
                 result.put("elements", JSArray(elements.map {
