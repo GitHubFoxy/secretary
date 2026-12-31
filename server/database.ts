@@ -87,6 +87,8 @@ export function openDatabase(path: string) {
   db.run(`CREATE TRIGGER IF NOT EXISTS remember_deleted_event AFTER DELETE ON events BEGIN
     UPDATE deleted_event_max SET id = OLD.rowid WHERE id < OLD.rowid;
   END`);
+  db.run('CREATE TABLE IF NOT EXISTS interrupt_receipts (session_id INTEGER NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(session_id,request_id)) WITHOUT ROWID');
+  db.run('CREATE TRIGGER IF NOT EXISTS remove_interrupt_receipts AFTER DELETE ON sessions BEGIN DELETE FROM interrupt_receipts WHERE session_id=OLD.id; END');
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');

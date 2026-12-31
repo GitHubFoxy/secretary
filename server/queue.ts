@@ -25,7 +25,7 @@ function priority(item: Message) {
   return item.jobUntil ? 3 : item.urgent ? 0 : item.mode === 'steer' && !item.ownerInput ? 1 : 2;
 }
 
-export type Message = { jobUntil?: number; isolated?: boolean; receivedAt?: number; ownerInput?: boolean; route: ReportRoute; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { jobUntil?: number; isolated?: boolean; receivedAt?: number; stopReply?: boolean; ownerInput?: boolean; route: ReportRoute; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
@@ -72,7 +72,7 @@ export class MessageQueue {
       if (!saved.launching && !row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      return { ownerInput:saved.ownerInput === true, route: reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      return { stopReply:saved.stopReply===true, ownerInput:saved.ownerInput === true, route: reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
     });
     this.items.sort((a,b) => priority(a) - priority(b));
     // In flight at load time means Secretary died after handing these to a harness: they must not be sent again.
@@ -110,6 +110,11 @@ export class MessageQueue {
     let changed = false;
     for (const item of batch) if (this.items.includes(item) && !item.delivering) { item.delivering = true; changed = true; }
     if (changed) this.publishQueue();
+  }
+
+  // The flag follows only this pending input through a restart or launch retry.
+  stopReply(item: Message) {
+    this.db.run("UPDATE pending_messages SET images=json_set(images,'$.stopReply',json('true')) WHERE id=? AND session_id=?", [item.id,this.sessionId]);
   }
 
   release(batch: Message[]) {
@@ -177,6 +182,13 @@ export class MessageQueue {
     const group = eligible[0]?.item.system ? eligible.slice(0, 1) : eligible.filter(entry => !entry.item.system);
     const deadline = group.reduce((latest, entry) => Math.max(latest, Math.min(entry.retryAt ?? 0, this.expiry(entry.item.id) ?? Infinity)), 0);
     return { items: group.map(entry => entry.item), delay: Math.max(0, deadline - Date.now()) };
+  }
+
+  interruptedLaunch(item: Message) {
+    const attempts = this.launchState(item).used;
+    if (!attempts || retryDelay(attempts) === undefined) return false;
+    this.saveFailure(item.id,attempts,Date.now(),0,'interrupted');
+    return true;
   }
 
   recordFailure(batch: Message[], error?: unknown) {

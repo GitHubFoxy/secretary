@@ -4383,6 +4383,160 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   db.close();
 });
 
+for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп ответа сохраняет A и отдельный B · '+stage,async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  const a=crypto.randomUUID(), b=crypto.randomUUID();
+  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  send('A',a);
+  const first=calls[0];
+  first.options.onSessionId('test-A');
+  if(stage!=='waiting') first.options.onDispatching();
+  if(stage==='accepted') first.options.onAccepted();
+  expect(s.interrupt('red')).toBe(true);
+  expect(first.options.interrupt.aborted).toBe(stage!=='waiting');
+  send('B',b);
+  send('A',a); send('B',b);
+  if(stage==='waiting') first.options.onDispatching();
+  if(stage!=='accepted') first.options.onAccepted();
+  expect(first.options.interrupt.aborted).toBe(true);
+  expect(db.query('SELECT * FROM active_turns').all()).toHaveLength(0);
+  first.answer('поздний ответ A'); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].start(); calls[1].answer('ответ B'); await tick();
+  expect(history(s)).toEqual(['user A','user B']);
+  expect(JSON.stringify(s.events())).not.toContain('поздний ответ A');
+  expect(JSON.stringify(s.events())).toContain('ответ B');
+  expect(pending(db)).toBe(0);
+});
+
+test('стоп ответа сохраняется после перезапуска до отправки',async()=>{
+  const {db,sessions}=setup();
+  sessions.get(1).send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  sessions.get(1).interrupt('red');
+  const next=setup(db);
+  next.sessions.resumePending();
+  await tick();
+  expect(next.calls.map(c=>c.text)).toEqual(['A']);
+  next.calls[0].start();
+  expect(next.calls[0].options.interrupt.aborted).toBe(true);
+  next.calls[0].end(false);await tick();
+  expect(history(next.sessions.get(1))).toEqual(['user A']);
+});
+
+test('явная остановка отправки отменяет A даже после стопа ответа',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  s.interrupt('red'); s.stop();
+  expect(calls[0].options.stop.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  expect(history(s)).toEqual(['cancelled A']);
+  expect(pending(db)).toBe(0);
+});
+
+test('стоп ответа сохраняет A во время проверки маршрута', async () => {
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  const gate=Promise.withResolvers<null>();
+  Object.assign(s,{switches:{pending:()=>null,source:()=>undefined,requiresRoute:()=>true,check:()=>gate.promise}});
+  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  expect(calls).toHaveLength(0);
+  expect(s.interrupt('red')).toBe(true);
+  Object.assign(s,{switches:undefined});
+  s.send('B',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  gate.resolve(null);
+  calls[0].start();
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  calls[1].start(); calls[1].end(true); await tick();
+  expect(history(s)).toEqual(['user A','user B']);
+});
+
+test('стоп ответа сохраняет неопределённость при потере ACK без повтора A', async () => {
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  const a=crypto.randomUUID();
+  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  send('A',a);
+  s.interrupt('red');
+  send('B',crypto.randomUUID());
+  calls[0].options.onSessionId('test-A');
+  calls[0].options.onDispatching();
+  await tick();
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  send('A',a);
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  calls[1].start(); calls[1].end(true); await tick();
+  expect(history(s)).toEqual(['delivery_uncertain A','user B']);
+});
+
+test('повтор остановки A не прерывает B даже после восстановления Session',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('A');calls[0].start();
+  expect(s.interrupt('stop-A')).toBe(true);
+  calls[0].end(false);await tick();
+  s.send('B');calls[1].start();
+  expect(s.interrupt('stop-A')).toBe(false);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].answer('ответ B');await tick();
+  const recovered=setup(db);
+  const reopened=recovered.sessions.get(1);
+  reopened.send('C');recovered.calls[0].start();
+  expect(reopened.interrupt('stop-A')).toBe(false);
+  expect(recovered.calls[0].options.interrupt.aborted).toBe(false);
+  recovered.calls[0].answer('ответ C');await tick();
+});
+
+test('стоп ответа ограничивает зависание до передачи A и сохраняет порядок A B',async()=>{
+  const saved=harnessTiming.interruptDeadlineMs;
+  harnessTiming.interruptDeadlineMs=40;
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  try {
+    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    send('A');
+    const hung=calls[0];
+    hung.options.stop.addEventListener('abort',()=>hung.end(false),{once:true});
+    expect(s.interrupt('stop-A')).toBe(true);
+    send('B');
+    for (let i=0; i<100 && calls.length<2; i++) await Bun.sleep(5);
+    expect(hung.options.stop.aborted).toBe(true);
+    expect(()=>hung.options.onDispatching()).toThrow();
+    expect(calls.map(c=>c.text)).toEqual(['A','A']);
+    calls[1].start();calls[1].end(false);await tick();
+    expect(calls[2].text).toBe('B');
+    calls[2].start();calls[2].answer('ответ B');await tick();
+    expect(history(s)).toEqual(['user A','user B']);
+    expect(pending(db)).toBe(0);
+  } finally {harnessTiming.interruptDeadlineMs=saved;s.stop()}
+});
+
+test('стоп ответа при исчерпанном бюджете запусков явно завершает недоставку A и освобождает B',async()=>{
+  const saved=harnessTiming.interruptDeadlineMs;
+  harnessTiming.interruptDeadlineMs=40;
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  try {
+    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    send('A');
+    db.run("UPDATE pending_messages SET images=json_set(images,'$.launchCount',3)");
+    calls[0].options.stop.addEventListener('abort',()=>calls[0].end(false),{once:true});
+    s.interrupt('stop-A');
+    send('B');
+    for(let i=0;i<100 && calls.length<2;i++) await Bun.sleep(5);
+    expect(calls.map(c=>c.text)).toEqual(['A','B']);
+    expect(s.events().some(e=>e.type==='error' && e.message.includes('не отправлено'))).toBe(true);
+    calls[1].start();calls[1].answer('ответ B');await tick();
+    expect(history(s)).toEqual(['cancelled A','user B']);
+    expect(pending(db)).toBe(0);
+  } finally {harnessTiming.interruptDeadlineMs=saved;s.stop()}
+});
+
 test('Чистый чат — адресный ответ, вложение и отказ без подстановки внутреннего финала', async () => {
   const {db,sessions,calls} = setup();
   sessions.setExperimentalMode(true);
@@ -4549,4 +4703,38 @@ for (const outcome of ['crash','empty','fallback']) test('Чистый чат �
     expect(received).toHaveLength(2);
     if(calls[1]){calls[1].start();main.replyToUser('Ответ');calls[1].answer('итог');await tick()}
   } finally {db.close()}
+});
+
+for (const stage of ['waiting','dispatched','accepted'] as const) test('Чистый чат — повтор стопа сохраняет A и отдельный B · '+stage,async()=>{
+  const {db,sessions,calls}=setup();
+  sessions.setExperimentalMode(true);
+  const s=sessions.get(1);
+  const a=crypto.randomUUID(), b=crypto.randomUUID();
+  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  send('A',a);
+  const first=calls[0];
+  first.options.onSessionId('test-A');
+  if(stage!=='waiting') first.options.onDispatching();
+  if(stage==='accepted') first.options.onAccepted();
+  expect(s.interrupt('red')).toBe(true);
+  expect(first.options.interrupt.aborted).toBe(stage!=='waiting');
+  send('B',b);
+  send('A',a); send('B',b);
+  if(stage==='waiting') first.options.onDispatching();
+  if(stage!=='accepted') first.options.onAccepted();
+  expect(first.options.interrupt.aborted).toBe(true);
+  expect(db.query('SELECT * FROM active_turns').all()).toHaveLength(0);
+  first.answer('поздний ответ A'); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].start();
+  expect(s.interrupt('red')).toBe(false);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  s.replyToUser('ответ B');
+  calls[1].answer('внутренний финал B'); await tick();
+  expect(chatPage(db,1,undefined,undefined,true).messages.map(m=>m.text)).toEqual(['A','B','ответ B']);
+  expect(history(s)).toEqual(['user A','user B']);
+  expect(JSON.stringify(s.events())).not.toContain('поздний ответ A');
+  expect(JSON.stringify(s.events())).toContain('ответ B');
+  expect(pending(db)).toBe(0);
 });

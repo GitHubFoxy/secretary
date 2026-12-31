@@ -27,7 +27,7 @@ import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTran
 import { outsideSummaryPilot } from './search';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
-import type { Turn, TurnOptions } from './harness';
+import { harnessTiming, type Turn, type TurnOptions } from './harness';
 import { nodeImages, validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
@@ -86,7 +86,9 @@ type ActiveTurn = {
   // Interrupted for an urgent message: the queue goes on without idle status or a report to the parent.
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
-  userInterrupt?: { requestId?: string };
+  dispatchDeadline?: Timer;
+  launchExpired?: boolean;
+  userInterrupt?: { requestId?: string; keepInput?: boolean };
   todoKey?: string;
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string };
@@ -533,7 +535,7 @@ export class Session {
       if (this.switchOffer) this.recheckSwitch();
       else if (this.probing) {
         this.checking++;
-        this.probing = false;
+        this.probing = undefined;
         this.setStatus('interrupted');
         this.queue.publishQueue();
       }
@@ -632,7 +634,7 @@ export class Session {
       throw Error('Подключите Node с поддержкой изображений и повторите отправку');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
-      mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
+      mode = this.turn.userInterrupt || this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
     if (ownerInput && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
       this.revokeAndroidAccess();
@@ -778,16 +780,54 @@ export class Session {
     if (urgent) { this.clearCheckpoint(); this.turn.restarting = true; this.turn.interrupt.abort(); }
   }
 
+  private canKeepInput(item: Message) {
+    return item.ownerInput && !!item.clientMessageId && !item.voice && !item.isolated && !item.system && this.row.node_id === null;
+  }
+
+  private limitStoppedLaunch(turn: ActiveTurn) {
+    turn.dispatchDeadline = setTimeout(() => {
+      if (this.turn !== turn || turn.delivery !== 'waiting' || turn.stop.signal.aborted) return;
+      turn.launchExpired = true;
+      turn.stop.abort();
+    }, harnessTiming.interruptDeadlineMs);
+    turn.dispatchDeadline.unref();
+  }
+
   interrupt(requestId?: string) {
+    if (requestId && this.db.query('SELECT 1 FROM interrupt_receipts WHERE session_id=? AND request_id=?').get(this.id,requestId)) return false;
+    const remember = () => {
+      if (requestId) this.db.run('INSERT INTO interrupt_receipts VALUES (?,?)',[this.id,requestId]);
+    };
     const turn = this.turn;
-    if (!turn || turn.userInterrupt) return false;
+    if (!turn) {
+      const item = this.probing;
+      if (!item || item.stopReply || !this.queue.has(item) || !this.canKeepInput(item)) return false;
+      this.db.transaction(() => {remember(); this.queue.stopReply(item)})();
+      item.stopReply = true;
+      this.revokeAndroidAccess();
+      if (requestId) this.publish({type:'interrupt_result',requestId,outcome:'ended'});
+      return true;
+    }
+    if (turn.userInterrupt) return false;
+    const item = turn.items[0];
+    const keepInput = turn.items.length === 1 && !turn.voice && !turn.pilot && this.canKeepInput(item);
     const afterCommit: (() => void)[] = [];
     this.db.transaction(() => {
+      remember();
       this.reports.discard(turn.reportId);
       this.clearCheckpoint();
-      if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
+      if (keepInput && turn.delivery === 'waiting') this.queue.stopReply(item);
+      else if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
     })();
-    turn.userInterrupt = { requestId };
+    turn.userInterrupt = { requestId, keepInput };
+    if (keepInput) {
+      this.revokeAndroidAccess();
+      if (turn.delivery === 'waiting') {
+        item.stopReply = true;
+        this.limitStoppedLaunch(turn);
+        return true;
+      }
+    }
     for (const apply of afterCommit) apply();
     turn.interrupt.abort();
     return true;
@@ -940,7 +980,7 @@ export class Session {
   }
 
   private checking = 0;
-  private probing = false;
+  private probing?: Message;
   harnessRetry?: { retryAt:number|null; attempt:number|null };
   get switchOffer() { return this.switches?.pending(this.id)?.offer ?? null; }
 
@@ -962,7 +1002,7 @@ export class Session {
   private async next(mode: Selection = 'next') {
     this.cancelRetry();
     if (!this.queue.length) return;
-    this.probing = false;
+    this.probing = undefined;
     const token = ++this.checking;
     const pending = this.switchOffer;
     const { items, delay } = this.queue.select(pending ? 'next' : mode, pending?.queueId);
@@ -986,9 +1026,9 @@ export class Session {
       const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
         !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
         !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
-      this.probing = true;
+      this.probing = item;
       const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
-      if (token === this.checking) this.probing = false;
+      if (token === this.checking) this.probing = undefined;
       if (!result) return;
       if (!valid()) {
         if ('release' in result) result.release();
@@ -1066,6 +1106,10 @@ export class Session {
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
+    if (items.length === 1 && items[0].stopReply) {
+      turn.userInterrupt = {keepInput:true};
+      this.limitStoppedLaunch(turn);
+    }
     const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const frames = !!acceptAndroid?.frames;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
@@ -1181,7 +1225,7 @@ export class Session {
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
         onSteer: frames || localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
-          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
+          if (this.turn === turn && !turn.userInterrupt && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
         onModel: (model,reasoning) => {
@@ -1195,6 +1239,7 @@ export class Session {
           this.row.harness_session_id = id;
         },
         onDispatching: () => {
+          if (turn.launchExpired) throw Error('Истёк срок запуска до отправки');
           if (hint && (turn.mismatch || !turn.learning?.valid())) throw Error('Контекст процедуры изменился');
           if (this.turn !== turn || turn.delivery !== 'waiting') {
             if (selection) throw Error('Повторная отправка запрещена');
@@ -1207,8 +1252,12 @@ export class Session {
               turn.interrupt.signal.aborted || turn.stop.signal.aborted || this.revoked ||
               (substitute && this.switchOffer?.state !== 'switching')))
             throw Error('Разовый маршрут не подтверждён');
+          clearTimeout(turn.dispatchDeadline);
           this.queue.inFlight(items);
           turn.delivery = 'dispatched';
+          // Local adapters write immediately after this callback. Start the interrupt
+          // deadline after that write, even if the acknowledgement never arrives.
+          if (turn.userInterrupt?.keepInput) queueMicrotask(() => turn.interrupt.abort());
         },
         onAccepted: () => {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
@@ -1219,13 +1268,14 @@ export class Session {
               this.db.run('INSERT OR REPLACE INTO active_turns(session_id,substitute_id) VALUES(?,?)',[this.id,items[0].id]);
               writeEvent(this.db,this.id,{type:'substitute_accepted',queueId:items[0].id,model:target.model});
             }
-            if (!review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!turn.userInterrupt && !review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           },items[0]?.id,review);
           turn.inbox.recordAccepted(items);
           turn.delivery = 'accepted';
-          acceptAndroid?.(this.androidTurn);
+          if (turn.userInterrupt?.keepInput) turn.interrupt.abort();
+          else acceptAndroid?.(this.androidTurn);
           if (substitute) {
             this.row.harness_session_id = null;
             this.switches?.changed();
@@ -1239,6 +1289,7 @@ export class Session {
           this.publish({type:'agent_preview', text});
         },
         onEvent: event => {
+          if (turn.userInterrupt?.keepInput) return;
           if (frames) {
             event = frameEvent(event);
             if (!event) return;
@@ -1384,6 +1435,7 @@ export class Session {
         } else this.emit(event);
       }
     }
+    clearTimeout(turn.dispatchDeadline);
     await turn.inbox.close();
     if (speechTarget && !localReply) this.publish({ type: 'speech_end', interrupted: !completed || turn.interrupt.signal.aborted || turn.stop.signal.aborted });
     // A final answer can precede a failed turn/completed or a transport error.
@@ -1423,8 +1475,15 @@ export class Session {
 
   private finish(turn: ActiveTurn, completed: boolean, failure?: unknown, awaitingCodexEnd = false) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
-    if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
+    if ((turn.userInterrupt && !turn.userInterrupt.keepInput) || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
     // Anything still pending after the turn ended did not reach the harness and goes back to waiting.
+    if (turn.launchExpired && this.queue.has(turn.items[0])) {
+      const retry = this.queue.interruptedLaunch(turn.items[0]);
+      if (!retry) {
+        this.queue.drop(turn.items,'cancelled');
+        this.emit({type:'error', clientMessageIds:[turn.items[0].clientMessageId], message:'Не удалось запустить агента. Сообщение не отправлено.'});
+      }
+    }
     this.queue.release(turn.items);
     if (!completed && turn.delivery === 'accepted' && this.runningSince !== undefined &&
         (turn.interrupt.signal.aborted || turn.stop.signal.aborted)) {
@@ -1498,7 +1557,7 @@ export class Session {
       return;
     }
     if (launchFailed && !this.stopped && this.row.node_id === null) {
-      this.queue.recordFailure(turn.items, turn.limit ? {quota:true} : this.switchOffer?.state === 'switching' ? {blocked:true} : failure);
+      if (!turn.launchExpired) this.queue.recordFailure(turn.items, turn.limit ? {quota:true} : this.switchOffer?.state === 'switching' ? {blocked:true} : failure);
       const { items, delay } = this.queue.select('retry');
       if (items.length) this.scheduleRetry(items, delay);
       if (this.switchOffer?.state === 'switching') this.switches?.block(this.id);
