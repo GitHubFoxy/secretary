@@ -10,11 +10,16 @@ function experimental(db:Database) {
 
 // A journal entry predating replySource is already confirmed. Only new
 // registrations in experimental mode need proof of an explicit tool call.
-function visible(event:any, requireTool=false) {
+function visible(event:any, mode:'standard'|'legacy'|'tool') {
+  if (mode==='standard' && event?.type==='owner_reply' && !event.voice && !event.service &&
+      ['intro','failure'].includes(event.replySource)) {
+    const text=ownerReplyText(event.text);
+    return text ? {text:markdownText(text),tool:false} : undefined;
+  }
   if (!event || event.service || event.voice || event.callId != null || event.delegationIntro ||
       event.internalAnswer || event.report || event.reportId || event.is_error || event.parent_tool_use_id) return;
   const tool = event.type === 'owner_reply' && event.replySource === 'tool';
-  if (!tool && (requireTool || event.replySource !== undefined)) return;
+  if (!tool && (mode==='tool' || event.replySource !== undefined)) return;
   const source = ownerReplyText(agentAnswer(event));
   if (!source) return;
   const text = markdownText(source);
@@ -28,8 +33,12 @@ function readEvent(db:Database,cursor:number) {
 }
 
 function legacyThrough(db:Database) {
-  if (!experimental(db)) return Number.MAX_SAFE_INTEGER;
+  if (!experimental(db)) return null;
   return Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
+}
+
+function policy(cursor:number, legacy:number|null) {
+  return legacy===null ? 'standard' : cursor>legacy ? 'tool' : 'legacy';
 }
 
 function *unread(db:Database,after:number,through:number) {
@@ -39,14 +48,14 @@ function *unread(db:Database,after:number,through:number) {
     SELECT cursor,json FROM chat_replies r JOIN events e ON e.rowid=r.cursor AND e.session_id=r.session_id
     WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
   for (const {cursor,json} of rows.iterate(SECRETARY_ID,after,through)) {
-    const reply = visible(JSON.parse(json),cursor>legacy);
+    const reply = visible(JSON.parse(json),policy(cursor,legacy));
     if (reply) yield {cursor,...reply};
   }
 }
 
 // Event cursors are immutable. Keep only the visibility bit for currently
 // unread replies, so each read receipt need not reparse the entire backlog.
-const counted = new WeakMap<Database,{legacy:number; bits:Map<number,boolean>}>();
+const counted = new WeakMap<Database,{legacy:number|null; bits:Map<number,boolean>}>();
 
 export function unreadCounts(db: Database) {
   const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen=0 AND session_id<>? GROUP BY session_id').values(SECRETARY_ID);
@@ -57,7 +66,7 @@ export function unreadCounts(db: Database) {
   const current = new Map<number,boolean>();
   let count=0;
   for (const {cursor} of db.query<{cursor:number},[number]>('SELECT cursor FROM chat_replies WHERE session_id=? AND seen=0').all(SECRETARY_ID)) {
-    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor),cursor>legacy);
+    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor),policy(cursor,legacy));
     current.set(cursor,allowed);
     if (allowed) count++;
   }
@@ -178,7 +187,8 @@ function registerable(db:Database,{cursor,sessionId}:Reply) {
   if (sessionId !== SECRETARY_ID) return true;
   if (db.query('SELECT 1 FROM secretary_replies WHERE cursor=?').get(cursor)) return false;
   const event = readEvent(db,cursor);
-  const reply = visible(event,experimental(db));
+  const strict = experimental(db);
+  const reply = visible(event,strict?'tool':'standard');
   if (!reply?.tool) return !!reply;
   // Do not collapse identical answers to separate requests.
   return !db.query(`SELECT 1 FROM secretary_replies r JOIN events e ON e.rowid=r.cursor

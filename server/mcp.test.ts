@@ -1212,7 +1212,7 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   const child = await sessions.create({folder:'/tmp', parentId:1, harness:'claude', model:'m', reasoning:null});
   expect((await callTool(child.id, 'reply_to_user', {text:'нет'})).isError).toBe(true);
   expect((await reply(' **ответ** ')).isError).toBe(false);
-  expect(delivered).toEqual([{type:'secretary_reply', text:'ответ', cursor:expect.any(Number)}]);
+  expect(delivered).toEqual([{type:'secretary_reply', replySource:'tool', text:'ответ', cursor:expect.any(Number)}]);
   await reply('**ответ**');
   calls[0].answer('внутренний финал');
   await Bun.sleep(0);
@@ -1439,7 +1439,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   sessions.resumePending(node.id);
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered).toMatchObject([{text:'Сейчас разберусь.'}]);
+  expect(delivered).toMatchObject(mode ? [] : [{text:'Сейчас разберусь.'}]);
   expect(calls[2].text).toContain(`[report #${mac.id} codex /Users/test] pong`);
   calls[2].start();
   calls[2].answer('NO_REPLY');
@@ -1451,7 +1451,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   await Bun.sleep(0);
   expect(calls).toHaveLength(4);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
-  expect(delivered).toHaveLength(1);
+  expect(delivered).toHaveLength(mode ? 0 : 1);
 });
 
 for (const mode of [false,true]) test('делегирование с NO_REPLY оставляет один ответ в истории, режим reply_to_user='+mode, async()=>{
@@ -1475,13 +1475,13 @@ for (const mode of [false,true]) test('делегирование с NO_REPLY о
     turn.options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
     turn.end(true);
     await Bun.sleep(0);
-    expect(delivered).toHaveLength(index);
+    expect(delivered).toHaveLength(mode ? 0 : index);
   }
   const visible = () => chatPage(db,1).messages.filter(m=>m.kind==='agent' && !m.progress);
   const messages = visible();
   expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Сейчас разберусь.'));
   expect(visible()).toEqual(messages);
-  expect(messages.map(m=>m.cursor)).toEqual(delivered.map(m=>m.cursor));
+  expect(delivered.map(m=>m.cursor)).toEqual(mode ? [] : messages.map(m=>m.cursor));
   expect(new Set(messages.map(m=>m.cursor)).size).toBe(2);
 });
 
@@ -1502,7 +1502,7 @@ for (const mode of [false,true]) test('делегирование не дубл�
   await callTool(1,'send',{id:child.data.id,message:'уточнение'});
   calls[2].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Сейчас разберусь.']);
   expect(sessions.chatHistory(1,20).filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Сейчас разберусь.']);
 });
 
@@ -1555,7 +1555,7 @@ for (const mode of [false, true]) test('сбой и промежуточный N
     turn.options.onEvent({method:'turn/completed', params:{turn:{status}}});
     turn.end(scenario !== 'abort');
     await Bun.sleep(0);
-    expect(delivered.map(m => m.text)).toEqual(Array(['commentary','failed','abort'].indexOf(scenario)+1).fill('Сейчас разберусь.'));
+    expect(delivered.map(m => m.text)).toEqual(mode ? [] : Array(['commentary','failed','abort'].indexOf(scenario)+1).fill('Сейчас разберусь.'));
   }
 });
 test('после забывания факта read скрывает старый контекст и в raw, сохраняя новые события', async () => {
@@ -2097,7 +2097,7 @@ for (const mode of [false, true]) test('одна реплика до send, по�
   expect((await begin('NO_REPLY')).isError).toBe(true);
   expect((await begin('Checking.')).data).toEqual({delivered:true});
   await begin('Again.');
-  expect(delivered.map(m=>m.text)).toEqual(['Checking.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Checking.']);
   expect(calls).toHaveLength(1);
   const args = {name:'One',folder:'/tmp',message:'do it',mode:'follow_up',clientMessageId:crypto.randomUUID()};
   const first = await callTool(1,'send',args);
@@ -2125,7 +2125,7 @@ for (const mode of [false,true]) test('скрытое «Передал» не с
   if (mode) await callTool(1,'reply_to_user',{text:'Передал'});
   calls[0].answer('Уже передал');
   await Bun.sleep(0);
-  expect(delivered.at(-1)?.text).toBe('Специалист #2 — ошибка отправки.');
+  expect(delivered.at(-1)?.text).toBe(mode ? undefined : 'Специалист #2 — ошибка отправки.');
   main.send('повтори');
   calls[1].start();
   expect((await callTool(1,'send',args)).isError).toBe(true);
@@ -2134,7 +2134,7 @@ for (const mode of [false,true]) test('скрытое «Передал» не с
   expect((await callTool(1,'send',args)).isError).toBe(false);
   calls[1].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
 });
 
 test('просьба через steer во время отчёта разрешает начальную реплику только после принятия', async () => {
@@ -2174,7 +2174,7 @@ for (const mode of [false,true]) test('координация: свободны�
   expect(main.info.status).toBe('idle');
   expect(sessions.get(specialist).info.status).toBe('idle');
   expect(calls).toHaveLength(3);
-  expect(delivered.map(m=>m.text)).toEqual(["Проверю шапку."]);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ["Проверю шапку."]);
 
   main.send('Только яркость');
   calls[3].start();
