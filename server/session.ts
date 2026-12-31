@@ -88,7 +88,7 @@ type ActiveTurn = {
   userInterrupt?: { requestId?: string };
   todoKey?: string;
   context?: TurnContext;
-  replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
+  replies?: { token: string; sent: Set<string>; pending?: string };
   reportId?: string;
   evidence?: number;
   ownerEvidence?: {cursor:number; text:string};
@@ -370,18 +370,20 @@ export class Session {
     if (this.id !== SECRETARY_ID || !turn?.replies || turn.delivery !== 'accepted' ||
         turn.stop.signal.aborted || turn.interrupt.signal.aborted) throw new Error('Нет активного хода Secretary');
     const text = ownerReplyText(input);
-    turn.replies.rejected = extraFields ? text : undefined;
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (repeatedIntro(turn, text) || turn.replies.sent.has(text)) return { delivered: true };
     turn.replies.pending = text;
-    this.commitOwnerReply(turn, text);
+    this.commitOwnerReply(turn, text, 'tool');
     return { delivered: true };
   }
 
-  private commitOwnerReply(turn: ActiveTurn, text: string, intro = false) {
+  private commitOwnerReply(turn: ActiveTurn, text: string, replySource: 'tool' | 'intro' | 'fallback' | 'failure') {
+    const intro = replySource === 'intro';
     const { voice } = turn;
-    const event = { type: 'owner_reply', text, ...(intro && {delegationIntro:true}), ...(voice && {voice}) };
+    const clientMessageIds = replySource === 'fallback' || replySource === 'failure'
+      ? turn.items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []) : [];
+    const event = { type: 'owner_reply', text, replySource, ...(clientMessageIds.length && {clientMessageIds}), ...(intro && {delegationIntro:true}), ...(voice && {voice}) };
     const {cursor, batch} = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       const batch = voice ? undefined : flushReplies(this.db, {cursor, sessionId:this.id, seen:false});
@@ -414,7 +416,7 @@ export class Session {
         ? (/[а-яё]/iu.test(turn.inbox.acceptedOwner?.text ?? turn.items[0].text) ? 'Сейчас разберусь.' : "I'll look into it.")
         : ownerReplyText(input);
       if (!text || text.length > 120 || /[\r\n]/.test(text)) throw new Error('Нужна одна короткая реплика');
-      this.commitOwnerReply(turn, text, true);
+      this.commitOwnerReply(turn, text, 'intro');
     }
     return { delivered: true };
   }
@@ -1241,7 +1243,7 @@ export class Session {
           const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;
-          if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
+          if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'agent_files' || event.type === 'secretary_reply') return;
           if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
           const retry = event.params?.update?._meta?.['opencode/retry'];
           if (retry || (event.method === 'error' && event.params?.willRetry)) {
@@ -1319,9 +1321,10 @@ export class Session {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
-          const useFinal = !replies.sent.size || turn.answer === replies.rejected;
-          const fallback = (useFinal && turn.answer) || replies.pending;
-          if (fallback) this.replyToUser(fallback);
+          if (replies.pending) this.replyToUser(replies.pending);
+          else if (!replies.sent.size && turn.answer && !repeatedIntro(turn, turn.answer)) {
+            this.commitOwnerReply(turn, turn.answer, 'fallback');
+          }
         }
       }
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
@@ -1378,7 +1381,7 @@ export class Session {
       for (const label of turn.delegationErrors.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
       const summary = [...counts].map(([label, count]) =>
         count === 1 ? label + '.' : label + ' (×' + count + ').');
-      try { this.commitOwnerReply(turn, summary.join(' ')); }
+      try { this.commitOwnerReply(turn, summary.join(' '), 'failure'); }
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
     }
     try {

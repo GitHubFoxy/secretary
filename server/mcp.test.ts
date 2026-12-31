@@ -1231,7 +1231,7 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   db.run('DROP TRIGGER fail');
   calls[1].answer('запасной ответ');
   await Bun.sleep(0);
-  expect(agents()).toEqual(['**ответ**', 'запасной ответ']);
+  expect(agents()).toEqual(['**ответ**', 'ответ']);
   expect(delivered).toHaveLength(2);
 
   main.send('ещё раз');
@@ -1248,7 +1248,7 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   expect(delivered.every(e => Number.isSafeInteger(e.cursor))).toBe(true);
 });
 
-test('после успешной отправки финал восстанавливает только отклонённую часть ответа', async () => {
+test('после успешной отправки финал не обходит отказ инструмента', async () => {
   const { server, sessions, calls, callTool, delivered } = setup();
   servers.push(server);
   sessions.setExperimentalMode(true);
@@ -1260,9 +1260,9 @@ test('после успешной отправки финал восстанав
     calls[i].answer(final);
     await Bun.sleep(0);
   }
-  expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 2', 'часть 1']);
+  expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 1']);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
-    .toEqual(['часть 1', 'часть 2', 'часть 1']);
+    .toEqual(['часть 1', 'часть 1']);
 });
 
 test('HTTP и внутренний Secretary используют общие схемы и проверяют маршрут квитанций', async () => {

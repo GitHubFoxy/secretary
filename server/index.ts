@@ -25,7 +25,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { cleanMessage, ownerQueue, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -102,7 +102,11 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
-    const message = chatMessage(event, time, session.id, db);
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (clean && event.type === 'agent_preview') return;
+    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:ownerQueue(event.items)});
+    const raw = chatMessage(event, time, session.id, db);
+    const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
     if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
       message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
     }
@@ -227,10 +231,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
-    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list()};
+    return {...page,queue: clean ? ownerQueue(session.queue.list()) : session.queue.list()};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);

@@ -106,6 +106,9 @@ export function openDatabase(path: string) {
   })();
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
   db.query('INSERT OR IGNORE INTO reply_host VALUES (1, ?)').run(randomUUID());
+  // Only pre-upgrade events can qualify as untagged historical replies.
+  db.run('CREATE TABLE IF NOT EXISTS owner_chat_migration (id INTEGER PRIMARY KEY CHECK(id=1), through_cursor INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO owner_chat_migration SELECT 1, coalesce(max(rowid),0) FROM events');
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
   // Existing rows belong exclusively to Secretary. No replay of historical thread events.
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
