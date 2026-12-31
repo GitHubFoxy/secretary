@@ -10,9 +10,15 @@ type Edit = {token:string; scope:string; epoch:number; key:string; version:numbe
 
 function parse(input:string) {
   const text=input.trim().replace(salutation,'').replace(/[.!?…]+$/u,'').trim();
-  const suffix=/^(.+?)(?:[,;.!—]\s*|\s+)(?:и )?запомни это$/iu.exec(text) ??
-    /^(.+?)[,;.!—]\s*(?:и )?запомни$/iu.exec(text);
-  if(suffix && !/(?:^|\s)не$/iu.test(suffix[1])) return {action:'save', body:suffix[1].trim()};
+  const suffix=/(?:[,;.!—]\s*|\s+)(?:и\s+)?(?:пожалуйста[, ]+)?запомни(?:\s+это)?(?:[, ]+пожалуйста)?$/iu.exec(text);
+  if (suffix) {
+    const body=text.slice(0,suffix.index).trim();
+    if (/(?:^|[\s,])не$/iu.test(body)) return;
+    if (body && !/^запомни(?=$|[\s,:])/iu.test(body)) {
+      if (/\?\s*$/u.test(input) || /^(?:как |переведи |объясни |он сказал|она сказала|в отч[её]те |цитата|пример:|\[)/iu.test(body)) return;
+      return {action:'save',body};
+    }
+  }
   const m=/^(запомни|сохрани в памяти|покажи (?:мою )?память|покажи[,]? что (?:ты )?запомнил|покажи (?:факты|записи) из памяти|что ты помнишь обо мне|забудь|удали из памяти|поправь в памяти|исправь в памяти|поправь(?= это на )|исправь(?= это на )|измени в памяти|отмени изменение памяти)(?=$|[\s,:])[, :]*(.*)$/isu.exec(text);
   if(!m) return;
   const action=/^отмени/iu.test(m[1])?'cancel':/^(покажи|что)/iu.test(m[1])?'show':
@@ -47,6 +53,16 @@ export class OwnerMemory {
   preview(peer:Peer,text:string,callId?:string,reply?:(text:string)=>void,signal?:AbortSignal) {
     const cmd=parse(text);
     if(!cmd) return;
+    return this.prepare(peer,text,cmd,callId,reply,signal);
+  }
+
+  // Text selected in chat is data. Never interpret it as a command, key or reference.
+  selected(peer:Peer,input:unknown) {
+    if(typeof input!=='string' || !safe(input.trim())) throw Error('Выберите один короткий факт без цитат и секретов.');
+    return this.prepare(peer,input,{action:'literal',body:input.trim()});
+  }
+
+  private prepare(peer:Peer,text:string,cmd:{action:string;body:string},callId?:string,reply?:(text:string)=>void,signal?:AbortSignal) {
     const previous=this.previous.get(peer);
     this.previous.delete(peer);
     const pending=this.edits.get(peer);
@@ -60,28 +76,34 @@ export class OwnerMemory {
       return {message:facts.length?'Показываю записи на экране.':'В памяти пока нет записей.',
         rows:facts.map(({key,value})=>({key,value}))};
     }
-    let body=cmd.body.replace(/^что\s+/iu,'');
+    const clarify=()=>({clarify:true,message:'Что именно запомнить? Выберите нужное сообщение в чате или уточните правило.'});
+    const literal=cmd.action==='literal';
+    let body=literal ? cmd.body : cmd.body.replace(/^что\s+/iu,'');
     const recent=this.latest.get(peer);
-    if(cmd.action!=='save' && /^это(?=$|\s)/iu.test(body)) {
+    if(!literal && cmd.action!=='save' && /^это(?=$|\s)/iu.test(body)) {
       if(!recent || recent.callId!==callId || recent.until<Date.now() ||
         !facts.some(f=>f.key===recent.key && f.version===recent.version))
         return notice('Уточните название записи. Скажите «Покажи память».');
       body=body.replace(/^это/iu,()=>recent.key);
     }
-    if(/^это$/iu.test(body)) {
+    if(cmd.action==='save' && /^(?:это|это навсегда|мо[её] последнее сообщение)$/iu.test(body)) {
       if(!previous || previous.callId!==callId || previous.epoch!==this.access.afterEvent(1) || previous.until<Date.now())
-        return notice('Какой факт запомнить? Скажите «Запомни» и сам факт.');
+        return clarify();
       body=previous.text;
     }
+    if ((cmd.action==='save' || literal) && (!body ||
+        /^(?:(?:вот |именно )?(?:это|так|вот так|что|пожалуйста)|(?:(?:мо[её]|тво[её]|мой|твой) )?(?:предыдущ\p{L}+|последн\p{L}+) (?:сообщение|реплику|ответ|просьбу))$/iu.test(body) ||
+        /(?:^|\s)(?:делай|делать|повторяй|повторять|поступай|говори|пиши)\s+(?:так|это|этого)(?=$|[\s,.!])/iu.test(body)))
+      return clarify();
     if(!safe(body) || /^(?:что|это|всё|все|всё подряд)$/iu.test(body) || /[«»"“”`<>\r\n]/u.test(text)) return notice('Нужен один факт без цитат, секретов и вложений.');
-    const pair=/^(.+?)\s*(?::(?!\d)|=)\s*(.+)$/u.exec(body) ??
+    const pair=literal ? null : /^(.+?)\s*(?::(?!\d)|=)\s*(.+)$/u.exec(body) ??
       (cmd.action==='edit' ? /^(.+?)\s+на\s+(.+)$/iu.exec(body) : null);
     const edit=cmd.action==='edit', forget=cmd.action==='forget';
     if(edit && !pair) return notice('Например, «Поправь в памяти цвет на синий».');
     const named=pair && (edit || /[:=]/.test(body)) && !forget;
     // Never leave an obsolete personal value in the indexed key after correction.
     let key=(named ? pair[1] : body).trim();
-    if(!named && cmd.action==='save') {
+    if(!named && (literal || cmd.action==='save')) {
       const keys=new Set(facts.map(f=>norm(f.key)));
       let i=1;
       while(keys.has('факт '+i)) i++;

@@ -146,6 +146,7 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
+  private memoryOffers = new WeakMap<Message, import('./owner-memory').Peer>();
   private direct = new WeakMap<Message, AndroidGrant | undefined>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -255,6 +256,22 @@ export class Session {
       turn.interrupt.signal.addEventListener('abort', revoke, {once:true});
     }
     return turn.android.signal;
+  }
+
+  get memoryOfferRequested() {
+    const items=this.turn?.items;
+    return items?.length===1 && this.memoryOffers.has(items[0]);
+  }
+
+  proposeMemory(text:unknown) {
+    const item=this.acceptedItem;
+    const peer=item && this.memoryOffers.get(item);
+    if (!peer || !item || this.id!==SECRETARY_ID || this.requestSource!==item.id || this.turn?.userInterrupt)
+      throw Error('Нужна прямая просьба владельца предложить запись.');
+    this.memoryOffers.delete(item);
+    const card=this.facts.ownerMemory.selected(peer,text);
+    peer({type:'ownerMemory',...card});
+    return {saved:false, message:card.message};
   }
 
   get requestSource() {
@@ -689,6 +706,8 @@ export class Session {
         !voice && !callId && !independentVoice) {
       const reserve = direct && typeof ownerInput === 'object'
         ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+      if (direct && /^(?:пожалуйста[, ]+)?(?:предложи|подготовь) (?:запись|карточку) (?:в память|для памяти)(?: по (?:предыдущему (?:ответу|сообщению)|нашей беседе))?[.!]?$/iu.test(text.trim()))
+        this.memoryOffers.set(message,direct);
       this.direct.set(message,reserve);
     } else if (peer && typeof ownerInput === 'object') {
       this.androidActions?.prepareTurn(peer,ownerInput.androidRegistration)?.(undefined);

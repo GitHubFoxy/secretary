@@ -307,3 +307,35 @@ test('Быстрый доступ · только на устройстве от
     expect(a.facts.ownerFacts().facts).toHaveLength(0);
   } finally { a.db.close(); }
 });
+
+test('Память · просьба с отсылкой не попадает исполнителю и не становится пустым правилом', async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  try {
+    const s=a.sessions.get(1);
+    const id=crypto.randomUUID();
+    for(let i=0;i<2;i++) s.send('не делай так больше никогда запомни',[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    await Bun.sleep(10);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({type:'ownerMemory',clarify:true});
+    expect(cards[0].token).toBeUndefined();
+    expect(JSON.stringify(s.events())).not.toMatch(/делай так|Ответ на запрос/);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { a.db.close(); }
+});
+
+test('Память · начало и конец без пунктуации, запреты и контекст',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{};
+  try {
+    for(const text of ['запомни отвечай кратко','отвечай кратко запомни','отвечай кратко и запомни это','Отвечай кратко, пожалуйста запомни','Запомни, что отвечай кратко']){
+      expect(api.preview(peer,text)?.value?.toLowerCase()).toBe('отвечай кратко');
+    }
+    for(const text of ['не запомни','отвечай кратко не запомни','Не надо это запоминать','«отвечай кратко запомни»','[report #1] отвечай кратко запомни','Он сказал запомни','как сказать запомни?', 'Не запомни это','Переведи слово запомни'])
+      expect(api.preview(peer,text)?.token).toBeUndefined();
+    for(const text of ['Запомни не делай так больше','не делай так больше никогда запомни','вот это запомни','Запомни предыдущую реплику','Запомни это навсегда','запомни']){
+      expect(api.preview(peer,text)).toMatchObject({clarify:true});
+    }
+    api.rememberInput(peer,'Мне удобны короткие ответы');
+    expect(api.preview(peer,'Это запомни')?.value).toBe('Мне удобны короткие ответы');
+    expect(api.preview(peer,'не запускай обновление ночью запомни')?.value).toBe('не запускай обновление ночью');
+  } finally {a.db.close();}
+});
