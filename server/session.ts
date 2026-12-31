@@ -383,7 +383,7 @@ export class Session {
     const intro = replySource === 'intro';
     const { voice } = turn;
     const clientMessageIds = replySource === 'fallback' || replySource === 'failure'
-      ? turn.items.flatMap(item => item.clientMessageId ? [item.clientMessageId] : []) : [];
+      ? turn.inbox.ownerMessageIds : [];
     const event = { type: 'owner_reply', text, replySource, ...(clientMessageIds.length && {clientMessageIds}), ...(intro && {delegationIntro:true}), ...(voice && {voice}) };
     const {cursor, batch} = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
@@ -1223,6 +1223,7 @@ export class Session {
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           },items[0]?.id,review);
+          turn.inbox.recordAccepted(items);
           turn.delivery = 'accepted';
           acceptAndroid?.(this.androidTurn);
           if (substitute) {
@@ -1344,7 +1345,10 @@ export class Session {
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
           if (replies.pending) this.replyToUser(replies.pending);
           else if (!replies.sent.size && turn.answer && !repeatedIntro(turn, turn.answer)) {
-            this.commitOwnerReply(turn, turn.answer, 'fallback');
+            // The final can race a dispatched clarification's acknowledgement.
+            await turn.inbox.close();
+            if (!turn.interrupt.signal.aborted && !turn.stop.signal.aborted && !replies.sent.size)
+              this.commitOwnerReply(turn, turn.answer, 'fallback');
           }
         }
       }
@@ -1410,7 +1414,7 @@ export class Session {
     if (turn.replies && turn.delivery === 'accepted' && !turn.voice && !turn.returnPrimary &&
         !turn.userInterrupt && !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
       const failed = !completed || turn.terminalFailure || awaitingCodexEnd || turn.limit;
-      const ids = turn.items.flatMap(item => item.clientMessageId && !item.system ? [item.clientMessageId] : []);
+      const ids = turn.inbox.ownerMessageIds;
       if (ids.length && !turn.replies.sent.size && (failed || !turn.ownerFiles))
         this.emit({type:'owner_response_status', clientMessageIds:ids, failed:!!failed});
     }

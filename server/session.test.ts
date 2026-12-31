@@ -4509,3 +4509,34 @@ test('Чистый чат — из смешанного сообщения Claud
     expect(chatPage(db,1,undefined,undefined,true).messages.map(m=>m.text)).toEqual(['Запрос']);
   } finally {db.close()}
 });
+
+for (const outcome of ['crash','empty','fallback']) test('Чистый чат — статус включает принятые steer до последнего ACK: '+outcome,async()=>{
+  const {db,sessions,calls}=setup();
+  sessions.setExperimentalMode(true);
+  const main=sessions.get(1);
+  const ids=Array.from({length:4},()=>crypto.randomUUID());
+  const send=(i:number)=>main.send('Запрос '+i,[],false,false,undefined,[],ids[i],undefined,false,{steer:true});
+  const ack=Promise.withResolvers<'accepted'>();
+  const received:string[]=[];
+  try {
+    send(0);
+    calls[0].start();
+    calls[0].options.onSteer!(async(text,dispatch)=>{
+      dispatch();
+      received.push(text);
+      return received.length===1?'accepted':ack.promise;
+    });
+    send(1);send(2);send(3);
+    await tick();
+    expect(received).toEqual(['Запрос 1','Запрос 2']);
+    if(outcome==='crash')calls[0].fail();
+    else calls[0].answer(outcome==='empty'?'NO_REPLY':'служебный итог');
+    await tick();
+    ack.resolve('accepted');
+    await tick();
+    const statuses=chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='error');
+    expect(statuses.map(m=>m.clientMessageIds)).toEqual([ids.slice(0,3)]);
+    expect(received).toHaveLength(2);
+    if(calls[1]){calls[1].start();main.replyToUser('Ответ');calls[1].answer('итог');await tick()}
+  } finally {db.close()}
+});
