@@ -4433,3 +4433,46 @@ test('Чистый чат — изолированное поручение с U
   expect(queue.list()).toHaveLength(2);
   db.close();
 });
+
+test('Чистый чат — два сбоя после приёма и пустой ответ имеют отдельные статусы', async () => {
+  const {db,sessions,calls,published} = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  const ids = Array.from({length:3},()=>crypto.randomUUID());
+  try {
+    for (const [i,id] of ids.entries()) {
+      main.send('Запрос '+i, [], false, false, undefined, [], id, undefined, false, true);
+      calls[i].start();
+      if (!i) calls[i].fail(new Error('private trace'));
+      else if (i===1) {
+        calls[i].options.onEvent({type:'result',is_error:true,result:'private trace'});
+        calls[i].end(false);
+      } else calls[i].answer('NO_REPLY');
+      await tick();
+    }
+    const statuses=chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='error');
+    expect(statuses.map(m=>m.clientMessageIds)).toEqual(ids.map(id=>[id]));
+    expect(statuses.map(m=>m.text)).toEqual(['Не удалось получить ответ','Не удалось получить ответ','Ответ не отправлен в чат']);
+    expect(published.filter(e=>e.type==='owner_response_status').map(e=>e.clientMessageIds)).toEqual(ids.map(id=>[id]));
+    expect(chatPage(db,1).messages.some(m=>m.text==='Не удалось получить ответ')).toBe(false);
+  } finally {db.close()}
+});
+
+test('Чистый чат сохраняет подтверждённый финал прежнего режима после смены режима и рестарта', async () => {
+  const dir=mkdtempSync(join(tmpdir(),'standard-final-'));
+  const path=join(dir,'test.sqlite');
+  const {db,sessions,calls}=setup(openDatabase(path));
+  try {
+    sessions.get(1).send('Вопрос', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+    calls[0].start();
+    calls[0].answer('Прежний финал');
+    await tick();
+    sessions.setExperimentalMode(true);
+    const page=(d:Database)=>chatPage(d,1,undefined,undefined,true).messages.map(m=>m.text);
+    expect(page(db)).toEqual(['Вопрос','Прежний финал']);
+    db.close();
+    const restarted=openDatabase(path);
+    try {expect(page(restarted)).toEqual(['Вопрос','Прежний финал'])}
+    finally {restarted.close()}
+  } finally {db.close();rmSync(dir,{recursive:true,force:true})}
+});

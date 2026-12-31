@@ -304,6 +304,9 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
 
 // Share the allow-list between live messages and replay. Leave agent context and journals intact.
 export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
+  if (event.type === 'owner_response_status' && event.clientMessageIds?.length)
+    return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+      text:event.failed ? 'Не удалось получить ответ' : 'Ответ не отправлен в чат'};
   if (!message || event.callId || event.liveTranscript || event.summaryPilot || event.voice ||
       event.service || event.delegationIntro) return null;
   switch (message.kind) {
@@ -323,10 +326,10 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
       // Legacy tool replies and fallbacks shared the same format. Preserve previously
-      // visible replies only up to the migration watermark, never authorize new ones by receipt.
+      // visible replies before migration or for a confirmed direct turn in standard mode.
       if (event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
-          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
-          .get(cursor, SECRETARY_ID, cursor)) return null;
+          WHERE (through_cursor >= ? OR ?=1) AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
+          .get(cursor, Number(event.standardOwnerFinal === true), SECRETARY_ID, cursor)) return null;
       break;
     case 'error':
       if (!message.clientMessageIds?.length) return null;

@@ -65,6 +65,7 @@ type ActiveTurn = {
   preview?: string;
   noReply?: boolean;
   terminalFailure?: boolean;
+  ownerFiles?: boolean;
   answered?: boolean;
   inbox: TurnInbox;
   items: Message[];
@@ -739,6 +740,7 @@ export class Session {
   showFiles(files: FileAttachment[], text: string) {
     if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
     this.emit({ type: 'agent_files', text, files });
+    if (files.length && this.turn) this.turn.ownerFiles = true;
   }
 
   get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
@@ -1250,7 +1252,7 @@ export class Session {
             const content = event.message?.content;
             if (!Array.isArray(content) || !content.length || !content.every(b => b?.type === 'tool_result')) return;
             event = {type:'user', message:{content}, tool_use_result:event.tool_use_result};
-          } else if (['owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
+          } else if (['owner_response_status','owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
             'skill_request','skill_result','secret_request','secret_result','sudo_request','sudo_result'].includes(event.type)) return;
           if (event.type === 'error' && event.clientMessageIds) event = {type:'error', message:event.message};
           if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
@@ -1269,6 +1271,13 @@ export class Session {
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
+          // Keep the final that the owner already saw before switching modes.
+          // Never trust a harness-supplied marker or carry it into clean turns.
+          if (this.id === SECRETARY_ID && answer?.final) {
+            const standard = !experimentalMode && !internal && !compact && !turn.voice && !review &&
+              !pilot && !callId && turn.items.some(item => item.clientMessageId && !item.system);
+            if (standard || event.standardOwnerFinal) event = {...event, standardOwnerFinal:!!standard};
+          }
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
           if (terminal && failed) terminalFailure = true;
           if (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer') awaitingCodexEnd = true;
@@ -1392,6 +1401,15 @@ export class Session {
         count === 1 ? label + '.' : label + ' (×' + count + ').');
       try { this.commitOwnerReply(turn, summary.join(' '), 'failure'); }
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
+    }
+    // A harness error after acceptance is not a failed send. Keep the original
+    // diagnostic in the journal and project one safe outcome per direct turn.
+    if (turn.replies && turn.delivery === 'accepted' && !turn.voice && !turn.returnPrimary &&
+        !turn.userInterrupt && !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
+      const failed = !completed || turn.terminalFailure || awaitingCodexEnd || turn.limit;
+      const ids = turn.items.flatMap(item => item.clientMessageId && !item.system ? [item.clientMessageId] : []);
+      if (ids.length && !turn.replies.sent.size && (failed || !turn.ownerFiles))
+        this.emit({type:'owner_response_status', clientMessageIds:ids, failed:!!failed});
     }
     try {
       if(localReply && completed && !terminalFailure && !awaitingCodexEnd && turn.delivery==="accepted" && !turn.terminalFailure && !turn.userInterrupt &&
