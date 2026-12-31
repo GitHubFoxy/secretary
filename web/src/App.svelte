@@ -1,8 +1,8 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {offerMenu, phoneLaunch, phoneRequest, phoneRoute} from './phone-request.js';
-  import {phoneCommand} from '../../server/android-command.js';
+  import {offerMenu, phoneLaunch, phoneRoute} from './phone-request.js';
+  import {phoneCommand, trustedRequest} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -492,7 +492,7 @@
   androidPlugin?.controlInfo().then(info => { trustApk = info?.trusted === true; restorePhone(); phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, trustAvailable:trustApk && !!trustScope && !overlay, remotePhone, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+  $: phone = {...phoneState, trustHost:!!trustScope, trustAvailable:trustApk && !!trustScope && !overlay, remotePhone, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     main:!!current?.secretary, calling:voiceMode, scope:hostChanged ? null : historyHost, chat:selected,
     canSwitch:connected && sessionsReceived && !hostChanged && !voiceMode && !recordingActive &&
       !switching && !shareBusy && !current?.secretary && !!secretarySession,
@@ -904,7 +904,7 @@
       current.status === 'running' || !!queue.length);
     if (route) {
       if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
-      if (route === 'profile' && !phone.apk && trustScope) {
+      if (route === 'profile' && !phone.apk && trustScope && trustedRequest(text)) {
         if (checkingPhone) return;
         const id = selected, epoch = connectionEpoch;
         checkingPhone = true;
@@ -953,7 +953,7 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    if (phone.trusted && phone.eligible && !phone.busy && !immediate && !attachments.length && phoneRequest(text))
+    if (phone.trusted && phone.eligible && !phone.busy && !immediate && !attachments.length && trustedRequest(text))
       phoneGrant = android.trustedRegistration();
     await delivery.send(sent, phoneGrant);
   }

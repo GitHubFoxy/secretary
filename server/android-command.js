@@ -41,7 +41,7 @@ export function trustedRequest(text) {
   const before = request.slice(0,location.index).trim();
   const after = request.slice(location.index + location[0].length).replace(/^,? */, '');
   if (before && !imperative.test(before) &&
-      (!/^[.!]?$/.test(after) || before.split(' ').length > 3)) return false;
+      (!/^[.!]?$/.test(after) || before.split(' ').length > 4)) return false;
   const [verb,...words] = (before + ' ' + after).match(/[\p{L}\p{N}]+/gu) ?? [];
   return imperative.test(verb) && !words.some(word =>
     imperative.test(word) || discussion.test(word) || /^(?:не|как|вслух|если|будто|чтобы)$/iu.test(word));

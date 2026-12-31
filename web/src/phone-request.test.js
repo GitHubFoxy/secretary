@@ -69,3 +69,10 @@ test('доверенный телефон не открывает форму з�
   expect(phoneRoute(request,trusted,true)).toBe('blocked');
   expect(phoneRoute(request,{...trusted,trusted:false})).toBe('profile');
 });
+
+test('клиент направляет прямую прокрутку в доверенный канал даже с ПК', () => {
+  const desktop = {eligible:true, host:true, trustHost:true};
+  expect(phoneRoute('Прокрути на телефоне меню',desktop)).toBe('profile');
+  expect(phoneRoute('Прокрути на телефоне меню',{...desktop,trusted:true})).toBeUndefined();
+  expect(phoneRoute('Прокрути на телефоне меню',desktop,true)).toBe('blocked');
+});
