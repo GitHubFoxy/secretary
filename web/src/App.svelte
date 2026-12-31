@@ -104,6 +104,8 @@
   }
   let memoryCard = null, chatCard = null, memoryDraft = null;
 
+  let chatOwnerCard;
+
   function proposeMemory(text) {
     if (!canProposeMemory) return;
     chatCard = null;
@@ -885,6 +887,22 @@
     const text = video ? '' : message.trim();
     if (!text && !attachments.length) return;
     showError();
+    const saveMemory = /^да, сохрани в память$/iu.test(text);
+    if (current.secretary && (saveMemory || /^отмени изменение памяти$/iu.test(text))) {
+      if (attachments.length || immediate) return showError('Отправьте ответ отдельно, без вложений и прерывания.');
+      const input = message, id = selected, epoch = connectionEpoch;
+      const card = chatCard, generation = drafts.generation;
+      const decision = canProposeMemory && !artifactId && !memoryDraft &&
+        chatOwnerCard?.decideText(card?.token, saveMemory);
+      if (!decision) return showError('Откройте карточку памяти и проверьте предложение перед ответом.');
+      if (await decision && selected === id && epoch === connectionEpoch && chatCard === card &&
+          drafts.generation === generation && message === input) {
+        message = '';
+        scheduleDraft('');
+        drafts.save(id);
+      }
+      return;
+    }
     if (phone.ready && phone.eligible && !attachments.length && !text.startsWith('/')) {
       openPhone();
       return;
@@ -1552,7 +1570,8 @@
             {/key}
           {:else if chatCard && current?.secretary}
             {#key chatCard}
-              <OwnerCard onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd)}
+              <OwnerCard bind:this={chatOwnerCard}
+                onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
                 close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
           {/if}
