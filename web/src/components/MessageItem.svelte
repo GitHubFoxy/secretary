@@ -115,7 +115,7 @@
         {/if}
         <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
           <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
-          {#if !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
+          {#if !m.cleanLocal && !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
         </div>
       </div>
       {#if !connected && !m.error && !m.dispatching && !m.acknowledged}
@@ -192,7 +192,7 @@
       {#if m.deliveryLabel}
         <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
       {/if}
-      {#if m.kind === 'preparing'}
+      {#if m.kind === 'preparing' && (!m.cleanLocal || m.error)}
         <span role="status" class="max-w-[90%] break-all text-right text-xs {m.error ? 'text-red-400' : 'text-neutral-400'}">{#if connected && !m.error && !m.dispatching && !m.acknowledged && m.uploadedCount != null}
             <progress class="mr-2 w-20 accent-violet-400" max={m.images.length} value={m.uploadedCount || undefined}></progress>
             Загружено {m.uploadedCount} из {m.images.length}
