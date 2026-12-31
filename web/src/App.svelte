@@ -1,5 +1,5 @@
 <script>
-  import { cleanMessages, cancellableRetries } from './clean-feed.js';
+  import { cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -625,7 +625,7 @@
     },
     commit({messages, hasMore, replace, missing}) {
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary))
-        messages = messages.filter(m => m.cleanVisible === true);
+        messages = messages.filter(isCleanMessage);
       messages = messages.map(m => receipts.apply(selected, m));
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
@@ -897,7 +897,7 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
-      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && m.cleanVisible !== true) return;
+      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {

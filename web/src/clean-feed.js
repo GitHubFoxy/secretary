@@ -4,12 +4,19 @@ import {mergeApprovals} from './history.js';
 const approvals = new Set(['secret', 'skill', 'sudo']);
 const ownerKinds = new Set(['user', 'uncertain', 'cancelled']);
 
+export function isCleanMessage(m) {
+  if (m.cleanVisible !== true || m.report || m.reportId || m.reportText != null ||
+      m.system || m.service || m.progress) return false;
+  if (approvals.has(m.kind)) return true;
+  if (m.kind === 'error') return Array.isArray(m.clientMessageIds) && m.clientMessageIds.length > 0;
+  return (ownerKinds.has(m.kind) || m.kind === 'agent') && !!(m.text || m.files?.length || m.images?.length);
+}
+
 export function cleanMessages(history, active, local, sessionId) {
   // A queue item is never proof of authorship. Local sends are the only exception
   // to the Host marker, until their own message arrives through history or WS.
   const rows = [], seen = new Set();
-  for (const m of mergeApprovals(history.filter(m => m.cleanVisible === true), active)) {
-    if (m.report || m.reportId || m.reportText != null || m.system || m.service || m.progress) continue;
+  for (const m of mergeApprovals(history.filter(isCleanMessage), active)) {
     const owner = ownerKinds.has(m.kind);
     const key = owner && m.clientMessageId || `${sessionId}:${m.cursor}`;
     if (seen.has(key)) continue;
@@ -19,7 +26,6 @@ export function cleanMessages(history, active, local, sessionId) {
     } else if (m.kind === 'error') {
       rows.push({kind:'deliveryFailure', key});
     } else if (owner || m.kind === 'agent') {
-      if (!m.text && !m.files?.length && !m.images?.length) continue;
       rows.push({...m, key, preview:undefined, deliveryLabel:undefined,
         images:[...(m.images ?? []), ...(m.files ?? [])]});
     } else continue;

@@ -1,5 +1,6 @@
 import {expect, test} from 'bun:test';
-import {cleanMessages, cancellableRetries} from './clean-feed.js';
+import {receiveMessage, mergeHistory} from './history.js';
+import {cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -49,7 +50,7 @@ test('подтверждение замещает локальную отпра�
 
 test('ошибка доставки компактна, локальные действия повтора и отмены сохранены', () => {
   const local = {kind:'preparing',key:'p',error:'Нет сети',canRetry:true};
-  const rows = feed([row('error',{text:'служебные детали'})],[local]);
+  const rows = feed([row('error',{text:'служебные детали',clientMessageIds:['failed']})],[local]);
   expect(rows[0]).toEqual({kind:'deliveryFailure',key:'1:1'});
   expect(rows[1]).toMatchObject({key:'p',canRetry:true,error:'Не удалось отправить сообщение.'});
 });
@@ -61,4 +62,22 @@ test('отмена повтора доступна только для свое�
   expect(cancellableRetries([retry],own,{queueId:10})).toEqual([]);
   for (const fields of [{report:{}},{system:true},{delivering:true},{clientMessageId:'b'},{uncertain:true},{retry:null}])
     expect(cancellableRetries([{...retry,...fields}],own)).toEqual([]);
+});
+
+test('история, live и повторная загрузка дают одну ленту с шестью вложениями', () => {
+  const files = Array.from({length:6}, (_, i) =>
+    ({file:true,id:String(i),name:'файл.txt',size:10,type:'text/plain'}));
+  const history = [
+    row('report'), row('agent',{cursor:2,cleanVisible:false,text:'Обычный финал'}),
+    row('agent',{cursor:3,progress:true}), row('error',{cursor:4}),
+    row('agent',{cursor:5,text:'',files}), row('user',{cursor:6,clientMessageId:'ask'}),
+  ];
+  const page = history.filter(isCleanMessage);
+  const live = [...history,...history].reduce((rows,m) => isCleanMessage(m) ? receiveMessage(rows,m) : rows, []);
+  const reloaded = mergeHistory(live,page,6).messages;
+  for (const events of [page,live,reloaded]) {
+    const rows = feed(events,[{kind:'preparing',key:'ask'}]);
+    expect(rows.map(m => m.kind)).toEqual(['agent','user']);
+    expect(rows.flatMap(m => m.files ?? [])).toEqual(files);
+  }
 });
