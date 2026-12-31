@@ -26,7 +26,7 @@ test.skipIf(process.platform!=='darwin')('read-only preflight on macOS, no setti
       worker.onmessage=e=>resolve(e.data);
       worker.onerror=reject;
     });
-    worker.postMessage('check');
+    worker.postMessage({action:'check',cancelled:new Int32Array(new SharedArrayBuffer(4))});
     expect(await reply).toEqual({accessibility:expect.any(Boolean),screen:expect.any(Boolean)});
   } finally {worker.terminate()}
 });

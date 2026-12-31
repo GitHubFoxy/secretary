@@ -8,18 +8,29 @@
   let access = $state(null), busy = $state(false), error = $state('');
   let watching = $state(false), step = $state('');
   let complete = $derived(access?.accessibility && access?.screen);
-  let alive = true, timer, until = 0;
+  let alive = true, timer, pending, until = 0;
 
   function stop() {
     clearTimeout(timer);
     watching = false;
     step = '';
   }
-  onDestroy(() => { alive = false; stop(); });
+  function cancel() {
+    stop();
+    if (pending) {
+      request({type:'cancelMacPermissions',target:pending},8000).catch(() => {});
+      pending = undefined;
+      busy = false;
+    }
+    access = null;
+    error = 'Мастер остановлен. Уже открытый диалог закройте на Mac. Выданные права сохраняются.';
+  }
+  onDestroy(() => { alive = false; cancel(); });
 
   async function run(action) {
     if (busy || !alive) return;
     clearTimeout(timer);
+    const requestId = pending = crypto.randomUUID();
     busy = true;
     error = '';
     if (action === 'next' && !watching) {
@@ -27,8 +38,8 @@
       until = Date.now() + 120000;
     }
     try {
-      const result = await request({type:'macPermissions',nodeId:node.id,session:node.macSession,action},65000);
-      if (!alive) return;
+      const result = await request({type:'macPermissions',requestId,nodeId:node.id,session:node.macSession,action},65000);
+      if (!alive || pending !== requestId) return;
       if (typeof result?.accessibility !== 'boolean' || typeof result.screen !== 'boolean') throw Error('Статус недоступен');
       access = result;
       if (!watching || complete || Date.now() >= until) return stop();
@@ -41,10 +52,13 @@
       step = access.accessibility ? 'screen' : 'accessibility';
       timer = setTimeout(() => run('check'), 2500);
     } catch (e) {
+      if (pending !== requestId) return;
       access = null;
       error = e.message;
       stop();
-    } finally { busy = false; }
+    } finally {
+      if (pending === requestId) { pending = undefined; busy = false; }
+    }
   }
   function refresh() {
     if (document.visibilityState === 'visible' && (access || watching)) run('check');
@@ -70,19 +84,20 @@
       {/if}
     </div>
   {/each}
-  <p class="text-xs text-neutral-400">Для терминала эти права не нужны. Они действуют шире одной вкладки. Подтвердите на Mac только приложение, из которого запущен Node. Уже выданные права пропускаются.</p>
+  <p class="text-xs text-neutral-400"><strong class="text-amber-300">Права могут действовать для всего Terminal или Bun</strong> и других запущенных через них программ. Проверьте имя приложения на Mac. Если такой доступ слишком широк, откажитесь. Обычным задачам CLI он не нужен. Выданные права пропускаются.</p>
   <details class="text-xs text-neutral-400">
     <summary class="cursor-pointer">Браузер и ограничения Safari</summary>
     <p class="mt-2">Доступны только элементы, которые браузер показывает macOS. Мастер не проверяет содержимое вкладок. Автоматизация Safari и JavaScript из Apple Events требуют отдельных разрешений. Мастер их не запрашивает.</p>
   </details>
   <div role="status">
+    {#if access}<p class="text-xs text-neutral-400">Отзыв вручную на Mac. Отключите переключатель в настройках macOS и вернитесь сюда. Отвязка машины этих прав не снимает.</p>{/if}
     {#if error}<p class="text-red-300">{error}</p>
-    {:else if complete}Оба разрешения подтверждены для Node.
+    {:else if complete}Оба разрешения подтверждены для текущего процесса.
     {:else if watching}На Mac откройте «Конфиденциальность и безопасность»{step ? ' → ' + panes.find(([key]) => key === step)[1] : ''}. Если macOS попросит перезапустить приложение, сначала завершите активные задачи.
-    {:else if access}Для изменения или отзыва переключите доступ в настройках на Mac и вернитесь сюда.{/if}
+    {/if}
   </div>
   {#if watching}
-    <button class="btn-ghost" onclick={stop}>Остановить мастер</button>
+    <button class="btn-ghost" onclick={cancel}>Остановить мастер</button>
   {:else if !complete}
     <button class="btn" disabled={busy} onclick={() => run('next')}>Дать все разрешения</button>
   {/if}

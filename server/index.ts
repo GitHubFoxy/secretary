@@ -143,7 +143,10 @@ function requireReplyHost(cmd:any) {
 // A tab can turn its own ordinary draft into a private command by adding a suffix.
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
-  macPermissions: cmd => nodes.macPermissions(cmd.nodeId, cmd.session, cmd.action),
+  macPermissions: (cmd,send) => nodes.macPermissions(cmd.nodeId, cmd.session, cmd.action, send, cmd.requestId),
+  cancelMacPermissions: (cmd,send) => {
+    if (typeof cmd.target==='string') nodes.cancelPermissions(send,cmd.target);
+  },
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
@@ -336,6 +339,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      nodes.cancelPermissions(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);

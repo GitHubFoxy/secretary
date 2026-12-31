@@ -84,12 +84,18 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   const disconnected = Promise.withResolvers<void>();
   let ready = false, closed = false, deadline = Date.now() + timeout;
   let timer = setTimeout(close, timeout);
-  let wizard: Worker | undefined;
+  let wizard: {id:string; worker:Worker; cancelled:Int32Array} | undefined;
+  function cancelWizard() {
+    if (!wizard) return;
+    Atomics.store(wizard.cancelled,0,1);
+    wizard.worker.terminate();
+    wizard=undefined;
+  }
   function close() {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
-    wizard?.terminate();
+    cancelWizard();
     disconnected.resolve();
     ws.terminate();
   }
@@ -114,21 +120,25 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
         clearTimeout(timer);
         timer = setTimeout(close, timeout);
         if (frame.type === 'ping') send({ type: 'pong' });
+      } else if (frame.type === 'cancelMacPermissions') {
+        if (wizard?.id===frame.requestId) cancelWizard();
       } else if (frame.type === 'macPermissions' && process.platform==='darwin' && permissionAction(frame.action)) {
         const finish = (access:unknown) => send({type:'macAccess',requestId:frame.requestId,access});
         if (wizard) return finish(null);
         try {
-          const worker = wizard = new Worker(new URL('./node-permissions-worker.ts',import.meta.url).href);
+          const worker = new Worker(new URL('./node-permissions-worker.ts',import.meta.url).href);
+          const cancelled=new Int32Array(new SharedArrayBuffer(4));
+          wizard={id:frame.requestId,worker,cancelled};
           const done = (access:unknown) => {
-            if (wizard!==worker) return;
+            if (wizard?.worker!==worker) return;
             wizard=undefined;
             worker.terminate();
             finish(access);
           };
           worker.onmessage = event => done(event.data);
           worker.onerror = () => done(null);
-          worker.postMessage(frame.action);
-        } catch { wizard?.terminate(); wizard=undefined; finish(null); }
+          worker.postMessage({action:frame.action,cancelled});
+        } catch { cancelWizard(); finish(null); }
       } else if (frame.type === 'prepareFolder') {
         let ok=false;
         try { prepareFolder(frame.folder,frame.maxNew); ok=true; } catch {}

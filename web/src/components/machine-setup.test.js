@@ -88,3 +88,22 @@ test('мастер Mac переходит к записи экрана толь�
   expect(body.textContent).toContain('Оба разрешения подтверждены');
   expect(page({nodes:[node]}).textContent).not.toContain('Дать все разрешения');
 });
+
+test('остановка мастера отменяет свой запрос и игнорирует поздний ответ', async()=>{
+  const calls=[];
+  const gate=Promise.withResolvers();
+  const body=page({nodes:[{...node,platform:'darwin',macSession:'s'}],request:async cmd=>{
+    calls.push(cmd);
+    if(cmd.type==='macPermissions') return gate.promise;
+  }});
+  const button=text=>[...body.querySelectorAll('button')].find(b=>b.textContent===text);
+  expect(body.textContent).toContain('всего Terminal или Bun');
+  button('Дать все разрешения').click();
+  await new Promise(setImmediate);
+  button('Остановить мастер').click();
+  gate.resolve({screen:true,accessibility:true});
+  await new Promise(setImmediate);
+  expect(calls[1]).toEqual({type:'cancelMacPermissions',target:calls[0].requestId});
+  expect(body.textContent).toContain('Мастер остановлен');
+  expect(body.textContent).not.toContain('Оба разрешения подтверждены');
+});

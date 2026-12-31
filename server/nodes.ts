@@ -14,7 +14,7 @@ type Active = {
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
   macSession?:string;
-  permission?:{id:string; finish:(access?:Access)=>void};
+  permission?:{id:string; owner:object; clientId:string; cancel:()=>void; finish:(access?:Access)=>void};
   last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
@@ -140,9 +140,15 @@ export class Nodes {
     this.links.set(id,link);
   }
 
-  async macPermissions(id:string, session:string, action:unknown) {
+  cancelPermissions(owner:object, clientId?:string) {
+    for (const {permission} of this.links.values()) {
+      if (permission?.owner===owner && (clientId===undefined || permission.clientId===clientId)) permission.cancel();
+    }
+  }
+
+  async macPermissions(id:string, session:string, action:unknown, owner:object, clientId:string) {
     const link=this.links.get(id);
-    if (!link?.macSession || session!==link.macSession || !permissionAction(action))
+    if (!clean(clientId,128) || !link?.macSession || session!==link.macSession || !permissionAction(action))
       throw Error('Обновите подключение Mac Node');
     if (link.permission) throw Error('На Mac уже идёт проверка. Дождитесь ответа macOS.');
     const requestId=crypto.randomUUID();
@@ -154,8 +160,13 @@ export class Nodes {
           resolve({accessibility:access.accessibility,screen:access.screen});
         else reject(Error('Нет подтверждения от macOS. Проверьте диалог на Mac и повторите проверку.'));
       };
-      const timer=setTimeout(()=>finish(),action==='next'?60000:8000);
-      link.permission={id:requestId,finish};
+      const cancel=()=>{
+        if (link.permission?.id!==requestId) return;
+        finish();
+        this.write(link,{type:'cancelMacPermissions',requestId});
+      };
+      const timer=setTimeout(cancel,action==='next'?60000:8000);
+      link.permission={id:requestId,owner,clientId,finish,cancel};
       this.write(link,{type:'macPermissions',requestId,action});
     });
   }
