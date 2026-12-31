@@ -116,3 +116,9 @@ export function cancellableRetries(queue, messages, offer) {
     !item.report && !item.system && offer?.queueId !== item.id && retryActions(item).cancellable)
     .map(item => item.id);
 }
+
+// An ACK only confirms admission to the Host queue. Another chat cannot
+// reconcile this local row against the owner's history.
+export function retainCleanSend(sessionId, selected, experimental, connected) {
+  return experimental && sessionId === 1 && (selected !== sessionId || !connected);
+}

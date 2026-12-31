@@ -1,6 +1,6 @@
 <script>
   import FailureStatus from './components/FailureStatus.svelte';
-  import { failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -1135,7 +1135,7 @@
         return true;
       }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
       if (!delivered) return;
-      if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
+      if (call || !optimisticMessages || (!retainCleanSend(item.id, selected, experimentalMode, connected) && (item.id !== selected || confirmed.has(item.key)))) discardVoice(item);
       else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
@@ -1307,9 +1307,11 @@
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = clean ? accepted : new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
   $: for (const item of voiceMessages) {
+    if (retainCleanSend(item.id, selected, experimentalMode, connected)) continue;
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
   }
   $: for (const item of preparing) {
+    if (retainCleanSend(item.sessionId, selected, experimentalMode, connected)) continue;
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
   }

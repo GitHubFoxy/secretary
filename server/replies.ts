@@ -34,7 +34,10 @@ function readEvent(db:Database,cursor:number) {
 }
 
 function legacyThrough(db:Database) {
-  if (!experimental(db)) return null;
+  return experimental(db) ? migrationBoundary(db) : null;
+}
+
+function migrationBoundary(db: Database) {
   return Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
 }
 
@@ -44,13 +47,15 @@ function policy(cursor:number, legacy:number|null) {
 
 function *unread(db:Database,after:number,through:number) {
   const legacy = legacyThrough(db);
+  const boundary = legacy ?? migrationBoundary(db);
   // Filter before counting page slots. The watermark still covers hidden rows.
   using rows = db.prepare<{cursor:number;json:string},[number,number,number]>(`
     SELECT cursor,json FROM chat_replies r JOIN events e ON e.rowid=r.cursor AND e.session_id=r.session_id
     WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
   for (const {cursor,json} of rows.iterate(SECRETARY_ID,after,through)) {
-    const reply = visible(JSON.parse(json),policy(cursor,legacy));
-    if (reply) yield {cursor,...reply};
+    const event = JSON.parse(json);
+    const reply = visible(event,policy(cursor,legacy));
+    if (reply) yield {cursor,...reply,confirmed:cursor<=boundary && !reply.tool && !!visible(event,'legacy')};
   }
 }
 
@@ -82,8 +87,8 @@ export function replyHello(db: Database) {
     { replyHost: string; replyCursor: number };
 }
 
-function replyItem({cursor,text,tool}:{cursor:number;text:string;tool:boolean},strict:boolean) {
-  return {cursor,text,...(tool ? {replySource:'tool'} : strict ? {confirmed:true} : {})};
+function replyItem({cursor,text,tool,confirmed}:{cursor:number;text:string;tool:boolean;confirmed:boolean}) {
+  return {cursor,text,...(tool ? {replySource:'tool'} : confirmed ? {confirmed:true} : {})};
 }
 
 export function replies(db: Database, after: number, through?:number) {
@@ -92,11 +97,10 @@ export function replies(db: Database, after: number, through?:number) {
   if (after > replyCursor) throw new Error('after превышает последний курсор ответа');
   const limit = 10;
   const items = [];
-  const strict = experimental(db);
   let hasMore = false;
   for (const row of unread(db,after,replyCursor)) {
     if (items.length === limit) { hasMore=true; break; }
-    items.push(replyItem(row,strict));
+    items.push(replyItem(row));
   }
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
 }
@@ -154,7 +158,7 @@ export function restoreReplies(db: Database) {
   flushReplies(db);
 }
 
-type Reply = {cursor: number; sessionId: number; seen: boolean; seenAt?: number};
+type Reply = {cursor: number; sessionId: number; seen: boolean; seenAt?: number; standardTurn?: boolean};
 
 export function flushReplies(db: Database, direct?: Reply) {
   return db.transaction(() => {
@@ -180,15 +184,15 @@ export function flushReplies(db: Database, direct?: Reply) {
 }
 
 export function unreadReply(db: Database, cursor: number) {
-  for (const row of unread(db,cursor-1,cursor)) return replyItem(row,experimental(db));
+  for (const row of unread(db,cursor-1,cursor)) return replyItem(row);
   return null;
 }
 
-function registerable(db:Database,{cursor,sessionId}:Reply) {
+function registerable(db:Database,{cursor,sessionId,standardTurn}:Reply) {
   if (sessionId !== SECRETARY_ID) return true;
   if (db.query('SELECT 1 FROM secretary_replies WHERE cursor=?').get(cursor)) return false;
   const event = readEvent(db,cursor);
-  const strict = experimental(db);
+  const strict = !standardTurn && experimental(db);
   const reply = visible(event,strict?'tool':'standard');
   if (!reply?.tool) return !!reply;
   // Do not collapse identical answers to separate requests.

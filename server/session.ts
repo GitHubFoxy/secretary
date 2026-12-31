@@ -1349,7 +1349,7 @@ export class Session {
       if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
         const { cursor, receipt } = turn.reply;
         try {
-          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt, seenAt:turn.reply.seenAt});
+          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt, seenAt:turn.reply.seenAt, standardTurn:!turn.replies});
           receipt?.resolve(true);
           this.onReplies?.(batch);
         } catch (error) {

@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {retainCleanSend, failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -166,4 +166,12 @@ test('закрытие ошибки переживает перезагрузк�
   open().close([b,c]);
   expect(cleanFailures([a,b,c],open().closed)).toEqual([]);
   expect(JSON.stringify([...data])).not.toContain('Сбой');
+});
+
+test('ACK до истории переживает другой чат и разрыв связи только у основного чата',()=>{
+  expect(retainCleanSend(1,2,true,true)).toBe(true);
+  expect(retainCleanSend(1,1,true,false)).toBe(true);
+  expect(retainCleanSend(1,1,true,true)).toBe(false);
+  expect(retainCleanSend(2,1,true,true)).toBe(false);
+  expect(retainCleanSend(1,2,false,true)).toBe(false);
 });

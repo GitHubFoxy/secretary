@@ -839,3 +839,20 @@ test('без live в чистом режиме выключение сверяе
   await tick();await tick();
   expect(shown.map(x=>x.body)).toEqual(['Ответ 1']);
 });
+
+test('после 257 старых ответов возвращается только пропущенное вступление',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const items=Array.from({length:257},(_,i)=>({...live(i+2),confirmed:true}));
+  reply=()=>({items,through:258,hasMore:false});
+  c.receive({...hello(258),experimentalMode:true});
+  await tick();await tick();
+  expect(shown).toHaveLength(257);
+  reply=()=>({items:[live(1),...items],through:258,hasMore:false});
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown).toHaveLength(258);
+  expect(shown.at(-1).body).toBe('Ответ 1');
+});

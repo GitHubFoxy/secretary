@@ -176,3 +176,29 @@ test('после выхода из чистого режима старые сл
     ]);
   } finally {db.close()}
 });
+
+test('обычный ответ до смены режима регистрируется без уведомления в чистой ленте',()=>{
+  const {db,mode}=fixture();
+  try {
+    const cursor=writeEvent(db,1,{type:'result',result:'Ответ'});
+    mode(true);
+    expect(confirmReply(db,{cursor,sessionId:1,seen:false,standardTurn:true})).toHaveLength(1);
+    expect(unreadReply(db,cursor)).toBeNull();
+    mode(false);
+    expect(unreadReply(db,cursor)).toEqual({cursor,text:'Ответ'});
+  } finally {db.close();}
+});
+
+test('после выключения сохраняется признак старых ответов за пределами последних 256',()=>{
+  const {db,mode,add}=fixture();
+  try {
+    const first=add({type:'owner_reply',text:'Первый'});
+    const intro=add({...tool('Вступление'),replySource:'intro'});
+    for(let i=0;i<257;i++)add({type:'owner_reply',text:String(i)});
+    db.run('UPDATE owner_chat_migration SET through_cursor=?',[replyHello(db).replyCursor]);
+    mode(true);
+    expect(unreadReply(db,intro)).toBeNull();
+    mode(false);
+    expect(replies(db,0).items.slice(0,2)).toEqual([{cursor:first,text:'Первый',confirmed:true},{cursor:intro,text:'Вступление'}]);
+  } finally {db.close();}
+});
