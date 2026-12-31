@@ -51,6 +51,26 @@ class PhoneTrustTest {
         assertTrue(runCatching { grant.copy(scope = "a".repeat(63)) }.isFailure)
     }
 
+    @Test fun failedDeleteRevokesBeforeUnlinkAndOnlyFreshConsentCanRestore() {
+        val dir = folder.newFolder()
+        val store = PhoneTrustStore(dir) { false }
+        assertTrue(store.save(grant))
+        val file = dir.listFiles()!!.single()
+        val original = file.readBytes()
+        assertFalse(store.forget())
+        assertEquals(0L, file.length())
+        assertNull(PhoneTrustStore(dir).load())
+        // Simulate process restart with stale bytes and no in-memory denial.
+        file.writeBytes(original)
+        val restartedDir = folder.newFolder()
+        dir.copyRecursively(restartedDir, overwrite = true)
+        val restarted = PhoneTrustStore(restartedDir)
+        assertNull(restarted.load())
+        val fresh = grant.copy(scope = "bb".repeat(32))
+        assertTrue(restarted.save(fresh))
+        assertEquals(fresh, restarted.load())
+    }
+
     @Test fun interruptedWriteDoesNotRestore() {
         val dir = folder.newFolder()
         val store = PhoneTrustStore(dir)

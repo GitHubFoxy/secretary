@@ -36,6 +36,7 @@ class AndroidActionsPlugin : Plugin() {
     private var host: String? = null
     private var allowed = emptyList<Target>()
     private var allApps: ControlledApps<SelectedApp>? = null
+    private var turns: TrustTurns? = null
     private val consumed = mutableSetOf<String>()
     private val navigation = object : WebViewListener() {
         override fun onPageStarted(webView: WebView) { disconnected() }
@@ -50,8 +51,10 @@ class AndroidActionsPlugin : Plugin() {
         val old = token
         revoke()
         val forgotten = forget && store.forget()
-        if (old != null) {
-            val event = JSObject().put("token", old)
+        if (old != null || forget && !forgotten) {
+            val event = JSObject()
+            if (old != null) event.put("token", old)
+            if (forget && !forgotten) event.put("forgetFailed", true)
             if (forgotten) event.put("forgotten", true)
             notifyListeners("revoked", event)
         }
@@ -77,6 +80,7 @@ class AndroidActionsPlugin : Plugin() {
         host = null
         allowed = emptyList()
         allApps = null
+        turns = null
         consumed.clear()
         activity.getSharedPreferences("host", 0).unregisterOnSharedPreferenceChangeListener(preferences)
         active.stopControl()
@@ -239,17 +243,20 @@ class AndroidActionsPlugin : Plugin() {
                     revoke()
                     return@setPositiveButton
                 }
-                if (remember) {
+                val saved = if (remember) {
                     val grant = PhoneTrust(requireNotNull(host), scope, remote, requireNotNull(protocol),
                         selected.map { requireNotNull(it.app).identity() })
-                    if (!store.save(grant)) {
+                    val stored = if (store.save(grant)) store.load() else null
+                    if (stored != grant) {
+                        store.forget()
                         revoke()
                         return@setPositiveButton
                     }
-                }
+                    stored
+                } else null
                 dialog = null
                 pending = null
-                connected(call, active, requestToken, requireNotNull(protocol), selected, remember, remote, capture)
+                connected(call, active, requestToken, requireNotNull(protocol), selected, saved, capture)
             }.show().also {
                 it.listView?.filterTouchesWhenObscured = true
                 it.getButton(AlertDialog.BUTTON_POSITIVE).apply {
@@ -271,7 +278,8 @@ class AndroidActionsPlugin : Plugin() {
     private fun SelectedApp.identity() = TrustedPackage(component.packageName, signer, updated)
 
     private fun connected(call: PluginCall, active: ActionService, requestToken: String, protocol: Int,
-                          selected: List<Target>, remember: Boolean, remote: Boolean, capture: Boolean) {
+                          selected: List<Target>, grant: PhoneTrust?, capture: Boolean) {
+        turns = if (grant != null) TrustTurns() else null
         token = requestToken
         allowed = selected
         val result = JSObject().put("token", requestToken).put("protocol", protocol)
@@ -286,7 +294,7 @@ class AndroidActionsPlugin : Plugin() {
             allApps = ControlledApps { pkg -> SelectedApp.resolve(activity, pkg) }
             result.put("allApps", true)
         }
-        if (remember) result.put("trusted", true).put("remote", remote)
+        if (grant != null) result.put("trusted", true).put("remote", grant.remote).put("scope", grant.scope)
         call.resolve(result)
     }
 
@@ -316,13 +324,16 @@ class AndroidActionsPlugin : Plugin() {
                     selected.add(Target(pkg, pkg, pkg, it))
                     it.identity()
                 }
-            }) return@runOnUiThread denied("changed", !store.forget())
+            }) {
+            disconnect(true)
+            return@runOnUiThread denied("changed", false)
+        }
         if (!begin(active)) return@runOnUiThread denied("unavailable")
         if (!showStatus(active, true, grant.remote)) {
             revoke()
             return@runOnUiThread denied("unavailable")
         }
-        connected(call, active, requestToken, grant.protocol, selected, true, grant.remote, false)
+        connected(call, active, requestToken, grant.protocol, selected, grant, false)
     }
 
     @PluginMethod
@@ -345,6 +356,16 @@ class AndroidActionsPlugin : Plugin() {
             id.isNullOrBlank() || id.length > 128 || expires == null || consumed.size >= 4096 ||
             !consumed.add(id)) return@runOnUiThread blocked()
         if (expires <= System.currentTimeMillis()) return@runOnUiThread blocked("expired")
+
+        val trustedTurns = turns
+        if (trustedTurns != null) {
+            var idle = true
+            val accepted = trustedTurns.accept(call.data.opt("trustTurn") as? String) {
+                idle = active.changeTrustTurn()
+                if (allApps != null) allApps = ControlledApps { pkg -> SelectedApp.resolve(activity, pkg) }
+            }
+            if (!accepted || !idle) return@runOnUiThread blocked()
+        } else if (call.data.has("trustTurn")) return@runOnUiThread blocked()
 
         val apps = allApps
         val target = if (apps == null) {

@@ -25,13 +25,33 @@ internal data class PhoneTrust(
 }
 
 // Main thread only. No backups, cookies, connection tokens or active all-apps target.
-internal class PhoneTrustStore(directory: File) {
+internal class PhoneTrustStore(directory: File, private val remove: (File) -> Boolean = File::delete) {
+    companion object {
+        // Also deny across Activity recreation if the filesystem stops accepting writes.
+        private val revoked = mutableSetOf<File>()
+    }
+    private val marker = File(directory, "phone-trust-revoked")
     private val file = File(directory, "phone-trust-v1")
 
-    fun forget() = file.delete() || !file.exists()
+    private fun invalidate(): Boolean {
+        revoked.add(file)
+        return runCatching {
+            marker.outputStream().use { it.fd.sync() }
+        }.isSuccess
+    }
+
+    fun forget(): Boolean {
+        invalidate()
+        // Truncate independently of directory permissions, even if marker creation failed.
+        return runCatching {
+            if (!file.exists()) return true
+            runCatching { file.outputStream().use { it.fd.sync() } }
+            remove(file)
+        }.getOrDefault(false)
+    }
 
     fun save(grant: PhoneTrust): Boolean {
-        if (!forget()) return false
+        if (!invalidate()) return false
         return try {
             file.outputStream().use { stream ->
                 val out = java.io.DataOutputStream(stream)
@@ -48,6 +68,8 @@ internal class PhoneTrustStore(directory: File) {
                 out.flush()
                 stream.fd.sync()
             }
+            if (!marker.delete()) return false
+            revoked.remove(file)
             true
         } catch (_: IOException) {
             forget()
@@ -56,7 +78,7 @@ internal class PhoneTrustStore(directory: File) {
     }
 
     fun load(): PhoneTrust? {
-        if (!file.exists()) return null
+        if (file in revoked || marker.exists() || !file.exists()) return null
         return runCatching {
             java.io.DataInputStream(file.inputStream()).use { input ->
                 val host = input.readUTF()
@@ -70,5 +92,22 @@ internal class PhoneTrustStore(directory: File) {
                 PhoneTrust(host, scope, remote, protocol, apps)
             }
         }.getOrElse { forget(); null }
+    }
+}
+
+// One instance per trusted connection. Command IDs remain connection-wide in the plugin.
+internal class TrustTurns {
+    private val seen = mutableSetOf<java.util.UUID>()
+    private var current: java.util.UUID? = null
+
+    fun accept(value: String?, onChange: () -> Unit): Boolean {
+        if (value == null || value.length != 36) return false
+        val id = try { java.util.UUID.fromString(value) } catch (_: IllegalArgumentException) { return false }
+        if (!id.toString().equals(value, ignoreCase = true)) return false
+        if (current == id) return true
+        if (!seen.add(id)) return false
+        current = id
+        onChange()
+        return true
     }
 }

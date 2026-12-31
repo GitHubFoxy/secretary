@@ -123,6 +123,14 @@ class ActionService : AccessibilityService() {
     internal var menuWindowCheck: (() -> Unit)? = null
     internal fun stopVisible() = stop?.isShown == true
 
+    internal fun changeTrustTurn(): Boolean {
+        snapshot = null
+        val interrupt = finish ?: return true
+        // An in-flight action may already have reached Android. Do not start another concurrently.
+        interrupt("unverified")
+        return false
+    }
+
     fun stopControl() {
         ownerStop = null
         revoke = null
