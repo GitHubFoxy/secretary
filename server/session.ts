@@ -32,7 +32,9 @@ import { validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { TurnInbox, harnessText } from './turn-inbox';
 export type { DeliveryMode } from './queue';
-import { MessageQueue, ReportRoute, reportRoute, personalRoute, type DeliveryMode, type Message, type Selection } from './queue';
+import { MessageQueue, ReportRoute, childRoute, returnRoute, reportRoute, personalRoute, type DeliveryMode, type Message, type Selection } from './queue';
+
+type Assignment = number | { source?:number; route:ReportRoute };
 
 export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; group_lead?: number; orphaned_worker?: number };
 type Pilot = SummaryPilot & { procedure?: ProcedureTurn };
@@ -137,7 +139,7 @@ export class Session {
     if (!visibleAnswer(answer) || !recipient || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
       return this.reports.discard(turn.reportId);
     }
-    turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
+    turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer, returnRoute(turn.route,recipient));
     this.db.run('UPDATE request_steps SET report=? WHERE id=?',[turn.reportId,turn.inbox.latest ?? turn.items[0].id]);
   }
 
@@ -260,6 +262,10 @@ export class Session {
     if (item && !this.inPilot && !item.callId && !item.voice) return this.turn?.inbox.latest ?? item.id;
   }
 
+  get workerAssignment() {
+    return { source:this.requestSource, route:childRoute(this.turn?.route ?? ReportRoute.Parent) };
+  }
+
   get preview() { return this.turn?.preview; }
 
   private clearPreview(turn: ActiveTurn) {
@@ -307,13 +313,13 @@ export class Session {
     if (item.voice && item.callId && item.clientMessageId && target?.signal && !target.signal.aborted) return item;
   }
 
-  enqueueReport(text: string, commit?: () => void, callReport = false, origin?:Origin,returnVoice?:(text:string)=>void) {
+  enqueueReport(text: string, commit?: () => void, callReport = false, origin?:Origin,returnVoice?: (text:string)=>void, route = ReportRoute.Parent) {
     this.requireAccess();
-    const message = this.queue.add(text, [], false, false, returnVoice && Object.assign(()=>{},{localReply:returnVoice}), [], { origin, callReport, mode:returnVoice?'follow_up':'steer', commit });
+    const message = this.queue.add(text, [], false, false, returnVoice && Object.assign(()=>{},{localReply:returnVoice}), [], { origin, route, callReport, mode:returnVoice?'follow_up':'steer', commit });
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(false);
-    if (!returnVoice && !this.nextModel) active?.inbox.offer(message);
+    if (!returnVoice && !this.nextModel && active?.route === route) active.inbox.offer(message);
     return message;
   }
 
@@ -436,21 +442,21 @@ export class Session {
   groupRequirements(after: number) {
     return this.db.query(`
       SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=0)
+      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=?)
         AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
         AND json_extract(json,'$.queueId') IS NOT NULL
       ORDER BY rowid
-    `).all(this.id, after);
+    `).all(this.id, after, Number(this.personalChat));
   }
 
   get personalChat() { return personalRoute(this.turn?.route); }
 
-  eventsForMcp(limit: number, after: number) {
-    const rows = this.db.query<{json:string}, [number, number, number]>(`
+  eventsForMcp(limit: number, after: number, personal: boolean | number = false) {
+    const rows = this.db.query<{json:string}, [number, number, number, number]>(`
       SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=0)
+      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=?)
       ORDER BY rowid DESC LIMIT ?
-    `).all(this.id, after, limit);
+    `).all(this.id, after, Number(personal), limit);
     return rows.reverse().map(row => JSON.parse(row.json));
   }
 
@@ -555,7 +561,7 @@ export class Session {
     return this.queue.status(queueId);
   }
 
-  sendLegacy(text:string, immediate = false, parent?:number) {
+  sendLegacy(text:string, immediate = false, parent?:Assignment) {
     return this.send(text, undefined, immediate, false, undefined, [], undefined, undefined, false, false, false, undefined, false, parent);
   }
 
@@ -565,7 +571,7 @@ export class Session {
     return { queueId, delivery } as const;
   }
 
-  sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:number,returnVoice?:(text:string)=>void) {
+  sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:Assignment,returnVoice?:(text:string)=>void) {
     this.requireAccess();
     const creation = typeof identity === 'object' ? identity : undefined;
     const clientMessageId = typeof identity === 'string' ? identity : creation?.key;
@@ -574,7 +580,7 @@ export class Session {
     return {queueId, mode, delivery:this.deliveryStatus(queueId)};
   }
 
-  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; idempotent?:boolean; androidRegistration?:unknown; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:number, creation?: Creation) {
+  send(text: unknown, input?: unknown, immediate = false, voice = false, speechTarget?: (message: object) => void, inputFiles?: unknown, clientMessageId?: unknown, callId?: string, resetContext = false, ownerInput: boolean | 'dictation' | {draftId?:string; steer?:boolean; idempotent?:boolean; androidRegistration?:unknown; peer?:import('./owner-memory').Peer} = false, delegated = false, mode?: DeliveryMode | 'auto', independentVoice = false, parent?:Assignment, creation?: Creation) {
     if (this.deleted) throw new Error('Сессия удалена');
     if (clientMessageId !== undefined && (typeof clientMessageId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(clientMessageId))) throw new Error('Некорректный id сообщения');
     if (typeof text !== 'string') throw new Error('Некорректный текст сообщения');
@@ -672,14 +678,15 @@ export class Session {
         return;
       }
     }
+    const source = typeof parent === 'object' ? parent.source : parent;
     const message = this.queue.add(control ? control[1] : text, images, urgent, voice, speechTarget, files, {
       // Recovery must discard a correction even if we crash before classification.
       isolated: correction || !!control,
       ownerPriority,
       ownerInput: ownerInput && !!clientMessageId && !immediate && !images.length && !files.length,
-      origin: parent ? {kind:'send',parent} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
+      origin: source ? {kind:'send',parent:source} : ownerInput && !voice && !callId ? {kind:'request'} : undefined,
       // A Specialist created by Secretary normally reports to its parent, except in a direct chat.
-      route: ownerPriority && this.id !== SECRETARY_ID && !independentVoice
+      route: typeof parent === 'object' ? parent.route : ownerPriority && this.id !== SECRETARY_ID && !independentVoice
         ? ReportRoute.Owner : reportRoute(delegated, independentVoice),
       plainMessage:true, clientMessageId, callId, mode,
       commit: receipt === undefined ? undefined : pendingId => {
@@ -1068,7 +1075,7 @@ export class Session {
     // output cannot protect a private turn from a subsequent delegated prompt.
     const personal = personalRoute(route);
     const separate = this.id !== SECRETARY_ID && !compact;
-    const resumeId = separate
+    const resumeId = substitute ? null : separate
       ? this.db.query<{thread:string|null},[number,number]>('SELECT thread FROM chat_threads WHERE session_id=? AND personal=?')
           .get(this.id,Number(personal))?.thread ?? null
       : target.harness_session_id;
@@ -1172,7 +1179,7 @@ export class Session {
           this.row.harness_session_id ? this.facts.evolution.legacyProcedureCheck(this.row.harness_session_id) : undefined,
         ...turn.context,
         allowCodexSkills: !review && target.node_id === null && target.harness === 'opencode' && this.allowCodexSkills(),
-        folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot || review || substitute ? null : resumeId, secretary: this.id === SECRETARY_ID,
+        folder: this.row.folder, model: target.model, reasoning: target.reasoning, resumeId: pilot || review ? null : resumeId, secretary: this.id === SECRETARY_ID,
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.

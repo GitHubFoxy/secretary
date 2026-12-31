@@ -320,7 +320,7 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
   return start?.rowid;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean) {
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number) {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
@@ -354,7 +354,7 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean | number) {
   const messages: (ChatMessage & {cursor: number})[] = [];
   for (const message of messagesBefore(db, sessionId, before, view, personal)) {
     if (message.cursor <= after) break;
@@ -368,7 +368,7 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number, after = 0, personal?:boolean) {
+export function chatTranscript(db: Database, sessionId: number, after = 0, personal?:boolean | number) {
   const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
   const footer = '</history>\n\n';
   const lines: string[] = [];
@@ -397,7 +397,7 @@ export function chatTranscript(db: Database, sessionId: number, after = 0, perso
   return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number, after = 0, personal?:boolean) {
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0, personal?:boolean | number) {
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 

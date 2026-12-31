@@ -13,9 +13,27 @@ export type SpeechTarget = ((message: object) => void) & {localReply?:(text:stri
 export type DeliveryMode = 'follow_up' | 'steer' | 'interrupt';
 
 // Stored in the existing delegated columns of active_turns and schedules.
-export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2, Owner = 3 }
+export enum ReportRoute { Parent = 0, Secretary = 1, IndependentVoice = 2, Owner = 3, PrivateWorker = 4, PrivateExecutor = 5 }
+
+// A private assignment can go through a group lead. Each hop must return
+// to the initiating context, including when the recipient is already idle.
+export function childRoute(route: ReportRoute) {
+  if (route === ReportRoute.Owner) return ReportRoute.PrivateWorker;
+  if (route === ReportRoute.PrivateWorker) return ReportRoute.PrivateExecutor;
+  if (route === ReportRoute.PrivateExecutor) throw Error('Исполнитель не может делегировать');
+  return route;
+}
+
+export function returnRoute(route: ReportRoute, recipient: number) {
+  if (recipient === SECRETARY_ID) return ReportRoute.Parent;
+  if (route === ReportRoute.PrivateExecutor) return ReportRoute.PrivateWorker;
+  if (route === ReportRoute.PrivateWorker) return ReportRoute.Owner;
+  return route;
+}
 
 export function personalRoute(route?:ReportRoute) {
+  // Separate from both direct chat (1) and ordinary assignments (0).
+  if (route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor) return route;
   return route === ReportRoute.Owner || route === ReportRoute.IndependentVoice;
 }
 
@@ -84,8 +102,13 @@ export class MessageQueue {
       if (!saved.launching && !row.in_flight && saved.retryAt == null && row.launch_failures !== null && retryDelay(row.launch_failures) !== undefined) {
         this.saveFailure(row.id, row.launch_failures, Date.now());
       }
-      const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route: saved.ownerRoute === true ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true), plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
-      if (sessionId !== SECRETARY_ID && item.route === ReportRoute.Parent && fromOwner(item))
+      const route = saved.privateRoute ?? (saved.ownerRoute === true
+        ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true));
+      const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route, plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      // Legacy immediate sends can be non-urgent when the session was idle.
+      // No provenance means no permission to forward, even for an old array payload.
+      const ambiguous = saved.ownerRoute == null && (item.urgent || !item.plainMessage || !item.mode);
+      if (sessionId !== SECRETARY_ID && item.route === ReportRoute.Parent && (fromOwner(item) || ambiguous))
         item.route = ReportRoute.Owner;
       return item;
     });
@@ -222,6 +245,7 @@ export class MessageQueue {
     const saved = this.db.transaction(() => {
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
+        privateRoute: route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor ? route : undefined,
         ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);

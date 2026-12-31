@@ -160,6 +160,7 @@ export function openDatabase(path: string) {
   addColumn('pending_messages', 'voice INTEGER NOT NULL DEFAULT 0');
   // A harness id can outlive many turns. Only acceptance of this turn permits a continuation.
   db.run('CREATE TABLE IF NOT EXISTS pending_reports (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, text TEXT NOT NULL)');
+  addColumn('pending_reports', 'route INTEGER');
   // Keep the boundary after a context reset so a mixed transcript is never replayed.
   db.run(`CREATE TABLE IF NOT EXISTS chat_threads (
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
