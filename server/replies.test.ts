@@ -143,3 +143,20 @@ test('смена режима скрывает недавний автофина
     expect(replies(db,0).items).toEqual([{cursor,text:'обычный'}]);
   }finally{db.close();}
 });
+
+test('изолированные ответы не попадают в старые уведомления, счётчики или WS',async()=>{
+  const {db,mode}=fixture();
+  try {
+    for(const flag of ['summaryPilot','liveTranscript']){
+      const cursor=writeEvent(db,1,{...tool('скрыто'),[flag]:true});
+      db.run('INSERT INTO secretary_replies(cursor,session_id,seen) VALUES (?,1,0)',[cursor]);
+      db.run('UPDATE owner_chat_migration SET through_cursor=?',[cursor]);
+      mode(true);
+      expect(unreadCounts(db).counts).toEqual({});
+      expect(replies(db,0).items).toEqual([]);
+      expect(unreadReply(db,cursor)).toBeNull();
+      mode(false);
+      expect(unreadCounts(db).counts).toEqual({});
+    }
+  } finally {db.close()}
+});

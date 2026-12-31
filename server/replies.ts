@@ -11,6 +11,7 @@ function experimental(db:Database) {
 // A journal entry predating replySource is already confirmed. Only new
 // registrations in experimental mode need proof of an explicit tool call.
 function visible(event:any, mode:'standard'|'legacy'|'tool') {
+  if (event?.summaryPilot || event?.liveTranscript) return;
   if (mode==='standard' && event?.type==='owner_reply' && !event.voice && !event.service &&
       ['intro','failure'].includes(event.replySource)) {
     const text=ownerReplyText(event.text);
@@ -92,10 +93,11 @@ export function replies(db: Database, after: number, through?:number) {
   const limit = 10;
   const items = [];
   const strict = experimental(db);
+  const legacy = Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
   let hasMore = false;
   for (const row of unread(db,after,replyCursor)) {
     if (items.length === limit) { hasMore=true; break; }
-    items.push(replyItem(row,strict));
+    items.push(replyItem(row,strict || row.cursor<=legacy));
   }
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
 }

@@ -40,7 +40,7 @@ const valid = n => Number.isSafeInteger(n) && n >= 0;
 const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item.text === 'string';
 
 function visibleReply(item, experimental) {
-  if ((item.sessionId ?? 1) !== 1 || item.service || item.voice || item.callId != null || item.delegationIntro ||
+  if ((item.sessionId ?? 1) !== 1 || item.summaryPilot || item.liveTranscript || item.service || item.voice || item.callId != null || item.delegationIntro ||
       item.internalAnswer || item.report || item.reportId || typeof item.text !== 'string' ||
       !item.text.trim() || /^\s*(?:NO_REPLY|\[report #)/u.test(item.text)) return false;
   if (item.replySource !== undefined) return item.replySource === 'tool';
@@ -198,6 +198,19 @@ export function createReplyNotifications({request, open, native, hosted = false,
     }
 
     // Only the synchronous read/modify/write needs a lock. Never block seen on network or timers.
+    // A clean page may have skipped unread standard replies. Only advance
+    // the shared baseline after a full standard replay.
+    function throughFor(state, clean) {
+      return clean && valid(state.cleanThrough) ? Math.max(state.through, state.cleanThrough) : state.through;
+    }
+    function advance(state, cursor) {
+      if (session.experimental) state.cleanThrough = Math.max(throughFor(state,true), cursor);
+      else {
+        state.through = Math.max(state.through, cursor);
+        if (state.through >= state.cleanThrough) delete state.cleanThrough;
+      }
+    }
+
     async function update(version, change, {persistOnDisconnect = false} = {}) {
       if (version === null) return;
       return updateReplies(name, (state, store) => {
@@ -217,7 +230,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
           state.ids = state.ids.filter(id => id > state.through).slice(-256);
           store.put(state, name);
         }
-        return state.through;
+        return throughFor(state,session.experimental);
       });
     }
 
@@ -235,7 +248,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
       if (!visibleReply(item,session.experimental)) return;
       if (Number.isFinite(item.seenAt) || session.confirmed.has(readKey(item)) || unconfirmed.has(readKey(item))) {
         report(host, cursor, 'suppressed');
-      } else if (cursor <= state.through || state.ids.includes(cursor)) {
+      } else if (cursor <= throughFor(state,visibleReply(item,true)) || state.ids.includes(cursor)) {
         report(host, cursor, 'duplicate');
         return;
       } else {
@@ -248,7 +261,9 @@ export function createReplyNotifications({request, open, native, hosted = false,
       if (!state.ids.includes(cursor)) state.ids.push(cursor);
     }
 
+    let revision = 0;
     async function replay(version) {
+      const mode = revision;
       let ahead;
       let after = await update(version, state => {
         state.through ??= maximum;
@@ -256,6 +271,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
           ahead = new Set(state.ids.filter(id => id > maximum));
         } else {
           state.through = Math.min(state.through, maximum);
+          if (valid(state.cleanThrough)) state.cleanThrough = Math.min(state.cleanThrough,maximum);
           state.ids = state.ids.filter(id => id <= maximum);
         }
       });
@@ -263,16 +279,19 @@ export function createReplyNotifications({request, open, native, hosted = false,
       // snapshot and only if no tab advanced the shared cursor meanwhile.
       if (readSync && (after > maximum || ahead?.size) && current === session) {
         const snapshot = await request({type:'replyWatermark'});
-        if (current !== session || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
+        if (current !== session || mode !== revision || snapshot.replyHost !== host || !valid(snapshot.replyCursor)) return;
         maximum = snapshot.replyCursor;
         latest = Math.max(latest, maximum);
         after = await update(version, state => {
-          if (state.through === after) state.through = Math.min(state.through, maximum);
+          if (throughFor(state,session.experimental) === after) {
+            state.through = Math.min(state.through, maximum);
+            if (valid(state.cleanThrough)) state.cleanThrough = Math.min(state.cleanThrough,maximum);
+          }
           // Prune stale IDs independently of cursor advancement, preserving new marks.
           state.ids = state.ids.filter(id => id <= maximum || !ahead.has(id));
         });
       }
-      if (current !== session || !valid(after)) return;
+      if (current !== session || mode !== revision || !valid(after)) return;
       // Reconcile visible cards too: a replySeen broadcast can be missed while offline.
       const active = new Map(cards);
       for (const [tag, {card, cursor}] of active) {
@@ -287,7 +306,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
         const {items:page, through, hasMore} = await request({type:'replies', after});
         if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
             !Array.isArray(page) || !page.every(item => validReply(item) && item.cursor <= through)) return;
-        if (current !== session) return;
+        if (current !== session || mode !== revision) return;
         const items = page.filter(item => visibleReply(item,session.experimental));
         for (const [tag, entry] of active) {
           if (entry.cursor > through) continue;
@@ -299,8 +318,9 @@ export function createReplyNotifications({request, open, native, hosted = false,
         }
         if (items.length) await waitForSeen();
         await update(version, state => {
+          if (mode !== revision) return;
           for (const item of items) process(state, item);
-          state.through = Math.max(state.through, through);
+          advance(state,through);
         });
         if (!hasMore) break;
         after = through;
@@ -315,21 +335,32 @@ export function createReplyNotifications({request, open, native, hosted = false,
       update(version, state => { state.through ??= baseline; }, {persistOnDisconnect:true}).catch(() => {});
     };
     const initial = epoch();
-    const ready = replay(initial).catch(() => {});
+    let ready = replay(initial).catch(() => {});
+    async function refreshMode() {
+      const mode = ++revision;
+      const version = epoch();
+      if (version === null) return;
+      const snapshot = await request({type:'replyWatermark'}).catch(() => null);
+      if (current !== session || mode !== revision) return;
+      maximum = latest = Math.max(latest, snapshot?.replyHost === host && valid(snapshot.replyCursor) ? snapshot.replyCursor : 0);
+      await replay(version);
+    }
+    session.changeMode = () => { ready = refreshMode().catch(() => {}); };
     session.live = item => {
       if (!validReply(item)) return;
       const previous = latest;
+      const mode = revision;
       latest = Math.max(latest, item.cursor);
       const version = epoch();
       if (version === null) return;
       waitForSeen().then(async () => {
         if (current !== session) return;
-        if (version === initial) await ready;
+        if (version === initial || revision) await ready;
         await update(version, state => {
           process(state, item);
           // Only advance from a confirmed predecessor. A failed card or page
           // leaves a gap for replay, including when enabled after hello.
-          if (state.through >= previous) state.through = Math.max(state.through, item.cursor);
+          if (mode === revision && throughFor(state,session.experimental) >= previous) advance(state,item.cursor);
         }).catch(() => {});
       });
     };
@@ -341,7 +372,9 @@ export function createReplyNotifications({request, open, native, hosted = false,
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
       connect(host, msg.replyCursor, msg.readSync === true, msg.notificationDiagnostics === 1, msg.experimentalMode === true);
     } else if (current && msg.type === 'experimentalMode') {
+      if (current.experimental === (msg.enabled === true)) return;
       current.experimental = msg.enabled === true;
+      current.changeMode?.();
     } else if (current && msg.type === 'secretary_reply' && visibleReply(msg,current.experimental)) current.live?.(msg);
     else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
       if (msg.replyHost && msg.replyHost !== current.host) return;

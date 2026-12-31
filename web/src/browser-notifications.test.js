@@ -796,3 +796,46 @@ test('чистая лента: страница из одних скрытых �
   expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
   expect(commands).toEqual([{type:'replies',after:0},{type:'replies',after:1}]);
 });
+
+test('выключение чистого режима догоняет скрытый ответ в двух вкладках без дубля инструмента',async()=>{
+  const clients=[client(),client()];
+  const tool={...live(2),replySource:'tool'};
+  for(const c of clients)c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  for(const c of clients)c.receive(tool);
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+  reply=()=>({items:[live(1),tool],through:2,hasMore:false});
+  for(const c of clients)c.receive({type:'experimentalMode',enabled:false});
+  await tick(); await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2','Ответ 1']);
+});
+
+test('после перезапуска обычный режим догоняет пропущенное между страницами чистого режима',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const tool={...live(3),replySource:'tool'};
+  reply=after=>after===0?{items:[],through:2,hasMore:true}:{items:[tool],through:3,hasMore:false};
+  c.receive({...hello(3),experimentalMode:true});
+  await tick();await tick();
+  c.destroy();
+  reply=()=>({items:[live(1),live(2),tool],through:3,hasMore:false});
+  client().receive(hello(3));
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 3','Ответ 1','Ответ 2']);
+});
+
+test('без live в чистом режиме выключение сверяет свежую границу Host',async()=>{
+  const c=createReplyNotifications({native:false,hosted:false,open:()=>{},request:async cmd=>{
+    if(cmd.type==='replyWatermark')return {replyHost:'A',replyCursor:1};
+    if(cmd.type==='replies')return page(1,[1]);
+  }});
+  clients.push(c);
+  c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 1']);
+});
