@@ -776,3 +776,57 @@ test('Android v4 не переносит согласие на новый сок
   await delivery.send({id:'direct',sessionId:1,text:'Задача',images:[]},'fresh');
   expect(frames.map(f=>[f.clientMessageId,f.androidRegistration])).toEqual([['first',undefined],['direct','fresh']]);
 });
+
+test('после reload исчерпание проверок видно только в своём scope, без повтора команды', async()=>{
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,'localStorage');
+  const storage=Object.create(null);
+  Object.defineProperties(storage,{
+    removeItem:{value:k=>delete storage[k]},getItem:{value:k=>storage[k]},
+  });
+  Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage});
+  try {
+    let owner='a', rows=[], received=false, calls=0;
+    const stale=Promise.withResolvers();
+    const sends=[];
+    const key='delivery-check:a:m';
+    storage[key]=JSON.stringify([7,Date.now()]);
+    storage['delivery-check:b:m']=JSON.stringify([9,Date.now()]);
+    const delivery=createDelivery({recoveryScope:()=>owner,supportsReceipts:()=>true,
+      lookup:async()=>{calls++;return owner==='b' ? stale.promise : received;},delays:[1,1],
+      request:cmd=>sends.push(cmd), onRestored:items=>rows=items});
+    delivery.wake();
+    for(let i=0;i<50 && calls<3;i++) await Bun.sleep(5);
+    expect(calls).toBe(3);
+    expect(rows).toEqual([{session:7,id:'m',stopped:true}]);
+    delivery.wake();
+    delivery.wake();
+    await Bun.sleep(0);
+    expect(rows).toHaveLength(1);
+    delivery.dismissRestored(9,'m');
+    expect(rows).toHaveLength(1);
+    owner='b';
+    delivery.wake();
+    expect(rows).toEqual([{session:9,id:'m',stopped:false}]);
+    delivery.dismissRestored(9,'m');
+    await Bun.sleep(5);
+    expect(rows).toEqual([]);
+    expect(Object.keys(storage)).toEqual([key]);
+    owner='a';
+    delivery.wake();
+    for(let i=0;i<50 && !rows[0]?.stopped;i++) await Bun.sleep(5);
+    expect(rows[0].stopped).toBe(true);
+    stale.resolve(true);
+    await Bun.sleep(0);
+    expect(rows).toEqual([{session:7,id:'m',stopped:true}]);
+    expect(Object.keys(storage)).toEqual([key]);
+    received=true;
+    delivery.wake();
+    await Bun.sleep(0);
+    expect(rows).toEqual([]);
+    expect(Object.keys(storage)).toEqual([]);
+    expect(sends).toEqual([]);
+  } finally {
+    if(descriptor) Object.defineProperty(globalThis,'localStorage',descriptor);
+    else delete globalThis.localStorage;
+  }
+});

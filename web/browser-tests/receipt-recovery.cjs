@@ -23,7 +23,7 @@ const origin='https://fixture.invalid';
     page.setDefaultTimeout(25000);
     await page.addInitScript(()=>{
       const later=window.setTimeout.bind(window);
-      window.setTimeout=(fn,ms,...args)=>later(fn,window.fastAck && ms===30000?250:ms,...args);
+      window.setTimeout=(fn,ms,...args)=>later(fn,sessionStorage.fastChecks && [1500,4000,10000,30000].includes(ms) ? 30 : window.fastAck && ms===30000?250:ms,...args);
     });
     await page.route('**/*',route=>{
       const req=route.request(), url=new URL(req.url());
@@ -77,6 +77,40 @@ const origin='https://fixture.invalid';
     return page;
   }
   try {
+    const restored=await client('reload',320);
+    const key=crypto.randomUUID();
+    await restored.evaluate(id=>{
+      sessionStorage.fastChecks='1';
+      localStorage.setItem('delivery-check:test:reload:'+id,JSON.stringify([1,Date.now()]));
+      localStorage.setItem('delivery-check:test:other:'+id,JSON.stringify([1,Date.now()]));
+    },key);
+    await restored.reload();
+    const warning=restored.getByText(/После перезагрузки не удалось подтвердить/);
+    await warning.waitFor({timeout:5000});
+    assert.equal(checks.length,5);
+    assert.equal(sent.length,0);
+    assert.equal(await restored.getByRole('button',{name:'Повторить',exact:true}).count(),0);
+    publish({kind:'user',cursor:1,text:'Позднее подтверждение',clientMessageId:key});
+    await warning.waitFor({state:'hidden'});
+    assert.equal(await restored.getByText('Позднее подтверждение',{exact:true}).count(),1);
+    assert.deepEqual(await restored.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('delivery-check:'))),
+      ['delivery-check:test:other:'+key]);
+    assert.equal(sent.length,0);
+    const cancelled=crypto.randomUUID();
+    await restored.evaluate(id=>localStorage.setItem('delivery-check:test:reload:'+id,JSON.stringify([1,Date.now()])),cancelled);
+    await restored.reload();
+    await warning.waitFor({timeout:5000});
+    await restored.getByRole('button',{name:'Прекратить проверку'}).click();
+    await warning.waitFor({state:'hidden'});
+    await restored.reload();
+    await restored.getByRole('button',{name:'Прикрепить',exact:true}).waitFor();
+    assert.equal(checks.filter(id=>id===cancelled).length,5);
+    assert.equal(await warning.count(),0);
+    assert.equal(sent.length,0);
+    await restored.close();
+    clients.delete('reload');
+    checks.length=0;
+    console.log('OK reload, exhausted checks, scope, late confirmation, no replay');
     const pc=await client('desktop',1240), phone=await client('mobile',390);
     const input=page=>page.locator('textarea:visible').first();
     const send=async(page,text)=>{
