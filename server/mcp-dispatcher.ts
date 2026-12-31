@@ -582,6 +582,18 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
         return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);
       }});
     }
+    if (transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.memoryOfferRequested) {
+      tools.push({
+        name:'memory_propose',
+        description:'Предложить один факт по прямой просьбе владельца. Запись произойдёт только после подтверждения в карточке. Если неясно, что запомнить, сначала уточни.',
+        inputSchema:{type:'object',properties:{text:{type:'string',maxLength:300}},required:['text'],additionalProperties:false},
+        call:async (_:ToolContext,args:Record<string,unknown>)=>{
+          transport.reauthorize();
+          if (Object.keys(args).length!==1) throw Error('Укажите только текст записи.');
+          return secretary.proposeMemory(args.text);
+        },
+      });
+    }
     const hint = transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.procedureHint;
     if (hint) tools.push({
       name: 'procedure_status',

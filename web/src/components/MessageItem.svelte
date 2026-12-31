@@ -11,6 +11,7 @@
   import ApprovalCard from './ApprovalCard.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
   import Report from './Report.svelte';
+  import { memorySource } from '../memory-source.js';
   import Receipt from './Receipt.svelte';
   import Icon from './Icon.svelte';
   import ImageViewer from './ImageViewer.svelte';
@@ -20,7 +21,14 @@
   import { fileSize } from '../file-size.js';
   import { harnessInfo, modelLabel } from '../agents.js';
 
-  let { loadDiagnostics, sessionId, onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+  let { onmemory, loadDiagnostics, sessionId, onsendQueued, ondecide, message: m, sessions = [], connected = false, restoreDisabled = false, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing } = $props();
+
+  let answer = $state();
+  const remember = $derived(onmemory && memorySource(m) ? () => {
+    // Use rendered text only. Markdown links can contain invisible destinations.
+    const text = m.kind === 'agent' ? answer?.innerText : m.text;
+    if (text?.trim()) onmemory(text.trim());
+  } : null);
 
   const isImage = type => type.startsWith('image/');
   const isVideo = type => type.startsWith('video/');
@@ -179,7 +187,7 @@
         </div>
       {/if}
       {#if !m.report && (m.kind === 'user' || m.acknowledged)}
-        <Receipt message={m} />
+        <Receipt onmemory={remember} message={m} />
       {/if}
       {#if m.deliveryLabel}
         <span role="status" class="text-xs text-neutral-400">{m.deliveryLabel}</span>
@@ -221,7 +229,7 @@
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">
-        <div data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+        <div bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
           {#if m.preview?.id}
             <AppCard preview={m.preview} />
           {:else if m.preview}
@@ -251,7 +259,7 @@
           {/each}
           {#if m.text}<Markdown text={m.text} />{/if}
         </div>
-        {#if m.kind === 'agent' && !m.progress && m.cursor}<Receipt {loadDiagnostics} message={m} />{/if}
+        {#if m.kind === 'agent' && !m.progress && m.cursor}<Receipt onmemory={remember} {loadDiagnostics} message={m} />{/if}
       </div>
     </div>
   {/if}
