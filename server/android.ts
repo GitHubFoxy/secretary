@@ -83,7 +83,7 @@ export class AndroidActions {
     if (cmd.installed === null) return this.remove(send,'revoked');
     const {trusted,remote,scope,protocol,screenshot} = cmd;
     if (trusted !== undefined || remote !== undefined || scope !== undefined) {
-      if (trusted !== true || !packageControl(protocol) || (screenshot !== undefined && screenshot !== false) ||
+      if (trusted !== true || cmd.turnRevocation !== true || !packageControl(protocol) || (screenshot !== undefined && screenshot !== false) ||
           (remote !== undefined && typeof remote !== 'boolean') ||
           typeof scope !== 'string' || this.scopes.get(send) !== scope) {
         this.remove(send,'revoked');
@@ -148,6 +148,10 @@ export class AndroidActions {
     const {id,installed,protocol,remote} = current;
     this.devices.set(phone,{id,installed,protocol,remote,trusted:true,control:new AndroidControl()});
     this.pending.get(phone)?.finish('unverified');
+    if (current.trustTurn) {
+      try { phone({type:'android_turn_end',registration:id,trustTurn:current.trustTurn}); }
+      catch { this.remove(phone,'disconnected'); }
+    }
   }
 
   // Only the original WebSocket can reserve this registration, once, at message ingress.

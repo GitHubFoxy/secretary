@@ -190,6 +190,7 @@ test('WS androidTrustScope привязан к авторизации и клю�
     const pc = await app.connect(app.desktop);
     const hello = await phone.next(e=>e.type==='hello');
     const scope = hello.androidTrustScope;
+    expect(hello.androidTurnRevocation).toBe(true);
     expect(scope).toMatch(/^[0-9a-f]{64}$/);
     const pcScope = (await pc.next(e=>e.type==='hello')).androidTrustScope;
     expect(pcScope).not.toBe(scope);
@@ -199,7 +200,7 @@ test('WS androidTrustScope привязан к авторизации и клю�
       expect(await pc.next(e=>e.requestId==='status')).toEqual({type:'reply',requestId:'status',remote,...(remote && {registration:expect.any(String)})});
     };
     await status(false);
-    const state = {type:'androidState',protocol:4,installed:[],allApps:true,trusted:true,remote:true,scope};
+    const state = {type:'androidState',protocol:4,installed:[],allApps:true,trusted:true,turnRevocation:true,remote:true,scope};
     phone.send({...state,scope:pcScope,requestId:'bad'});
     expect((await phone.next(e=>e.requestId==='bad')).type).toBe('error');
     phone.send({...state,requestId:'ok'});

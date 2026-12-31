@@ -4381,7 +4381,7 @@ test('Android trust: только новый прямой текст с ключ
   const pc = () => {};
   const scope = android.connect(phone,'host','phone');
   android.connect(pc,'host','desktop');
-  const state = {protocol:4,allApps:true,installed:[],trusted:true,remote:true,scope};
+  const state = {protocol:4,allApps:true,installed:[],trusted:true,turnRevocation:true,remote:true,scope};
   const {registration} = android.state(phone,state)!;
   const mcp = dispatcherFor(sessions,1,{android},{reauthorize() {}});
   const info = () => mcp.execute('android_action',{action:'capabilities'});

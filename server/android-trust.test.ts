@@ -30,7 +30,7 @@ function setup() {
   const pc = () => {};
   const scope = host.connect(phone,'host','phone-auth');
   const other = host.connect(pc,'host','pc-auth');
-  const state = {protocol:4,allApps:true,installed:[],trusted:true,scope};
+  const state = {protocol:4,allApps:true,installed:[],trusted:true,turnRevocation:true,scope};
   const info = (androidTurn?:AbortSignal) => host.run({action:'capabilities'},undefined,{androidTurn}) as any;
   return {host,phone,pc,events,scope,other,state,info};
 }
@@ -42,7 +42,7 @@ test('регистрация привязана к Host и авторизаци�
   expect(host.connect(()=>{},'other','phone-auth')).not.toBe(scope);
   const tab = () => {};
   expect(host.connect(tab,'host','phone-auth')).toBe(scope);
-  for (const patch of [{scope:other},{scope:undefined},{protocol:2},{remote:1},{trusted:false},
+  for (const patch of [{turnRevocation:undefined},{scope:other},{scope:undefined},{protocol:2},{remote:1},{trusted:false},
     {protocol:3,allApps:false,installed:[target],screenshot:true}])
     expect(()=>host.state(phone,{...state,...patch})).toThrow();
   expect(info()).toMatchObject({devices:0,available:false});
@@ -95,7 +95,7 @@ test('право одного хода, сброс target и экрана, ко�
   host.reply(phone,events[1].id,'verified',{screen:lastScreen,elements:[{id:'back',label:'Назад',actions:['back']}]});
   expect(await back).toMatchObject({status:'verified'});
   first.abort();
-  expect(events).toHaveLength(2);
+  expect(events[2]).toEqual({type:'android_turn_end',registration:host.registrationFor(phone),trustTurn});
   expect(host.trustedStatus(phone)).toMatchObject({remote:true});
   const second = new AbortController();
   session.androidTurn = second.signal;
@@ -117,7 +117,10 @@ test('право одного хода, сброс target и экрана, ко�
   const current = run({registration:info(third.signal).registration});
   host.reply(phone,late,'verified',{screen,elements:[]});
   expect(info(third.signal).busy).toBe(true);
+  const activeTurn=events.at(-1).trustTurn;
+  expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
   host.remove(pc);
+  expect(events.at(-1)).toEqual({type:'android_turn_end',registration:host.registrationFor(phone),trustTurn:activeTurn});
   expect(await current).toMatchObject({status:'unverified'});
   expect(host.trustedStatus(phone)).toMatchObject({remote:true});
   host.state(phone,{installed:null});

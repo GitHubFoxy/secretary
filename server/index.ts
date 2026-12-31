@@ -329,7 +329,7 @@ const server = Bun.serve({
       socket.send(JSON.stringify(nodesEvent()));
       const hello = replyHello(db);
       const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
-      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
+      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidTurnRevocation:true, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

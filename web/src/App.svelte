@@ -489,9 +489,16 @@
     if (epoch === connectionEpoch) remotePhone = result?.remote === true;
     return epoch === connectionEpoch && remotePhone ? result.registration : undefined;
   }
-  androidPlugin?.controlInfo().then(info => { trustApk = info?.trusted === true; restorePhone(); phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
+  androidPlugin?.controlInfo().then(info => {
+    trustApk = info?.trusted === true && info.turnRevocation === true;
+    android.localTrust(info?.remembered);
+    phoneAllApk = info?.allApps === true;
+    menuScan = info?.menuScan === true;
+    frameApk = info?.screenshot === true;
+    restorePhone();
+  }).catch(() => {});
   $: phone = {...phoneState, trustHost:!!trustScope, trustAvailable:trustApk && !!trustScope && !overlay, remotePhone, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
     main:!!current?.secretary, calling:voiceMode, scope:hostChanged ? null : historyHost, chat:selected,
     canSwitch:connected && sessionsReceived && !hostChanged && !voiceMode && !recordingActive &&
@@ -729,6 +736,7 @@
       }
       return;
     }
+    if (msg.type === 'android_turn_end') return android.endTurn(msg.registration,msg.trustTurn);
     if (msg.type === 'android_revoke') return android.revokedByHost(msg.registration);
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
@@ -805,7 +813,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
-      trustScope = phoneHost && /^[a-f0-9]{64}$/.test(msg.androidTrustScope) ? msg.androidTrustScope : undefined;
+      trustScope = phoneHost && msg.androidTurnRevocation === true && /^[a-f0-9]{64}$/.test(msg.androidTrustScope) ? msg.androidTrustScope : undefined;
       restorePhone();
       geo.connect(historyHost);
       if (pendingNodes) {

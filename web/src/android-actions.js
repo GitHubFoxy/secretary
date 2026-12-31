@@ -26,6 +26,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
+  const ended = new Set();
   async function execute(frame, version) {
     try {
       if (trusted && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(frame.trustTurn))
@@ -34,7 +35,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
       const scoped = apps || frame.target === 'rostics_demo';
       if (scoped) {
         const check = await request({type:'androidCheck', id:frame.id}, 3000);
-        if (!check?.allowed || version !== generation || !enabled || Date.now() >= frame.expires)
+        if (!check?.allowed || ended.has(frame.trustTurn) || version !== generation || !enabled || Date.now() >= frame.expires)
           return {status:'blocked'};
       }
       const capture = ['screenshot','screenshot_next'].includes(frame.action);
@@ -56,6 +57,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   }
   function reset() {
     generation++;
+    ended.clear();
     lastRefusal = undefined;
     trusted = remote = restoring = saving = false;
     screenshot = enabled = allApps = false;
@@ -133,8 +135,11 @@ export function androidActions(plugin, request, show, change = () => {}) {
         token = undefined;
         restoring = saving = false;
         publish();
-        if (remembered) show(consent.reason === 'locked' ? 'Телефон заблокирован' :
-          consent.reason === 'changed' ? 'Условия доступа изменились. Отзовите доверие и подключите телефон заново.' :
+        if (consent.reason === 'changed') {
+          stopped = true;
+          show(remembered ? 'Условия доступа изменились. Не удалось удалить разрешение. Нажмите «Стоп».' :
+            'Условия доступа изменились. Разрешение удалено. Подключите телефон заново.');
+        } else if (remembered) show(consent.reason === 'locked' ? 'Телефон заблокирован' :
           'Проверьте службу «Действия Secretary» и разблокировку телефона');
         return;
       }
@@ -150,7 +155,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
       if (!Array.isArray(installed) || (all ? installed.length : universal && !installed.length))
         throw Error('Проверьте доступ на телефоне');
       const state = await request({type:'androidState', installed, protocol,
-        ...(persist && {trusted:true, scope:options.scope, remote:consent.remote}), ...(frames && {screenshot:true}), ...(all && {allApps:true})}, 5000);
+        ...(persist && {trusted:true, turnRevocation:true, scope:options.scope, remote:consent.remote}), ...(frames && {screenshot:true}), ...(all && {allApps:true})}, 5000);
       if (version !== generation) return;
       registration = state?.registration;
       if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
@@ -171,6 +176,25 @@ export function androidActions(plugin, request, show, change = () => {}) {
   }
   return {
     configure,
+    localTrust(saved) {
+      if (saved === true && !stopped && !token) {
+        remembered = true;
+        publish();
+      }
+    },
+    async endTurn(id, trustTurn) {
+      if (!trusted || registration !== id || !trustTurn || ended.has(trustTurn)) return;
+      ended.add(trustTurn);
+      const version = generation;
+      try {
+        const result = await plugin.revokeTurn({token,trustTurn});
+        if (result?.revoked === true) return;
+      } catch { /* Without native acknowledgement the connection cannot be reused. */ }
+      if (version === generation) {
+        stopped = true;
+        await revoke('Не удалось подтвердить остановку. Проверьте телефон и нажмите «Стоп».');
+      }
+    },
     restore:scope => configure('restore',{scope}),
     trustedRegistration:() => trusted && enabled ? registration : undefined,
     takeMessageRegistration() {
@@ -226,7 +250,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
         // A duplicate capture must neither scroll again nor retain pixels for replay.
         executions.set(id, {version, frame, result:screenshot ? null : result});
         reply = await result;
-        if (version !== generation) return;
+        if (version !== generation || ended.has(trustTurn)) return;
         if (reply.status === 'blocked' || reply.status === 'unverified') {
           lastRefusal = reply.reason ? refusal(reply.reason) : reply.status === 'unverified'
             ? refusal('unverified') : 'Телефон отклонил действие и не указал причину.';
