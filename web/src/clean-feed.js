@@ -17,7 +17,32 @@ export function cleanFailures(history, dismissed) {
     typeof m.text === 'string' && m.text.trim() && !dismissed.has(m.cursor)).reverse();
 }
 
-export function cleanMessages(history, active, local, sessionId, rejected = new Set()) {
+// Keep the place of the first local render when the WS echo replaces its contents.
+export function createCleanTimeline() {
+  const positions = new Map();
+  return (rows, pending) => {
+    for (const item of pending) {
+      if (!positions.has(item.key)) positions.set(item.key, item.afterCursor ?? rows.at(-1)?.cursor ?? 0);
+    }
+    const items = new Map([...pending, ...rows].map(item => [item.key, item]));
+    const anchored = [];
+    for (const [key, afterCursor] of positions) {
+      if (items.has(key)) anchored.push({...items.get(key), afterCursor});
+      else positions.delete(key);
+    }
+    anchored.sort((a, b) => a.afterCursor - b.afterCursor);
+    const messages = [];
+    let index = 0;
+    for (const row of rows) {
+      if (positions.has(row.key)) continue;
+      while (index < anchored.length && anchored[index].afterCursor < row.cursor) messages.push(anchored[index++]);
+      messages.push(row);
+    }
+    return messages.concat(anchored.slice(index));
+  };
+}
+
+export function cleanMessages(history, active, local, sessionId, rejected = new Set(), timeline = createCleanTimeline(sessionId)) {
   // A queue item is never proof of authorship. Local sends are the only exception
   // to the Host marker, until their own message arrives through history or WS.
   const rows = [], seen = new Set();
@@ -34,14 +59,15 @@ export function cleanMessages(history, active, local, sessionId, rejected = new 
     } else continue;
     seen.add(key);
   }
+  const pending = [];
   for (const m of local) {
     if (!['preparing', 'voice', 'user'].includes(m.kind) || !m.key || seen.has(m.key) || m.speech || m.report || m.system) continue;
     seen.add(m.key);
-    rows.push({...m, deliveryLabel:undefined, cleanLocal:true, ...(m.error && {
+    pending.push({...m, deliveryLabel:undefined, cleanLocal:true, ...(m.error && {
       error:m.uncertain ? 'Доставка не подтверждена. Проверьте историю перед повтором.' : 'Не удалось отправить сообщение.',
     })});
   }
-  return rows;
+  return timeline(rows, pending);
 }
 
 // Never render queue text. A failed retry can only be cancelled for a visible owner send.

@@ -1,5 +1,5 @@
 <script>
-  import { cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -1316,11 +1316,12 @@
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
   $: pendingHere = pending.waiting.length + pendingRows.length;
+  $: cleanTimeline = createCleanTimeline(selected);
   $: local = [
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals) : [
+  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1606,7 +1607,7 @@
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList onmemory={canProposeMemory && !chatCard?.token ? proposeMemory : null} {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
-          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} sessions={clean || waitingForMode ? [] : sessions} historyLoaded={historyLoaded && !waitingForMode} {historyLoading} {connected} historyHasMore={!waitingForMode && historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {clean} sessions={waitingForMode ? [] : sessions} historyLoaded={historyLoaded && !waitingForMode} {historyLoading} {connected} historyHasMore={!waitingForMode && historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">

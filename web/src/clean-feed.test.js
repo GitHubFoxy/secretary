@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -107,4 +107,22 @@ test('серия отправок не показывает промежуточ
   const local = ['Передаётся…','В очереди · ожидает передачи'].map((deliveryLabel,i) =>
     ({kind:'user',key:String(i),deliveryLabel}));
   expect(feed([],local).map(m => m.deliveryLabel)).toEqual([undefined,undefined]);
+});
+
+test('запоздалое подтверждение заменяет отправку на месте перед ответом и согласием', () => {
+  const timeline = createCleanTimeline(1);
+  const local = [{kind:'preparing',key:'a'}, {kind:'preparing',key:'b'}];
+  const history = [row('agent')];
+  const render = () => cleanMessages(history, [], local, 1, new Set(), timeline);
+  const keys = () => render().map(m => m.key);
+  expect(keys()).toEqual(['1:1','a','b']);
+  history.push(row('agent',{cursor:2}), row('skill',{id:'s',cursor:3}));
+  const order = ['1:1','a','b','1:2','1:3'];
+  expect(keys()).toEqual(order);
+  for (const clientMessageId of ['b','a']) {
+    history.push(row('user',{clientMessageId,cursor:history.length+1,files:[{id:clientMessageId}]}));
+    local.pop();
+    expect(keys()).toEqual(order);
+  }
+  expect(render()[1]).toMatchObject({kind:'user',images:[{id:'a'}]});
 });

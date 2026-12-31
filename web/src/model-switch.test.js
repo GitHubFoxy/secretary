@@ -206,3 +206,11 @@ test('снижение резерва пересчитывает доступн�
   expect(withReserve(candidate,5).available).toBe(true);
   expect(withReserve({available:false},5).available).toBe(false);
 });
+
+test('чистый основной чат сохраняет выбор специалиста без статусов очереди', () => {
+  const sessions = [child, ...['waiting','switching','blocked'].map((state,i) =>
+    ({...child,id:3+i,switchOffer:{...offer,state}})), {...child,id:6,hidden:true}];
+  expect(chatOffers(sessions,1,true)).toEqual([child]);
+  expect(chatOffers(sessions,1)).toHaveLength(4);
+  expect(chatOffers(sessions,3,true)).toEqual([]);
+});
