@@ -56,6 +56,7 @@ function evidence(text:string,answer:string) {
 }
 
 export class ProcessSuggestions {
+  constructor(private claim:(name:string)=>boolean=()=>true) {}
   private readonly stores = new WeakMap<Skills,Store>();
 
   observe(peer:object,epoch:number,requestId:string,text:string,answer:string,skills:Skills) {
@@ -94,7 +95,7 @@ export class ProcessSuggestions {
     store.offered.add(name);
     seen.delete(name);
     try {
-      if (skills.read(name) !== null) return;
+      if (skills.read(name) !== null || !this.claim(name)) return;
       const content = `---\nname: ${name}\ndescription: ${description}\n---\n\n${steps}\n`;
       const reason = `В двух ответах отмечено выполнение одной процедуры. Источники в основном чате — ${first.source} и ${source}.`;
       skills.propose(SECRETARY_ID,name,content,reason);

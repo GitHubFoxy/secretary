@@ -1,3 +1,4 @@
+import { ProcessSuggestions } from './process-suggestions';
 import {sameFact} from './preference';
 import { OwnerMemory } from './owner-memory';
 import {ReviewVault} from './review-vault';
@@ -21,6 +22,18 @@ type Target = { id: number; scope: string };
 type Edit = Target & {epoch?:number;  key: string; value: string; version: number; file?: string; fileVersion?: string };
 
 export class FactAccess {
+  private processes = new ProcessSuggestions(name=>this.db.query(
+    'INSERT OR IGNORE INTO suggestion_receipts(name,cursor) VALUES (?,0)').run(name).changes===1);
+
+  observeProcess(peer:object,id:string,text:string,answer:string) {
+    this.processes.observe(peer,this.afterEvent(SECRETARY_ID),id,text,answer,this.sessions.approvals.skills);
+  }
+
+  dismissSuggestions() {
+    this.db.run(`INSERT OR REPLACE INTO suggestion_receipts(name,cursor)
+      SELECT 'preferences',COALESCE(MAX(rowid),0) FROM events WHERE session_id=?`,[SECRETARY_ID]);
+  }
+
   readonly ownerMemory = new OwnerMemory(this);
   ownerFacts() {
     const {scope}=this.binding(this.sessions.get(SECRETARY_ID).info);
@@ -41,6 +54,8 @@ export class FactAccess {
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
+    // Store only the fixed procedure name or a history boundary, never the proposed personal value.
+    db.run('CREATE TABLE IF NOT EXISTS suggestion_receipts(name TEXT PRIMARY KEY, cursor INTEGER NOT NULL)');
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
       session_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0
     )`);

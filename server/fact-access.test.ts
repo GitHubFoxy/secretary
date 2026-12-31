@@ -403,3 +403,39 @@ test('Память · коррекции только от владельца, �
     expect(a.facts.ownerFacts().facts).toHaveLength(0);
   } finally {a.db.close();}
 });
+
+test('Память · отказ закрывает повтор из профиля и не меняет место работы',async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  try {
+    for(const text of ['Я работаю в выходные','Я живу в ожидании отпуска','Отвечай кратко','Пиши короче']){
+      a.sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+      await Bun.sleep(5);
+    }
+    expect(cards).toHaveLength(1);
+    expect(a.facts.view(1).suggestions).toHaveLength(1);
+    a.facts.ownerMemory.decide(peer,cards[0].token,false,markdown);
+    expect(a.facts.view(1).suggestions).toEqual([]);
+    expect(a.facts.ownerFacts().facts).toEqual([]);
+  } finally {a.db.close();}
+});
+
+test('Навык · после отказа и перезапуска предложение не создаётся заново',()=>{
+  const home=mkdtempSync(join(tmpdir(),'owner-skill-')), path=join(home,'db');
+  const peer=()=>{};
+  let a=setup(path);
+  try {
+    const run=()=>{
+      a.sessions.load(home);
+      for(const text of ['Сравни предложения по цене и срокам','Сравни варианты по цене и срокам'])
+        a.facts.observeProcess(peer,crypto.randomUUID(),text,'Сравнил варианты по цене и срокам.');
+    };
+    run();
+    const events=()=>a.db.query("SELECT json_extract(json,'$.id') id FROM events WHERE json_extract(json,'$.type')='skill_request'").all() as {id:string}[];
+    expect(events()).toHaveLength(1);
+    a.sessions.approvals.skills.reject(events()[0].id);
+    a.db.close();a=setup(path);
+    run();
+    expect(events()).toHaveLength(1);
+    expect(a.sessions.approvals.skills.list()).toEqual([]);
+  } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});

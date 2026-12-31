@@ -1427,6 +1427,8 @@ export class Session {
         !turn.mismatch && !this.queue.length && !turn.inbox.latest && taskOutcome(turn.answer)==='reported') {
       try {
         this.facts.ownerMemory.suggest(owner,direct.clientMessageId,direct.text);
+        if (!turn.memoryEvents?.privateInput && turn.answer)
+          this.facts.observeProcess(owner,direct.clientMessageId,direct.text,turn.answer);
       } catch {
         console.warn('Предложение памяти недоступно');
       }

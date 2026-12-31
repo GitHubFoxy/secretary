@@ -16,12 +16,14 @@ export function preference(input:string) {
   }
   const format=/^(?:отвечай|пиши)(?: мне)? (?:всегда )?(без эмодзи|без смайликов|списком|по пунктам|без таблиц|на русском|на английском)$/u.exec(normal);
   if (format) return {key:format[1].startsWith('на ')?'Язык ответа':'Оформление ответа',value:'Отвечай '+format[1],repeat:true};
-  const fact=/^(?:я )?(живу в|работаю в|работаю как|говорю на|предпочитаю|люблю|не люблю) ([\p{L}-]+(?: [\p{L}-]+){0,4})$/u.exec(normal);
-  if (!fact || /(?:^| )(?:не|делай|запомни|продолжай|начни|прекрати|скачай|запусти|запускай|ответь|скрой|замени|пожалуйста|должна|нельзя|требуется|раз|старайся|можно|будешь|буду|мне|мои|тебе|ты|тебя|мой|твой|этого|меня|сегодняшн\p{L}*|случае|ситуации|вчера|временно|иногда|потом|однажды)(?: |$)/u.test(fact[2]) || /(?:^| )(?:так|это|там|тут|здесь|как|то|что|когда|где|этом|этот|этой|эту|его|её|их|поэтому|затем|и|давай|надо|нужно|должен|всегда|никогда|дайте|выдай|сделай)(?: |$)/u.test(fact[2])) return;
-  const key=({'живу в':'Место жительства','работаю в':'Место работы','работаю как':'Профессия','говорю на':'Язык общения'} as Record<string,string>)[fact[1]];
-  // A new preference need not replace a different preference. Only use
-  // a stable subject for a known single-valued property.
-  return {key,value:'Я '+fact[1]+' '+fact[2],repeat:false};
+  // Single-valued places need a proper name. Avoid interpreting time
+  // expressions or figures of speech as replacements for an existing fact.
+  const place=/^(?:[Тт]еперь )?(?:[Яя] )?([Жж]иву|[Рр]аботаю) в (\p{Lu}[\p{L}-]+(?: \p{Lu}[\p{L}-]+)?)$/u.exec(text);
+  if (place) return {key:/живу/iu.test(place[1])?'Место жительства':'Место работы',
+    value:'Я '+place[1].toLowerCase()+' в '+place[2],repeat:false};
+  const fact=/^(?:я )?(предпочитаю|люблю|не люблю) ([а-яё-]+(?: [а-яё-]+){0,2})$/u.exec(normal);
+  if (!fact || /(?:^| )(?:не|это|так|здесь|там|тут|как|тебя|его|меня|то|что|мне|себя|вчера|временно|всегда|никогда|запомни|сделай|пиши|ответь|давай|и|когда|потом|\p{L}+(?:ть|ться|ай|яй|уй|йте))(?= |$)/u.test(fact[2])) return;
+  return {key:undefined,value:'Я '+fact[1]+' '+fact[2],repeat:false};
 }
 
 export function sameFact(a:string,b:string) {

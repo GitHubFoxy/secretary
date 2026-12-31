@@ -89,7 +89,10 @@ export class OwnerMemory {
     const pending=this.edits.get(peer);
     this.edits.delete(peer);
     const notice=(message:string)=>({message});
-    if(cmd.action==='cancel') return notice(pending?'Изменение отменено.':'Нет ожидающего изменения.');
+    if(cmd.action==='cancel') {
+      if(pending?.source) this.access.dismissSuggestions();
+      return notice(pending?'Изменение отменено.':'Нет ожидающего изменения.');
+    }
     const {scope,epoch,facts}=this.access.ownerFacts();
     if(cmd.action==='show') {
       this.latest.delete(peer);
@@ -164,6 +167,7 @@ export class OwnerMemory {
       message=value===undefined?'Запись удалена из памяти.':version?'Запись обновлена.':'Запомнил.';
     }
     this.edits.delete(peer);
+    if (!confirm && edit.source) this.access.dismissSuggestions();
     edit.reply?.(message);
     return {message};
   }
