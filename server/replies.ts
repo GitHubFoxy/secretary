@@ -93,11 +93,10 @@ export function replies(db: Database, after: number, through?:number) {
   const limit = 10;
   const items = [];
   const strict = experimental(db);
-  const legacy = Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
   let hasMore = false;
   for (const row of unread(db,after,replyCursor)) {
     if (items.length === limit) { hasMore=true; break; }
-    items.push(replyItem(row,strict || row.cursor<=legacy));
+    items.push(replyItem(row,strict));
   }
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
 }
