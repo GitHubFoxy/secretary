@@ -557,3 +557,25 @@ for (const fail of [true,false]) test('Стоп при потере сети, о
   await client.restore('a'.repeat(64));
   expect(state.active).toBe(false);
 });
+
+test('ошибка удаления при нативном Стоп не превращается в временную паузу с авторегистрацией', async()=>{
+  let notify, current, state, attempts=0;
+  const notice=Promise.withResolvers(),scope='a'.repeat(64);
+  const plugin={
+    addListener:async(_,fn)=>{ notify=fn; return {remove(){}}; },
+    disable:async()=>{},
+    restore:async({token})=>{
+      attempts++;
+      current=token;
+      return {trusted:true,installed:[],protocol:4,allApps:true,scope,remote:false,token};
+    }
+  };
+  const client=androidActions(plugin,async()=>({registration:'once'}),
+    message=>{if(!state.active)notice.resolve(message);},s=>state=s);
+  await client.restore(scope);
+  notify({token:current,forgetFailed:true});
+  expect(await notice.promise).toContain('Не удалось удалить');
+  await client.restore(scope);
+  expect(attempts).toBe(1);
+  expect(state.active).toBe(false);
+});

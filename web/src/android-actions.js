@@ -66,6 +66,10 @@ export function androidActions(plugin, request, show, change = () => {}) {
   function report(error) { show(error.message); }
   const listener = plugin?.addListener('revoked', event => {
     if (!token || event.token !== token) return;
+    if (event.forgetFailed) {
+      stopped = remembered = true;
+      return revoke('Не удалось удалить разрешение. Повторите отзыв на телефоне.');
+    }
     if (event.forgotten) { remembered = false; stopped = true; }
     revoke(remembered ? 'Связь приостановлена. Разблокируйте телефон и откройте Secretary.' : 'Доступ к телефону отозван');
   });
