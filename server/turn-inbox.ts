@@ -24,8 +24,8 @@ export class TurnInbox {
 
   offer(item: Message) {
     if (this.closed) return;
-    // Only background reports can cross into a delegated turn.
-    if (item.route !== this.route && (item.plainMessage || this.route !== ReportRoute.Secretary)) return;
+    // Only non-private parent reports can cross into a delegated turn.
+    if (item.route !== this.route && (item.plainMessage || item.route !== ReportRoute.Parent || this.route !== ReportRoute.Secretary)) return;
     this.waiting.add(item);
     this.pump();
   }

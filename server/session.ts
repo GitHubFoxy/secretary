@@ -339,7 +339,7 @@ export class Session {
     this.stopped = false;
     const active = this.turn;
     this.startOrInterrupt(false);
-    if (!returnVoice && !this.nextModel && active?.route === route) active.inbox.offer(message);
+    if (!returnVoice && !this.nextModel) active?.inbox.offer(message);
     return message;
   }
 
