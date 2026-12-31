@@ -28,6 +28,8 @@ export function androidActions(plugin, request, show, change = () => {}) {
   const executions = new Map();
   async function execute(frame, version) {
     try {
+      if (trusted && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(frame.trustTurn))
+        return {status:'blocked'};
       if (!allApps && apps && !apps.includes(frame.target)) return {status:'blocked'};
       const scoped = apps || frame.target === 'rostics_demo';
       if (scoped) {
@@ -205,9 +207,9 @@ export function androidActions(plugin, request, show, change = () => {}) {
       });
       return true;
     },
-    async receive({id, target, action, expires, screen, element, text}) {
+    async receive({id, target, action, expires, screen, element, text, trustTurn}) {
       const version = generation;
-      const frame = {id, target, action, expires, screen, element, text};
+      const frame = {id, target, action, expires, screen, element, text, ...(trusted && {trustTurn})};
       let reply = {status:'blocked'};
       const job = executions.get(id);
       if (enabled && job?.version === version) {

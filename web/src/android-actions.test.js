@@ -498,7 +498,9 @@ test('доверие хранит телефон, реконнект не пер
   expect(sent.at(-1)).toMatchObject({scope,trusted:true,remote:true,protocol:4});
   a.leaveSession();
   expect(state.active).toBe(true);
-  const cmd={id:'old',target:'example.catalog',action:'inspect',expires:Date.now()+5000};
+  const cmd={id:'old',trustTurn:crypto.randomUUID(),target:'example.catalog',action:'inspect',expires:Date.now()+5000};
+  await a.receive({...cmd, id:'no-turn',trustTurn:undefined});
+  expect(runs).toBe(0);
   await a.receive(cmd);
   a.reset();
   await a.restore(scope);
