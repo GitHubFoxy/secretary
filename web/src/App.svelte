@@ -1,4 +1,5 @@
 <script>
+  import FailureStatus from './components/FailureStatus.svelte';
   import { createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
@@ -273,6 +274,9 @@
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   const showError = transientError(value => error = value);
   let rejectedApprovals = new Set(), dismissedFailures = new Set();
+  function dismissFailures(items) {
+    dismissedFailures = new Set([...dismissedFailures, ...items.map(item => item.cursor)]);
+  }
   $: failures = clean && !waitingForMode ? cleanFailures(history, dismissedFailures) : [];
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
@@ -1594,15 +1598,7 @@
       {/key}
     {/if}
     {#if failures.length}
-      <div class="max-h-[20dvh] shrink-0 overflow-y-auto border-b border-red-900/50 bg-red-950/30">
-        {#each failures as failure (failure.cursor)}
-          <div role="alert" class="mx-auto flex max-w-3xl items-center gap-2 pl-4 text-sm text-red-200">
-            <span class="min-w-0 flex-1 break-words py-2">{failure.text}</span>
-            <button type="button" class="min-h-11 min-w-11 self-start text-xl" aria-label="Закрыть сообщение об ошибке"
-              onclick={() => dismissedFailures = new Set(dismissedFailures).add(failure.cursor)}>×</button>
-          </div>
-        {/each}
-      </div>
+      <FailureStatus {failures} {messages} ondismiss={dismissFailures} />
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}

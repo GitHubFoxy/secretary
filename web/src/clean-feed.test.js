@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -125,4 +125,28 @@ test('запоздалое подтверждение заменяет отпр�
     expect(keys()).toEqual(order);
   }
   expect(render()[1]).toMatchObject({kind:'user',images:[{id:'a'}]});
+});
+
+test('четыре сбоя различимы по видимым запросам, закрытие не скрывает новые', () => {
+  const texts = ['Подведи итог','Без ответа','Контроль ошибки','Исключение исполнителя'];
+  const own = texts.map((text,i) => row('user',{cursor:i+1,text,clientMessageId:'ask'+i}));
+  const failures = own.map((m,i) => row('error',{cursor:i+5,clientMessageIds:[m.clientMessageId],
+    text:i<2 ? 'Ответ не отправлен в чат' : 'Не удалось получить ответ'}));
+  const history = [...own,...failures];
+  const labels = failureLabels(feed(history));
+  const visible = cleanFailures(history,new Set());
+  expect(visible.map(m => labels.get(m.clientMessageIds[0]))).toEqual(texts.toReversed());
+  const closed = new Set(visible.map(m => m.cursor));
+  const next = {...failures[0],cursor:9};
+  expect(cleanFailures([...history,next],closed)).toEqual([next]);
+});
+
+test('подписи не берут скрытый контекст, метаданные, пути или чужой текст', () => {
+  const request = row('user',{text:'Составь список\nСКРЫТО',clientMessageId:'a'});
+  expect(failureLabels([request]).get('a')).toBe('Составь список');
+  for (const fields of [{kind:'agent'},{cleanVisible:false},{report:true},{kind:'cancelled'},
+      {text:'[Голосовое 00:03]'},{text:'https://test.invalid'},{text:'/tmp/test'},{text:'1234567890'},
+      {images:[{video:true}]},{text:'',files:[{name:'секрет'}]}])
+    expect(failureLabels([{...request,...fields}]).size).toBe(0);
+  expect(failureLabels([{...request,text:'длинная строка '.repeat(5)}]).get('a')).toHaveLength(44);
 });

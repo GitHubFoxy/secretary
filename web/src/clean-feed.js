@@ -12,6 +12,20 @@ export function isCleanMessage(m) {
   return (ownerKinds.has(m.kind) || m.kind === 'agent') && !!(m.text || m.files?.length || m.images?.length);
 }
 
+// Only quote plain owner text already shown in this chat. Never use queue or error metadata.
+export function failureLabels(messages) {
+  const labels = new Map();
+  for (const m of messages) {
+    if (m.kind !== 'user' || !isCleanMessage(m) || !m.clientMessageId ||
+        typeof m.text !== 'string' || m.images?.some(image => image.video)) continue;
+    const line = m.text.split(/[\r\n]/, 1)[0].trim();
+    if (!/^[\p{L}\p{M}\d .,!?«»’'—–-]+$/u.test(line) || /\d{5}|[a-z\d-]{20}/i.test(line)) continue;
+    const chars = Array.from(line);
+    labels.set(m.clientMessageId, chars.length > 44 ? chars.slice(0, 43).join('') + '…' : line);
+  }
+  return labels;
+}
+
 export function cleanFailures(history, dismissed) {
   return history.filter(m => m.kind === 'error' && isCleanMessage(m) && Number.isSafeInteger(m.cursor) &&
     typeof m.text === 'string' && m.text.trim() && !dismissed.has(m.cursor)).reverse();
