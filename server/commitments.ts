@@ -1,3 +1,4 @@
+import {preference} from './preference';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
 
@@ -50,8 +51,8 @@ export function preferences(db: Database) {
   const counts = new Map<string,number>();
   for (const {text} of db.query<{text:string},[]>(`SELECT json_extract(e.json,'$.message.content') text
     FROM request_steps s JOIN events e ON e.rowid=s.input AND e.session_id=s.session
-    WHERE kind='request' AND turn_id IS NOT NULL AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1 ORDER BY s.id DESC LIMIT 100`).all()) {
-    if (typeof text !== 'string' || !/^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) continue;
+    WHERE s.session=1 AND kind='request' AND s.state IN ('reported','succeeded') AND turn_id IS NOT NULL AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1 ORDER BY s.id DESC LIMIT 100`).all()) {
+    if (typeof text !== 'string' || !preference(text)) continue;
     const value = text.trim();
     counts.set(value,(counts.get(value) ?? 0)+1);
   }

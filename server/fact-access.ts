@@ -1,3 +1,4 @@
+import {sameFact} from './preference';
 import { OwnerMemory } from './owner-memory';
 import {ReviewVault} from './review-vault';
 import {reviewLearning} from './review-learning';
@@ -153,7 +154,7 @@ export class FactAccess {
     const projects = this.sessions.list().filter(s => this.eligible(s) && isSpecialist(s)).map(s =>
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
-    const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
+    const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>sameFact(f.value,s.value))) : undefined;
     return {scope, epoch:this.epoch(scope), projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),ownerOnly:this.sessions.get(id).ownerProcedures,available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
@@ -187,9 +188,9 @@ export class FactAccess {
     this.sessions.renewToken(row.id);
   }
 
-  save(cmd: Edit, markdown: Memory) {
+  save(cmd: Edit, markdown: Memory, ownerSource?:string) {
     const row = this.checked(cmd);
-    let source = 'Владелец · #' + row.id;
+    let source = ownerSource ?? ('Владелец · #' + row.id);
     if (cmd.file !== undefined) {
       const file = markdown.read(cmd.file);
       if (cmd.version !== 0 || !file.text || file.version !== cmd.fileVersion ||

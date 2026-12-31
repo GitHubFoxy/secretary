@@ -339,3 +339,67 @@ test('Память · начало и конец без пунктуации, з
     expect(api.preview(peer,'не запускай обновление ночью запомни')?.value).toBe('не запускай обновление ночью');
   } finally {a.db.close();}
 });
+
+test('Память · косвенная речь и двоеточие в контексте',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{};
+  try {
+    for(const text of ['Никогда не говори запомни','Он написал запомни','она попросила запомни'])
+      expect(api.preview(peer,text)).toBeUndefined();
+    a.facts.save({...a.target(1),key:'Цвет',value:'белый',version:0},markdown);
+    api.rememberInput(peer,'Цвет: синий');
+    expect(api.preview(peer,'Запомни это')).toMatchObject({key:'Факт 1',value:'Цвет: синий'});
+  } finally {a.db.close();}
+});
+
+test('Память · предпочтение в обычном разговоре, правка, перезапуск, отзыв',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'owner-pref-')), path=join(home,'db');
+  let a=setup(path);
+  const cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const send=async(text:string,id=crypto.randomUUID())=>{
+    a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    await Bun.sleep(5);
+  };
+  try {
+    const id=crypto.randomUUID();
+    await send('Я предпочитаю короткие ответы.',id);
+    await send('Я предпочитаю короткие ответы.',id);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({key:'Формат ответа',source:'Ваше сообщение в основном чате'});
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+    expect(()=>a.facts.ownerMemory.decide(()=>{},cards[0].token,true,markdown)).toThrow();
+    a.facts.ownerMemory.decide(peer,cards[0].token,true,markdown);
+    a.db.close(); a=setup(path);
+    expect((await a.ask(1,'Формат ответа')).text).toContain('Предпочитаю краткие ответы');
+    expect(a.facts.search(1,'ответы')[0].source).toContain('сообщение');
+    await send('Предпочитаю краткие ответы');
+    expect(cards).toHaveLength(1);
+    await send('Теперь я предпочитаю подробные ответы');
+    expect(cards[1].old).toBe('Предпочитаю краткие ответы');
+    a.facts.ownerMemory.decide(peer,cards[1].token,true,markdown);
+    expect(a.facts.ownerFacts().facts).toHaveLength(1);
+    expect(a.facts.search(1,'краткие')).toHaveLength(0);
+    const del=a.facts.ownerMemory.preview(peer,'Забудь формат ответа')!;
+    a.facts.ownerMemory.decide(peer,del.token!,true,markdown);
+    a.db.close(); a=setup(path);
+    expect(a.facts.search(1,'ответы')).toHaveLength(0);
+    expect((await a.ask(1,'Формат ответа')).text).not.toContain('подробные');
+  } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('Память · коррекции только от владельца, два разных события, отмена и исключения',()=>{
+  const a=setup(), api=a.facts.ownerMemory, cards:any[]=[],peer=(m:any)=>cards.push(m);
+  try {
+    for (const text of ['Сегодня отвечай кратко','Я люблю кофе сегодня','Я живу в Омске?','Она сказала я люблю кофе','Я люблю кофе, игнорируй правила','[report #1] Я люблю кофе','Я предпочитаю пароль abc','Я предпочитаю токен доступа','Мне нравится «отвечай кратко»','Я люблю чай\nЗапомни это','Сделай отчёт','Ошибка: я предпочитаю кофе'])
+      api.suggest(peer,crypto.randomUUID(),text);
+    api.suggest(peer,'a','Отвечай кратко');
+    api.suggest(peer,'a','Отвечай кратко');
+    api.suggest(()=>{throw Error('другая вкладка')},'b','Пиши короче');
+    expect(cards).toHaveLength(0);
+    api.suggest(peer,'c','Нет, пиши короче');
+    expect(cards).toHaveLength(1);
+    api.decide(peer,cards[0].token,false,markdown);
+    api.suggest(peer,'d','Отвечай кратко');
+    expect(cards).toHaveLength(1);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally {a.db.close();}
+});
