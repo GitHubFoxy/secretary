@@ -18,7 +18,7 @@ export function offerMenu(text, {eligible, apk, active, pending}, restricted) {
     /(?:меню|цен[ыу]|купоны)/iu.test(text) && !/сайт|интернет|онлайн|браузер|https?:|\n/iu.test(text));
 }
 
-export function phoneRoute(text, {eligible,ready,apps,host,allApps}, restricted) {
+export function phoneRoute(text, {eligible,ready,apps,host,allApps,trusted}, restricted) {
   const cmd = phoneCommand(text);
   if (cmd === 'off') return 'off';
   if (cmd) {
@@ -27,6 +27,7 @@ export function phoneRoute(text, {eligible,ready,apps,host,allApps}, restricted)
   }
   if (!eligible || !phoneRequest(text)) return;
   if (restricted) return 'blocked';
+  if (trusted && host) return;
   if (!host || !ready || (!allApps && needsRostics(text, apps))) return 'profile';
 }
 

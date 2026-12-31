@@ -62,3 +62,10 @@ test('явная просьба посмотреть меню Rostic’s на An
   for (const text of ['Не открывай меню Ростикс', 'Поищи цены Rostics в интернете', 'Сравни цены Rostics на сайте', '«Посмотри цены в Ростикс»'])
     expect(offerMenu(text,device)).toBe(false);
 });
+
+test('доверенный телефон не открывает форму запуска при каждой прямой просьбе', () => {
+  const trusted = {...phone,ready:false,active:true,trusted:true};
+  expect(phoneRoute(request,trusted)).toBeUndefined();
+  expect(phoneRoute(request,trusted,true)).toBe('blocked');
+  expect(phoneRoute(request,{...trusted,trusted:false})).toBe('profile');
+});

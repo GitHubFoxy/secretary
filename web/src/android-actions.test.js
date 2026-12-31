@@ -468,3 +468,64 @@ test('кадр разрешается отдельно и не переотпр�
   expect(reads).toBe(1);
   expect(replies).toEqual([{type:'androidReply',id:'a',status:'verified',image:'frame',more:true}]);
 });
+
+test('доверие хранит телефон, реконнект не переигрывает просьбу, Стоп забывает выбор', async () => {
+  const scope = 'a'.repeat(64), sent=[], prompts=[];
+  let state, saved, runs=0;
+  const plugin={
+    addListener:async()=>({remove(){}}), disable:async()=>{},
+    enable:async options=>{
+      prompts.push(options);
+      saved={scope:options.scope,protocol:4,allApps:true,installed:[],remote:options.remote,trusted:true};
+      return {...saved,token:options.token};
+    },
+    restore:async options=>saved?.scope===options.scope ? {...saved,token:options.token} : {trusted:false,remembered:false,reason:'none'},
+    forget:async()=>{saved=undefined;},
+    execute:async()=>{runs++;return {status:'blocked'};}
+  };
+  const make=()=>androidActions(plugin,async cmd=>{
+    sent.push(cmd);
+    if(cmd.type==='androidCheck')return {allowed:true};
+    if(cmd.installed)return {registration:crypto.randomUUID()};
+  },()=>{},s=>state=s);
+  const a=make();
+  await a.restore(scope);
+  expect(state.active).toBe(false);
+  await a.configure('all',{scope,remember:true,remote:true});
+  expect(state.trusted).toBe(true);
+  expect(state.ready).toBe(false);
+  expect(a.takeMessageRegistration()).toBeUndefined();
+  expect(sent.at(-1)).toMatchObject({scope,trusted:true,remote:true,protocol:4});
+  a.leaveSession();
+  expect(state.active).toBe(true);
+  const cmd={id:'old',target:'example.catalog',action:'inspect',expires:Date.now()+5000};
+  await a.receive(cmd);
+  a.reset();
+  await a.restore(scope);
+  await a.receive(cmd);
+  expect(runs).toBe(1);
+  a.destroy();
+  const b=make();
+  await b.restore('b'.repeat(64));
+  expect(state.active).toBe(false);
+  await b.restore(scope);
+  expect(state.trusted).toBe(true);
+  expect(prompts).toHaveLength(1);
+  await b.configure('off');
+  expect(saved).toBeUndefined();
+  await b.restore(scope);
+  expect(state.active).toBe(false);
+});
+
+test('позднее восстановление после Стоп не регистрирует телефон и не включает кадры',async()=>{
+  const ready=Promise.withResolvers(),result=Promise.withResolvers(),sent=[];
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},forget:async()=>{},
+    restore:({token})=>{ready.resolve(token);return result.promise;}};
+  const client=androidActions(plugin,async cmd=>{sent.push(cmd);},()=>{});
+  const pending=client.restore('a'.repeat(64));
+  const token=await ready.promise;
+  await client.configure('off');
+  result.resolve({token,protocol:3,installed:['sample.catalog'],trusted:true,remote:false});
+  await pending;
+  expect(sent.some(cmd=>cmd.installed)).toBe(false);
+});

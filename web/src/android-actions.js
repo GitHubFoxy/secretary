@@ -17,10 +17,11 @@ function refusal(reason) {
 }
 
 export function androidActions(plugin, request, show, change = () => {}) {
-  let lastRefusal;
+  let lastRefusal, trusted = false, remembered = false, remote = false, restoring = false, saving = false;
+  let stopped = false;
   let screenshot = false, enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
   function publish() {
-    change({...(screenshot && {screenshot:true}), active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
+    change({trusted, remembered, remote, restoring, ...(screenshot && {screenshot:true}), active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
   }
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
@@ -54,6 +55,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   function reset() {
     generation++;
     lastRefusal = undefined;
+    trusted = remote = restoring = saving = false;
     screenshot = enabled = allApps = false;
     token = registration = apps = legacy = nextMessage = undefined;
     publish();
@@ -62,7 +64,8 @@ export function androidActions(plugin, request, show, change = () => {}) {
   function report(error) { show(error.message); }
   const listener = plugin?.addListener('revoked', event => {
     if (!token || event.token !== token) return;
-    revoke('Доступ к телефону отозван');
+    if (event.forgotten) { remembered = false; stopped = true; }
+    revoke(remembered ? 'Связь приостановлена. Разблокируйте телефон и откройте Secretary.' : 'Доступ к телефону отозван');
   });
   async function revoke(message) {
     const disabled = reset();
@@ -74,11 +77,41 @@ export function androidActions(plugin, request, show, change = () => {}) {
       if (version === generation) report(error);
     }
   }
-  async function configure(mode) {
-    if (!['all','apps','on','off','frames'].includes(mode)) return;
-    if (!plugin) return show('Требуется APK с действиями Android');
-    if (mode === 'off') return revoke('Действия отключены');
+  async function forget() {
+    stopped = true;
+    const version = generation + 1;
     const disabled = reset();
+    // Revocation must reach the native store even when the WebSocket is offline.
+    const host = Promise.resolve().then(unregister).catch(() => {});
+    try {
+      await plugin.forget();
+      if (version === generation) {
+        remembered = false;
+        publish();
+        show('Постоянный доступ отозван');
+      }
+    } catch {
+      if (version === generation) {
+        remembered = true;
+        publish();
+        show('Не удалось удалить разрешение. Повторите отзыв на телефоне.');
+      }
+    }
+    await Promise.allSettled([disabled, host]);
+  }
+  async function configure(mode, options = {}) {
+    if (!['all','apps','on','off','frames','restore'].includes(mode)) return;
+    if (!plugin) return show('Требуется APK с действиями Android');
+    if (mode === 'off') return remembered || restoring || saving ? forget() : revoke('Действия отключены');
+    const restore = mode === 'restore';
+    const persist = restore || options.remember === true;
+    if (persist && (!/^[a-f0-9]{64}$/.test(options.scope) || !['apps','all','restore'].includes(mode))) return;
+    if (restore && (token || stopped)) return;
+    if (!restore && (remembered || restoring || saving)) return show('Сначала отзовите постоянный доступ');
+    if (!restore && persist) stopped = false;
+    const disabled = reset();
+    restoring = restore;
+    saving = persist;
     token = crypto.randomUUID();
     publish();
     const version = generation;
@@ -86,26 +119,48 @@ export function androidActions(plugin, request, show, change = () => {}) {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
       const frames = mode === 'frames';
-      const all = mode === 'all', universal = frames || all || mode === 'apps';
-      const requested = all ? 4 : universal ? 3 : 2;
-      const consent = await plugin.enable({token, protocol:requested, ...(frames && {screenshot:true})});
+      const universal = frames || persist || mode === 'all' || mode === 'apps';
+      const consent = restore ? await plugin.restore({token,scope:options.scope}) :
+        await plugin.enable({token, protocol:mode === 'all' ? 4 : universal ? 3 : 2,
+          ...(frames && {screenshot:true}),
+          ...(persist && {remember:true,scope:options.scope,remote:options.remote === true})});
       if (version !== generation) return;
+      if (restore && consent.trusted === false) {
+        remembered = consent.remembered === true;
+        token = undefined;
+        restoring = saving = false;
+        publish();
+        if (remembered) show(consent.reason === 'locked' ? 'Телефон заблокирован' :
+          consent.reason === 'changed' ? 'Условия доступа изменились. Отзовите доверие и подключите телефон заново.' :
+          'Проверьте службу «Действия Secretary» и разблокировку телефона');
+        return;
+      }
       const {installed, protocol} = consent;
+      const all = restore ? protocol === 4 : mode === 'all';
+      const requested = all ? 4 : universal ? 3 : 2;
+      if (persist !== (consent.trusted === true) || persist && (typeof consent.remote !== 'boolean' ||
+          !restore && consent.remote !== (options.remote === true))) throw Error('Несовместимая версия Android');
+      if (persist) remembered = true;
       if (frames !== (consent.screenshot === true) || consent.token !== token || all !== (consent.allApps === true) ||
           (universal ? protocol !== requested : ![undefined,1,2].includes(protocol)))
         throw new Error('Обновите APK Secretary');
       if (!Array.isArray(installed) || (all ? installed.length : universal && !installed.length))
         throw Error('Проверьте доступ на телефоне');
-      const state = await request({type:'androidState', installed, protocol, ...(frames && {screenshot:true}), ...(all && {allApps:true})}, 5000);
+      const state = await request({type:'androidState', installed, protocol,
+        ...(persist && {trusted:true, scope:options.scope, remote:consent.remote}), ...(frames && {screenshot:true}), ...(all && {allApps:true})}, 5000);
       if (version !== generation) return;
       registration = state?.registration;
       if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
-      if (universal) { apps = installed; nextMessage = registration; }
+      trusted = persist;
+      remote = persist && consent.remote;
+      restoring = saving = false;
+      if (universal) { apps = installed; nextMessage = persist ? undefined : registration; }
       else legacy = installed;
       screenshot = frames;
       allApps = all;
       enabled = true;
       publish();
+      if (persist) return show('Телефон подключён');
       show(frames ? 'Меню · передача каждого кадра только после подтверждения' : all ? 'Все приложения · один запрос · только безопасные действия' : (apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
       if (version === generation) await revoke(error.message);
@@ -113,6 +168,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   }
   return {
     configure,
+    restore:scope => configure('restore',{scope}),
     takeMessageRegistration() {
       const grant = nextMessage;
       nextMessage = undefined;
@@ -123,7 +179,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
       if (registration && registration === id) revoke(lastRefusal ? 'Доступ завершён. ' + lastRefusal : 'Управление завершено');
     },
     leaveSession() {
-      if (token) revoke('Доступ отключён при смене чата');
+      if (token && !trusted && !restoring) revoke('Доступ отключён при смене чата');
     },
     reset() {
       if (enabled) show('');
