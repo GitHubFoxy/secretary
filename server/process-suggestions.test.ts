@@ -204,3 +204,12 @@ testWithRoot('ошибка до записи не закрывает навык 
     expect(f.events).toHaveLength(n);
   }
 });
+
+testWithRoot('после ошибки диска новые примеры учитываются без перезапуска',root=>{
+  const {skills,observe,events}=fixture(root);
+  const propose=spyOn(skills,'propose').mockImplementation(()=>{throw Error('Сбой диска')});
+  observe(first);observe(second);
+  propose.mockRestore();
+  observe(first);observe(second);
+  expect(events).toHaveLength(1);
+});

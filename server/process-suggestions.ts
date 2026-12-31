@@ -91,15 +91,13 @@ export class ProcessSuggestions {
     }
     if (first.fingerprint === fingerprint) return;
 
-    // Skills writes before emitting. Even if delivery fails, a second attempt
-    // could create another proposal or override the owner's decision to decline.
-    store.offered.add(name);
     seen.delete(name);
     try {
       if (skills.read(name) !== null || this.offered(name) || skills.hasProposal(name)) return;
       const content = `---\nname: ${name}\ndescription: ${description}\n---\n\n${steps}\n`;
       const reason = `В двух ответах отмечено выполнение одной процедуры. Источники в основном чате — ${first.source} и ${source}.`;
       skills.propose(SECRETARY_ID,name,content,reason);
+      store.offered.add(name);
       this.markOffered(name);
     } catch {
       console.warn('Не удалось предложить навык по повторным просьбам');
