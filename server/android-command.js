@@ -25,14 +25,17 @@ export function inspectionReason(value) {
   return inspectionReasons.has(value) ? value : undefined;
 }
 
-// A direct imperative, never quoted material, a multiline prompt or a discussion of a command.
+// A phone mention in an example or nested instruction is not an authorization.
+const imperative = /^(?:открой|запусти|покажи|найди|проверь|посмотри|прочитай|узнай|сравни|прокрути|нажми|введи|вернись)$/iu;
+const discussion = /^(?:цитат|пример|фраз|команд|формулиров|инструкци|предложени|орфограф|пунктуаци|грамматик|правописани|написан|перевод|произношени)/iu;
+
 export function trustedRequest(text) {
-  if (typeof text !== 'string' || /[\p{C}\p{Zl}\p{Zp}"«»“”„‘`<>]/u.test(text) ||
-      /(?<!\p{L})['’]|['’](?!\p{L})/u.test(text)) return false;
-  const request = text.trim().replace(/\p{Zs}+/gu, ' ');
+  if (typeof text !== 'string' || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
+  const request = text.trim().replace(/\p{Zs}+/gu, ' ').replace(/^пожалуйста,? /iu, '');
+  if (!/^[\p{L}\p{N} ,’'–-]+[.!]?$/u.test(request) || /(?<!\p{L})['’]|['’](?!\p{L})/u.test(request)) return false;
   const phone = /(?:^| )(?:на|в) (?:мо[её]м )?телефоне(?=[ ,.!]|$)/iu;
-  const command = /^(?:открой|запусти|покажи|найди|проверь|посмотри|прочитай|узнай|сравни|прокрути|нажми|введи|вернись)(?= |[.!]?$)/iu;
-  if (!phone.test(request) || /[?:;]|[.!](?!$)|(?:^| )(?:не|цитата|пример|фраза|команда)(?: |$)/iu.test(request)) return false;
-  const direct = request.replace(/^пожалуйста,? /iu, '');
-  return command.test(direct) || command.test(direct.replace(/^(?:на|в) (?:мо[её]м )?телефоне,? /iu, ''));
+  if (!phone.test(request)) return false;
+  const [verb,...words] = request.replace(phone,' ').match(/[\p{L}\p{N}]+/gu) ?? [];
+  return imperative.test(verb) && !words.some(word =>
+    imperative.test(word) || discussion.test(word) || /^(?:не|как|вслух|если|будто|чтобы)$/iu.test(word));
 }
