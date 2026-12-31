@@ -27,15 +27,22 @@ export function inspectionReason(value) {
 
 // A phone mention in an example or nested instruction is not an authorization.
 const imperative = /^(?:открой|запусти|покажи|найди|проверь|посмотри|прочитай|узнай|сравни|прокрути|нажми|введи|вернись)$/iu;
-const discussion = /^(?:цитат|пример|фраз|команд|формулиров|инструкци|предложени|орфограф|пунктуаци|грамматик|правописани|написан|перевод|произношени)/iu;
+const discussion = /^(?:цитат|пример|фраз|команд|слов|текст|переписк|формулиров|инструкци|предложени|орфограф|пунктуаци|грамматик|правописани|написан|перевод|произношени)/iu;
 
 export function trustedRequest(text) {
   if (typeof text !== 'string' || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) return false;
   const request = text.trim().replace(/\p{Zs}+/gu, ' ').replace(/^пожалуйста,? /iu, '');
   if (!/^[\p{L}\p{N} ,’'–-]+[.!]?$/u.test(request) || /(?<!\p{L})['’]|['’](?!\p{L})/u.test(request)) return false;
   const phone = /(?:^| )(?:на|в) (?:мо[её]м )?телефоне(?=[ ,.!]|$)/iu;
-  if (!phone.test(request)) return false;
-  const [verb,...words] = request.replace(phone,' ').match(/[\p{L}\p{N}]+/gu) ?? [];
+  const location = phone.exec(request);
+  if (!location) return false;
+  // Accept the location before/after the verb or after a short object at the
+  // end. Never search arbitrary prose for a second, embedded instruction.
+  const before = request.slice(0,location.index).trim();
+  const after = request.slice(location.index + location[0].length).replace(/^,? */, '');
+  if (before && !imperative.test(before) &&
+      (!/^[.!]?$/.test(after) || before.split(' ').length > 3)) return false;
+  const [verb,...words] = (before + ' ' + after).match(/[\p{L}\p{N}]+/gu) ?? [];
   return imperative.test(verb) && !words.some(word =>
     imperative.test(word) || discussion.test(word) || /^(?:не|как|вслух|если|будто|чтобы)$/iu.test(word));
 }
