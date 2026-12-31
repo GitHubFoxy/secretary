@@ -65,6 +65,7 @@ type ActiveTurn = {
   preview?: string;
   noReply?: boolean;
   terminalFailure?: boolean;
+  ownerFiles?: boolean;
   answered?: boolean;
   inbox: TurnInbox;
   items: Message[];
@@ -88,7 +89,7 @@ type ActiveTurn = {
   userInterrupt?: { requestId?: string };
   todoKey?: string;
   context?: TurnContext;
-  replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
+  replies?: { token: string; sent: Set<string>; pending?: string };
   reportId?: string;
   evidence?: number;
   ownerEvidence?: {cursor:number; text:string};
@@ -370,18 +371,20 @@ export class Session {
     if (this.id !== SECRETARY_ID || !turn?.replies || turn.delivery !== 'accepted' ||
         turn.stop.signal.aborted || turn.interrupt.signal.aborted) throw new Error('Нет активного хода Secretary');
     const text = ownerReplyText(input);
-    turn.replies.rejected = extraFields ? text : undefined;
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (repeatedIntro(turn, text) || turn.replies.sent.has(text)) return { delivered: true };
     turn.replies.pending = text;
-    this.commitOwnerReply(turn, text);
+    this.commitOwnerReply(turn, text, 'tool');
     return { delivered: true };
   }
 
-  private commitOwnerReply(turn: ActiveTurn, text: string, intro = false) {
+  private commitOwnerReply(turn: ActiveTurn, text: string, replySource: 'tool' | 'intro' | 'fallback' | 'failure') {
+    const intro = replySource === 'intro';
     const { voice } = turn;
-    const event = { type: 'owner_reply', text, ...(intro && {delegationIntro:true}), ...(voice && {voice}) };
+    const clientMessageIds = replySource === 'fallback' || replySource === 'failure'
+      ? turn.inbox.ownerMessageIds : [];
+    const event = { type: 'owner_reply', text, replySource, ...(clientMessageIds.length && {clientMessageIds}), ...(intro && {delegationIntro:true}), ...(voice && {voice}) };
     const {cursor, batch} = this.db.transaction(() => {
       const cursor = writeEvent(this.db, this.id, event);
       const batch = voice ? undefined : flushReplies(this.db, {cursor, sessionId:this.id, seen:false});
@@ -414,7 +417,7 @@ export class Session {
         ? (/[а-яё]/iu.test(turn.inbox.acceptedOwner?.text ?? turn.items[0].text) ? 'Сейчас разберусь.' : "I'll look into it.")
         : ownerReplyText(input);
       if (!text || text.length > 120 || /[\r\n]/.test(text)) throw new Error('Нужна одна короткая реплика');
-      this.commitOwnerReply(turn, text, true);
+      this.commitOwnerReply(turn, text, 'intro');
     }
     return { delivered: true };
   }
@@ -737,6 +740,7 @@ export class Session {
   showFiles(files: FileAttachment[], text: string) {
     if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
     this.emit({ type: 'agent_files', text, files });
+    if (files.length && this.turn) this.turn.ownerFiles = true;
   }
 
   get revoked() { return this.row.node_id !== null && !this.nodeAvailable(); }
@@ -1219,6 +1223,7 @@ export class Session {
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           },items[0]?.id,review);
+          turn.inbox.recordAccepted(items);
           turn.delivery = 'accepted';
           acceptAndroid?.(this.androidTurn);
           if (substitute) {
@@ -1241,7 +1246,19 @@ export class Session {
           const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;
-          if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'secretary_reply') return;
+          if (this.turn !== turn || turn.stop.signal.aborted) return;
+          // Only the Host can emit approvals, delivery receipts and owner messages.
+          // Claude also uses "user" for tool results. Keep only the result blocks.
+          if (event.type === 'user') {
+            const blocks = event.message?.content;
+            if (!Array.isArray(blocks)) return;
+            const content = blocks.filter(b => b?.type === 'tool_result');
+            if (!content.length) return;
+            event = {type:'user', message:{content}, tool_use_result:event.tool_use_result};
+          } else if (['draftChanged','speech_start','speech_end','speech_event','status','html_document','interrupt_result','agent_preview',
+            'owner_response_status','owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
+            'skill_request','skill_result','secret_request','secret_result','sudo_request','sudo_result'].includes(event.type)) return;
+          if (event.type === 'error' && event.clientMessageIds) event = {type:'error', message:event.message};
           if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
           const retry = event.params?.update?._meta?.['opencode/retry'];
           if (retry || (event.method === 'error' && event.params?.willRetry)) {
@@ -1319,16 +1336,20 @@ export class Session {
         const replies = turn.replies;
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
-          const useFinal = !replies.sent.size || turn.answer === replies.rejected;
-          const fallback = (useFinal && turn.answer) || replies.pending;
-          if (fallback) this.replyToUser(fallback);
+          if (replies.pending) this.replyToUser(replies.pending);
+          else if (!replies.sent.size && turn.answer && !repeatedIntro(turn, turn.answer)) {
+            // The final can race a dispatched clarification's acknowledgement.
+            await turn.inbox.close();
+            if (!turn.interrupt.signal.aborted && !turn.stop.signal.aborted && !replies.sent.size)
+              this.commitOwnerReply(turn, turn.answer, 'fallback');
+          }
         }
       }
       if (!compact && completed && turn.delivery !== 'accepted') completed = false;
       if (completed && turn.reply && !turn.userInterrupt && !turn.stop.signal.aborted && !this.cancelled()) {
         const { cursor, receipt } = turn.reply;
         try {
-          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt, seenAt:turn.reply.seenAt});
+          const batch = confirmReply(this.db, {sessionId:this.id, cursor, seen:!!receipt, seenAt:turn.reply.seenAt, standardTurn:!turn.replies});
           receipt?.resolve(true);
           this.onReplies?.(batch);
         } catch (error) {
@@ -1378,8 +1399,17 @@ export class Session {
       for (const label of turn.delegationErrors.values()) counts.set(label, (counts.get(label) ?? 0) + 1);
       const summary = [...counts].map(([label, count]) =>
         count === 1 ? label + '.' : label + ' (×' + count + ').');
-      try { this.commitOwnerReply(turn, summary.join(' ')); }
+      try { this.commitOwnerReply(turn, summary.join(' '), 'failure'); }
       catch { this.publish({type:'error', message:'Не удалось сохранить подтверждение. Проверьте тред специалиста.'}); }
+    }
+    // A harness error after acceptance is not a failed send. Keep the original
+    // diagnostic in the journal and project one safe outcome per direct turn.
+    if (turn.replies && turn.delivery === 'accepted' && !turn.voice && !turn.returnPrimary &&
+        !turn.userInterrupt && !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
+      const failed = !completed || turn.terminalFailure || awaitingCodexEnd || turn.limit;
+      const ids = turn.inbox.ownerMessageIds;
+      if (ids.length && !turn.replies.sent.size && (failed || !turn.ownerFiles))
+        this.emit({type:'owner_response_status', clientMessageIds:ids, failed:!!failed});
     }
     try {
       if(localReply && completed && !terminalFailure && !awaitingCodexEnd && turn.delivery==="accepted" && !turn.terminalFailure && !turn.userInterrupt &&

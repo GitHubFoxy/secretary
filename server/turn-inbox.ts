@@ -10,6 +10,16 @@ export class TurnInbox {
   private closed = false;
   dispatched?: Message;
   acceptedOwner?: Message;
+  private acceptedIds = new Set<string>();
+
+  recordAccepted(items: Message[]) {
+    for (const item of items) {
+      if (item.plainMessage && !item.system && !item.voice && !item.callId && !item.isolated && item.clientMessageId)
+        this.acceptedIds.add(item.clientMessageId);
+    }
+  }
+
+  get ownerMessageIds() { return [...this.acceptedIds]; }
   latest?: number;
   ownerClarified = false;
 
@@ -68,6 +78,7 @@ export class TurnInbox {
       if (!this.queue.has(item)) return;
       if (result === 'accepted' && this.dispatched) {
         this.queue.accept([item], () => {}, this.turnId);
+        this.recordAccepted([item]);
         if (item.plainMessage) this.latest = item.id;
         if (item.ownerInput) this.ownerClarified = true;
         if (item.plainMessage && !item.callId && !item.voice) this.acceptedOwner = item;
