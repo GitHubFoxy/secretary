@@ -3092,3 +3092,30 @@ test('memory_propose · только текущая явная просьба в
   expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
   calls[1].end(true);
 });
+
+test('Чистый чат — шесть отдельных файлов и один адресный ответ при повторе MCP', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'clean-send-file-'));
+  try {
+    const {db,sessions,server,calls,callTool} = setup(root);
+    servers.push(server);
+    sessions.setExperimentalMode(true);
+    sessions.get(1).send('Пришли материалы');
+    calls[0].start();
+    for (let i=0;i<6;i++) {
+      const path=join(root,'файл-'+i+'.txt');
+      await writeFile(path,'образец '+i);
+      expect((await callTool(1,'send_file',{path,caption:i%2?'Материал':i===2?'NO_REPLY':''})).isError).toBe(false);
+    }
+    for (let i=0;i<2;i++) expect((await callTool(1,'reply_to_user',{text:'Готово'})).isError).toBe(false);
+    calls[0].answer('Готово');
+    await Bun.sleep(0);
+    const read=()=>chatPage(db,1,undefined,undefined,true).messages;
+    const page=read();
+    expect(page.map(m=>m.text)).toEqual(['Пришли материалы','','Материал','','Материал','','Материал','Готово']);
+    const files=page.flatMap(m=>m.kind==='agent'?m.files??[]:[]);
+    expect(new Set(files.map(f=>f.id)).size).toBe(6);
+    for(const [i,file] of files.entries())
+      expect(await readFile(join(root,'files',file.id,file.name),'utf8')).toBe('образец '+i);
+    expect(read()).toEqual(page);
+  } finally {await rm(root,{recursive:true,force:true})}
+});

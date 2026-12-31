@@ -318,7 +318,8 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
         return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
           text:event.replySource === 'failure' ? 'Не удалось передать поручение' : 'Ответ не отправлен в чат'};
       }
-      if (event.type === 'agent_files' && message.files?.length) break;
+      if (event.type === 'agent_files' && message.files?.length)
+        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
       if (event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration

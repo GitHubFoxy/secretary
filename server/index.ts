@@ -107,7 +107,7 @@ const sessions = new Sessions(db, {
     if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:ownerQueue(event.items)});
     const raw = chatMessage(event, time, session.id, db);
     const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
-    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+    if (!clean && cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
       message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
     }
     if (event.callId && event.type === 'agent_preview') return;
