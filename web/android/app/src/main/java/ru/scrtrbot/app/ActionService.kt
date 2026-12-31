@@ -66,10 +66,14 @@ class ActionService : AccessibilityService() {
         serviceInfo = serviceInfo.apply { eventTypes = 0 }
     }
 
-    fun unlocked(): Boolean {
+    fun locked(): Boolean {
         val lock = getSystemService(KeyguardManager::class.java)
-        return current === this && getSystemService(PowerManager::class.java).isInteractive &&
-            !lock.isKeyguardLocked && !lock.isDeviceLocked &&
+        return !getSystemService(PowerManager::class.java).isInteractive ||
+            lock.isKeyguardLocked || lock.isDeviceLocked
+    }
+
+    fun unlocked(): Boolean {
+        return current === this && !locked() &&
             getSystemService(AccessibilityManager::class.java)
                 .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 .any { it.resolveInfo.serviceInfo.packageName == packageName &&
@@ -83,13 +87,22 @@ class ActionService : AccessibilityService() {
         return true
     }
 
-    fun showStop(): Boolean {
+    private var ownerStop: (() -> Unit)? = null
+
+    internal fun stopByOwner() {
+        ownerStop?.invoke() ?: run {
+            PhoneTrustStore(noBackupFilesDir).forget()
+            onInterrupt()
+        }
+    }
+
+    fun showStop(label: String = "Secretary", onStop: (() -> Unit)? = null): Boolean {
         if (!unlocked() || revoke == null) return false
         val button = Button(this).apply {
-            text = "Secretary · СТОП"
+            text = "$label · СТОП"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(160, 12, 24))
-            setOnClickListener { onInterrupt() }
+            setOnClickListener { stopByOwner() }
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -100,6 +113,7 @@ class ActionService : AccessibilityService() {
             getSystemService(WindowManager::class.java).addView(button, params)
         } catch (_: WindowManager.BadTokenException) { return false }
           catch (_: SecurityException) { return false }
+        ownerStop = onStop
         stop = button
         serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
         return true
@@ -110,6 +124,7 @@ class ActionService : AccessibilityService() {
     internal fun stopVisible() = stop?.isShown == true
 
     fun stopControl() {
+        ownerStop = null
         revoke = null
         snapshot = null
         finish?.invoke("unverified")

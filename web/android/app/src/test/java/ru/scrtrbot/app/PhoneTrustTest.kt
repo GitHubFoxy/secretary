@@ -1,0 +1,63 @@
+package ru.scrtrbot.app
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class PhoneTrustTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val app = TrustedPackage("sample.catalog", "ab".repeat(32), 123)
+    private val grant = PhoneTrust("https://lab.invalid", "10".repeat(32), false, 3, listOf(app))
+
+    @Test fun restartRetainsOnlyExplicitChoiceUntilForget() {
+        val dir = folder.newFolder()
+        val store = PhoneTrustStore(dir)
+        assertNull(store.load())
+        assertTrue(store.save(grant))
+        assertEquals(grant, PhoneTrustStore(dir).load())
+        assertNull(PhoneTrustStore(folder.newFolder()).load())
+        assertTrue(store.forget())
+        assertNull(PhoneTrustStore(dir).load())
+    }
+
+    @Test fun allAppsDoesNotInheritPackagesOrUpgradeLocalConsent() {
+        val store = PhoneTrustStore(folder.newFolder())
+        val remote = grant.copy(protocol = 4, apps = emptyList(), remote = true)
+        assertTrue(store.save(remote))
+        assertEquals(remote, store.load())
+        assertTrue(store.save(grant))
+        assertEquals(grant, store.load())
+    }
+
+    @Test fun hostAndAuthorizationAreBothRequired() {
+        assertTrue(grant.matches(grant.host, grant.scope) { app })
+        assertFalse(grant.matches(grant.host + ".invalid", grant.scope) { app })
+        assertFalse(grant.matches(grant.host, "20".repeat(32)) { app })
+    }
+
+    @Test fun missingOrReplacedPackageInvalidatesWholeChoice() {
+        val two = grant.copy(apps = listOf(app, app.copy(pkg = "sample.other")))
+        assertFalse(two.matches(grant.host, grant.scope) { if (it == app.pkg) app else null })
+        assertFalse(grant.matches(grant.host, grant.scope) { app.copy(updated = 124) })
+        assertFalse(grant.matches(grant.host, grant.scope) { app.copy(signer = "ff".repeat(32)) })
+    }
+
+    @Test fun unsupportedModesAndInvalidDigestsFailClosed() {
+        assertTrue(runCatching { grant.copy(protocol = 2) }.isFailure)
+        assertTrue(runCatching { grant.copy(protocol = 4) }.isFailure)
+        assertTrue(runCatching { grant.copy(apps = emptyList()) }.isFailure)
+        assertTrue(runCatching { grant.copy(scope = "g".repeat(64)) }.isFailure)
+        assertTrue(runCatching { grant.copy(scope = "a".repeat(63)) }.isFailure)
+    }
+
+    @Test fun interruptedWriteDoesNotRestore() {
+        val dir = folder.newFolder()
+        val store = PhoneTrustStore(dir)
+        assertTrue(store.save(grant))
+        val file = dir.listFiles()!!.single()
+        file.writeBytes(file.readBytes().dropLast(1).toByteArray())
+        assertNull(store.load())
+        assertFalse(file.exists())
+    }
+}
