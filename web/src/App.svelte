@@ -102,16 +102,19 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
-  let memoryCard = null, chatCard = null;
+  let memoryCard = null, chatCard = null, memoryDraft = null;
 
   function proposeMemory(text) {
     if (!canProposeMemory) return;
-    chatCard = {type:'memoryDraft', text};
+    chatCard = null;
+    memoryDraft = {text};
   }
 
-  function previewMemory(draft) {
+  function previewMemory(draft, previousCard) {
     return (card, fact) => {
-      if (chatCard !== draft || !canProposeMemory) return;
+      if (memoryDraft !== draft || !canProposeMemory) return;
+      if (chatCard !== previousCard) return false;
+      memoryDraft = null;
       chatCard = card.clarify ? {...card, proposedFact:fact} : card;
     };
   }
@@ -473,6 +476,7 @@
       cancelPowerLaunch();
       connectionEpoch++;
       chatCard = null;
+      memoryDraft = null;
       memoryCard = null;
       pendingNodes = undefined;
       frameHost = phoneHost = phoneAllHost = false;
@@ -1280,7 +1284,7 @@
   };
   $: canProposeMemory = connected && !hostChanged && chatVisible && current?.secretary &&
     !sessionUnavailable && !readOnly && !voiceMode && !activeCall && !overlay;
-  $: if (!canProposeMemory && chatCard?.type === 'memoryDraft') chatCard = null;
+  $: if (!canProposeMemory) memoryDraft = null;
   $: readingChat = chatVisible && (current.secretary || readSync);
   $: chatVisible = current && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
@@ -1541,15 +1545,15 @@
               <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          {#if chatCard && current?.secretary}
+          {#if memoryDraft}
+            {#key memoryDraft}
+              <MemoryDraft pendingCard={!!chatCard} initial={memoryDraft.text} request={cmd => connection.request(cmd, 15000)}
+                preview={previewMemory(memoryDraft, chatCard)} close={() => memoryDraft = null} />
+            {/key}
+          {:else if chatCard && current?.secretary}
             {#key chatCard}
-              {#if chatCard.type === 'memoryDraft'}
-                <MemoryDraft initial={chatCard.text} request={cmd => connection.request(cmd, 15000)}
-                  preview={previewMemory(chatCard)} close={() => chatCard = null} />
-              {:else}
-                <OwnerCard onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd)}
-                  close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
-              {/if}
+              <OwnerCard onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd)}
+                close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

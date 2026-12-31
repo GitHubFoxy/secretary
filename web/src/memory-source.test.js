@@ -18,7 +18,7 @@ test('без служебных сообщений, отчётов, вложен
     expect(memorySource({...user,kind})).toBe(false);
   }
   for (const change of [{cursor:0},{progress:true},{preview:{}},{files:[{}]},{callId:'call'},
-    {voice:true},{service:true},{hidden:true},{delegationIntro:true}]) {
+    {voice:true},{system:true},{service:true},{hidden:true},{delegationIntro:true}]) {
     expect(memorySource({...answer,...change})).toBe(false);
   }
 });

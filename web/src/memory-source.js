@@ -5,7 +5,7 @@ export function memorySource(message) {
   if (!Number.isSafeInteger(cursor) || cursor <= 0 || typeof text !== 'string' || !text.trim() ||
       message.report || message.reportText != null || message.progress || message.preview ||
       message.files?.length || message.images?.length || message.callId || message.voice ||
-      message.service || message.hidden || message.delegationIntro) return false;
+      message.system || message.service || message.hidden || message.delegationIntro) return false;
   if (kind === 'user') return !!message.clientMessageId && !parseVoice(text);
   return kind === 'agent';
 }
