@@ -388,3 +388,28 @@ test('Node Codex: фото только в своём ходе, без копи�
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
   expect(nodes.canSendImages(id)).toBe(false);
 });
+
+test('Mac permissions bound to capable link and a single request',async()=>{
+  const {nodes,add,connect}=fixture();
+  const {id}=await add('Mac');
+  const old=connect(id,'darwin','/Users/demo');
+  await expect(nodes.macPermissions(id,'','check')).rejects.toThrow();
+  nodes.disconnect(id,old.socket);
+  const frames:any[]=[];
+  const socket={send(raw:string){frames.push(JSON.parse(raw));return raw.length},close(){}};
+  const send=(value:object)=>nodes.receive(id,socket,JSON.stringify(value));
+  nodes.connect(id,socket);
+  send({type:'hello',platform:'darwin',macPermissions:true,home:'/Users/demo',harnesses:[]});
+  const session=nodes.list()[0].macSession!;
+  await expect(nodes.macPermissions(id,'other','next')).rejects.toThrow();
+  await expect(nodes.macPermissions(id,session,'shell')).rejects.toThrow();
+  const pending=nodes.macPermissions(id,session,'check');
+  const {requestId}=frames.at(-1);
+  send({type:'macAccess',requestId:'old',access:{accessibility:true,screen:true}});
+  await expect(nodes.macPermissions(id,session,'next')).rejects.toThrow();
+  send({type:'macAccess',requestId,access:{accessibility:true,screen:false,extra:'ignored'}});
+  expect(await pending).toEqual({accessibility:true,screen:false});
+  const next=nodes.macPermissions(id,session,'next');
+  nodes.revoke(id);
+  await expect(next).rejects.toThrow();
+});

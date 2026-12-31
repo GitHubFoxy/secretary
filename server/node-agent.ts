@@ -1,3 +1,4 @@
+import { permissionAction } from './node-permissions';
 import { prepareFolder } from './new-folder';
 import { Database } from 'bun:sqlite';
 import { lstatSync, linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -83,10 +84,12 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   const disconnected = Promise.withResolvers<void>();
   let ready = false, closed = false, deadline = Date.now() + timeout;
   let timer = setTimeout(close, timeout);
+  let wizard: Worker | undefined;
   function close() {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
+    wizard?.terminate();
     disconnected.resolve();
     ws.terminate();
   }
@@ -97,7 +100,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   }
   const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
@@ -111,6 +114,21 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
         clearTimeout(timer);
         timer = setTimeout(close, timeout);
         if (frame.type === 'ping') send({ type: 'pong' });
+      } else if (frame.type === 'macPermissions' && process.platform==='darwin' && permissionAction(frame.action)) {
+        const finish = (access:unknown) => send({type:'macAccess',requestId:frame.requestId,access});
+        if (wizard) return finish(null);
+        try {
+          const worker = wizard = new Worker(new URL('./node-permissions-worker.ts',import.meta.url).href);
+          const done = (access:unknown) => {
+            if (wizard!==worker) return;
+            wizard=undefined;
+            worker.terminate();
+            finish(access);
+          };
+          worker.onmessage = event => done(event.data);
+          worker.onerror = () => done(null);
+          worker.postMessage(frame.action);
+        } catch { wizard?.terminate(); wizard=undefined; finish(null); }
       } else if (frame.type === 'prepareFolder') {
         let ok=false;
         try { prepareFolder(frame.folder,frame.maxNew); ok=true; } catch {}

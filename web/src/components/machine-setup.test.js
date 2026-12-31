@@ -71,3 +71,20 @@ for (const status of [200, 500]) {
     expect(create.disabled).toBe(false);
   });
 }
+
+test('мастер Mac переходит к записи экрана только после выдачи первого разрешения', async()=>{
+  const actions=[];
+  const mac={...node,platform:'darwin',macSession:'s'};
+  const body=page({nodes:[mac],request:async cmd=>{
+    actions.push(cmd.action);
+    return {accessibility:actions.length>1,screen:actions.length>2};
+  }});
+  const button=text=>[...body.querySelectorAll('button')].find(b=>b.textContent===text);
+  button('Дать все разрешения').click();
+  await Bun.sleep(10);
+  button('Проверить разрешения').click();
+  await Bun.sleep(20);
+  expect(actions).toEqual(['next','check','next']);
+  expect(body.textContent).toContain('Оба разрешения подтверждены');
+  expect(page({nodes:[node]}).textContent).not.toContain('Дать все разрешения');
+});
