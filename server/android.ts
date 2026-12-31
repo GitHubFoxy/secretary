@@ -1,3 +1,4 @@
+import { trustedRequest } from './android-command.js';
 import { checkAccess } from './skill-runtime';
 import { AndroidControl, controlActions, demoTarget } from './android-control';
 import type { Session } from './session';
@@ -46,12 +47,53 @@ const frameSchema = {
   screen:{type:'string',description:'Для screenshot_next обязательно передай одноразовый screen последнего кадра.'},
 };
 
-type Registration = {frames?:{count:number; next?:string; opened?:boolean}; turn?:AbortSignal; id:string; target?:string; installed:string[]; protocol:number; reserved?:boolean; control?:AndroidControl; release?:()=>void};
+type Registration = {
+  id:string; installed:string[]; protocol:number;
+  trusted?:boolean; remote?:boolean; remoteKeys?:WeakMap<Send,string>;
+  requester?:Send; actionId?:string; trustTurn?:string;
+  frames?:{count:number; next?:string; opened?:boolean};
+  turn?:AbortSignal; target?:string; reserved?:boolean; control?:AndroidControl; release?:()=>void;
+};
 
 export class AndroidActions {
   private ended = new WeakMap<AbortSignal,string>();
   private devices = new Map<Send, Registration>();
   private pending = new Map<Send, {id:string, allowed?:()=>boolean, finish:(status:string, data?:object) => void}>();
+
+  private scopes = new WeakMap<Send,string>();
+
+  connect(send:Send, host:string, identity:string) {
+    const scope = new Bun.CryptoHasher('sha256').update(JSON.stringify([host,identity])).digest('hex');
+    this.scopes.set(send,scope);
+    return scope;
+  }
+
+  trustedStatus(peer:Send) {
+    const current = this.devices.size === 1 && this.devices.values().next().value;
+    if (!current || !current.trusted || !current.remote || !this.scopes.has(peer)) return {remote:false};
+    if (this.devices.has(peer)) return {remote:true,registration:current.id};
+    // A disconnected PC must not be able to replay its outbox on a new socket.
+    const keys = current.remoteKeys ??= new WeakMap<Send,string>();
+    const registration = keys.get(peer) ?? crypto.randomUUID();
+    keys.set(peer,registration);
+    return {remote:true,registration};
+  }
+
+  state(send:Send, cmd:any) {
+    if (cmd.installed === null) return this.remove(send,'revoked');
+    const {trusted,remote,scope,protocol,screenshot} = cmd;
+    if (trusted !== undefined || remote !== undefined || scope !== undefined) {
+      if (trusted !== true || !packageControl(protocol) || (screenshot !== undefined && screenshot !== false) ||
+          (remote !== undefined && typeof remote !== 'boolean') ||
+          typeof scope !== 'string' || this.scopes.get(send) !== scope) {
+        this.remove(send,'revoked');
+        throw Error('Недопустимое сопряжение Android');
+      }
+    }
+    const result = this.register(send,cmd.installed,protocol,cmd.allApps,trusted ? undefined : screenshot);
+    if (trusted) Object.assign(this.devices.get(send)!,{trusted:true,remote:remote === true});
+    return result;
+  }
 
   register(send: Send, installed: unknown, protocol:unknown = 1, allApps?:unknown, screenshot?:unknown) {
     this.remove(send, 'revoked');
@@ -74,14 +116,44 @@ export class AndroidActions {
       throw Error('Недопустимый доступ к снимкам');
     const control = packageControl(protocol) || apps.includes(demoTarget) ? new AndroidControl() : undefined;
     const registration = crypto.randomUUID();
+    for (const [peer,device] of this.devices)
+      if (device.requester) this.releaseTrusted(peer,device);
     this.devices.set(send, {id:registration, installed:apps, protocol, control, frames:screenshot ? {count:0} : undefined});
     return {registration};
+  }
+
+  // Reserve at ingress, then bind only after harness acceptance. Replacing the
+  // record invalidates pending callbacks, even when the phone stays connected.
+  prepareTrusted(peer:Send, text:string, registration:unknown) {
+    if (typeof registration !== 'string' || this.devices.size !== 1 || !this.scopes.has(peer)) return;
+    const [phone,current] = this.devices.entries().next().value!;
+    if (!current.trusted || current.requester) return;
+    if (peer === phone) {
+      if (registration !== current.id) return;
+    } else {
+      if (!current.remote || current.remoteKeys?.get(peer) !== registration) return;
+      current.remoteKeys.delete(peer);
+    }
+    if (!trustedRequest(text)) return;
+    current.requester = peer;
+    return (turn?:AbortSignal) => {
+      if (this.devices.get(phone) !== current || current.turn) return;
+      this.claim(phone,current,turn);
+    };
+  }
+
+  private releaseTrusted(phone:Send, current:Registration) {
+    current.release?.();
+    if (current.turn) this.ended.set(current.turn,'revoked');
+    const {id,installed,protocol,remote} = current;
+    this.devices.set(phone,{id,installed,protocol,remote,trusted:true,control:new AndroidControl()});
+    this.pending.get(phone)?.finish('unverified');
   }
 
   // Only the original WebSocket can reserve this registration, once, at message ingress.
   prepareTurn(peer:Send, registration:unknown) {
     const current = this.devices.get(peer);
-    if (!current || !packageControl(current.protocol) || current.id !== registration || current.reserved) return;
+    if (!current || current.trusted || !packageControl(current.protocol) || current.id !== registration || current.reserved) return;
     if (this.devices.size !== 1) return this.claim(peer,current,undefined);
     current.reserved = true;
     return Object.assign((turn:AbortSignal | undefined) => {
@@ -98,12 +170,17 @@ export class AndroidActions {
   private claim(device:Send, current:Registration, turn:AbortSignal | undefined) {
     const revoke = () => {
       if (this.devices.get(device) !== current) return;
+      if (current.trusted) return this.releaseTrusted(device,current);
       this.remove(device, 'revoked');
       device({type:'android_revoke',registration:current.id});
     };
     // An accepted owner request can be restricted or already interrupted.
     if (!turn || turn.aborted) return revoke();
     current.turn = turn;
+    if (current.trusted) {
+      current.actionId = crypto.randomUUID();
+      current.trustTurn = crypto.randomUUID();
+    }
     current.release ??= current.control?.claim(turn,revoke);
   }
 
@@ -117,6 +194,11 @@ export class AndroidActions {
   }
 
   remove(send: Send, reason: 'revoked'|'disconnected' = 'disconnected') {
+    if (reason === 'disconnected') {
+      this.scopes.delete(send);
+      for (const [phone,current] of this.devices)
+        if (phone !== send && current.requester === send) this.releaseTrusted(phone,current);
+    }
     const turn = this.devices.get(send)?.turn;
     if (turn && !turn.aborted) this.ended.set(turn, reason);
     this.devices.get(send)?.release?.();
@@ -156,21 +238,22 @@ export class AndroidActions {
     };
     if (action === 'capabilities') {
       return {
-        ...(!current && turn && this.ended.has(turn) ? {reason:this.ended.get(turn)} : {}),
+        ...(turn && this.ended.has(turn) ? {reason:this.ended.get(turn)} :
+          !available && this.devices.size ? {reason:'turn_not_authorized'} : {}),
         devices:this.devices.size, installed, ...(allApps && {allApps:true}), actions:availableActions.slice(), permission:'AccessibilityService',
-        available, busy:!!device && this.pending.has(device), registration:available ? current.id : undefined,
+        available, busy:!!device && this.pending.has(device), registration:available ? current.actionId ?? current.id : undefined,
         protocol:current?.protocol, access:available ? access : {capabilities:[],permissions:[]},
       };
     }
     if (!device || !current) throw new Error('Нужно одно подключённое устройство с включёнными действиями');
-    if ((!source || registration !== undefined) && registration !== current.id)
+    if ((!source || registration !== undefined) && registration !== (current.actionId ?? current.id))
       throw new Error('Проверьте устройство через capabilities и подтвердите выбор');
     if (this.pending.has(device)) throw new Error('Устройство занято');
     const controlled = packages || target === demoTarget;
     const active = controlled ? control : undefined;
     let params = {};
     if (controlled) {
-      const allowedTarget = allApps ? validPackage(target) && (!current.target || current.target === target) : installed.includes(target);
+      const allowedTarget = (!current.target || current.target === target) && (allApps ? validPackage(target) : installed.includes(target));
       if (!active || !turn || !allowedTarget) throw Error('Приложение недоступно');
       if (frames) {
         const first = action === 'screenshot';
@@ -189,7 +272,7 @@ export class AndroidActions {
       if (!actions.includes(action) || !targets.includes(target)) throw new Error('Недоступная команда или приложение');
     }
     checkAccess({capabilities:['android.' + action, allApps ? allAppsCapability : 'app.' + target],permissions:[sessionPermission]}, access);
-    if (allApps) current.target = target;
+    if (allApps || current.trusted) current.target = target;
     current.control?.invalidate();
     const id = crypto.randomUUID();
     const start = performance.now();
@@ -198,7 +281,7 @@ export class AndroidActions {
     const expires = Date.now() + (capture ? timeout : 5000);
     return new Promise((resolve, reject) => {
       let checked = false;
-      const authorized = () => Date.now() < expires && !!active?.available(session?.androidTurn) &&
+      const authorized = () => Date.now() < expires && this.devices.get(device) === current && !!active?.available(session?.androidTurn) &&
         (!packages || this.devices.size === 1);
       const allowed = active && (() => {
         if ((packages && checked) || !authorized()) return false;
@@ -233,7 +316,8 @@ export class AndroidActions {
       const timer = setTimeout(() => finish('timeout'), timeout);
       this.pending.set(device, {id, finish, allowed});
       try {
-        device({type:'android_action', id, action, target, expires, ...params});
+        device({type:'android_action', id, action, target, expires, ...params,
+          ...(current.trustTurn && {trustTurn:current.trustTurn})});
       } catch (error) {
         finish('unverified',{},error);
       }

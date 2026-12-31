@@ -153,7 +153,7 @@ export class Session {
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'revokeControl'>;
+  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'prepareTrusted' | 'revokeControl'>;
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
@@ -613,7 +613,7 @@ export class Session {
     if (chatSteer && this.turn) {
       mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
-    if (ownerInput && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
+    if ((ownerInput || dictation) && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
       this.revokeAndroidAccess();
     // Bind the receipt to the entire request, but never queue or replay a reference answer.
     const control=ownerInput && /^((?:[а-яё -]{3,48}|(?:Поправка )?для задачи «[а-яё -]{3,48}»): [^\n]{1,1200})\nКонтрольный ответ: ([^\n]{1,160})$/iu.exec(text);
@@ -688,7 +688,9 @@ export class Session {
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) {
       const reserve = direct && typeof ownerInput === 'object'
-        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) ??
+          this.androidActions?.prepareTrusted(direct,text,ownerInput.androidRegistration)
+        : undefined;
       this.direct.set(message,reserve);
     } else if (peer && typeof ownerInput === 'object') {
       this.androidActions?.prepareTurn(peer,ownerInput.androidRegistration)?.(undefined);

@@ -178,7 +178,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
+  androidState: (cmd, send) => android.state(send, cmd),
+  androidTrustedStatus: (_,send) => android.trustedStatus(send),
   androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
@@ -321,12 +322,14 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const device=socket.data.device;
+      const {device,identity}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      const hello = replyHello(db);
+      const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
+      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -523,7 +526,11 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') {
+      const identity = auth.identity(request);
+      if (!identity) return new Response('Unauthorized',{status:401});
+      return server.upgrade(request,{data:{device,identity}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
     if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {

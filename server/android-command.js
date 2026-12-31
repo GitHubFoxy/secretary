@@ -24,3 +24,15 @@ const inspectionReasons = new Set([
 export function inspectionReason(value) {
   return inspectionReasons.has(value) ? value : undefined;
 }
+
+// A direct imperative, never quoted material, a multiline prompt or a discussion of a command.
+export function trustedRequest(text) {
+  if (typeof text !== 'string' || /[\p{C}\p{Zl}\p{Zp}"«»“”„‘`<>]/u.test(text) ||
+      /(?<!\p{L})['’]|['’](?!\p{L})/u.test(text)) return false;
+  const request = text.trim().replace(/\p{Zs}+/gu, ' ');
+  const phone = /(?:^| )(?:на|в) (?:мо[её]м )?телефоне(?=[ ,.!]|$)/iu;
+  const command = /^(?:открой|запусти|покажи|найди|проверь|посмотри|прочитай|узнай|сравни|прокрути|нажми|введи|вернись)(?= |[.!]?$)/iu;
+  if (!phone.test(request) || /[?:;]|[.!](?!$)|(?:^| )(?:не|цитата|пример|фраза|команда)(?: |$)/iu.test(request)) return false;
+  const direct = request.replace(/^пожалуйста,? /iu, '');
+  return command.test(direct) || command.test(direct.replace(/^(?:на|в) (?:мо[её]м )?телефоне,? /iu, ''));
+}
