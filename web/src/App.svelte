@@ -33,6 +33,7 @@
   import { createGeo } from './geo.svelte.js';
   import GeoCards from './components/GeoCards.svelte';
   import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
+  import MemoryDraft from './components/MemoryDraft.svelte';
   import OwnerCard from './components/OwnerCard.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
@@ -102,6 +103,18 @@
     if (connected) command({type:'voiceTiming', values});
   }
   let memoryCard = null, chatCard = null;
+
+  function proposeMemory(text) {
+    if (!canProposeMemory) return;
+    chatCard = {type:'memoryDraft', text};
+  }
+
+  function previewMemory(draft) {
+    return (card, fact) => {
+      if (chatCard !== draft || !canProposeMemory) return;
+      chatCard = card.clarify ? {...card, proposedFact:fact} : card;
+    };
+  }
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
 
@@ -1265,6 +1278,9 @@
     onlistening:() => { powerOpening = false; },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
+  $: canProposeMemory = connected && !hostChanged && chatVisible && current?.secretary &&
+    !sessionUnavailable && !readOnly && !voiceMode && !activeCall && !overlay;
+  $: if (!canProposeMemory && chatCard?.type === 'memoryDraft') chatCard = null;
   $: readingChat = chatVisible && (current.secretary || readSync);
   $: chatVisible = current && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
@@ -1504,7 +1520,7 @@
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
+        <MessageList onmemory={canProposeMemory && !chatCard?.token ? proposeMemory : null} {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
           loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
@@ -1526,7 +1542,15 @@
             {/key}
           {/if}
           {#if chatCard && current?.secretary}
-            {#key chatCard}<OwnerCard onopen={openShortcut} card={chatCard} request={cmd=>connection.request(cmd)} close={()=>chatCard=null} calling={voiceMode}/>{/key}
+            {#key chatCard}
+              {#if chatCard.type === 'memoryDraft'}
+                <MemoryDraft initial={chatCard.text} request={cmd => connection.request(cmd, 15000)}
+                  preview={previewMemory(chatCard)} close={() => chatCard = null} />
+              {:else}
+                <OwnerCard onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd)}
+                  close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
+              {/if}
+            {/key}
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}

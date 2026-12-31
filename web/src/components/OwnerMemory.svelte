@@ -1,6 +1,6 @@
 <script>
   import {onMount} from 'svelte';
-  let {card,request,close}=$props();
+  let {card,request,close,onclarify}=$props();
   let busy=$state(false), result=$state(''), error=$state('');
   const deleting=card.token && !card.value;
   const action=deleting?'Забыть':card.old?'Обновить':'Запомнить';
@@ -42,6 +42,13 @@
     </div>
   {:else}
     <p role="status">{card.message}</p>
+    {#if card.clarify && onclarify}
+      <p class="text-neutral-300">Откройте меню нужной реплики в чате и выберите «В память…» или напишите один факт или запрет.</p>
+      <div class="flex flex-wrap justify-end gap-2">
+        <button class="btn-ghost min-h-11" onclick={close}>Выбрать в чате</button>
+        <button class="btn min-h-11" onclick={() => onclarify(card.proposedFact ?? '')}>Уточнить текст</button>
+      </div>
+    {/if}
     {#each card.rows ?? [] as row}
       <div class="border-t border-neutral-700 pt-2">
         {#if row.key!==row.value}<strong>{row.key}</strong>{/if}
