@@ -1243,7 +1243,16 @@ export class Session {
           const limit = compact ? null : usageLimit(event);
           event = memoryEvents.filter(event);
           if (!event) return;
-          if (this.turn !== turn || turn.stop.signal.aborted || event.type === 'owner_reply' || event.type === 'agent_files' || event.type === 'secretary_reply') return;
+          if (this.turn !== turn || turn.stop.signal.aborted) return;
+          // Only the Host can emit approvals, delivery receipts and owner messages.
+          // Claude also uses "user" for tool results. Keep only the result blocks.
+          if (event.type === 'user') {
+            const content = event.message?.content;
+            if (!Array.isArray(content) || !content.length || !content.every(b => b?.type === 'tool_result')) return;
+            event = {type:'user', message:{content}, tool_use_result:event.tool_use_result};
+          } else if (['owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
+            'skill_request','skill_result','secret_request','secret_result','sudo_request','sudo_result'].includes(event.type)) return;
+          if (event.type === 'error' && event.clientMessageIds) event = {type:'error', message:event.message};
           if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
           const retry = event.params?.update?._meta?.['opencode/retry'];
           if (retry || (event.method === 'error' && event.params?.willRetry)) {

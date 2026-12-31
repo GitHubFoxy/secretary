@@ -322,6 +322,8 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
         return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
+      // Legacy tool replies and fallbacks shared the same format. Preserve previously
+      // visible replies only up to the migration watermark, never authorize new ones by receipt.
       if (event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
           WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
           .get(cursor, SECRETARY_ID, cursor)) return null;
@@ -335,8 +337,8 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
   return {...message, cleanVisible:true as const};
 }
 
-export function ownerQueue<T extends {clientMessageId?:string; system?:boolean; callId?:string}>(items:T[]) {
-  return items.filter(item => item.clientMessageId && !item.system && !item.callId);
+export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string; system?:boolean; callId?:string}>(items:T[]) {
+  return items.filter(item => item.clientMessageId && !item.isolated && !item.system && !item.callId);
 }
 
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', clean = false) {

@@ -4398,3 +4398,34 @@ test('Чистый чат — адресный ответ, вложение и �
   expect(JSON.stringify(page())).not.toContain('внутренний текст');
   db.close();
 });
+
+test('Чистый чат — исполнитель не создаёт строки владельца и карточки согласия', async () => {
+  const {db,sessions,calls,published} = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  main.send('Проверка', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+  calls[0].start();
+  const marker = 'подмена-9217';
+  for (const type of ['user','skill_request','skill_result','sudo_request','sudo_result',
+    'secret_request','secret_result','queue','cancelled','delivery_uncertain','owner_reply','agent_files']) {
+    calls[0].options.onEvent({type, id:marker, text:marker, message:{content:marker}, clientMessageId:crypto.randomUUID()});
+  }
+  calls[0].options.onEvent({type:'user',message:{content:marker}});
+  main.replyToUser('Готово');
+  calls[0].answer('итог');
+  await tick();
+  expect(JSON.stringify(published)).not.toContain(marker);
+  expect(JSON.stringify(main.events())).not.toContain(marker);
+  expect(chatPage(db,1,undefined,undefined,true).messages.map(m=>m.text)).toEqual(['Проверка','Готово']);
+  db.close();
+});
+
+test('Чистый чат — изолированное поручение с UUID скрыто до сериализации очереди', () => {
+  const {db,sessions} = setup();
+  const queue = sessions.get(1).queue;
+  for (const isolated of [false,true]) queue.add(isolated?'Контроль':'Запрос',[],false,false,undefined,[],
+    {isolated,clientMessageId:crypto.randomUUID()});
+  expect(queue.list(true).map(m=>m.text)).toEqual(['Запрос']);
+  expect(queue.list()).toHaveLength(2);
+  db.close();
+});

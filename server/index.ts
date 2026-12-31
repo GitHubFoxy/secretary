@@ -25,7 +25,7 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { cleanMessage, ownerQueue, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -104,7 +104,7 @@ const sessions = new Sessions(db, {
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (clean && event.type === 'agent_preview') return;
-    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:ownerQueue(event.items)});
+    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
     const raw = chatMessage(event, time, session.id, db);
     const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
     if (!clean && cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
@@ -235,7 +235,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
     const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: clean ? ownerQueue(session.queue.list()) : session.queue.list()};
+    return {...page,queue: session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);

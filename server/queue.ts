@@ -4,7 +4,7 @@ import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
-import { chatReport } from './chat';
+import { ownerQueue, chatReport } from './chat';
 import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -89,8 +89,9 @@ export class MessageQueue {
     return !item.system || this.launchState(item).failures !== 0;
   }
 
-  list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, delivering, ...item }) =>
+  list(clean = false) {
+    const items = clean ? ownerQueue(this.items) : this.items;
+    return items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, delivering, ...item }) =>
       ({...item, ...this.retryInfo(item), ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
