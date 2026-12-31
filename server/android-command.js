@@ -46,6 +46,8 @@ export function trustedRequest(text) {
   // Never authorize searches inside a source ("найди в истории …").
   const [action, ...object] = command.toLowerCase().split(' ');
   if (!object.length || !imperative.test(action) || /^(в|из|по|с|про|о)$/.test(object[0])) return false;
+  const filler = /^(?:пожалуйста|сейчас|срочно|быстро|потом|теперь|ну|же|мне|его|её|ее|их|там|это|в|и|да|нет)$/u;
+  if (!object.some(word => !filler.test(word))) return false;
   const separator = object.indexOf('в');
   if (separator < 0 ? object.length > 2 :
       separator > 2 || separator === object.length - 1 || object.length - separator > 3) return false;
