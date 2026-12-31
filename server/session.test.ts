@@ -4476,3 +4476,36 @@ test('Чистый чат сохраняет подтверждённый фин
     finally {restarted.close()}
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('Чистый чат — служебные события Host нельзя отправить из исполнителя', async () => {
+  const {db,sessions,calls,published}=setup();
+  sessions.setExperimentalMode(true);
+  const main=sessions.get(1);
+  try {
+    main.send('Проверка');
+    calls[0].start();
+    for (const type of ['draftChanged','speech_start','speech_end','speech_event','status','html_document','interrupt_result','agent_preview','owner_response_status'])
+      calls[0].options.onEvent({type,text:'поддельный черновик',revision:80});
+    calls[0].answer('NO_REPLY');
+    await tick();
+    expect(JSON.stringify(published)).not.toContain('поддельный черновик');
+    expect(JSON.stringify(main.events())).not.toContain('поддельный черновик');
+  } finally {db.close()}
+});
+
+test('Чистый чат — из смешанного сообщения Claude в журнал попадают только результаты инструментов', async () => {
+  const {db,sessions,calls}=setup();
+  sessions.setExperimentalMode(true);
+  const main=sessions.get(1);
+  try {
+    main.send('Запрос');
+    calls[0].start();
+    const results=['one','two'].map(tool_use_id=>({type:'tool_result',tool_use_id,content:'ok'}));
+    calls[0].options.onEvent({type:'user',message:{content:[results[0],{type:'text',text:'ложная реплика'},results[1]]}});
+    calls[0].answer('NO_REPLY');
+    await tick();
+    expect(main.events().some(e=>e.type==='user' && JSON.stringify(e.message.content)===JSON.stringify(results))).toBeTrue();
+    expect(JSON.stringify(main.events())).not.toContain('ложная реплика');
+    expect(chatPage(db,1,undefined,undefined,true).messages.map(m=>m.text)).toEqual(['Запрос']);
+  } finally {db.close()}
+});

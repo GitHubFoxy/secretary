@@ -1249,10 +1249,13 @@ export class Session {
           // Only the Host can emit approvals, delivery receipts and owner messages.
           // Claude also uses "user" for tool results. Keep only the result blocks.
           if (event.type === 'user') {
-            const content = event.message?.content;
-            if (!Array.isArray(content) || !content.length || !content.every(b => b?.type === 'tool_result')) return;
+            const blocks = event.message?.content;
+            if (!Array.isArray(blocks)) return;
+            const content = blocks.filter(b => b?.type === 'tool_result');
+            if (!content.length) return;
             event = {type:'user', message:{content}, tool_use_result:event.tool_use_result};
-          } else if (['owner_response_status','owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
+          } else if (['draftChanged','speech_start','speech_end','speech_event','status','html_document','interrupt_result','agent_preview',
+            'owner_response_status','owner_reply','agent_files','secretary_reply','queue','cancelled','delivery_uncertain',
             'skill_request','skill_result','secret_request','secret_result','sudo_request','sudo_result'].includes(event.type)) return;
           if (event.type === 'error' && event.clientMessageIds) event = {type:'error', message:event.message};
           if (turn.delivery==='accepted' && turn.learning && 'observe' in turn.learning) turn.learning.observe?.(event);
