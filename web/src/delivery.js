@@ -29,7 +29,7 @@ export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
-export function createDelivery({ready = true, lookup, confirmRequest, recoveryScope, delays, uploadHost = () => undefined, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
+export function createDelivery({ready = true, lookup, confirmRequest, onRestored, recoveryScope, delays, uploadHost = () => undefined, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const uploads = new Map();
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
@@ -44,7 +44,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     return item && !item.immediate && item.sessionId===1 && prepared.has(item.id);
   }
   const checks = receiptChecks({
-    scope:() => ready && supportsReceipts() && recoveryScope?.(), lookup, delays, confirm,
+    scope:() => ready && supportsReceipts() && recoveryScope?.(), lookup, delays, confirm, onRestored,
     retry(id) {
       const item = preparing.find(row=>row.id===id);
       if (!item?.checking || !canReplay(item) || active.has(id) || !uncertain.get(id)) return false;
@@ -350,5 +350,5 @@ export function createDelivery({ready = true, lookup, confirmRequest, recoverySc
     const item = preparing.find(entry => entry.id === id && entry.error);
     if (item) return send(item);
   }
-  return {setReady, confirm, wake:checks.wake, send, restore, retry, discard, submit, forget, prepareAttachments};
+  return {setReady, confirm, wake:checks.wake, dismissRestored:checks.dismissRestored, send, restore, retry, discard, submit, forget, prepareAttachments};
 }

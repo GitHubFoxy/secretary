@@ -398,6 +398,7 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
+  let restoredChecks = [];
   let uploadScope, receiptLookup = false, idempotentChat = false;
   async function lookupReceipt(id, clientMessageId) {
     if (!receiptLookup) return;
@@ -408,6 +409,7 @@
     return result.received;
   }
   const delivery = createDelivery({ready:false, lookup:lookupReceipt,
+    onRestored:items => { restoredChecks = items; },
     confirmRequest:(id,key) => connection.confirmSend(id,key),
     recoveryScope:() => idempotentChat && receiptLookup && historyHost && uploadScope && !hostChanged && historyHost+':'+uploadScope,
     uploadHost:() => historyHost, uploadScope:() => uploadScope, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout, late) => connection.request(value, timeout, late), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
@@ -1235,6 +1237,11 @@
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
   $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: restoredHere = connected && !hostChanged ? restoredChecks.filter(item => item.session === selected) : [];
+  $: for (const item of restoredHere) {
+    if (confirmed.has(item.id)) delivery.dismissRestored(item.session,item.id);
+  }
+  $: unconfirmed = restoredHere.filter(item => item.stopped && !confirmed.has(item.id));
   $: for (const item of voiceMessages) {
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
   }
@@ -1518,6 +1525,12 @@
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
+    {#if unconfirmed.length}
+      <div class="mx-auto flex w-full max-w-3xl items-center gap-2 px-4 py-2 text-sm text-amber-200">
+        <p role="status" class="flex-1">После перезагрузки не удалось подтвердить приём {unconfirmed.length === 1 ? 'сообщения' : 'сообщений (' + unconfirmed.length + ')'}. Автоповтора не будет. Проверьте историю.</p>
+        <button class="btn-ghost max-w-32" onclick={() => unconfirmed.forEach(item => delivery.dismissRestored(item.session,item.id))}>Прекратить проверку</button>
+      </div>
+    {/if}
     {#if connected && historyHost && current?.secretary}
       {#key historyHost}
         <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>

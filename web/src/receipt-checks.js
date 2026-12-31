@@ -1,14 +1,23 @@
 // Only opaque identifiers survive document teardown. A restored check can read
 // a receipt, never reconstruct a command or grant permission to dispatch it.
-export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[1500,4000,10000,30000]}) {
+export function receiptChecks({scope, lookup, confirm, retry, failed, onRestored, delays=[1500,4000,10000,30000]}) {
   const checks = new Map();
   let restored;
+  function publishRestored() {
+    onRestored?.([...checks.values()].filter(entry => entry.restored && current(entry))
+      .map(({session,id,stopped}) => ({session,id,stopped:!!stopped})));
+  }
+  function dismissRestored(session,id) {
+    const entry = checks.get(id);
+    if (entry?.restored && entry.session === session && current(entry)) forget(id);
+  }
   function storageKey(owner, id) { return 'delivery-check:' + owner + ':' + id; }
   function forget(id) {
     const entry = checks.get(id);
     if (!entry) return;
     clearTimeout(entry.timer);
     checks.delete(id);
+    if (entry.restored) publishRestored();
     try { localStorage.removeItem(storageKey(entry.owner,id)); } catch {}
   }
   function track(session, id) {
@@ -44,7 +53,8 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
     }
     if (entry.attempt >= delays.length) {
       entry.stopped = true;
-      if (!entry.restored) failed(entry.id);
+      if (entry.restored) publishRestored();
+      else failed(entry.id);
       return;
     }
     entry.timer = setTimeout(() => {
@@ -80,22 +90,35 @@ export function receiptChecks({scope, lookup, confirm, retry, failed, delays=[15
   }
   function wake() {
     const owner=scope();
-    if (!owner) return;
     if (owner!==restored) {
+      // Detach old reads without deleting another scope's recovery records.
+      for (const [id,entry] of checks) {
+        if (!entry.restored) continue;
+        clearTimeout(entry.timer);
+        checks.delete(id);
+      }
+      if (!owner) {
+        restored=undefined;
+        publishRestored();
+        return;
+      }
       restored=owner;
       const prefix=storageKey(owner,'');
       try {
         for (const key of Object.keys(localStorage)) {
           if (!key.startsWith(prefix)) continue;
           const id=key.slice(prefix.length);
-          if (checks.has(id)) continue;
-          const [session,time]=JSON.parse(localStorage.getItem(key));
+          if (!id || id.includes(':') || checks.has(id)) continue;
+          let session,time;
+          try { [session,time]=JSON.parse(localStorage.getItem(key)); }
+          catch { continue; }
           if (!Number.isSafeInteger(session) || !(time>Date.now()-86400000)) { localStorage.removeItem(key); continue; }
           checks.set(id,{session,id,owner,attempt:0,restored:true});
         }
       } catch {}
+      publishRestored();
     }
     for (const entry of checks.values()) check(entry);
   }
-  return {track,forget,delayed,wake,has:id=>checks.has(id)};
+  return {track,forget,delayed,wake,dismissRestored,has:id=>checks.has(id)};
 }
