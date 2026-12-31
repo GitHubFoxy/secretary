@@ -2015,10 +2015,16 @@ test('смена режима во время ответа не разделяе
   expect(history).toHaveLength(16);
   const explicit = history.filter((_,i)=>i%2===1).map(item=>({...item,replySource:'tool'}));
   expect(published.filter(e => e.type === 'secretary_reply')).toEqual(explicit.map(item => ({type:'secretary_reply', ...item})));
+  // Ordinary turns are registered even when clean mode hides them at completion.
   const first = replies(db, 0);
-  expect([...first.items, ...replies(db, first.through).items]).toEqual(explicit);
+  expect([...first.items, ...replies(db, first.through).items]).toEqual(
+    history.map((item,i)=>i%2===1 ? {...item,replySource:'tool'} : item));
+  sessions.setExperimentalMode(true);
+  expect(replies(db, 0).items).toEqual(explicit);
   for (const {cursor} of explicit) sessions.replySeen(cursor);
   expect(replies(db, 0).items).toEqual([]);
+  sessions.setExperimentalMode(false);
+  expect(replies(db, 0).items).toEqual(history.filter((_,i)=>i%2===0));
 });
 
 test('ошибка журнала откатывает ответ MCP, повтор после восстановления сохраняет одну копию', async () => {
