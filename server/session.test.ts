@@ -4750,3 +4750,140 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   await tick();
   db.close();
 });
+
+for (const urgent of [true,false]) test('#585 старый immediate без признаков происхождения остаётся личным, urgent='+urgent,async()=>{
+  const {db,create}=setup();
+  const s=await create({parentId:1});
+  db.run('INSERT INTO pending_messages(session_id,urgent,text,images,launch_failures) VALUES (?,?,?,?,0)',
+    [s.id,Number(urgent),'PRIVATE',JSON.stringify({images:[],files:[],plainMessage:true})]);
+  const next=setup(db);
+  next.sessions.resumePending();
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+  expect(next.sessions.chatHistory(s.id,10,false)).toEqual([]);
+});
+
+test('#585 личное поручение через группу возвращается к владельцу после рестарта', async()=>{
+  const {db,create,sessions,calls}=setup();
+  const specialist=await create({parentId:1});
+  const lead=await create({parentId:specialist.id,groupLead:true});
+  const worker=await create({parentId:lead.id});
+  const send=(caller:number,id:number,message:string)=>dispatcherFor(sessions,caller,{},{reauthorize(){}})
+    .execute('send',{id,message,mode:'follow_up',clientMessageId:crypto.randomUUID()});
+  specialist.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  await send(specialist.id,lead.id,'PRIVATE-LEAD');
+  calls[1].start();
+  await send(lead.id,worker.id,'PRIVATE-WORKER');
+  calls[2].start();
+  calls[0].answer('NO_REPLY');
+  calls[1].answer('NO_REPLY');
+  await tick();
+  const next=setup(Database.deserialize(db.serialize()));
+  next.sessions.resumePending();
+  const resumed=next.calls[0];
+  expect(resumed.options.resumeId).toBe('thread-3');
+  resumed.start();
+  resumed.answer('PRIVATE-WORKER-RESULT');
+  await tick();
+  expect(next.calls[1].text).toContain('] PRIVATE-WORKER-RESULT');
+  next.calls[1].start();
+  next.calls[1].answer('PRIVATE-LEAD-RESULT');
+  await tick();
+  expect(next.calls[2].text).toContain('] PRIVATE-LEAD-RESULT');
+  expect(next.calls[2].options.resumeId).toBe('thread-1');
+  next.calls[2].start();
+  next.calls[2].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(3);
+  for(const s of [specialist,lead,worker]) expect(next.sessions.chatHistory(s.id,30,false)).toEqual([]);
+});
+
+test('#585 личный отчёт не попадает через steer в поручение Secretary, Worker не переиспользует личный поток',async()=>{
+  const {create,sessions,calls}=setup();
+  const s=await create({parentId:1});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const mcp=dispatcherFor(sessions,s.id,{},{reauthorize(){}});
+  const worker=await mcp.execute('send',{name:'worker',message:'PRIVATE-WORK'}) as {id:number};
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.sendToSpecialist(s.id,'TASK',{delegated:true});
+  calls[2].start();
+  const steered:string[]=[];
+  calls[2].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted';});
+  calls[1].answer('PRIVATE-WORK-RESULT');
+  await tick();
+  expect(steered).toEqual([]);
+  for (const raw of [false,true]) expect(JSON.stringify(await mcp.execute('read',{id:worker.id,raw}))).not.toContain('PRIVATE');
+  await mcp.execute('send',{id:worker.id,message:'TASK-WORK'});
+  expect(calls[3].options.resumeId).toBeNull();
+  expect(calls[3].text).toBe('TASK-WORK');
+  calls[3].start();
+  calls[3].answer('TASK-WORK-RESULT');
+  await tick();
+  expect(steered.join('')).not.toContain('PRIVATE');
+  calls[2].answer('TASK-RESULT');
+  await tick();
+  const personal=calls.find(c=>c.text.includes('] PRIVATE-WORK-RESULT'))!;
+  expect(personal.options.resumeId).toBe('thread-1');
+  expect(personal.text).not.toContain('TASK');
+  personal.start();
+  for (const raw of [false,true]) {
+    const history=JSON.stringify(await mcp.execute('read',{id:worker.id,raw}));
+    expect(history).toContain('PRIVATE-WORK-RESULT');
+    expect(history).not.toContain('TASK');
+  }
+  personal.answer('PRIVATE-RESULT');
+  await tick();
+  expect(calls.filter(c=>c.text.includes('] TASK-RESULT'))).toHaveLength(1);
+  expect(calls.some(c=>c.text.includes('] PRIVATE-RESULT'))).toBe(false);
+});
+
+test('#585 личный отчёт переживает рестарт outbox и очереди',async()=>{
+  const {db,create,sessions,calls}=setup();
+  const s=await create({parentId:1});
+  const w=await create({parentId:s.id});
+  s.send('PRIVATE',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  await dispatcherFor(sessions,s.id,{},{reauthorize(){}}).execute('send',{id:w.id,message:'PRIVATE-WORK'});
+  calls[1].start();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  calls[1].options.onEvent({type:'result',result:'PRIVATE-WORK-RESULT'});
+  const restored=setup(Database.deserialize(db.serialize()));
+  expect(restored.sessions.get(s.id).queue.length).toBe(1);
+  const next=setup(Database.deserialize(restored.db.serialize()));
+  next.sessions.resumePending();
+  expect(next.calls[0].text).toContain('] PRIVATE-WORK-RESULT');
+  expect(next.calls[0].options.resumeId).toBe('thread-1');
+  next.calls[0].start();
+  next.calls[0].answer('PRIVATE-RESULT');
+  await tick();
+  expect(next.calls).toHaveLength(1);
+});
+
+test('#585 неразмеченные история, очередь и отчёт до миграции не дают права на пересылку',async()=>{
+  const {db,create}=setup();
+  const s=await create({parentId:1});
+  const w=await create({parentId:s.id});
+  s.emit({type:'user',message:{role:'user',content:'UNKNOWN'}});
+  db.run("INSERT INTO pending_messages(session_id,urgent,text,images,launch_failures) VALUES (?,1,'OLD','[]',0)",[s.id]);
+  db.run("INSERT INTO pending_reports(id,child_id,parent_id,text) VALUES ('old',?,?,?)",[w.id,s.id,'OLD-REPORT']);
+  const next=setup(db);
+  next.sessions.resumePending();
+  for(const [index,text] of ['OLD','OLD-REPORT'].entries()){
+    const call=next.calls[index];
+    expect(call.text).toBe(text);
+    call.start();
+    call.answer('PRIVATE-RESULT');
+    await tick();
+  }
+  expect(next.calls).toHaveLength(2);
+  expect(next.sessions.chatHistory(s.id,30,false)).toEqual([]);
+  expect(next.sessions.get(s.id).eventsForMcp(30,0)).toEqual([]);
+  expect(next.sessions.chatHistory(s.id,30).some(m=>m.text==='UNKNOWN')).toBe(true);
+});

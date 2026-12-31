@@ -1,3 +1,4 @@
+import { personalRoute } from './queue';
 import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
@@ -229,6 +230,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         if (lead && args.folder !== undefined) throw new Error('Группа наследует рабочую папку');
         const returnVoice=isSecretary && !independentVoice ? sessions.get(callerId).callSource?.speechTarget?.localReply : undefined;
         if(returnVoice && (!args.id || args.mode!=='follow_up' || !args.clientMessageId || sessions.get(args.id).info.node_id!==null)) throw Error('Для звонка нужен существующий специалист, follow_up и clientMessageId');
+        // Capture before asynchronous creation can outlive the caller's turn.
+        const assignment = !isSecretary ? sessions.get(callerId).workerAssignment : undefined;
         const parent = independentVoice ? undefined : sessions.get(callerId).requestSource;
         if (args.id !== undefined && !Number.isSafeInteger(args.id)) throw new Error('Некорректный id');
         if (mode !== undefined && !deliveryModes.includes(mode)) throw new Error('Некорректный mode');
@@ -260,10 +263,10 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           const target = resolveTarget(args.id);
           if (mode !== undefined) {
             target.requireAccess();
-            const receipt = target.sendDelegated(args.message, mode, clientMessageId, false, false, parent);
+            const receipt = target.sendDelegated(args.message, mode, clientMessageId, false, false, assignment);
             return { id: target.id, status: status(target), ...receipt };
           }
-          target.sendLegacy(args.message, immediate, parent);
+          target.sendLegacy(args.message, immediate, assignment);
           return { id: target.id, status: status(target) };
         }
         if (typeof args.name !== 'string' || !args.name.trim()) throw new Error('Укажите name для новой сессии');
@@ -325,8 +328,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           phase = 'send';
           let receipt;
           if (independentVoice && mode === undefined) receipt = sessions.sendToSpecialist(child.id, args.message, { independentVoice, mode, clientMessageId });
-          else if (mode === undefined) child.sendLegacy(args.message, false, parent);
-          else receipt = child.sendDelegated(args.message, mode, creation ?? clientMessageId, false, independentVoice, parent);
+          else if (mode === undefined) child.sendLegacy(args.message, false, assignment ?? parent);
+          else receipt = child.sendDelegated(args.message, mode, creation ?? clientMessageId, false, independentVoice, assignment ?? parent);
           return { id: child.id, status: status(child), ...receipt, ...(worktree ? { folder: worktree.folder, branch: worktree.branch } : {}) };
         } catch (error) {
           // A lost response from create or send does not prove that the operation failed.
@@ -370,15 +373,16 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
           return { id: target.id, queueId, delivery };
         }
         const limit = Math.max(1, Math.min(100, Math.trunc(Number(args.limit) || 10)));
+        const personal = !isSecretary && personalRoute(sessions.get(callerId).workerAssignment.route);
         if (remote || lead) {
           if (args.raw) throw new Error('Сырые события недоступны');
-          return sessions.chatHistory(target.id, limit, false).flatMap(m =>
+          return sessions.chatHistory(target.id, limit, personal).flatMap(m =>
             m.kind === 'user' || m.kind === 'agent' ? [{ kind: m.kind, text: m.text }] : []);
         }
         if (args.raw === true) {
-          return target.eventsForMcp(limit, sessions.facts.afterEvent(target.id)).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
+          return target.eventsForMcp(limit, sessions.facts.afterEvent(target.id), personal).map(event => Array.isArray(event.images) ? { ...event, images: event.images.length } : event);
         }
-        return sessions.chatHistory(target.id, limit, false).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
+        return sessions.chatHistory(target.id, limit, personal).map(m => 'images' in m ? { ...m, images: m.images.length } : m);
       },
     ],
     [

@@ -9,6 +9,7 @@ import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
+import { returnRoute } from './queue';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { FactAccess } from './fact-access';
@@ -315,7 +316,7 @@ export class Sessions {
     }
     return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
   }
-  chatHistory(id: unknown, limit: number, personal?:boolean) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), target.id === SECRETARY_ID ? undefined : personal); }
+  chatHistory(id: unknown, limit: number, personal?:boolean | number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), target.id === SECRETARY_ID ? undefined : personal); }
 
   stop(id: unknown) {
     const session = this.get(id);
@@ -598,7 +599,7 @@ export class Sessions {
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const info = session.info;
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
-        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
+        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined, undefined, returnRoute(route,recipient));
     };
     session.onComplete = (answer, source, reportId,returnVoice) => {
       const discard = () => this.reports.discard(reportId);
