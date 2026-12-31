@@ -196,3 +196,20 @@ test('возврат в чат не закрепляет серию перед �
     expect(render(true)).toEqual(order);
   }
 });
+
+test('текст и голос сохраняют порядок после возврата и подтверждений', () => {
+  const old = {kind:'agent', text:'old', cursor:10, cleanVisible:true};
+  const text = {kind:'preparing', text:'A', key:'A', localOrder:1, afterCursor:10};
+  const voice = {kind:'voice', text:'B', key:'B', localOrder:2, afterCursor:10};
+  const echo = (text,cursor) => ({kind:'user',cleanVisible:true,text,clientMessageId:text,cursor});
+  const show = (timeline, history, local) => cleanMessages(history, [], local, 1, new Set(), timeline).map(m => m.text);
+  const initial = createCleanTimeline(1);
+  expect(show(initial,[old],[text])).toEqual(['old','A']);
+  expect(show(initial,[old],[voice,text])).toEqual(['old','A','B']);
+  expect(show(createCleanTimeline(1),[old,echo('A',11)],[voice])).toEqual(['old','A','B']);
+  const back = createCleanTimeline(1);
+  expect(show(back,[old],[voice,text])).toEqual(['old','A','B']);
+  expect(show(back,[old,echo('A',11)],[voice])).toEqual(['old','A','B']);
+  expect(show(back,[old,echo('A',11),echo('B',12)],[])).toEqual(['old','A','B']);
+  expect(show(createCleanTimeline(1),[old],[{...voice,localOrder:1},{...text,localOrder:2}])).toEqual(['old','B','A']);
+});

@@ -450,6 +450,7 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
+  let localOrder = 0;
   const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
@@ -550,7 +551,7 @@
       const grant = android.takeMessageRegistration();
       if (!grant) return;
       const id = crypto.randomUUID();
-      const sent = {id, sessionId:selected, text:request, images:[], immediate:false};
+      const sent = {localOrder:++localOrder, id, sessionId:selected, text:request, images:[], immediate:false};
       if (message.trim() === text.trim()) {
         sent.draftId = drafts.take(selected);
         message = '';
@@ -994,7 +995,7 @@
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
     }
-    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
+    const sent = {localOrder:++localOrder, id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
     if (!video) {
       if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
@@ -1071,7 +1072,7 @@
         scrollRequest = item.key;
         if (item.images?.length && item.text) item.draftId = drafts.take(item.id);
       }
-      voiceMessages = [...voiceMessages, {...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
+      voiceMessages = [...voiceMessages, {localOrder:++localOrder, ...item, kind:'voice', error:'', afterCursor:item.id === selected ? (history.at(-1)?.cursor ?? 0) : 0}];
     }
     let transcript = item.transcript;
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
