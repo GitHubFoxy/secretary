@@ -4372,3 +4372,29 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   await tick();
   db.close();
 });
+
+test('Чистый чат — адресный ответ, вложение и отказ без подстановки внутреннего финала', async () => {
+  const {db,sessions,calls} = setup();
+  sessions.setExperimentalMode(true);
+  const main = sessions.get(1);
+  const send = (text:string) => main.send(text, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, true);
+  const page = () => chatPage(db,1,undefined,undefined,true).messages;
+  send('Покажи файл');
+  expect(calls[0].options.systemPrompt).toContain('Включён чистый чат');
+  expect(calls[0].options.onPreview).toBeUndefined();
+  calls[0].start();
+  calls[0].options.onEvent(codexMessage('комментарий','commentary'));
+  main.replyToUser('Готово');
+  main.replyToUser('Готово');
+  main.showFiles([{file:true,type:'text/plain',id:crypto.randomUUID(),name:'report.txt',size:10}], 'Отчёт');
+  calls[0].answer('лишний финал');
+  await tick();
+  expect(page().map(m=>m.text)).toEqual(['Покажи файл','Готово','Отчёт']);
+  send('Второй вопрос');
+  calls[1].start();
+  calls[1].answer('внутренний текст');
+  await tick();
+  expect(page().at(-1)).toMatchObject({kind:'error',text:'Ответ не отправлен в чат'});
+  expect(JSON.stringify(page())).not.toContain('внутренний текст');
+  db.close();
+});
