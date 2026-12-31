@@ -3848,6 +3848,51 @@ test('повтор фото доступен только для отменён�
   db.close();
 });
 
+for (const specialist of [false,true]) for (const voice of [false,true])
+test(`отмена фото до передачи в активном чате сохраняет ручной повтор, специалист=${specialist}, голос=${voice}`,async()=>{
+  const {db,sessions,calls,create,published}=setup();
+  const target=specialist ? await create() : sessions.get(1);
+  target.send('первый',[],false,voice,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const photo={type:'image/png',data:'iVBORw0KGgo='};
+  const key=crypto.randomUUID();
+  target.send('фото',[photo],false,false,undefined,[],key,undefined,false,{steer:true});
+  sessions.stop(target.id);
+  calls[0].end(false);
+  await tick();
+  const cancelled=published.find(e=>e.type==='cancelled' && e.clientMessageId===key);
+  expect(cancelled.mode).toBe(voice?'follow_up':'steer');
+  const live=chatMessage(cancelled,'',target.id,db);
+  expect(live).toMatchObject({kind:'cancelled',canRetryPhoto:true});
+  if (live?.kind!=='cancelled') throw Error('нет отмены');
+  expect(live.retryPhotoId).toBeString();
+  const row=chatPage(db,target.id).messages.find(m=>m.kind==='cancelled' && m.clientMessageId===key);
+  expect(row).toMatchObject({retryPhotoId:live.retryPhotoId});
+  expect(calls).toHaveLength(1);
+});
+
+test('Stop перед ACK steer не теряет подтверждение до дедлайна',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('первый'); calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (_,dispatch)=>{dispatch();return ack.promise});
+  const key=crypto.randomUUID();
+  s.send('второй',[],false,false,undefined,[],key,undefined,false,{steer:true});
+  await tick();
+  sessions.stop(1);
+  expect(s.clientReceipt(key).delivery).toBe('uncertain');
+  ack.resolve('accepted');
+  await tick();
+  calls[0].end(false);
+  await tick();
+  expect(s.clientReceipt(key).delivery).toBe('accepted');
+  expect(calls).toHaveLength(1);
+  const restored=setup(Database.deserialize(db.serialize()));
+  expect(restored.sessions.get(1).clientReceipt(key).delivery).toBe('accepted');
+  expect(restored.calls).toHaveLength(0);
+});
+
 test('две копии отменённого фото дают одну замену независимо от вкладки', async () => {
   const {db,sessions,calls} = setup();
   const target = sessions.get(1);

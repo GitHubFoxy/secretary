@@ -85,7 +85,11 @@ export class TurnInbox {
       } finally {
         clearTimeout(timer);
       }
-      if (!batch.every(message => this.queue.has(message))) return;
+      if (!batch.every(message => this.queue.has(message))) {
+        // Stop may have persisted delivery_uncertain while the ACK was in flight.
+        if (result === 'accepted' && this.dispatched) late();
+        return;
+      }
       if (result === 'accepted' && this.dispatched) {
         this.queue.accept(batch, () => {}, this.turnId);
         if (item.plainMessage) this.latest = item.id;

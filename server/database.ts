@@ -165,6 +165,11 @@ export function openDatabase(path: string) {
     session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     personal INTEGER NOT NULL, thread TEXT, PRIMARY KEY(session_id, personal)
   )`);
+  // Bun may open SQLite with foreign key enforcement disabled.
+  db.run('DELETE FROM chat_threads WHERE NOT EXISTS (SELECT 1 FROM sessions WHERE id=chat_threads.session_id)');
+  db.run(`CREATE TRIGGER IF NOT EXISTS delete_chat_threads AFTER DELETE ON sessions BEGIN
+    DELETE FROM chat_threads WHERE session_id=OLD.id;
+  END`);
   db.run(`CREATE TRIGGER IF NOT EXISTS reset_chat_threads AFTER UPDATE OF harness_session_id ON sessions
     WHEN NEW.harness_session_id IS NULL BEGIN
       UPDATE chat_threads SET thread=NULL WHERE session_id=NEW.id;
