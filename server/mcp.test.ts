@@ -3071,3 +3071,24 @@ for (const mode of [true,false]) test('Кадры меню изолирован�
   expect(sessions.authorizeMcp(1,'Bearer '+token)).toBe(false);
   expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
 });
+
+test('memory_propose · только текущая явная просьба владельца, без записи и повторов',async()=>{
+  const {sessions,server,calls,callTool}=setup();
+  servers.push(server);
+  const main=sessions.get(1), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const offer=()=>callTool(1,'memory_propose',{text:'Не дублировать отчёты'});
+  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  send('Расскажи о памяти');
+  calls[0].start();
+  expect((await offer()).isError).toBe(true);
+  calls[0].answer('готово');
+  await flush();
+  send('Предложи запись в память по предыдущему ответу');
+  calls[1].start();
+  expect((await offer()).isError).toBe(false);
+  expect((await offer()).isError).toBe(true);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({type:'ownerMemory',value:'Не дублировать отчёты'});
+  expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
+  calls[1].end(true);
+});

@@ -146,6 +146,8 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
+  private suggestionPeers = new WeakMap<Message, import('./owner-memory').Peer>();
+  private memoryOffers = new WeakMap<Message, import('./owner-memory').Peer>();
   private direct = new WeakMap<Message, AndroidGrant | undefined>();
   private pilots = new WeakMap<Message, Pilot>();
   private turn?: ActiveTurn;
@@ -255,6 +257,22 @@ export class Session {
       turn.interrupt.signal.addEventListener('abort', revoke, {once:true});
     }
     return turn.android.signal;
+  }
+
+  get memoryOfferRequested() {
+    const items=this.turn?.items;
+    return items?.length===1 && this.memoryOffers.has(items[0]);
+  }
+
+  proposeMemory(text:unknown) {
+    const item=this.acceptedItem;
+    const peer=item && this.memoryOffers.get(item);
+    if (!peer || !item || this.id!==SECRETARY_ID || this.requestSource!==item.id || this.turn?.userInterrupt)
+      throw Error('Нужна прямая просьба владельца предложить запись.');
+    this.memoryOffers.delete(item);
+    const card=this.facts.ownerMemory.selected(peer,text);
+    peer({type:'ownerMemory',...card});
+    return {saved:false, message:card.message};
   }
 
   get requestSource() {
@@ -642,7 +660,7 @@ export class Session {
       const shortcut=direct && ownerShortcut(text);
       if (shortcut) this.facts.ownerMemory.rememberInput(direct!, '');
       const card=shortcut ? {message:'Показываю кнопку «'+shortcut.label+'».'} : direct && this.facts.ownerMemory.preview(direct,text,callId,message=>{
-        this.emit({type:'owner_reply',text:message,callId});
+        this.emit({type:'owner_reply',service:true,text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
       const events = this.db.transaction(() => {
@@ -652,7 +670,7 @@ export class Session {
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
         return [
           { type:'user', message:{role:'user',content:card && !shortcut ? 'Личная память' : text}, clientMessageId, callId },
-          ...(!card ? [{ type:'owner_reply', text:answer, callId }] : []),
+          ...(!card ? [{ type:'owner_reply', service:true, text:answer, callId }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
       })();
       if (events) {
@@ -689,6 +707,9 @@ export class Session {
         !voice && !callId && !independentVoice) {
       const reserve = direct && typeof ownerInput === 'object'
         ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+      if (direct && /^(?:пожалуйста[, ]+)?(?:предложи|подготовь) (?:запись|карточку) (?:в память|для памяти)(?: по (?:предыдущему (?:ответу|сообщению)|нашей беседе))?[.!]?$/iu.test(text.trim()))
+        this.memoryOffers.set(message,direct);
+      if (direct && !reserve && !this.memoryOffers.has(message)) this.suggestionPeers.set(message,direct);
       this.direct.set(message,reserve);
     } else if (peer && typeof ownerInput === 'object') {
       this.androidActions?.prepareTurn(peer,ownerInput.androidRegistration)?.(undefined);
@@ -1398,6 +1419,19 @@ export class Session {
       try {
         if (turn.learning.valid()) this.example = turn.learning.finish(turn.answer) || undefined;
       } catch { console.warn('Не удалось записать обученную процедуру'); }
+    }
+    const owner=direct && this.suggestionPeers.get(direct);
+    if (owner && direct?.clientMessageId && turn.directOwner && !turn.pilot && completed &&
+        turn.reply && !failure && !turn.terminalFailure && !turn.limit && !turn.noReply && !awaitingCodexEnd &&
+        !turn.userInterrupt && !turn.stop.signal.aborted && !turn.interrupt.signal.aborted &&
+        !turn.mismatch && !this.queue.length && !turn.inbox.latest && taskOutcome(turn.answer)==='reported') {
+      try {
+        this.facts.ownerMemory.suggest(owner,direct.clientMessageId,direct.text);
+        if (!turn.memoryEvents?.privateInput && turn.answer)
+          this.facts.observeProcess(owner,direct.clientMessageId,direct.text,turn.answer);
+      } catch {
+        console.warn('Предложение памяти недоступно');
+      }
     }
     if (!turn.pilot && turn.directOwner && direct?.clientMessageId && completed && turn.reply && !failure &&
         !turn.terminalFailure && !turn.limit && !turn.noReply && !awaitingCodexEnd && !turn.memoryEvents?.privateInput &&
