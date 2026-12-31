@@ -12,7 +12,12 @@ export function isCleanMessage(m) {
   return (ownerKinds.has(m.kind) || m.kind === 'agent') && !!(m.text || m.files?.length || m.images?.length);
 }
 
-export function cleanMessages(history, active, local, sessionId) {
+export function cleanFailures(history, dismissed) {
+  return history.filter(m => m.kind === 'error' && isCleanMessage(m) && Number.isSafeInteger(m.cursor) &&
+    typeof m.text === 'string' && m.text.trim() && !dismissed.has(m.cursor)).reverse();
+}
+
+export function cleanMessages(history, active, local, sessionId, rejected = new Set()) {
   // A queue item is never proof of authorship. Local sends are the only exception
   // to the Host marker, until their own message arrives through history or WS.
   const rows = [], seen = new Set();
@@ -21,10 +26,8 @@ export function cleanMessages(history, active, local, sessionId) {
     const key = owner && m.clientMessageId || `${sessionId}:${m.cursor}`;
     if (seen.has(key)) continue;
     if (approvals.has(m.kind)) {
-      if (m.status) continue;
+      if (m.status || rejected.has(`${m.kind}:${m.id}`)) continue;
       rows.push({...m, key});
-    } else if (m.kind === 'error') {
-      rows.push({kind:'deliveryFailure', key});
     } else if (owner || m.kind === 'agent') {
       rows.push({...m, key, preview:undefined, deliveryLabel:undefined,
         images:[...(m.images ?? []), ...(m.files ?? [])]});
@@ -34,7 +37,7 @@ export function cleanMessages(history, active, local, sessionId) {
   for (const m of local) {
     if (!['preparing', 'voice', 'user'].includes(m.kind) || !m.key || seen.has(m.key) || m.speech || m.report || m.system) continue;
     seen.add(m.key);
-    rows.push({...m, cleanLocal:true, ...(m.error && {
+    rows.push({...m, deliveryLabel:undefined, cleanLocal:true, ...(m.error && {
       error:m.uncertain ? 'Доставка не подтверждена. Проверьте историю перед повтором.' : 'Не удалось отправить сообщение.',
     })});
   }

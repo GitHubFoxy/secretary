@@ -224,8 +224,6 @@
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
-  {:else if m.kind === 'deliveryFailure'}
-    <p role="alert" class="ml-auto max-w-[85%] text-right text-xs text-red-400">Не удалось доставить сообщение.</p>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}

@@ -1,5 +1,5 @@
 <script>
-  import { cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -272,6 +272,8 @@
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   const showError = transientError(value => error = value);
+  let rejectedApprovals = new Set(), dismissedFailures = new Set();
+  $: failures = clean && !waitingForMode ? cleanFailures(history, dismissedFailures) : [];
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
@@ -516,7 +518,7 @@
       reconnecting = false;
       replies.disconnect(); sessionsReceived = false;
       delivery.setReady(false);
-      connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+      pendingApprovals = []; connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
@@ -608,7 +610,21 @@
     if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
     return queueCommand('sendQueued', id);
   }
-  const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+  async function decideApproval(kind, id, approved, password) {
+    const hide = clean && !approved;
+    const key = `${kind}:${id}`, host = historyHost;
+    if (hide) rejectedApprovals = new Set(rejectedApprovals).add(key);
+    try {
+      await connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`,
+        [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+    } catch (err) {
+      if (!hide) throw err;
+      if (host !== historyHost) return;
+      rejectedApprovals.delete(key);
+      rejectedApprovals = new Set(rejectedApprovals);
+      showError('Не удалось подтвердить отказ. Проверьте соединение.');
+    }
+  }
   // Между страницами звонок может завершиться или получить первую реплику.
   let callsDuringRead;
   const historyLoader = createHistoryLoader({
@@ -799,6 +815,8 @@
       setFeedMode(msg.experimentalMode === true, true);
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
+        rejectedApprovals = new Set();
+        dismissedFailures = new Set();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -1291,7 +1309,7 @@
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
-  $: pending = splitQueue(queue.filter(item =>
+  $: pending = splitQueue((clean || waitingForMode ? [] : queue).filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
   ), current?.status, failedIds, remote);
   $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
@@ -1302,7 +1320,7 @@
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected) : [
+  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1573,6 +1591,17 @@
       {#key historyHost}
         <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
       {/key}
+    {/if}
+    {#if failures.length}
+      <div class="max-h-[20dvh] shrink-0 overflow-y-auto border-b border-red-900/50 bg-red-950/30">
+        {#each failures as failure (failure.cursor)}
+          <div role="alert" class="mx-auto flex max-w-3xl items-center gap-2 pl-4 text-sm text-red-200">
+            <span class="min-w-0 flex-1 break-words py-2">{failure.text}</span>
+            <button type="button" class="min-h-11 min-w-11 self-start text-xl" aria-label="Закрыть сообщение об ошибке"
+              onclick={() => dismissedFailures = new Set(dismissedFailures).add(failure.cursor)}>×</button>
+          </div>
+        {/each}
+      </div>
     {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}

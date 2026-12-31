@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -51,8 +51,8 @@ test('подтверждение замещает локальную отпра�
 test('ошибка доставки компактна, локальные действия повтора и отмены сохранены', () => {
   const local = {kind:'preparing',key:'p',error:'Нет сети',canRetry:true};
   const rows = feed([row('error',{text:'служебные детали',clientMessageIds:['failed']})],[local]);
-  expect(rows[0]).toEqual({kind:'deliveryFailure',key:'1:1'});
-  expect(rows[1]).toMatchObject({key:'p',canRetry:true,error:'Не удалось отправить сообщение.'});
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({key:'p',canRetry:true,error:'Не удалось отправить сообщение.'});
 });
 
 test('отмена повтора доступна только для своей видимой отправки', () => {
@@ -80,4 +80,31 @@ test('история, live и повторная загрузка дают од�
     expect(rows.map(m => m.kind)).toEqual(['agent','user']);
     expect(rows.flatMap(m => m.files ?? [])).toEqual(files);
   }
+});
+
+test('ошибка Host без ответа видна отдельно до закрытия, повтор WS не дублирует её', () => {
+  const failure = row('error',{text:'База временно занята',clientMessageIds:['a']});
+  const events = receiveMessage([failure],failure);
+  expect(feed(events)).toEqual([]);
+  expect(cleanFailures(events,new Set())).toEqual([failure]);
+  expect(cleanFailures(events,new Set([failure.cursor]))).toEqual([]);
+  for (const fields of [{clientMessageIds:[]},{cursor:undefined},{text:' '},{cleanVisible:false}])
+    expect(cleanFailures([{...failure,...fields}],new Set())).toEqual([]);
+});
+
+test('отказ скрывает запрос до квитанции и при запоздалом обновлении согласий', () => {
+  const active = [{id:'a'}];
+  for (const kind of ['secret','skill','sudo']) {
+    const request = row(kind,{id:'a'});
+    const rejected = new Set([kind + ':a']);
+    for (const snapshot of [active,[],active])
+      expect(cleanMessages([request],snapshot,[],1,rejected)).toEqual([]);
+    expect(feed([request,{...request,cursor:2,status:'rejected'}],[],active)).toEqual([]);
+  }
+});
+
+test('серия отправок не показывает промежуточные подписи очереди', () => {
+  const local = ['Передаётся…','В очереди · ожидает передачи'].map((deliveryLabel,i) =>
+    ({kind:'user',key:String(i),deliveryLabel}));
+  expect(feed([],local).map(m => m.deliveryLabel)).toEqual([undefined,undefined]);
 });
