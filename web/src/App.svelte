@@ -1329,7 +1329,7 @@
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline) : [
+  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
