@@ -1,0 +1,64 @@
+import {expect, test} from 'bun:test';
+import {cleanMessages, cancellableRetries} from './clean-feed.js';
+
+const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
+const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
+
+test('чистая лента не доверяет типу сообщения без метки Host и скрывает служебные строки', () => {
+  for (const kind of ['user','agent','sudo','skill','secret','error','cancelled','uncertain']) {
+    for (const cleanVisible of [undefined, false, 1, 'true'])
+      expect(feed([row(kind,{cleanVisible})])).toEqual([]);
+  }
+  for (const kind of ['report','step','writing','thinking','steps','call','activity','progress','agent_preview','queued','switch','compaction','artifact','visual'])
+    expect(feed([row(kind)])).toEqual([]);
+  for (const fields of [{report:{}},{reportId:'id'},{reportText:'отчёт'},{system:true},{service:true},{progress:true}])
+    expect(feed([row('agent', fields),row('user', fields)])).toEqual([]);
+});
+
+test('файлы доступны без текста, превью и подписи очереди не выводятся', () => {
+  const attachment = {id:5, name:'список.pdf'};
+  expect(feed([row('agent',{preview:{id:5},text:''})])).toEqual([]);
+  const [user, answer] = feed([
+    row('user',{files:[attachment],deliveryLabel:'В очереди'}),
+    row('agent',{cursor:2,text:'',preview:{id:5},files:[attachment]}),
+  ]);
+  expect(user.images).toEqual([attachment]);
+  expect(user.deliveryLabel).toBeUndefined();
+  expect(answer.files).toEqual([attachment]);
+  expect(answer.preview).toBeUndefined();
+});
+
+test('сохраняются только активные согласия и возможность отказа', () => {
+  for (const kind of ['skill','sudo','secret']) {
+    const offer = row(kind,{id:'a',reason:'Предложение'});
+    const active = [{id:'a',reason:'Предложение'}];
+    expect(feed([offer],[],active)[0]).toMatchObject({kind, id:'a',reason:'Предложение'});
+    expect(feed([offer,{...offer,status:'rejected',cursor:2}],[],active)).toEqual([]);
+  }
+  expect(feed([row('secret',{id:'b'})])).toEqual([]);
+});
+
+test('подтверждение замещает локальную отправку по ID, одинаковый текст с другим ID остаётся', () => {
+  const local = [{key:'a',kind:'preparing',cancellable:true}, {key:'b',kind:'voice'}];
+  expect(feed([],local)[0]).toMatchObject({key:'a',cancellable:true,cleanLocal:true});
+  const owner = row('user',{clientMessageId:'a'});
+  const rows = feed([owner,{...owner,cursor:2},{...owner,cursor:3,clientMessageId:'b'}],local);
+  expect(rows.map(m => [m.kind,m.key])).toEqual([['user','a'],['user','b']]);
+  expect(feed([], [{kind:'voice',key:'c',speech:true}])).toEqual([]);
+});
+
+test('ошибка доставки компактна, локальные действия повтора и отмены сохранены', () => {
+  const local = {kind:'preparing',key:'p',error:'Нет сети',canRetry:true};
+  const rows = feed([row('error',{text:'служебные детали'})],[local]);
+  expect(rows[0]).toEqual({kind:'deliveryFailure',key:'1:1'});
+  expect(rows[1]).toMatchObject({key:'p',canRetry:true,error:'Не удалось отправить сообщение.'});
+});
+
+test('отмена повтора доступна только для своей видимой отправки', () => {
+  const own = feed([row('user',{clientMessageId:'a'})]);
+  const retry = {clientMessageId:'a',id:10,retry:{expiresAt:100}};
+  expect(cancellableRetries([retry],own)).toEqual([10]);
+  expect(cancellableRetries([retry],own,{queueId:10})).toEqual([]);
+  for (const fields of [{report:{}},{system:true},{delivering:true},{clientMessageId:'b'},{uncertain:true},{retry:null}])
+    expect(cancellableRetries([{...retry,...fields}],own)).toEqual([]);
+});
