@@ -81,7 +81,9 @@ export function createCleanTimeline() {
   };
 }
 
-export function cleanMessages(history, active, local, sessionId, rejected = new Set(), timeline = createCleanTimeline(sessionId)) {
+export function cleanMessages(history, active, local, sessionId, rejected = new Set(), timeline = createCleanTimeline(sessionId), historyLoaded = true) {
+  // A temporary empty history would anchor pending sends before the first real row.
+  if (!historyLoaded) return [];
   // A queue item is never proof of authorship. Local sends are the only exception
   // to the Host marker, until their own message arrives through history or WS.
   const rows = [], seen = new Set();

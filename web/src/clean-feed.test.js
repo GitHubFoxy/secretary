@@ -175,3 +175,24 @@ test('ACK до истории переживает другой чат и раз
   expect(retainCleanSend(2,1,true,true)).toBe(false);
   expect(retainCleanSend(1,2,false,true)).toBe(false);
 });
+
+test('возврат в чат не закрепляет серию перед ещё не загруженной историей', () => {
+  const local = ['a','b','c'].map(key => ({kind:'preparing',key,text:key}));
+  const history = [row('user',{clientMessageId:'old'}), row('agent',{cursor:2})];
+  const order = ['old','1:2','a','b','c'];
+  expect(feed(history,local).map(m => m.key)).toEqual(order);
+  const timeline = createCleanTimeline(1);
+  const render = loaded => cleanMessages(loaded ? history : [], [], local, 1, new Set(), timeline, loaded).map(m => m.key);
+  const loading = render(false);
+  expect(render(true)).toEqual(order);
+  expect(loading).toEqual([]);
+  for (const item of local) item.kind = 'user';
+  expect(render(true)).toEqual(order);
+  for (const clientMessageId of ['a','b','c']) {
+    const echo = row('user',{clientMessageId,cursor:history.length+1});
+    history.push(echo,echo);
+    expect(render(true)).toEqual(order);
+    local.shift();
+    expect(render(true)).toEqual(order);
+  }
+});
