@@ -407,14 +407,14 @@ test('Память · коррекции только от владельца, �
 test('Память · отказ закрывает повтор из профиля и не меняет место работы',async()=>{
   const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
   try {
-    for(const text of ['Я работаю в выходные','Я живу в ожидании отпуска','Отвечай кратко','Пиши короче']){
+    for(const text of ['Я работаю в выходные','Я живу в ожидании отпуска','Отвечай на русском','Отвечай на русском','Отвечай кратко','Пиши короче']){
       a.sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
       await Bun.sleep(5);
     }
     expect(cards).toHaveLength(1);
-    expect(a.facts.view(1).suggestions).toHaveLength(1);
+    expect(a.facts.view(1).suggestions).toHaveLength(2);
     a.facts.ownerMemory.decide(peer,cards[0].token,false,markdown);
-    expect(a.facts.view(1).suggestions).toEqual([]);
+    expect(a.facts.view(1).suggestions).toEqual([{value:'Пиши короче'}]);
     expect(a.facts.ownerFacts().facts).toEqual([]);
   } finally {a.db.close();}
 });

@@ -56,7 +56,8 @@ function evidence(text:string,answer:string) {
 }
 
 export class ProcessSuggestions {
-  constructor(private claim:(name:string)=>boolean=()=>true) {}
+  constructor(private offered:(name:string)=>boolean=()=>false,
+              private markOffered:(name:string)=>void=()=>{}) {}
   private readonly stores = new WeakMap<Skills,Store>();
 
   observe(peer:object,epoch:number,requestId:string,text:string,answer:string,skills:Skills) {
@@ -95,10 +96,11 @@ export class ProcessSuggestions {
     store.offered.add(name);
     seen.delete(name);
     try {
-      if (skills.read(name) !== null || !this.claim(name)) return;
+      if (skills.read(name) !== null || this.offered(name) || skills.hasProposal(name)) return;
       const content = `---\nname: ${name}\ndescription: ${description}\n---\n\n${steps}\n`;
       const reason = `В двух ответах отмечено выполнение одной процедуры. Источники в основном чате — ${first.source} и ${source}.`;
       skills.propose(SECRETARY_ID,name,content,reason);
+      this.markOffered(name);
     } catch {
       console.warn('Не удалось предложить навык по повторным просьбам');
     }

@@ -47,12 +47,28 @@ export function attest(db:Database, text:string, event:number, id:number) {
     [event,Number(match[2]),id,event]);
 }
 
+function preferenceSources(db: Database) {
+  return db.query<{text:string;cursor:number},[]>(`SELECT s.input cursor,json_extract(e.json,'$.message.content') text
+    FROM request_steps s JOIN events e ON e.rowid=s.input AND e.session_id=s.session
+    WHERE s.session=1 AND kind='request' AND s.state IN ('reported','succeeded') AND turn_id IS NOT NULL
+      AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1
+    ORDER BY s.id DESC LIMIT 100`).all();
+}
+
+export function dismissPreference(db:Database,value:string) {
+  db.transaction(()=>{
+    for(const {text,cursor} of preferenceSources(db)) {
+      if(typeof text==='string' && preference(text)?.value===value)
+        db.run('INSERT OR IGNORE INTO dismissed_preferences(cursor) VALUES (?)',[cursor]);
+    }
+  })();
+}
+
 export function preferences(db: Database) {
   const counts = new Map<string,{value:string;count:number}>();
-  for (const {text} of db.query<{text:string},[]>(`SELECT json_extract(e.json,'$.message.content') text
-    FROM request_steps s JOIN events e ON e.rowid=s.input AND e.session_id=s.session
-    WHERE s.session=1 AND s.input>COALESCE((SELECT MAX(cursor) FROM suggestion_receipts WHERE name='preferences'),0)
-      AND kind='request' AND s.state IN ('reported','succeeded') AND turn_id IS NOT NULL AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1 ORDER BY s.id DESC LIMIT 100`).all()) {
+  const ignored=db.query('SELECT 1 FROM dismissed_preferences WHERE cursor=?');
+  for (const {text,cursor} of preferenceSources(db)) {
+    if (ignored.get(cursor)) continue;
     const candidate=typeof text==='string' && preference(text);
     if (!candidate) continue;
     const entry=counts.get(candidate.value) ?? {value:text.trim(), count:0};

@@ -192,3 +192,15 @@ testWithRoot('в заявку не попадают нестандартные �
   expect(events[0].reason.match(/[a-f0-9]{64}/g)).toHaveLength(2);
   expect(JSON.stringify(events)).not.toMatch(/внутренняя|Сравнил предложения/u);
 });
+
+testWithRoot('ошибка до записи не закрывает навык навсегда, ожидающая заявка не дублируется',root=>{
+  const {skills,observe}=fixture(root);
+  const propose=spyOn(skills,'propose').mockImplementation(()=>{throw Error('Сбой диска')});
+  observe(first);observe(second);
+  propose.mockRestore();
+  for(const n of [1,0]) {
+    const f=fixture(root);
+    f.observe(first); f.observe(second);
+    expect(f.events).toHaveLength(n);
+  }
+});
