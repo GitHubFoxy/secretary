@@ -31,13 +31,13 @@ test('Чистая лента — миграция, страницы, перез
     const rows = db.query('SELECT count(*) FROM events').values();
     expect(page().messages.map(m=>m.text)).toEqual(Array.from({length:20},(_,i)=>String(i)));
     expect(page().hasMore).toBe(true);
-    expect(page(page().messages[0].cursor).messages.map(m=>m.text)).toEqual(['Прежний ответ','Прежний инструмент']);
+    expect(page(page().messages[0].cursor).messages.map(m=>m.text)).toEqual(['Прежний инструмент']);
     expect(chatPage(db,1).messages.at(-1)?.kind).toBe('report');
     expect(chatPage(db,2,undefined,undefined,true).messages.at(-1)?.kind).toBe('report');
     db.close();
     db = openDatabase(path);
     expect(db.query("SELECT enabled FROM owner_settings WHERE name='experimentalMode'").values()).toEqual([[1]]);
-    expect(page(page().messages[0].cursor).messages).toHaveLength(2);
+    expect(page(page().messages[0].cursor).messages).toHaveLength(1);
     expect(db.query('SELECT count(*) FROM events').values()).toEqual(rows);
   } finally { db.close(); rmSync(dir,{recursive:true,force:true}); }
 });

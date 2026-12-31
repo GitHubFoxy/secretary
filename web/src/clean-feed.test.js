@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -87,7 +87,7 @@ test('ошибка Host без ответа видна отдельно до з�
   const events = receiveMessage([failure],failure);
   expect(feed(events)).toEqual([]);
   expect(cleanFailures(events,new Set())).toEqual([failure]);
-  expect(cleanFailures(events,new Set([failure.cursor]))).toEqual([]);
+  expect(cleanFailures(events,new Set([failureKey(failure)]))).toEqual([]);
   for (const fields of [{clientMessageIds:[]},{cursor:undefined},{text:' '},{cleanVisible:false}])
     expect(cleanFailures([{...failure,...fields}],new Set())).toEqual([]);
 });
@@ -136,7 +136,7 @@ test('четыре сбоя различимы по видимым запрос�
   const labels = failureLabels(feed(history));
   const visible = cleanFailures(history,new Set());
   expect(visible.map(m => labels.get(m.clientMessageIds[0]))).toEqual(texts.toReversed());
-  const closed = new Set(visible.map(m => m.cursor));
+  const closed = new Set(visible.map(failureKey));
   const next = {...failures[0],cursor:9};
   expect(cleanFailures([...history,next],closed)).toEqual([next]);
 });
@@ -149,4 +149,21 @@ test('подписи не берут скрытый контекст, метад
       {images:[{video:true}]},{text:'',files:[{name:'секрет'}]}])
     expect(failureLabels([{...request,...fields}]).size).toBe(0);
   expect(failureLabels([{...request,text:'длинная строка '.repeat(5)}]).get('a')).toHaveLength(44);
+});
+
+test('закрытие ошибки переживает перезагрузку только на этом Host и в этом профиле', async () => {
+  const {failureDismissals} = await import('./clean-feed.js');
+  const data = new Map();
+  const storage = {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+  const open = (host='host',profile='a')=>failureDismissals(host,profile,storage);
+  const a = row('error',{cursor:5,text:'Сбой',clientMessageIds:['one']});
+  const b = {...a,cursor:6};
+  const c = {...a,clientMessageIds:['two']};
+  open().close([a]);
+  expect(cleanFailures([a,b,c],open().closed)).toEqual([c,b]);
+  expect(cleanFailures([a],open('other').closed)).toEqual([a]);
+  expect(cleanFailures([a],open('host','b').closed)).toEqual([a]);
+  open().close([b,c]);
+  expect(cleanFailures([a,b,c],open().closed)).toEqual([]);
+  expect(JSON.stringify([...data])).not.toContain('Сбой');
 });

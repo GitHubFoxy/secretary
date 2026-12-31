@@ -327,12 +327,12 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const device=socket.data.device;
+      const {device, failureProfile}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -529,7 +529,11 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') {
+      const identity = auth.identity(request);
+      const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      return server.upgrade(request,{data:{device,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
     if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {

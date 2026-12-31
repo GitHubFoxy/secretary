@@ -26,9 +26,34 @@ export function failureLabels(messages) {
   return labels;
 }
 
+export function failureKey(event) {
+  return JSON.stringify([event.cursor, ...event.clientMessageIds]);
+}
+
+export function failureDismissals(host, profile, storage) {
+  const key = host && profile ? JSON.stringify(['closed-errors', host, profile]) : null;
+  const closed = new Set();
+  function restore() {
+    if (!key) return;
+    try {
+      const saved = JSON.parse((storage ?? localStorage).getItem(key));
+      if (Array.isArray(saved)) for (const id of saved) if (typeof id === 'string') closed.add(id);
+    } catch { /* Storage can be disabled. Keep in-memory dismissals. */ }
+  }
+  restore();
+  return {key, closed, close(items) {
+    restore();
+    for (const item of items) closed.add(failureKey(item));
+    if (key) {
+      try { (storage ?? localStorage).setItem(key, JSON.stringify([...closed])); }
+      catch { /* Still dismiss for this session. */ }
+    }
+  }};
+}
+
 export function cleanFailures(history, dismissed) {
   return history.filter(m => m.kind === 'error' && isCleanMessage(m) && Number.isSafeInteger(m.cursor) &&
-    typeof m.text === 'string' && m.text.trim() && !dismissed.has(m.cursor)).reverse();
+    typeof m.text === 'string' && m.text.trim() && !dismissed.has(failureKey(m))).reverse();
 }
 
 // Keep the place of the first local render when the WS echo replaces its contents.

@@ -325,11 +325,10 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
         return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
-      // Legacy tool replies and fallbacks shared the same format. Preserve previously
-      // visible replies before migration or for a confirmed direct turn in standard mode.
-      if (event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
-          WHERE (through_cursor >= ? OR ?=1) AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
-          .get(cursor, Number(event.standardOwnerFinal === true), SECRETARY_ID, cursor)) return null;
+      // Before replySource, only registered owner_reply events can represent a tool reply.
+      if (event.type !== 'owner_reply' || event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
+          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
+          .get(cursor, SECRETARY_ID, cursor)) return null;
       break;
     case 'error':
       if (!message.clientMessageIds?.length) return null;

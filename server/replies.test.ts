@@ -31,8 +31,8 @@ test('чистая лента: подтверждённые ответы сох�
     ].map(event=>add(event));
     const visible=add(tool('Ответ владельцу'));
     add({type:'result',result:'Другой чат'},2);
-    expect(unreadCounts(db).counts).toEqual({1:3,2:1});
-    expect(replies(db,0).items.map(x=>x.cursor)).toEqual([old,legacy,visible]);
+    expect(unreadCounts(db).counts).toEqual({1:2,2:1});
+    expect(replies(db,0).items.map(x=>x.cursor)).toEqual([legacy,visible]);
     for (const cursor of hidden) expect(unreadReply(db,cursor)).toBeNull();
     const sent:object[]=[];
     for(const cursor of [...hidden,visible]) await publishUnread(db,{type:'secretary_reply',cursor,text:'подмена'},msg=>sent.push(msg),performance.now()-1000);
@@ -111,7 +111,7 @@ test('чистая лента: повтор публикации не мешае
 test('чистая лента: подтверждение до смены режима переживает сбой регистрации',()=>{
   const {db,mode}=fixture();
   try {
-    const cursor=writeEvent(db,1,{type:'result',result:'сохранённый ответ'});
+    const cursor=writeEvent(db,1,{type:'owner_reply',text:'сохранённый ответ'});
     db.exec("CREATE TEMP TRIGGER fail BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
     expect(()=>confirmReply(db,{cursor,sessionId:1,seen:false})).toThrow('disk');
     db.run('UPDATE owner_chat_migration SET through_cursor=?',[cursor]);

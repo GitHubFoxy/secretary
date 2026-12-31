@@ -8,9 +8,9 @@ function experimental(db:Database) {
   return !!db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
 }
 
-// A journal entry predating replySource is already confirmed. Only new
-// registrations in experimental mode need proof of an explicit tool call.
+
 function visible(event:any, mode:'standard'|'legacy'|'tool') {
+  if (mode === 'legacy' && event?.type !== 'owner_reply') return;
   if (event?.summaryPilot || event?.liveTranscript) return;
   if (mode==='standard' && event?.type==='owner_reply' && !event.voice && !event.service &&
       ['intro','failure'].includes(event.replySource)) {

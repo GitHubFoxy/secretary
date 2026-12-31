@@ -1,6 +1,6 @@
 <script>
   import FailureStatus from './components/FailureStatus.svelte';
-  import { createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -273,11 +273,12 @@
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   const showError = transientError(value => error = value);
-  let rejectedApprovals = new Set(), dismissedFailures = new Set();
+  let rejectedApprovals = new Set(), dismissals = failureDismissals();
   function dismissFailures(items) {
-    dismissedFailures = new Set([...dismissedFailures, ...items.map(item => item.cursor)]);
+    dismissals.close(items);
+    dismissals = dismissals;
   }
-  $: failures = clean && !waitingForMode ? cleanFailures(history, dismissedFailures) : [];
+  $: failures = clean && !waitingForMode ? cleanFailures(history, dismissals.closed) : [];
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
@@ -816,11 +817,12 @@
         return;
       }
       hostChanged = false;
+      const restored = failureDismissals(msg.replyHost, msg.failureProfile);
+      if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
       setFeedMode(msg.experimentalMode === true, true);
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
         rejectedApprovals = new Set();
-        dismissedFailures = new Set();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;

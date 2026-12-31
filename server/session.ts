@@ -1275,13 +1275,6 @@ export class Session {
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
           if (internal && !answer.error) event = { ...event, internalAnswer: true };
-          // Keep the final that the owner already saw before switching modes.
-          // Never trust a harness-supplied marker or carry it into clean turns.
-          if (this.id === SECRETARY_ID && answer?.final) {
-            const standard = !experimentalMode && !internal && !compact && !turn.voice && !review &&
-              !pilot && !callId && turn.items.some(item => item.clientMessageId && !item.system);
-            if (standard || event.standardOwnerFinal) event = {...event, standardOwnerFinal:!!standard};
-          }
           const failed = turn.limit || event.is_error || (codexEnd && event.params?.turn?.status !== 'completed');
           if (terminal && failed) terminalFailure = true;
           if (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer') awaitingCodexEnd = true;

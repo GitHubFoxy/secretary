@@ -3528,12 +3528,12 @@ for (const failure of ['unreadCounts', 'B']) test('сбой рассылки н�
   db.run('UPDATE owner_chat_migration SET through_cursor=(SELECT max(rowid) FROM events)');
   sessions.setExperimentalMode(failure === 'unreadCounts');
   await answer('C');
-  expect(sent).toEqual(failure === 'B' ? ['A'] : ['A','B','C']);
+  expect(sent).toEqual(failure === 'B' ? ['A'] : ['C']);
   broken = false;
   if (failure === 'unreadCounts') await answer('NO_REPLY');
-  expect(counts).toEqual([3]);
+  expect(counts).toEqual(failure === 'B' ? [3] : [1]);
   await answer('D');
-  expect(sent).toEqual(['A','B','C','D']);
+  expect(sent).toEqual(failure === 'B' ? ['A','B','C','D'] : ['C','D']);
 });
 
 test('после отложенного сбоя тихий ход пропускает прочитанное и удалённое', async () => {
@@ -4458,7 +4458,7 @@ test('Чистый чат — два сбоя после приёма и пус�
   } finally {db.close()}
 });
 
-test('Чистый чат сохраняет подтверждённый финал прежнего режима после смены режима и рестарта', async () => {
+test('Чистый чат скрывает обычный финал прежнего режима после смены режима и рестарта', async () => {
   const dir=mkdtempSync(join(tmpdir(),'standard-final-'));
   const path=join(dir,'test.sqlite');
   const {db,sessions,calls}=setup(openDatabase(path));
@@ -4469,10 +4469,14 @@ test('Чистый чат сохраняет подтверждённый фин
     await tick();
     sessions.setExperimentalMode(true);
     const page=(d:Database)=>chatPage(d,1,undefined,undefined,true).messages.map(m=>m.text);
-    expect(page(db)).toEqual(['Вопрос','Прежний финал']);
+    expect(page(db)).toEqual(['Вопрос']);
+    sessions.setExperimentalMode(false);
+    expect(chatPage(db,1).messages.map(m=>m.text)).toContain('Прежний финал');
+    sessions.setExperimentalMode(true);
     db.close();
     const restarted=openDatabase(path);
-    try {expect(page(restarted)).toEqual(['Вопрос','Прежний финал'])}
+    try {expect(page(restarted)).toEqual(['Вопрос']);
+      expect(chatPage(restarted,1).messages.map(m=>m.text)).toContain('Прежний финал');}
     finally {restarted.close()}
   } finally {db.close();rmSync(dir,{recursive:true,force:true})}
 });
