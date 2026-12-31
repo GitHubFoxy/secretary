@@ -85,7 +85,7 @@ type ActiveTurn = {
   // Interrupted for an urgent message: the queue goes on without idle status or a report to the parent.
   restarting: boolean;
   // Interrupted by the owner; the request id comes back in interrupt_result.
-  userInterrupt?: { requestId?: string };
+  userInterrupt?: { requestId?: string; keepInput?: boolean };
   todoKey?: string;
   context?: TurnContext;
   replies?: { token: string; sent: Set<string>; pending?: string; rejected?: string };
@@ -629,7 +629,7 @@ export class Session {
       throw Error('Подключите Node с поддержкой изображений и повторите отправку');
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     if (chatSteer && this.turn) {
-      mode = this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
+      mode = this.turn.userInterrupt || this.turn.voice || this.turn.pilot || this.turn.applied || !this.turn.items.length ? 'follow_up' : 'steer';
     }
     if (ownerInput && (mode === 'steer' || immediate || images.length || files.length || !clientMessageId))
       this.revokeAndroidAccess();
@@ -777,13 +777,23 @@ export class Session {
   interrupt(requestId?: string) {
     const turn = this.turn;
     if (!turn || turn.userInterrupt) return false;
+    const item = turn.items[0];
+    const keepInput = turn.items.length === 1 && !!item.ownerInput && !!item.clientMessageId &&
+      !turn.voice && !turn.pilot && !item.isolated && !item.system && this.row.node_id === null;
     const afterCommit: (() => void)[] = [];
     this.db.transaction(() => {
       this.reports.discard(turn.reportId);
       this.clearCheckpoint();
-      if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
+      if (keepInput && turn.delivery === 'waiting') this.queue.stopReply(item);
+      else if (turn.delivery === 'waiting') this.queue.drop(turn.items, 'cancelled', afterCommit);
     })();
-    turn.userInterrupt = { requestId };
+    turn.userInterrupt = { requestId, keepInput };
+    if (keepInput) {
+      this.revokeAndroidAccess();
+      if (turn.delivery === 'waiting') item.stopReply = true;
+      // Interrupting startup would cancel the send. Abort at the acceptance boundary instead.
+      if (turn.delivery !== 'accepted') return true;
+    }
     for (const apply of afterCommit) apply();
     turn.interrupt.abort();
     return true;
@@ -1062,6 +1072,7 @@ export class Session {
     const route = items[0]?.route ?? ReportRoute.Parent;
     const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
+    if (items.length === 1 && items[0].stopReply) turn.userInterrupt = {keepInput:true};
     const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const frames = !!acceptAndroid?.frames;
     const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
@@ -1177,7 +1188,7 @@ export class Session {
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
         onSteer: frames || localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : channel => {
-          if (this.turn === turn && turn.delivery === 'accepted') turn.inbox.bind(channel);
+          if (this.turn === turn && !turn.userInterrupt && turn.delivery === 'accepted') turn.inbox.bind(channel);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
         onModel: (model,reasoning) => {
@@ -1215,12 +1226,13 @@ export class Session {
               this.db.run('INSERT OR REPLACE INTO active_turns(session_id,substitute_id) VALUES(?,?)',[this.id,items[0].id]);
               writeEvent(this.db,this.id,{type:'substitute_accepted',queueId:items[0].id,model:target.model});
             }
-            if (!review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!turn.userInterrupt && !review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           },items[0]?.id,review);
           turn.delivery = 'accepted';
-          acceptAndroid?.(this.androidTurn);
+          if (turn.userInterrupt?.keepInput) turn.interrupt.abort();
+          else acceptAndroid?.(this.androidTurn);
           if (substitute) {
             this.row.harness_session_id = null;
             this.switches?.changed();
@@ -1234,6 +1246,7 @@ export class Session {
           this.publish({type:'agent_preview', text});
         },
         onEvent: event => {
+          if (turn.userInterrupt?.keepInput) return;
           if (frames) {
             event = frameEvent(event);
             if (!event) return;
@@ -1393,7 +1406,7 @@ export class Session {
 
   private finish(turn: ActiveTurn, completed: boolean, failure?: unknown, awaitingCodexEnd = false) {
     // Messages of the turn that never reached history: cancelled if the harness never saw them, uncertain if it might have.
-    if (turn.userInterrupt || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
+    if ((turn.userInterrupt && !turn.userInterrupt.keepInput) || turn.delivery === 'dispatched') this.queue.drop(turn.items, turn.delivery === 'waiting' ? 'cancelled' : 'delivery_uncertain');
     // Anything still pending after the turn ended did not reach the harness and goes back to waiting.
     this.queue.release(turn.items);
     if (!completed && turn.delivery === 'accepted' && this.runningSince !== undefined &&

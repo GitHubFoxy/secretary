@@ -4372,3 +4372,56 @@ test('Android v4: чужая вкладка, повтор сообщения, с
   await tick();
   db.close();
 });
+
+for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп ответа сохраняет A и отдельный B · '+stage,async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  const a=crypto.randomUUID(), b=crypto.randomUUID();
+  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  send('A',a);
+  const first=calls[0];
+  first.options.onSessionId('test-A');
+  if(stage!=='waiting') first.options.onDispatching();
+  if(stage==='accepted') first.options.onAccepted();
+  expect(s.interrupt('red')).toBe(true);
+  expect(first.options.interrupt.aborted).toBe(stage==='accepted');
+  send('B',b);
+  send('A',a); send('B',b);
+  if(stage==='waiting') first.options.onDispatching();
+  if(stage!=='accepted') first.options.onAccepted();
+  expect(first.options.interrupt.aborted).toBe(true);
+  expect(db.query('SELECT * FROM active_turns').all()).toHaveLength(0);
+  first.answer('поздний ответ A'); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].start(); calls[1].answer('ответ B'); await tick();
+  expect(history(s)).toEqual(['user A','user B']);
+  expect(JSON.stringify(s.events())).not.toContain('поздний ответ A');
+  expect(JSON.stringify(s.events())).toContain('ответ B');
+  expect(pending(db)).toBe(0);
+});
+
+test('стоп ответа сохраняется после перезапуска до отправки',async()=>{
+  const {db,sessions}=setup();
+  sessions.get(1).send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  sessions.get(1).interrupt('red');
+  const next=setup(db);
+  next.sessions.resumePending();
+  await tick();
+  expect(next.calls.map(c=>c.text)).toEqual(['A']);
+  next.calls[0].start();
+  expect(next.calls[0].options.interrupt.aborted).toBe(true);
+  next.calls[0].end(false);await tick();
+  expect(history(next.sessions.get(1))).toEqual(['user A']);
+});
+
+test('явная остановка отправки отменяет A даже после стопа ответа',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{}});
+  s.interrupt('red'); s.stop();
+  expect(calls[0].options.stop.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  expect(history(s)).toEqual(['cancelled A']);
+  expect(pending(db)).toBe(0);
+});
