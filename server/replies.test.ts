@@ -160,3 +160,19 @@ test('изолированные ответы не попадают в стар�
     }
   } finally {db.close()}
 });
+
+test('после выхода из чистого режима старые служебные ответы не помечены как уже доступные в нём',()=>{
+  const {db,mode,add}=fixture();
+  try {
+    const intro=add({type:'owner_reply',replySource:'intro',text:'Вступление'});
+    const failure=add({type:'owner_reply',replySource:'failure',text:'Сбой'});
+    db.run('UPDATE owner_chat_migration SET through_cursor=?',[failure]);
+    mode(true);
+    expect(replies(db,0)).toEqual({items:[],through:failure,hasMore:false});
+    mode(false);
+    expect(replies(db,0).items).toEqual([
+      {cursor:intro,text:'Вступление'},
+      {cursor:failure,text:'Сбой'},
+    ]);
+  } finally {db.close()}
+});
