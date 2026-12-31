@@ -68,3 +68,11 @@ internal class ControlledApps<T : Any>(private val resolve: (String) -> T?) {
 
     fun canLeave(pkg: String): Boolean = controlled && pkg == target && identity == resolve(pkg)
 }
+
+internal enum class OpenRoute { LAUNCH, CHECK, BLOCK }
+
+internal fun openRoute(source: String, pkg: String, trustedAll: Boolean, canLeave: Boolean) = when {
+    trustedAll && source == pkg -> OpenRoute.CHECK
+    canLeave -> OpenRoute.LAUNCH
+    else -> OpenRoute.BLOCK
+}

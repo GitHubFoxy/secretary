@@ -187,7 +187,7 @@ class ActionService : AccessibilityService() {
 
     internal fun execute(
         activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
-        authorized: () -> Boolean, canLeave: (String) -> Boolean,
+        authorized: () -> Boolean, route: (String) -> OpenRoute,
         reply: (String, String?, List<ControlElement>, String?) -> Unit
     ) {
         val deadline = ActionDeadline(expires, System.currentTimeMillis(), SystemClock.elapsedRealtime())
@@ -277,6 +277,24 @@ class ActionService : AccessibilityService() {
             }
         }
 
+        // An open on the foreground target is read-only. The empty fallback used
+        // after startActivity is never proof of a public catalog.
+        fun checkCatalog(window: Int, first: PublicScreen? = null) {
+            read { screen, reader, _ ->
+                val catalog = screen?.catalog
+                when {
+                    !valid() -> done("blocked")
+                    version != windowVersion || screen == null || screen.window != window ->
+                        done("blocked", reason = "window_changed")
+                    catalog == null -> done("blocked", reason = reader?.reason ?: "unsupported_layout")
+                    !catalog.isActiveCatalog(pkg, window) -> done("blocked", reason = "unknown_screen")
+                    first == null -> checkCatalog(window, catalog)
+                    first != catalog -> done("blocked", reason = "screen_changed")
+                    else -> done("verified", screen)
+                }
+            }
+        }
+
         fun swipe() {
             if (!valid()) return done("blocked")
             val root = root(pkg) ?: return done("blocked")
@@ -314,11 +332,18 @@ class ActionService : AccessibilityService() {
         guarded {
             when {
                 command.action == "open" -> {
-                    val source = root()?.packageName?.toString() ?: return@guarded done("blocked")
-                    if (!canLeave(source)) return@guarded done("blocked")
+                    val foreground = root() ?: return@guarded done("blocked", reason = "unsupported_window")
+                    val source = foreground.packageName?.toString() ?: return@guarded done("blocked")
+                    when (route(source)) {
+                        OpenRoute.CHECK -> return@guarded checkCatalog(foreground.windowId)
+                        OpenRoute.BLOCK -> return@guarded done("blocked", reason = "wrong_package")
+                        OpenRoute.LAUNCH -> Unit
+                    }
                     val intent = packageManager.getLaunchIntentForPackage(pkg)
                     if (intent?.component?.packageName != pkg || app != null && intent.component != app.component || !valid()) return@guarded done("blocked")
-                    if (root(source) == null || !valid()) return@guarded done("blocked")
+                    if (root(source)?.windowId != foreground.windowId || version != windowVersion)
+                        return@guarded done("blocked", reason = "window_changed")
+                    if (!valid()) return@guarded done("blocked")
                     startActivity(intent)
                     handler.postDelayed({ guarded { observe() } }, 250)
                 }

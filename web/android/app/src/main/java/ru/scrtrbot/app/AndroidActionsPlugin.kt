@@ -382,7 +382,8 @@ class AndroidActionsPlugin : Plugin() {
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
         fun canLeave(pkg: String): Boolean = pkg == activity.packageName ||
             (apps?.canLeave(pkg) ?: allowed.any { it.pkg == pkg && available(it) })
-        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::canLeave) { status, screen, elements, reason ->
+        fun route(source: String) = openRoute(source, target.pkg, trustedTurns != null && apps != null, canLeave(source))
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::route) { status, screen, elements, reason ->
             if (status == "verified") apps?.verified(key)
             val result = JSObject().put("status", status)
             if (reason != null) result.put("reason", reason)
