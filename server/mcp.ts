@@ -71,7 +71,16 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
           reauthorize();
           if (record && delegation) secretary.beginDelegation();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
-          if (msg.params.name === 'android_action') reauthorize();
+          if (msg.params.name === 'android_action') {
+            reauthorize();
+            if (result.image) {
+              const {image, ...metadata} = result;
+              return Response.json({jsonrpc:'2.0', id:msg.id, result:{content:[
+                {type:'text', text:JSON.stringify(metadata)},
+                {type:'image', mimeType:'image/jpeg', data:image},
+              ]}}, {headers:{'Cache-Control':'no-store'}});
+            }
+          }
           if (record && delegation) {
             const { id, status, delivery, queueId } = result;
             // An old UUID receipt can lack a queue id. Another message may own the current thread status.

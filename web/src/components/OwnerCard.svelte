@@ -2,7 +2,11 @@
   import OwnerMemory from './OwnerMemory.svelte';
   import { nativeOnly } from '../call-route.js';
 
-  let {card,request,close,onopen,calling=false}=$props();
+  let {card,request,close,onopen,onclarify,calling=false}=$props();
+  let memory;
+  export function decideText(token, confirm) {
+    return memory?.decideText(token, confirm);
+  }
   let error=$state('');
   const blocked = $derived(card.destination==='chat' && (calling || card.callId)
     ? 'Модель основного чата можно сменить после звонка.'
@@ -20,5 +24,5 @@
   </section>
   {#if error}<p role="status">{error}</p>{/if}
 {:else}
-  <OwnerMemory {card} {request} {close}/>
+  <OwnerMemory bind:this={memory} {card} {request} {close} {onclarify}/>
 {/if}

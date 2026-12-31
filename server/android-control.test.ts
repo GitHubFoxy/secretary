@@ -457,3 +457,29 @@ test('неподтверждённое чтение сообщает истеч�
   expect(await job).toEqual({status:'unverified',reason:'expired',elapsedMs:expect.any(Number)});
   expect(capabilities().available).toBe(false);
 });
+
+test('снимки не входят в старые разрешения и отзываются до позднего ответа', async () => {
+  const ordinary = setup(3);
+  expect(() => ordinary.run('screenshot')).toThrow();
+  for (const end of ['abort','second','unchecked','invalid','denied']) {
+    const {host,events,phone,session,controller,reply} = setup(3);
+    const {registration} = host.register(phone,[app],3,false,true)!;
+    host.prepareTurn(phone,registration)!(session.androidTurn);
+    const run = (action:string) => host.run({action,registration,target:app},undefined,session);
+    expect(() => run('inspect')).toThrow();
+    expect(() => run('click')).toThrow();
+    const open = run('open');
+    expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
+    reply({screen:crypto.randomUUID(),elements:[]});
+    await open;
+    const frame = run('screenshot');
+    if (end !== 'unchecked') expect(host.check(phone,events.at(-1).id).allowed).toBe(true);
+    if (end === 'abort') controller.abort();
+    if (end === 'second') host.register(()=>{},[app],3);
+    reply({image:end==='invalid'?'bad':'/9j//9k=',more:true},end==='denied'?'blocked':'verified');
+    const result = await frame;
+    expect(result).not.toHaveProperty('image');
+    expect(result).not.toHaveProperty('screen');
+    expect(host.registrationFor(phone)).toBeUndefined();
+  }
+});

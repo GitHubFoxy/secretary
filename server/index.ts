@@ -168,6 +168,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
+  ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
   memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
@@ -180,7 +181,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps),
+  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
   androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
@@ -346,7 +347,7 @@ const server = Bun.serve({
       connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', androidControl:3, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));

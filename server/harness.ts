@@ -11,6 +11,7 @@ export type Steer = (text: string, onDispatching: () => void, onLateAcceptance?:
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
+  ephemeralFrames?: boolean;
   allowCodexSkills?: boolean;
   subscriptionAccount?: string;
   verifySubscription?: () => Promise<void>;
@@ -69,7 +70,7 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 // macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
-export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey'>, env: NodeJS.ProcessEnv = process.env) {
+export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
@@ -88,7 +89,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.
   let stderrTail = '';
   const decoder = new TextDecoder();
-  const stderr = (async () => { for await (const chunk of child.stderr) { process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
+  const stderr = (async () => { for await (const chunk of child.stderr) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
   let closed = false;
   let deadline: Timer | undefined;
   // After the harness exits its process group lives on while any tool it started does, and Linux does not reuse

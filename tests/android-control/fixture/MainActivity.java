@@ -18,9 +18,19 @@ public class MainActivity extends Activity {
   b.setOnClickListener(v->menu(!inside));box.addView(b);
   if(inside){
    EditText search = new EditText(this);search.setId(R.id.search);search.setHint("Поиск");search.setInputType(1);box.addView(search);
-   if (!help) { TextView card=new TextView(this);card.setText("Острые крылья 5 шт., сырный соус · 240 ₽");card.setTextSize(21);box.addView(card); }
+   if (!help) {
+    ScrollView list = new ScrollView(this);
+    LinearLayout rows = new LinearLayout(this);
+    rows.setOrientation(LinearLayout.VERTICAL);
+    for(String name : new String[]{"Крылья · 240 ₽","Бургер · 199 ₽","Стрипсы · 310 ₽"}){
+     TextView card=new TextView(this);card.setText(name);card.setTextSize(20);
+     card.setGravity(Gravity.CENTER_VERTICAL);rows.addView(card,-1,142);
+    }
+    list.addView(rows);box.addView(list,-1,310);
+   }
   }
   if (getPackageName().equals("sample.blocked")) b.setText("Оплатить");
+  if (getPackageName().equals("sample.unknown")) title.setText("Панорама");
   setContentView(box);
  }
 }

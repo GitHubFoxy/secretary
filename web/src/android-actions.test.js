@@ -431,3 +431,23 @@ test('inspect передаёт только код отказа, без текс
     {type:'androidReply',id:'4',status:'unverified',reason:'expired'},
   ]);
 });
+
+test('кадр разрешается отдельно и не переотправляется при повторе ID', async () => {
+  const replies=[], target='sample.catalog';
+  let reads=0;
+  const client=androidActions({
+    addListener:async()=>({remove(){}}),disable:async()=>{},
+    enable:async opts=>({...opts,installed:[target]}),
+    execute:async()=>{reads++;return {status:'verified',image:'frame',more:true,raw:'private'};},
+  },async cmd=>{
+    if(cmd.type==='androidCheck')return {allowed:true};
+    if(cmd.type==='androidState' && cmd.screenshot)return {registration:'once'};
+    if(cmd.type==='androidReply')replies.push(cmd);
+  },()=>{});
+  await client.configure('frames');
+  const frame={id:'a',target,action:'screenshot',expires:Date.now()+15000};
+  await client.receive(frame);
+  await client.receive(frame);
+  expect(reads).toBe(1);
+  expect(replies).toEqual([{type:'androidReply',id:'a',status:'verified',image:'frame',more:true}]);
+});

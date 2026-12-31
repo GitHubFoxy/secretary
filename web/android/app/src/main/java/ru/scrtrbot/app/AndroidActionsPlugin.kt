@@ -27,6 +27,7 @@ private val legacy = listOf(
 
 @CapacitorPlugin(name = "AndroidActions")
 class AndroidActionsPlugin : Plugin() {
+    private var frames: MenuFrames? = null
     private var scan: MenuScan? = null
     private var dialog: AlertDialog? = null
     private var pending: PluginCall? = null
@@ -51,6 +52,8 @@ class AndroidActionsPlugin : Plugin() {
     private fun revoke() {
         scan?.cancel()
         val active = service ?: return
+        frames?.close()
+        frames = null
         service = null
         token = null
         host = null
@@ -68,6 +71,7 @@ class AndroidActionsPlugin : Plugin() {
     override fun handleOnPause() {
         // The socket lives in the background WebView while the selected app is in front.
         scan?.paused()
+        frames?.paused()
         if (pending != null) revoke()
         super.handleOnPause()
     }
@@ -93,7 +97,8 @@ class AndroidActionsPlugin : Plugin() {
     @PluginMethod
     fun controlInfo(call: PluginCall) {
         call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28)
-            .put("menuScan", Build.VERSION.SDK_INT >= 34))
+            .put("menuScan", Build.VERSION.SDK_INT >= 34)
+            .put("screenshot", Build.VERSION.SDK_INT >= 34))
     }
 
     @PluginMethod
@@ -143,7 +148,15 @@ class AndroidActionsPlugin : Plugin() {
         if (!trusted() || MainActivity.resumed !== activity || active == null || !active.unlocked() || requestToken.isNullOrBlank()) {
             return@runOnUiThread call.reject("Разблокируйте устройство и включите «Действия Secretary» в специальных возможностях Android")
         }
-        val choices = when (protocol) {
+        val capture = call.data.opt("screenshot") == true
+        if (capture && (protocol != 3 || Build.VERSION.SDK_INT < 34))
+            return@runOnUiThread call.reject("Для кадров меню нужен Android 14 и протокол 3")
+        val choices = if (capture) {
+            val pkg = if (BuildConfig.CONTROL_LAB) "sample.catalog" else SelectedApp.ROSTICS
+            val app = SelectedApp.resolve(activity, pkg)
+                ?: return@runOnUiThread call.reject("Официальное приложение Rostic’s недоступно")
+            listOf(Target(pkg, pkg, if (BuildConfig.CONTROL_LAB) "Тестовый каталог" else "Rostic’s", app))
+        } else when (protocol) {
             4 -> emptyList()
             3 -> SelectedApp.choices(activity).map { app ->
                 val pkg = app.component.packageName
@@ -160,7 +173,13 @@ class AndroidActionsPlugin : Plugin() {
         pending = call
         val checked = BooleanArray(choices.size)
         val builder = AlertDialog.Builder(activity)
-        if (protocol == 4) {
+        if (capture) {
+            checked[0] = true
+            builder.setTitle("Показать меню модели Secretary?")
+                .setMessage("${choices.single().title} · только публичное меню. На один запрос разрешить открытие и прокрутку списка вперёд? " +
+                    "До 10 кадров через Host $host получит модель Secretary. Провайдер может хранить кадры. " +
+                    "Перед отправкой каждого кадра проверьте его на телефоне. Не разрешайте кадры с личными данными. СТОП отзывает доступ.")
+        } else if (protocol == 4) {
             builder.setTitle("Все приложения")
                 .setMessage("Разрешить Host $host управлять телефоном через специальные возможности на один запрос?\n\n" +
                     "Доступ распространяется на все разрешённые приложения, включая те, которые вы установите после подтверждения. " +
@@ -200,14 +219,20 @@ class AndroidActionsPlugin : Plugin() {
                 allowed = selected
                 val result = JSObject().put("token", requestToken).put("protocol", protocol)
                     .put("installed", JSArray(selected.map { it.key }))
-                if (protocol == 4) {
+                if (capture) {
+                    val target = selected.single()
+                    frames = MenuFrames(active, requireNotNull(target.app), {
+                        service === active && token == requestToken && trusted() && available(target)
+                    }, disconnected)
+                    result.put("screenshot", true)
+                } else if (protocol == 4) {
                     allApps = ControlledApps { pkg -> SelectedApp.resolve(activity, pkg) }
                     result.put("allApps", true)
                 }
                 call.resolve(result)
             }.show().also {
                 it.getButton(AlertDialog.BUTTON_POSITIVE).apply {
-                    isEnabled = protocol == 4
+                    isEnabled = capture || protocol == 4
                     filterTouchesWhenObscured = true
                 }
             }
@@ -240,6 +265,10 @@ class AndroidActionsPlugin : Plugin() {
         } else {
             val app = apps.pin(key) ?: return@runOnUiThread blocked()
             Target(key, key, key, app)
+        }
+        frames?.let {
+            it.execute(call, command.action, expires)
+            return@runOnUiThread
         }
         if (!command.valid(target.pkg == DEMO, target.app != null)) return@runOnUiThread blocked()
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)

@@ -8,16 +8,25 @@ import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 
-export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model'>): Promise<ThreadStartParams> {
+export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames'>): Promise<ThreadStartParams> {
   const agentsFile = Bun.file(`${options.folder}/AGENTS.md`);
-  const preferences = options.secretary && await agentsFile.exists() ? await agentsFile.text() : undefined;
+  const preferences = options.secretary && !options.ephemeralFrames && await agentsFile.exists() ? await agentsFile.text() : undefined;
   const developerInstructions = [options.systemPrompt, preferences].filter(Boolean).join('\n\n') || undefined;
   const start: ThreadStartParams = { model: options.model, cwd: options.folder, approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions };
+  if (options.ephemeralFrames) {
+    start.ephemeral = true;
+    start.sandbox = 'read-only';
+  }
   return start;
 }
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   const args = ['codex', 'app-server'];
+  if (options.ephemeralFrames) {
+    if (options.resumeId) throw Error('Для снимков нужен временный контекст');
+    // The single phone-gated tool is the only one exposed by this one-turn token.
+    args.push('-c','mcp_servers.secretary.tools.android_action.approval_mode="approve"','-c','history.persistence="none"','-c','features.memories=false');
+  }
   if (options.subscriptionAccount) args.push('-c','forced_login_method="chatgpt"', '-c','model_provider="openai"',
     '-c',`model_reasoning_effort=${JSON.stringify(options.reasoning)}`);
   args.push('-c', 'web_search="disabled"');
@@ -132,6 +141,9 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
+    if (options.ephemeralFrames && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
+        thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
+      throw Error('Codex не подтвердил временный контекст для снимков');
     if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
     if (options.subscriptionAccount && thread.modelProvider !== 'openai')
       throw Error('Провайдер Codex не подтверждён');
@@ -234,6 +246,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     return await result;
   } catch (error) {
     if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
+    if (options.ephemeralFrames && dispatched) throw Error('Временный сеанс просмотра меню прерван');
     throw error;
   } finally {
     clearPreview();
