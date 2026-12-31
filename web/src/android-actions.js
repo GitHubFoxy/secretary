@@ -18,7 +18,7 @@ function refusal(reason) {
 
 export function androidActions(plugin, request, show, change = () => {}) {
   let lastRefusal, trusted = false, remembered = false, remote = false, restoring = false, saving = false;
-  let stopped = false;
+  let stopped = false, forgetting = false;
   let screenshot = false, enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
   function publish() {
     change({trusted, remembered, remote, restoring, ...(screenshot && {screenshot:true}), active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
@@ -78,28 +78,25 @@ export function androidActions(plugin, request, show, change = () => {}) {
     }
   }
   async function forget() {
-    stopped = true;
-    const version = generation + 1;
+    if (forgetting) return;
+    stopped = forgetting = true;
     const disabled = reset();
-    // Revocation must reach the native store even when the WebSocket is offline.
+    // Revocation belongs to native storage, independent of WebSocket lifetime.
     const host = Promise.resolve().then(unregister).catch(() => {});
     try {
       await plugin.forget();
-      if (version === generation) {
-        remembered = false;
-        publish();
-        show('Постоянный доступ отозван');
-      }
+      remembered = false;
     } catch {
-      if (version === generation) {
-        remembered = true;
-        publish();
-        show('Не удалось удалить разрешение. Повторите отзыв на телефоне.');
-      }
+      remembered = true;
+    } finally {
+      forgetting = false;
+      publish();
+      show(remembered ? 'Не удалось удалить разрешение. Повторите отзыв на телефоне.' : 'Постоянный доступ отозван');
     }
     await Promise.allSettled([disabled, host]);
   }
   async function configure(mode, options = {}) {
+    if (forgetting) return;
     if (!['all','apps','on','off','frames','restore'].includes(mode)) return;
     if (!plugin) return show('Требуется APK с действиями Android');
     if (mode === 'off') return remembered || restoring || saving ? forget() : revoke('Действия отключены');
@@ -138,7 +135,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
       const {installed, protocol} = consent;
       const all = restore ? protocol === 4 : mode === 'all';
       const requested = all ? 4 : universal ? 3 : 2;
-      if (persist !== (consent.trusted === true) || persist && (typeof consent.remote !== 'boolean' ||
+      if (persist !== (consent.trusted === true) || persist && (consent.scope !== options.scope || typeof consent.remote !== 'boolean' ||
           !restore && consent.remote !== (options.remote === true))) throw Error('Несовместимая версия Android');
       if (persist) remembered = true;
       if (frames !== (consent.screenshot === true) || consent.token !== token || all !== (consent.allApps === true) ||
@@ -169,6 +166,7 @@ export function androidActions(plugin, request, show, change = () => {}) {
   return {
     configure,
     restore:scope => configure('restore',{scope}),
+    trustedRegistration:() => trusted && enabled ? registration : undefined,
     takeMessageRegistration() {
       const grant = nextMessage;
       nextMessage = undefined;

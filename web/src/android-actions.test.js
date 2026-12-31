@@ -529,3 +529,29 @@ test('позднее восстановление после Стоп не ре�
   await pending;
   expect(sent.some(cmd=>cmd.installed)).toBe(false);
 });
+
+test('ответ другого сопряжения не разрешает доступ даже с правильным токеном', async()=>{
+  const sent=[];
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},
+    restore:async({token})=>({token,protocol:3,scope:'b'.repeat(64),installed:['sample.catalog'],trusted:true,remote:false})};
+  const client=androidActions(plugin,async cmd=>{sent.push(cmd);return {registration:'test'};},()=>{});
+  await client.restore('a'.repeat(64));
+  expect(sent.some(cmd=>cmd.installed)).toBe(false);
+});
+
+for (const fail of [true,false]) test('Стоп при потере сети, ошибка удаления = '+fail,async()=>{
+  const done=Promise.withResolvers();
+  let state,notice;
+  const plugin={addListener:async()=>({remove(){}}),disable:async()=>{},forget:()=>done.promise,
+    restore:async({token,scope})=>({token,scope,protocol:3,installed:['sample.catalog'],trusted:true,remote:false})};
+  const client=androidActions(plugin,async()=>({registration:'test'}),s=>notice=s,s=>state=s);
+  await client.restore('a'.repeat(64));
+  const stop=client.configure('off');
+  client.reset();
+  if (fail) done.reject(Error()); else done.resolve();
+  await stop;
+  expect(state.remembered).toBe(fail);
+  expect(notice).toContain(fail?'Не удалось удалить':'отозван');
+  await client.restore('a'.repeat(64));
+  expect(state.active).toBe(false);
+});

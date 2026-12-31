@@ -5,7 +5,9 @@ export function deliveryError(error) {
 export function createDelivery({ready = true, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
   let preparing = [], resume, waiting;
+  let epoch = 0;
   function setReady(value) {
+    if (!value) epoch++;
     ready = value;
     if (ready) {
       resume?.();
@@ -20,6 +22,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
   async function submit(sessionId, key, prepare, beginDispatch, {live = false, androidRegistration, cancelled = () => false} = {}) {
     if (active.has(key)) return false;
     active.add(key);
+    const connection = epoch;
     // A grant belongs to the first live dispatch only. Never cache it with the retry payload.
     if (!ready || deliveries.has(sessionId) || prepared.has(key)) androidRegistration = undefined;
     const previous = deliveries.get(sessionId) ?? Promise.resolve();
@@ -43,7 +46,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
         if (beginDispatch && !beginDispatch()) return false;
         prepared.set(key, command);
         try {
-          const frame = androidRegistration ? {...command, androidRegistration} : command;
+          const frame = androidRegistration && connection === epoch ? {...command, androidRegistration} : command;
           androidRegistration = undefined;
           await request(frame, 30000);
           break;

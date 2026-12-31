@@ -1,7 +1,7 @@
 <script>
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {offerMenu, phoneLaunch, phoneRoute} from './phone-request.js';
+  import {offerMenu, phoneLaunch, phoneRequest, phoneRoute} from './phone-request.js';
   import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
@@ -487,7 +487,7 @@
     const epoch = connectionEpoch;
     const result = await connection.request({type:'androidTrustedStatus'},3000).catch(() => null);
     if (epoch === connectionEpoch) remotePhone = result?.remote === true;
-    return epoch === connectionEpoch && remotePhone;
+    return epoch === connectionEpoch && remotePhone ? result.registration : undefined;
   }
   androidPlugin?.controlInfo().then(info => { trustApk = info?.trusted === true; restorePhone(); phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
   const android = androidActions(androidPlugin,
@@ -899,6 +899,7 @@
       openPhone();
       return;
     }
+    let phoneGrant;
     const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
       current.status === 'running' || !!queue.length);
     if (route) {
@@ -907,11 +908,11 @@
         if (checkingPhone) return;
         const id = selected, epoch = connectionEpoch;
         checkingPhone = true;
-        const online = await checkRemotePhone();
+        phoneGrant = await checkRemotePhone();
         checkingPhone = false;
         if (id !== selected || epoch !== connectionEpoch || message.trim() !== text || images.length ||
             !phone.eligible || phone.busy || !connected || profileOpen || hostChanged) return;
-        if (!online) { openPhone(); return; }
+        if (!phoneGrant) { openPhone(); return; }
       } else {
         if (route === 'profile') { openPhone(); return; }
         onphone(route);
@@ -952,7 +953,9 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    await delivery.send(sent);
+    if (phone.trusted && phone.eligible && !phone.busy && !immediate && !attachments.length && phoneRequest(text))
+      phoneGrant = android.trustedRegistration();
+    await delivery.send(sent, phoneGrant);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
