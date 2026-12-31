@@ -183,6 +183,13 @@ export class MessageQueue {
     return { items: group.map(entry => entry.item), delay: Math.max(0, deadline - Date.now()) };
   }
 
+  interruptedLaunch(item: Message) {
+    const attempts = this.launchState(item).used;
+    if (!attempts || retryDelay(attempts) === undefined) return false;
+    this.saveFailure(item.id,attempts,Date.now(),0,'interrupted');
+    return true;
+  }
+
   recordFailure(batch: Message[], error?: unknown) {
     const {transient, retryAt, kind} = launchFailure(error);
     this.db.transaction(() => {

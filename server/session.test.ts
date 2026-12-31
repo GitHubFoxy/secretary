@@ -4463,3 +4463,66 @@ test('стоп ответа сохраняет неопределённость 
   calls[1].start(); calls[1].end(true); await tick();
   expect(history(s)).toEqual(['delivery_uncertain A','user B']);
 });
+
+test('повтор остановки A не прерывает B даже после восстановления Session',async()=>{
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('A');calls[0].start();
+  expect(s.interrupt('stop-A')).toBe(true);
+  calls[0].end(false);await tick();
+  s.send('B');calls[1].start();
+  expect(s.interrupt('stop-A')).toBe(false);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  calls[1].answer('ответ B');await tick();
+  const recovered=setup(db);
+  const reopened=recovered.sessions.get(1);
+  reopened.send('C');recovered.calls[0].start();
+  expect(reopened.interrupt('stop-A')).toBe(false);
+  expect(recovered.calls[0].options.interrupt.aborted).toBe(false);
+  recovered.calls[0].answer('ответ C');await tick();
+});
+
+test('стоп ответа ограничивает зависание до передачи A и сохраняет порядок A B',async()=>{
+  const saved=harnessTiming.interruptDeadlineMs;
+  harnessTiming.interruptDeadlineMs=40;
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  try {
+    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    send('A');
+    const hung=calls[0];
+    hung.options.stop.addEventListener('abort',()=>hung.end(false),{once:true});
+    expect(s.interrupt('stop-A')).toBe(true);
+    send('B');
+    for (let i=0; i<100 && calls.length<2; i++) await Bun.sleep(5);
+    expect(hung.options.stop.aborted).toBe(true);
+    expect(()=>hung.options.onDispatching()).toThrow();
+    expect(calls.map(c=>c.text)).toEqual(['A','A']);
+    calls[1].start();calls[1].end(false);await tick();
+    expect(calls[2].text).toBe('B');
+    calls[2].start();calls[2].answer('ответ B');await tick();
+    expect(history(s)).toEqual(['user A','user B']);
+    expect(pending(db)).toBe(0);
+  } finally {harnessTiming.interruptDeadlineMs=saved;s.stop()}
+});
+
+test('стоп ответа при исчерпанном бюджете запусков явно завершает недоставку A и освобождает B',async()=>{
+  const saved=harnessTiming.interruptDeadlineMs;
+  harnessTiming.interruptDeadlineMs=40;
+  const {db,sessions,calls}=setup();
+  const s=sessions.get(1);
+  try {
+    const send=(text:string)=>s.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+    send('A');
+    db.run("UPDATE pending_messages SET images=json_set(images,'$.launchCount',3)");
+    calls[0].options.stop.addEventListener('abort',()=>calls[0].end(false),{once:true});
+    s.interrupt('stop-A');
+    send('B');
+    for(let i=0;i<100 && calls.length<2;i++) await Bun.sleep(5);
+    expect(calls.map(c=>c.text)).toEqual(['A','B']);
+    expect(s.events().some(e=>e.type==='error' && e.message.includes('не отправлено'))).toBe(true);
+    calls[1].start();calls[1].answer('ответ B');await tick();
+    expect(history(s)).toEqual(['cancelled A','user B']);
+    expect(pending(db)).toBe(0);
+  } finally {harnessTiming.interruptDeadlineMs=saved;s.stop()}
+});
