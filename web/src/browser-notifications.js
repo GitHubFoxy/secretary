@@ -39,6 +39,14 @@ export function shouldNotify({enabled, permission, text, visibility, native}) {
 const valid = n => Number.isSafeInteger(n) && n >= 0;
 const validReply = item => valid(item?.cursor) && item.cursor > 0 && typeof item.text === 'string';
 
+function visibleReply(item, experimental) {
+  if ((item.sessionId ?? 1) !== 1 || item.service || item.voice || item.callId != null || item.delegationIntro ||
+      item.internalAnswer || item.report || item.reportId || typeof item.text !== 'string' ||
+      !item.text.trim() || /^\s*(?:NO_REPLY|\[report #)/u.test(item.text)) return false;
+  if (item.replySource !== undefined) return item.replySource === 'tool';
+  return !experimental || item.confirmed === true;
+}
+
 // Give the visible chat time to render and broadcast replySeen.
 const grace = 1200;
 
@@ -140,13 +148,13 @@ export function createReplyNotifications({request, open, native, hosted = false,
     timers.clear();
   }
 
-  function connect(host, maximum, readSync, supported) {
+  function connect(host, maximum, readSync, supported, experimental) {
     disconnect();
     const changedHost = host !== lastHost;
     if (changedHost) closeCards();
     lastHost = host;
     saveBaseline = undefined;
-    const session = current = {host, readSync, diagnostics:supported, confirmed:new Set(), retries:new Map()};
+    const session = current = {host, readSync, experimental, diagnostics:supported, confirmed:new Set(), retries:new Map()};
     if (supported && host) diagnostics?.(async cursor => {
       if (current !== session || !valid(cursor) || !cursor) throw Error('Запрос устарел');
       const result = await request({type:'notificationDiagnostics', replyHost:host, cursor, id:1});
@@ -224,6 +232,7 @@ export function createReplyNotifications({request, open, native, hosted = false,
 
     function process(state, item) {
       const cursor = item.cursor;
+      if (!visibleReply(item,session.experimental)) return;
       if (Number.isFinite(item.seenAt) || session.confirmed.has(readKey(item)) || unconfirmed.has(readKey(item))) {
         report(host, cursor, 'suppressed');
       } else if (cursor <= state.through || state.ids.includes(cursor)) {
@@ -275,10 +284,11 @@ export function createReplyNotifications({request, open, native, hosted = false,
       }
       if (after >= maximum) return;
       while (current === session && epoch() === version && valid(after)) {
-        const {items, through, hasMore} = await request({type:'replies', after});
+        const {items:page, through, hasMore} = await request({type:'replies', after});
         if (!valid(through) || through <= after || typeof hasMore !== 'boolean' ||
-            !Array.isArray(items) || !items.every(item => validReply(item) && item.cursor <= through)) return;
+            !Array.isArray(page) || !page.every(item => validReply(item) && item.cursor <= through)) return;
         if (current !== session) return;
+        const items = page.filter(item => visibleReply(item,session.experimental));
         for (const [tag, entry] of active) {
           if (entry.cursor > through) continue;
           active.delete(tag);
@@ -329,8 +339,10 @@ export function createReplyNotifications({request, open, native, hosted = false,
     if (destroyed) return;
     if (msg.type === 'hello') {
       const host = typeof msg.replyHost === 'string' && valid(msg.replyCursor) ? msg.replyHost : null;
-      connect(host, msg.replyCursor, msg.readSync === true, msg.notificationDiagnostics === 1);
-    } else if (msg.type === 'secretary_reply') current?.live?.(msg);
+      connect(host, msg.replyCursor, msg.readSync === true, msg.notificationDiagnostics === 1, msg.experimentalMode === true);
+    } else if (current && msg.type === 'experimentalMode') {
+      current.experimental = msg.enabled === true;
+    } else if (current && msg.type === 'secretary_reply' && visibleReply(msg,current.experimental)) current.live?.(msg);
     else if (current && msg.type === 'replySeen' && valid(msg.cursor)) {
       if (msg.replyHost && msg.replyHost !== current.host) return;
       const sessionId = msg.sessionId ?? msg.id ?? 1;
