@@ -4384,7 +4384,7 @@ for (const stage of ['waiting','dispatched','accepted'] as const) test('стоп
   if(stage!=='waiting') first.options.onDispatching();
   if(stage==='accepted') first.options.onAccepted();
   expect(s.interrupt('red')).toBe(true);
-  expect(first.options.interrupt.aborted).toBe(stage==='accepted');
+  expect(first.options.interrupt.aborted).toBe(stage!=='waiting');
   send('B',b);
   send('A',a); send('B',b);
   if(stage==='waiting') first.options.onDispatching();
@@ -4424,4 +4424,42 @@ test('явная остановка отправки отменяет A даже
   calls[0].end(false); await tick();
   expect(history(s)).toEqual(['cancelled A']);
   expect(pending(db)).toBe(0);
+});
+
+test('стоп ответа сохраняет A во время проверки маршрута', async () => {
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  const gate=Promise.withResolvers<null>();
+  Object.assign(s,{switches:{pending:()=>null,source:()=>undefined,requiresRoute:()=>true,check:()=>gate.promise}});
+  s.send('A',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  expect(calls).toHaveLength(0);
+  expect(s.interrupt('red')).toBe(true);
+  Object.assign(s,{switches:undefined});
+  s.send('B',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:()=>{},steer:true});
+  gate.resolve(null);
+  calls[0].start();
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  calls[1].start(); calls[1].end(true); await tick();
+  expect(history(s)).toEqual(['user A','user B']);
+});
+
+test('стоп ответа сохраняет неопределённость при потере ACK без повтора A', async () => {
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  const a=crypto.randomUUID();
+  const send=(text:string,id:string)=>s.send(text,[],false,false,undefined,[],id,undefined,false,{peer:()=>{},steer:true});
+  send('A',a);
+  s.interrupt('red');
+  send('B',crypto.randomUUID());
+  calls[0].options.onSessionId('test-A');
+  calls[0].options.onDispatching();
+  await tick();
+  expect(calls[0].options.interrupt.aborted).toBe(true);
+  calls[0].end(false); await tick();
+  send('A',a);
+  expect(calls.map(c=>c.text)).toEqual(['A','B']);
+  calls[1].start(); calls[1].end(true); await tick();
+  expect(history(s)).toEqual(['delivery_uncertain A','user B']);
 });

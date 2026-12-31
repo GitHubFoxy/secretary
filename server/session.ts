@@ -530,7 +530,7 @@ export class Session {
       if (this.switchOffer) this.recheckSwitch();
       else if (this.probing) {
         this.checking++;
-        this.probing = false;
+        this.probing = undefined;
         this.setStatus('interrupted');
         this.queue.publishQueue();
       }
@@ -774,12 +774,24 @@ export class Session {
     if (urgent) { this.clearCheckpoint(); this.turn.restarting = true; this.turn.interrupt.abort(); }
   }
 
+  private canKeepInput(item: Message) {
+    return item.ownerInput && !!item.clientMessageId && !item.voice && !item.isolated && !item.system && this.row.node_id === null;
+  }
+
   interrupt(requestId?: string) {
     const turn = this.turn;
-    if (!turn || turn.userInterrupt) return false;
+    if (!turn) {
+      const item = this.probing;
+      if (!item || item.stopReply || !this.queue.has(item) || !this.canKeepInput(item)) return false;
+      this.queue.stopReply(item);
+      item.stopReply = true;
+      this.revokeAndroidAccess();
+      if (requestId) this.publish({type:'interrupt_result',requestId,outcome:'ended'});
+      return true;
+    }
+    if (turn.userInterrupt) return false;
     const item = turn.items[0];
-    const keepInput = turn.items.length === 1 && !!item.ownerInput && !!item.clientMessageId &&
-      !turn.voice && !turn.pilot && !item.isolated && !item.system && this.row.node_id === null;
+    const keepInput = turn.items.length === 1 && !turn.voice && !turn.pilot && this.canKeepInput(item);
     const afterCommit: (() => void)[] = [];
     this.db.transaction(() => {
       this.reports.discard(turn.reportId);
@@ -791,8 +803,7 @@ export class Session {
     if (keepInput) {
       this.revokeAndroidAccess();
       if (turn.delivery === 'waiting') item.stopReply = true;
-      // Interrupting startup would cancel the send. Abort at the acceptance boundary instead.
-      if (turn.delivery !== 'accepted') return true;
+      if (turn.delivery === 'waiting') return true;
     }
     for (const apply of afterCommit) apply();
     turn.interrupt.abort();
@@ -946,7 +957,7 @@ export class Session {
   }
 
   private checking = 0;
-  private probing = false;
+  private probing?: Message;
   harnessRetry?: { retryAt:number|null; attempt:number|null };
   get switchOffer() { return this.switches?.pending(this.id)?.offer ?? null; }
 
@@ -968,7 +979,7 @@ export class Session {
   private async next(mode: Selection = 'next') {
     this.cancelRetry();
     if (!this.queue.length) return;
-    this.probing = false;
+    this.probing = undefined;
     const token = ++this.checking;
     const pending = this.switchOffer;
     const { items, delay } = this.queue.select(pending ? 'next' : mode, pending?.queueId);
@@ -992,9 +1003,9 @@ export class Session {
       const eligible = !item.jobUntil && !item.voice && !item.callId && !item.callReport && !item.system && !item.isolated &&
         !item.images.length && !item.files.length && !this.callTask && !this.info.hidden && !isInternal(this.row) &&
         !this.db.query('SELECT 1 FROM voice_calls WHERE duration_ms IS NULL AND interrupted=0').get();
-      this.probing = true;
+      this.probing = item;
       const result = await this.switches.check(this.id,item.id,source,eligible,valid,item.jobUntil ?? this.queue.expiry(item.id));
-      if (token === this.checking) this.probing = false;
+      if (token === this.checking) this.probing = undefined;
       if (!result) return;
       if (!valid()) {
         if ('release' in result) result.release();
@@ -1216,6 +1227,9 @@ export class Session {
             throw Error('Разовый маршрут не подтверждён');
           this.queue.inFlight(items);
           turn.delivery = 'dispatched';
+          // Local adapters write immediately after this callback. Start the interrupt
+          // deadline after that write, even if the acknowledgement never arrives.
+          if (turn.userInterrupt?.keepInput) queueMicrotask(() => turn.interrupt.abort());
         },
         onAccepted: () => {
           if (this.turn !== turn || turn.delivery === 'accepted') return;
