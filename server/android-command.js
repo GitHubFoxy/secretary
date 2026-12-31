@@ -45,7 +45,7 @@ export function trustedRequest(text) {
   // One imperative and one short object, optionally followed by an app name.
   // Never authorize searches inside a source ("найди в истории …").
   const [action, ...object] = command.toLowerCase().split(' ');
-  if (!imperative.test(action) || /^(в|из|по|с|про|о)$/.test(object[0])) return false;
+  if (!object.length || !imperative.test(action) || /^(в|из|по|с|про|о)$/.test(object[0])) return false;
   const separator = object.indexOf('в');
   if (separator < 0 ? object.length > 2 :
       separator > 2 || separator === object.length - 1 || object.length - separator > 3) return false;
