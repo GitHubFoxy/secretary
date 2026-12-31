@@ -30,3 +30,15 @@ test.skipIf(process.platform!=='darwin')('read-only preflight on macOS, no setti
     expect(await reply).toEqual({accessibility:expect.any(Boolean),screen:expect.any(Boolean)});
   } finally {worker.terminate()}
 });
+
+test('grant during settings launch still advances to the missing screen prompt once',async()=>{
+  let granted=false;
+  const calls:string[]=[];
+  const result=await permissionStep('next',{
+    read:()=>({accessibility:granted,screen:false}),
+    requestScreen(){calls.push('prompt')},
+    async settings(pane){calls.push(pane);granted=true},
+  });
+  expect(result.accessibility).toBe(true);
+  expect(calls).toEqual(['accessibility','prompt','screen']);
+});

@@ -15,13 +15,16 @@
     watching = false;
     step = '';
   }
-  function cancel() {
-    stop();
+  function cancelPending() {
     if (pending) {
       request({type:'cancelMacPermissions',target:pending},8000).catch(() => {});
       pending = undefined;
       busy = false;
     }
+  }
+  function cancel() {
+    stop();
+    cancelPending();
     access = null;
     error = 'Мастер остановлен. Уже открытый диалог закройте на Mac. Выданные права сохраняются.';
   }
@@ -54,7 +57,8 @@
     } catch (e) {
       if (pending !== requestId) return;
       access = null;
-      error = e.message;
+      if (e.uncertain) cancelPending();
+      error = e.uncertain ? e.message + '. Проверьте и закройте открытый диалог на Mac.' : e.message;
       stop();
     } finally {
       if (pending === requestId) { pending = undefined; busy = false; }

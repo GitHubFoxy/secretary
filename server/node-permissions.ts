@@ -11,10 +11,14 @@ export async function permissionStep(action:PermissionAction, mac:{
   requestScreen():void;
   settings(pane:keyof Access):Promise<void>;
 }) {
-  const state=mac.read();
+  let state=mac.read();
   if (action==='next') {
-    if (!state.accessibility) await mac.settings('accessibility');
-    else if (!state.screen) {
+    if (!state.accessibility) {
+      await mac.settings('accessibility');
+      state=mac.read();
+      if (!state.accessibility || state.screen) return state;
+    }
+    if (!state.screen) {
       mac.requestScreen();
       if (!mac.read().screen) await mac.settings('screen');
     }
