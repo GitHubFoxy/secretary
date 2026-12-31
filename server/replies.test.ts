@@ -20,6 +20,7 @@ test('чистая лента: подтверждённые ответы сох�
   try {
     const old=add({type:'result',result:'Прежний ответ'});
     const legacy=add({type:'owner_reply',text:'Ранее показан'});
+    db.run('UPDATE owner_chat_migration SET through_cursor=?',[legacy]);
     mode(true);
     const hidden=[
       {type:'result',result:'финал'}, {type:'opencode_result',text:'финал'},
@@ -113,6 +114,7 @@ test('чистая лента: подтверждение до смены реж
     const cursor=writeEvent(db,1,{type:'result',result:'сохранённый ответ'});
     db.exec("CREATE TEMP TRIGGER fail BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
     expect(()=>confirmReply(db,{cursor,sessionId:1,seen:false})).toThrow('disk');
+    db.run('UPDATE owner_chat_migration SET through_cursor=?',[cursor]);
     mode(true);
     db.exec('DROP TRIGGER fail');
     restoreReplies(db);
@@ -123,4 +125,21 @@ test('чистая лента: подтверждение до смены реж
       {cursor:next,text:'явный ответ',replySource:'tool'},
     ]);
   } finally {db.close();}
+});
+
+test('смена режима скрывает недавний автофинал в счётчиках, WS и истории уведомлений',async()=>{
+  const {db,mode,add}=fixture();
+  try {
+    const cursor=add({type:'result',result:'обычный'});
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    mode(true);
+    expect(unreadCounts(db).counts).toEqual({});
+    expect(replies(db,0).items).toEqual([]);
+    const sent:object[]=[];
+    await publishUnread(db,{type:'secretary_reply',cursor,text:'обычный'},msg=>sent.push(msg),performance.now()-1000);
+    expect(sent).toEqual([]);
+    mode(false);
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(replies(db,0).items).toEqual([{cursor,text:'обычный'}]);
+  }finally{db.close();}
 });

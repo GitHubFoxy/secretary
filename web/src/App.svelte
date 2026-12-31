@@ -776,7 +776,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
-    if (msg.type === 'experimentalMode') { setFeedMode(msg.enabled === true); return; }
+    if (msg.type === 'experimentalMode') { replies.receive(msg); setFeedMode(msg.enabled === true); return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;

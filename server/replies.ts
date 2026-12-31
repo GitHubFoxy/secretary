@@ -27,33 +27,41 @@ function readEvent(db:Database,cursor:number) {
   return row && JSON.parse(row.json);
 }
 
+function legacyThrough(db:Database) {
+  if (!experimental(db)) return Number.MAX_SAFE_INTEGER;
+  return Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
+}
+
 function *unread(db:Database,after:number,through:number) {
+  const legacy = legacyThrough(db);
   // Filter before counting page slots. The watermark still covers hidden rows.
   using rows = db.prepare<{cursor:number;json:string},[number,number,number]>(`
     SELECT cursor,json FROM chat_replies r JOIN events e ON e.rowid=r.cursor AND e.session_id=r.session_id
     WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
   for (const {cursor,json} of rows.iterate(SECRETARY_ID,after,through)) {
-    const reply = visible(JSON.parse(json));
+    const reply = visible(JSON.parse(json),cursor>legacy);
     if (reply) yield {cursor,...reply};
   }
 }
 
 // Event cursors are immutable. Keep only the visibility bit for currently
 // unread replies, so each read receipt need not reparse the entire backlog.
-const counted = new WeakMap<Database,Map<number,boolean>>();
+const counted = new WeakMap<Database,{legacy:number; bits:Map<number,boolean>}>();
 
 export function unreadCounts(db: Database) {
   const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen=0 AND session_id<>? GROUP BY session_id').values(SECRETARY_ID);
   const counts = Object.fromEntries(rows);
-  const previous = counted.get(db);
+  const legacy = legacyThrough(db);
+  const cache = counted.get(db);
+  const previous = cache?.legacy === legacy ? cache.bits : undefined;
   const current = new Map<number,boolean>();
   let count=0;
   for (const {cursor} of db.query<{cursor:number},[number]>('SELECT cursor FROM chat_replies WHERE session_id=? AND seen=0').all(SECRETARY_ID)) {
-    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor));
+    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor),cursor>legacy);
     current.set(cursor,allowed);
     if (allowed) count++;
   }
-  if (!db.inTransaction) counted.set(db,current);
+  if (!db.inTransaction) counted.set(db,{legacy,bits:current});
   if (count) counts[SECRETARY_ID]=count;
   return {type:'unreadCounts' as const,counts};
 }

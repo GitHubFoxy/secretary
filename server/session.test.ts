@@ -1867,7 +1867,7 @@ test('после отчёта Specialist доставленный ответ п�
     await tick();
     const page = chatPage(db, 1);
     expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{
-      type:'secretary_reply', text:'Итог', cursor:page.messages.find(m => m.text === 'Итог')!.cursor,
+      type:'secretary_reply', replySource:'tool', text:'Итог', cursor:page.messages.find(m => m.text === 'Итог')!.cursor,
     }]);
     expect(page.messages.filter(m => m.kind === 'agent').map(m => m.text)).toEqual(['Итог']);
     db.close();
@@ -1933,9 +1933,10 @@ test('автоматическое продолжение после сбоя п
   expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
   main.send('ещё вопрос');
   restored.calls[1].start();
+  main.replyToUser('Да');
   restored.calls[1].answer('Да');
   await tick();
-  expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Да', cursor:expect.any(Number)}]);
+  expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', replySource:'tool', text:'Да', cursor:expect.any(Number)}]);
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(2);
 });
 
@@ -1956,7 +1957,7 @@ for (const failure of ['EOF', 'исключение']) {
     if (failure === 'EOF') calls[0].end(false);
     else calls[0].fail();
     await tick();
-    expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Итог', cursor:expect.any(Number)}]);
+    expect(published.filter(e => e.type === 'secretary_reply')).toEqual([]);
     expect(statuses(main).slice(-2)).toEqual(['interrupted', 'running']);
     expect(calls[1].options.resumeId).toBe('thread-1');
     calls[1].start();
@@ -1986,7 +1987,7 @@ test('обрыв Codex не раскрывает черновики, прерв�
     call.end(false);
     await tick();
   }
-  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', text:'Отправлено', cursor:expect.any(Number)}]);
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', replySource:'tool', text:'Отправлено', cursor:expect.any(Number)}]);
 });
 
 test('смена режима во время ответа не разделяет историю и журнал уведомлений', async () => {
@@ -2012,10 +2013,11 @@ test('смена режима во время ответа не разделяе
   const last = chatPage(db, 1).messages;
   const history = [...chatPage(db, 1, last[0].cursor).messages, ...last].filter(m => m.kind === 'agent').map(({cursor, text}) => ({cursor, text}));
   expect(history).toHaveLength(16);
-  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(history.map(item => ({type:'secretary_reply', ...item})));
+  const explicit = history.filter((_,i)=>i%2===1).map(item=>({...item,replySource:'tool'}));
+  expect(published.filter(e => e.type === 'secretary_reply')).toEqual(explicit.map(item => ({type:'secretary_reply', ...item})));
   const first = replies(db, 0);
-  expect([...first.items, ...replies(db, first.through).items]).toEqual(history);
-  for (const {cursor} of history) sessions.replySeen(cursor);
+  expect([...first.items, ...replies(db, first.through).items]).toEqual(explicit);
+  for (const {cursor} of explicit) sessions.replySeen(cursor);
   expect(replies(db, 0).items).toEqual([]);
 });
 
@@ -2033,7 +2035,7 @@ test('ошибка журнала откатывает ответ MCP, повт�
   calls[0].answer('NO_REPLY');
   await tick();
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
-  expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ'}]);
+  expect(replies(db, 0).items).toEqual([{cursor:expect.any(Number), text:'Ответ',replySource:'tool'}]);
 });
 
 test.each(['claude', 'codex'])('смена режима и перезапуск после reply_to_user не создают второй ответ (%s)', async harness => {
@@ -2106,7 +2108,7 @@ test('сводка Codex доступна в обоих режимах, внут
     expect(rows.filter(m=>m.kind==='progress')).toHaveLength(1);
     expect(rows.filter(m=>m.kind==='agent' && m.progress)).toHaveLength(experimental ? 0 : 1);
     expect(rows.filter(m=>m.kind==='agent' && m.text==='Готово')).toHaveLength(1);
-    expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(1);
+    expect(published.filter(e=>e.type==='secretary_reply')).toHaveLength(experimental ? 0 : 1);
     db.close();
   }
 });
@@ -3232,12 +3234,12 @@ for (const owner of [false, true]) test('догоняющая рассылка A
   if (owner) main.replyToUser('B');
   calls[1].answer('B');
   await tick();
-  expect(notifications()).toEqual(['A','B']);
+  expect(notifications()).toEqual(owner ? ['B'] : ['A','B']);
   main.send('третий');
   calls[2].start();
   calls[2].answer('C');
   await tick();
-  expect(notifications()).toEqual(['A','B','C']);
+  expect(notifications()).toEqual(owner ? ['B'] : ['A','B','C']);
   expect(replies(db,0).items.map(item => item.text)).toEqual(notifications());
   db.close();
 });
@@ -3500,6 +3502,7 @@ function publicationTest(publish: (event: any) => void) {
     main.send('вопрос');
     const call = env.calls.at(-1)!;
     call.start();
+    if (env.sessions.experimentalMode && text !== 'NO_REPLY') main.replyToUser(text);
     call.answer(text);
     await tick();
     expect(main.info.status).toBe('idle');
@@ -3522,6 +3525,7 @@ for (const failure of ['unreadCounts', 'B']) test('сбой рассылки н�
   await answer('A');
   await answer('B');
   db.exec('DROP TRIGGER broken');
+  db.run('UPDATE owner_chat_migration SET through_cursor=(SELECT max(rowid) FROM events)');
   sessions.setExperimentalMode(failure === 'unreadCounts');
   await answer('C');
   expect(sent).toEqual(failure === 'B' ? ['A'] : ['A','B','C']);

@@ -74,7 +74,13 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
-  setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
+  setExperimentalMode(enabled: unknown) {
+    const changed = this.experimentalMode !== enabled;
+    this.setPreference('experimentalMode', enabled);
+    if (!changed) return;
+    this.countsChanged = true;
+    this.publishReadState();
+  }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
   private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
