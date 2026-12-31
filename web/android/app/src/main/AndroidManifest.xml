@@ -30,6 +30,8 @@
         android:supportsRtl="true"
         android:theme="@style/AppTheme">
 
+        <activity android:name=".RevokeControlActivity" android:theme="@style/AppTheme.NoActionBar"
+            android:excludeFromRecents="true" android:taskAffinity="" android:exported="true" />
         <activity android:name=".GeoActivity" android:theme="@style/AppTheme.NoActionBar" android:exported="false" />
         <receiver android:name=".GeoReceiver" android:exported="false">
             <intent-filter>

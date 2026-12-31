@@ -87,16 +87,14 @@ class ActionService : AccessibilityService() {
         return true
     }
 
-    private var ownerStop: (() -> Unit)? = null
+    private var ownerStop: (() -> Boolean)? = null
 
-    internal fun stopByOwner() {
-        ownerStop?.invoke() ?: run {
-            PhoneTrustStore(noBackupFilesDir).forget()
-            onInterrupt()
-        }
+    internal fun stopByOwner(): Boolean = ownerStop?.invoke() ?: run {
+        onInterrupt()
+        PhoneTrustStore(noBackupFilesDir).forget()
     }
 
-    fun showStop(label: String = "Secretary", onStop: (() -> Unit)? = null): Boolean {
+    fun showStop(label: String = "Secretary", onStop: (() -> Boolean)? = null): Boolean {
         if (!unlocked() || revoke == null) return false
         val button = Button(this).apply {
             text = "$label · СТОП"
@@ -187,12 +185,12 @@ class ActionService : AccessibilityService() {
 
     internal fun execute(
         activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
-        authorized: () -> Boolean, route: (String) -> OpenRoute,
+        authorized: () -> Boolean, turnActive: () -> Boolean, route: (String) -> OpenRoute,
         reply: (String, String?, List<ControlElement>, String?) -> Unit
     ) {
         val deadline = ActionDeadline(expires, System.currentTimeMillis(), SystemClock.elapsedRealtime())
         fun inTime() = deadline.live(System.currentTimeMillis(), SystemClock.elapsedRealtime())
-        fun valid() = unlocked() && stop?.isShown == true && authorized() && inTime()
+        fun valid() = unlocked() && stop?.isShown == true && authorized() && inTime() && turnActive()
         if (finish != null || !valid()) return reply("blocked", null, emptyList(), if (inTime()) "authorization" else "expired")
         val previous = snapshot
         snapshot = null
@@ -206,6 +204,7 @@ class ActionService : AccessibilityService() {
             if (current === this && stop != null && serviceInfo.eventTypes != AccessibilityEvent.TYPE_WINDOWS_CHANGED)
                 serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
             if (!inTime()) return reply("unverified", null, emptyList(), "expired")
+            if (!turnActive()) return reply("unverified", null, emptyList(), "authorization")
             if (screen != null) snapshot = UUID.randomUUID().toString() to screen
             val cause = when {
                 status == "verified" -> null
@@ -221,7 +220,7 @@ class ActionService : AccessibilityService() {
 
         // A slow accessibility provider must never queue STOP behind a tree traversal.
         fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit): Unit {
-            fun live() = !cancelled.get() && inTime()
+            fun live() = !cancelled.get() && inTime() && turnActive()
             reader.execute {
                 if (!live()) return@execute
                 try {
@@ -368,7 +367,7 @@ class ActionService : AccessibilityService() {
                                         !cancelled.get() && root(pkg)?.windowId == screen.window &&
                                             SelectedApp.resolve(activity, pkg) == app && unlocked() &&
                                             HostAddress.get(activity) == host && version == windowVersion &&
-                                            inTime() && !cancelled.get()
+                                            inTime() && !cancelled.get() && turnActive()
                                     }
                                 } catch (_: RuntimeException) { null }
                                 handler.post {

@@ -2,6 +2,7 @@ package ru.scrtrbot.app
 
 import java.io.File
 import java.io.IOException
+import java.util.UUID
 
 internal data class TrustedPackage(val pkg: String, val signer: String, val updated: Long)
 
@@ -39,6 +40,9 @@ internal class PhoneTrustStore(directory: File, private val remove: (File) -> Bo
             marker.outputStream().use { it.fd.sync() }
         }.isSuccess
     }
+
+    // A failed unlink still needs an explicit cleanup, even when restoration is barred.
+    fun remembered() = file.exists()
 
     fun forget(): Boolean {
         invalidate()
@@ -96,18 +100,34 @@ internal class PhoneTrustStore(directory: File, private val remove: (File) -> Bo
 }
 
 // One instance per trusted connection. Command IDs remain connection-wide in the plugin.
-internal class TrustTurns {
-    private val seen = mutableSetOf<java.util.UUID>()
-    private var current: java.util.UUID? = null
+internal class TrustTurns(private val token: String) {
+    private val seen = mutableSetOf<UUID>()
+    @Volatile private var current: UUID? = null
 
-    fun accept(value: String?, onChange: () -> Unit): Boolean {
-        if (value == null || value.length != 36) return false
-        val id = try { java.util.UUID.fromString(value) } catch (_: IllegalArgumentException) { return false }
-        if (!id.toString().equals(value, ignoreCase = true)) return false
+    private fun parse(value: String?): UUID? {
+        if (value == null || value.length != 36) return null
+        val id = try { UUID.fromString(value) } catch (_: IllegalArgumentException) { return null }
+        return id.takeIf { it.toString().equals(value, ignoreCase = true) }
+    }
+
+    @Synchronized fun accept(value: String?, onChange: () -> Unit): Boolean {
+        val id = parse(value) ?: return false
         if (current == id) return true
         if (!seen.add(id)) return false
         current = id
         onChange()
         return true
     }
+
+    // Invalidate on the bridge thread even if Android is blocking the UI thread.
+    @Synchronized fun revoke(requestToken: String?, value: String?): Boolean {
+        if (requestToken != token) return false
+        val id = parse(value) ?: return false
+        seen.add(id)
+        if (current == id) current = null
+        return true
+    }
+
+    fun idle() = current == null
+    fun active(value: String?) = current?.toString()?.equals(value, ignoreCase = true) == true
 }

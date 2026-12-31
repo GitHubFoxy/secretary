@@ -36,7 +36,7 @@ class AndroidActionsPlugin : Plugin() {
     private var host: String? = null
     private var allowed = emptyList<Target>()
     private var allApps: ControlledApps<SelectedApp>? = null
-    private var turns: TrustTurns? = null
+    @Volatile private var turns: TrustTurns? = null
     private val consumed = mutableSetOf<String>()
     private val navigation = object : WebViewListener() {
         override fun onPageStarted(webView: WebView) { disconnected() }
@@ -117,9 +117,10 @@ class AndroidActionsPlugin : Plugin() {
     }
 
     @PluginMethod
-    fun controlInfo(call: PluginCall) {
+    fun controlInfo(call: PluginCall) = activity.runOnUiThread {
         call.resolve(JSObject().put("allApps", Build.VERSION.SDK_INT >= 28)
             .put("trusted", Build.VERSION.SDK_INT >= 28)
+            .put("turnRevocation", true).put("remembered", store.remembered())
             .put("menuScan", Build.VERSION.SDK_INT >= 34)
             .put("screenshot", Build.VERSION.SDK_INT >= 34))
     }
@@ -279,7 +280,7 @@ class AndroidActionsPlugin : Plugin() {
 
     private fun connected(call: PluginCall, active: ActionService, requestToken: String, protocol: Int,
                           selected: List<Target>, grant: PhoneTrust?, capture: Boolean) {
-        turns = if (grant != null) TrustTurns() else null
+        turns = if (grant != null) TrustTurns(requestToken) else null
         token = requestToken
         allowed = selected
         val result = JSObject().put("token", requestToken).put("protocol", protocol)
@@ -307,7 +308,7 @@ class AndroidActionsPlugin : Plugin() {
     fun restore(call: PluginCall) = activity.runOnUiThread {
         fun denied(reason: String, remembered: Boolean = true) = call.resolve(
             JSObject().put("trusted", false).put("remembered", remembered).put("reason", reason))
-        val grant = store.load() ?: return@runOnUiThread denied("none", false)
+        val grant = store.load() ?: return@runOnUiThread denied("none", store.remembered())
         val scope = call.getString("scope").orEmpty()
         val requestToken = call.getString("token")
         if (call.data.opt("screenshot") == true || service != null || scan != null || activity.isFinishing || activity.isDestroyed ||
@@ -325,8 +326,7 @@ class AndroidActionsPlugin : Plugin() {
                     it.identity()
                 }
             }) {
-            disconnect(true)
-            return@runOnUiThread denied("changed", false)
+            return@runOnUiThread denied("changed", !disconnect(true))
         }
         if (!begin(active)) return@runOnUiThread denied("unavailable")
         if (!showStatus(active, true, grant.remote)) {
@@ -334,6 +334,17 @@ class AndroidActionsPlugin : Plugin() {
             return@runOnUiThread denied("unavailable")
         }
         connected(call, active, requestToken, grant.protocol, selected, grant, false)
+    }
+
+    @PluginMethod
+    fun revokeTurn(call: PluginCall) {
+        val connection = turns
+        val revoked = connection?.revoke(call.data.opt("token") as? String, call.data.opt("trustTurn") as? String) == true
+        activity.runOnUiThread {
+            // A newer turn might already have replaced the revoked one.
+            if (revoked && turns === connection && connection.idle()) service?.changeTrustTurn()
+            call.resolve(JSObject().put("revoked", revoked))
+        }
     }
 
     @PluginMethod
@@ -358,9 +369,11 @@ class AndroidActionsPlugin : Plugin() {
         if (expires <= System.currentTimeMillis()) return@runOnUiThread blocked("expired")
 
         val trustedTurns = turns
+        val turn = call.data.opt("trustTurn") as? String
+        fun turnActive() = trustedTurns == null || turns === trustedTurns && trustedTurns.active(turn)
         if (trustedTurns != null) {
             var idle = true
-            val accepted = trustedTurns.accept(call.data.opt("trustTurn") as? String) {
+            val accepted = trustedTurns.accept(turn) {
                 idle = active.changeTrustTurn()
                 if (allApps != null) allApps = ControlledApps { pkg -> SelectedApp.resolve(activity, pkg) }
             }
@@ -382,9 +395,8 @@ class AndroidActionsPlugin : Plugin() {
         fun authorized(): Boolean = service === active && token == grant && trusted() && available(target)
         fun canLeave(pkg: String): Boolean = pkg == activity.packageName ||
             (apps?.canLeave(pkg) ?: allowed.any { it.pkg == pkg && available(it) })
-        fun route(source: String) = openRoute(source, target.pkg, trustedTurns != null && apps != null, canLeave(source))
-        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::route) { status, screen, elements, reason ->
-            if (status == "verified") apps?.verified(key)
+        fun route(source: String) = openRoute(source, target.pkg, trustedTurns != null, canLeave(source))
+        active.execute(activity as MainActivity, target.pkg, command, expires, target.app, ::authorized, ::turnActive, ::route) { status, screen, elements, reason ->
             val result = JSObject().put("status", status)
             if (reason != null) result.put("reason", reason)
             if (screen != null) {
@@ -393,6 +405,11 @@ class AndroidActionsPlugin : Plugin() {
                     JSObject().put("id", it.id).put("label", it.label).put("actions", JSArray(it.actions))
                 }))
             }
+            if (!turnActive()) {
+                call.resolve(JSObject().put("status", "unverified").put("reason", "authorization"))
+                return@execute
+            }
+            if (status == "verified") apps?.verified(key)
             call.resolve(result)
         }
     }

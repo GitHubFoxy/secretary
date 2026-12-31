@@ -18,6 +18,7 @@ class PhoneTrustTest {
         assertEquals(grant, PhoneTrustStore(dir).load())
         assertNull(PhoneTrustStore(folder.newFolder()).load())
         assertTrue(store.forget())
+        assertFalse(store.remembered())
         assertNull(PhoneTrustStore(dir).load())
     }
 
@@ -58,6 +59,7 @@ class PhoneTrustTest {
         val file = dir.listFiles()!!.single()
         val original = file.readBytes()
         assertFalse(store.forget())
+        assertTrue(store.remembered())
         assertEquals(0L, file.length())
         assertNull(PhoneTrustStore(dir).load())
         // Simulate process restart with stale bytes and no in-memory denial.
