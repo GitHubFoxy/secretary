@@ -1477,7 +1477,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}

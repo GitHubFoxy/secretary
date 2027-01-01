@@ -65,7 +65,7 @@ for (const mobile of [false, true]) {
     await page.getByText('Машина недоступна. Выберите другую машину.').waitFor();
     assert(await button('Создать тред').isDisabled());
     emit({type:'nodes', nodes:[{...machine, harnesses:[]}]});
-    await page.getByText('Нет доступных агентов').waitFor();
+    await page.getByText('Чтобы получить список агентов').waitFor();
     assert(await button('Создать тред').isDisabled());
     emit({type:'nodes', nodes:[machine]});
     assert(await button('Claude Code').isDisabled());
@@ -110,7 +110,11 @@ for (const mobile of [false, true]) {
     await activate(button('Список сессий'));
     await page.getByRole('link', {name:/Remote.*Laptop/}).waitFor();
     await activate(page.getByTitle('Настройки', {exact:true}));
-    await activate(button('Машины'));
+    await activate(button('Устройства и подключения'));
+    await page.getByText('Linux · codex').waitFor();
+    assert.equal(await button(/Этот телефон/).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.NODE_SHOTS) await page.screenshot({path:process.env.NODE_SHOTS+'/devices-'+mobile+'.png'});
     await page.getByLabel('Название машины').fill('Desk');
     await activate(button('Подключить машину'));
     await page.getByText('test-secret').waitFor();
@@ -124,6 +128,10 @@ for (const mobile of [false, true]) {
     await activate(button('Отозвать'));
     await page.waitForFunction(() => !document.querySelector('button:disabled'));
     assert.equal(commands.find(c => c.type === 'revokeNode').nodeId, machine.id);
+    emit({type:'nodes',nodes:[],revoked:[{id:machine.id,name:machine.name}]});
+    await activate(page.getByText('Отозванные подключения · 1'));
+    await page.getByText('Laptop · Доступ отозван').waitFor();
+    assert.equal(await button('Отозвать').count(),0);
     assert.deepEqual(errors, []);
   });
 }

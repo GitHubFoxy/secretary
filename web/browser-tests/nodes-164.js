@@ -68,7 +68,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
     await page.goto('https://host.test/');
     await activate(button('Список сессий'));
     await activate(button('Подключить машину'));
-    await page.getByRole('heading', {name:'Машины'}).waitFor();
+    await page.getByRole('heading', {name:'Устройства и подключения'}).waitFor();
     await activate(button('Создать тред на Laptop'));
 
     const picker = page.getByRole('combobox', {name:'Машина'});
