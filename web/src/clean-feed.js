@@ -112,6 +112,10 @@ export function cleanMessages(history, active, local, sessionId, rejected = new 
       error:m.uncertain ? 'Доставка не подтверждена. Проверьте историю перед повтором.' : 'Не удалось отправить сообщение.',
     })});
   }
+  // Voice and text are stored separately. Rebuild their shared submission order
+  // after navigation and anchor against loaded history, not the old voice cursor.
+  pending.sort((a, b) => (a.localOrder ?? 0) - (b.localOrder ?? 0));
+  for (const item of pending) if (item.localOrder != null) delete item.afterCursor;
   return timeline(rows, pending);
 }
 
