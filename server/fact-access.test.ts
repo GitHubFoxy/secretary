@@ -334,6 +334,8 @@ test('Память · начало и конец без пунктуации, з
     for(const text of ['Запомни не делай так больше','не делай так больше никогда запомни','вот это запомни','Запомни предыдущую реплику','Запомни это навсегда','запомни']){
       expect(api.preview(peer,text)).toMatchObject({clarify:true});
     }
+    api.rememberInput(peer,'Первый факт. Второй факт.');
+    expect(api.preview(peer,'Запомни это')).toMatchObject({clarify:true});
     api.rememberInput(peer,'Мне удобны короткие ответы');
     expect(api.preview(peer,'Это запомни')?.value).toBe('Мне удобны короткие ответы');
     expect(api.preview(peer,'не запускай обновление ночью запомни')?.value).toBe('не запускай обновление ночью');

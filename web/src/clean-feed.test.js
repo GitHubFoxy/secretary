@@ -206,7 +206,7 @@ test('виджет Host остаётся рядом с ответом один �
 });
 
 test('Ок только для принятой просьбы до ответа, без дубля после ACK и истории', () => {
-  const local = {kind:'user',key:'a',acknowledged:true};
+  const local = {kind:'preparing',key:'a',acknowledged:true};
   const user = row('user',{clientMessageId:'a'});
   const show = (rows,id='a',connected=true) => withAcceptance(rows,id,connected).map(m=>m.text);
   expect(show(feed([], [local]), null)).not.toContain('Ок');

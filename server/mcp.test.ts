@@ -3095,6 +3095,39 @@ for (const mode of [true,false]) test('Кадры меню изолирован�
   expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
 });
 
+test('memory_propose · обрыв WebSocket до вызова инструмента не считается доставкой', async () => {
+  const {sessions,server,calls,callTool}=setup();
+  servers.push(server);
+  const closed=Promise.withResolvers<void>();
+  const live=Bun.serve({
+    hostname:'127.0.0.1', port:0,
+    fetch(req, socket) { if (!socket.upgrade(req)) return new Response(null,{status:400}); },
+    websocket:{
+      message(ws) {
+        const peer=(message:object)=>{ ws.send(JSON.stringify(message)); };
+        ws.data=peer;
+        sessions.get(1).send('Предложи запись в память',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+        calls[0].start();
+        ws.send('accepted');
+      },
+      close(ws) {
+        sessions.facts.ownerMemory.disconnect(ws.data as (m:object)=>void,'demo');
+        closed.resolve();
+      },
+    },
+  });
+  const client=new WebSocket('ws://127.0.0.1:'+live.port);
+  try {
+    client.onopen=()=>client.send('start');
+    client.onmessage=()=>client.close();
+    await closed.promise;
+    const result=await callTool(1,'memory_propose',{text:'Синтетический факт'});
+    expect(result.isError).toBe(true);
+    expect(result.data).toContain('Карточка не отправлена');
+    expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { client.close(); live.stop(true); calls[0]?.end(true); }
+});
+
 test('memory_propose · только текущая явная просьба владельца, без записи и повторов',async()=>{
   const {sessions,server,calls,callTool,rpc}=setup();
   servers.push(server);

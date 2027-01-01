@@ -43,10 +43,12 @@ export class OwnerMemory {
   private previous=new WeakMap<Peer,Previous>();
   private latest=new WeakMap<Peer,{key:string;version:number;until:number;callId?:string}>();
   private edits=new WeakMap<Peer,Edit>();
+  private closed=new WeakSet<Peer>();
   private disconnected=new Map<string,{device:string; edit:Edit}>();
   constructor(private access:FactAccess) {}
 
   disconnect(peer:Peer,device:string) {
+    this.closed.add(peer);
     const edit=this.edits.get(peer);
     if (!edit || edit.callId || edit.signal || edit.until<=Date.now()) return;
     this.edits.delete(peer);
@@ -101,6 +103,7 @@ export class OwnerMemory {
 
   // Text selected in chat is data. Never interpret it as a command, key or reference.
   selected(peer:Peer,input:unknown) {
+    if(this.closed.has(peer)) throw Error('Связь с вкладкой потеряна. Карточка не отправлена.');
     if(typeof input!=='string' || !safe(input.trim())) throw Error('Выберите один короткий факт без цитат и секретов.');
     return this.prepare(peer,input,{action:'literal',body:input.trim()});
   }
@@ -136,6 +139,7 @@ export class OwnerMemory {
     if(cmd.action==='save' && /^(?:это|это навсегда|мо[её] последнее сообщение)$/iu.test(body)) {
       if(!previous || previous.callId!==callId || previous.epoch!==this.access.afterEvent(1) || previous.until<Date.now())
         return clarify();
+      if (/[.!?;]\s+/u.test(previous.text)) return clarify();
       body=previous.text;
       literal=true;
     }

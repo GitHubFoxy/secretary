@@ -133,7 +133,7 @@ export function retainCleanSend(sessionId, selected, experimental, connected) {
 export function withAcceptance(rows, liveId, connected) {
   const last = rows.at(-1);
   if (!connected || !last?.key || last.key !== liveId || last.error || last.uncertain) return rows;
-  const accepted = last.cleanLocal ? last.acknowledged && ['user','voice'].includes(last.kind)
+  const accepted = last.cleanLocal ? last.acknowledged && ['preparing','user','voice'].includes(last.kind)
     : last.kind === 'user';
   return accepted ? [...rows, {kind:'activity', key:'accepted:'+last.key, text:'Ок'}] : rows;
 }
