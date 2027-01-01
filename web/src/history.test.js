@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { uniqueMessages, deliveryRows, receiveMessage, mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
+import { createSendOrder, uniqueMessages, deliveryRows, receiveMessage, mergeHistory, insertVoices, mergeApprovals, isNewLiveMessage } from './history.js';
 
 const messages = (...ids) => ids.map(cursor => ({cursor, text:`сообщение ${cursor}`}));
 
@@ -154,4 +154,27 @@ test('устаревшая страница и live не снимают подт
   expect(mergeHistory([user, agent], page, 2).messages).toEqual([user, agent]);
   expect(receiveMessage([agent], page[1])).toEqual([agent]);
   expect(receiveMessage([page[0]], user)).toEqual([user]);
+});
+
+test('обычная лента сохраняет порядок текста и голоса при позднем ACK после смены чата', () => {
+  const order = createSendOrder();
+  const old = {kind:'agent', key:'old', cursor:10};
+  const text = {kind:'preparing', id:'A', key:'A', localOrder:1};
+  const voice = {kind:'voice', key:'B', afterCursor:10, localOrder:2};
+  const echo = (key,cursor) => ({kind:'user', key, clientMessageId:key, cursor});
+  const show = (history, local, queue=[]) => {
+    const accepted = new Set(history.map(m=>m.clientMessageId));
+    const rows = insertVoices(history, local.filter(m=>m.kind==='voice'), accepted);
+    rows.push(...deliveryRows(accepted, queue, local.filter(m=>m.kind==='preparing')));
+    return order(1, rows, local, true).map(m=>m.key);
+  };
+  expect(show([old], [text])).toEqual(['old','A']);
+  expect(show([old], [voice,text])).toEqual(['old','A','B']);
+  expect(order(2, [old], [], true)).toEqual([old]);
+  order(1, [], [], false);
+  expect(show([old], [voice], [{clientMessageId:'A'}])).toEqual(['old','A','B']);
+  expect(show([old,echo('A',11)], [voice])).toEqual(['old','A','B']);
+  expect(show([old,echo('A',11),echo('B',12)], [])).toEqual(['old','A','B']);
+  expect(show([old], [voice,{...text,localOrder:3}])).toEqual(['old','B','A']);
+  expect(show([old,echo('B',11)], [{...text,localOrder:3}])).toEqual(['old','B','A']);
 });
