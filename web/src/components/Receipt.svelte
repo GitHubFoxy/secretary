@@ -7,7 +7,15 @@
   const exact = $derived(status.at == null ? '' : new Date(status.at).toLocaleString('ru-RU'));
 </script>
 
+{#snippet menu()}
+  {#if onmemory}
+    <button type="button" class="min-h-8 min-w-10 rounded-lg text-neutral-400 hover:bg-white/10"
+      aria-label="Меню сообщения" aria-expanded={expanded} onclick={() => expanded = !expanded}>•••</button>
+  {/if}
+{/snippet}
+
 <div class="flex w-fit items-center">
+  {#if status.outgoing}{@render menu()}{/if}
   <button type="button" class="inline-flex min-h-8 min-w-14 cursor-pointer items-center justify-center gap-0.5 rounded-md px-1 text-[10px] tabular-nums text-neutral-400 hover:bg-white/10"
     aria-expanded={expanded} aria-label={[status.label, exact].filter(Boolean).join(' · ')} onclick={() => expanded = !expanded}>
     {#if status.time != null}
@@ -21,10 +29,7 @@
       {/if}
     </svg>
   </button>
-  {#if onmemory}
-    <button type="button" class="min-h-8 min-w-10 rounded-lg text-neutral-400 hover:bg-white/10"
-      aria-label="Меню сообщения" aria-expanded={expanded} onclick={() => expanded = !expanded}>•••</button>
-  {/if}
+  {#if !status.outgoing}{@render menu()}{/if}
 </div>
 {#if expanded}
   <div class="w-fit max-w-full rounded-xl border border-neutral-800 bg-neutral-900 px-3 py-2 text-xs leading-5 text-neutral-300">

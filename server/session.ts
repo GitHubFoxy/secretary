@@ -1355,7 +1355,7 @@ export class Session {
     }
     const acceptAndroid = this.androidDiscovery && !claim.recovering && !substitute ? grant : undefined;
     const frames = !!acceptAndroid?.frames;
-    const close = () => { turn.inbox.bind(null); this.clearPreview(turn); };
+    const close = () => { turn.inbox.seal(); this.clearPreview(turn); };
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
@@ -1583,7 +1583,7 @@ export class Session {
           const codexEnd = event.method === 'turn/completed';
           const terminal = turn.limit || codexEnd || ['result','opencode_result','agy_result'].includes(event.type) ||
             (event.method === 'item/completed' && event.params?.item?.phase === 'final_answer');
-          if (terminal) turn.inbox.bind(null);
+          if (terminal) turn.inbox.seal();
           if (codexEnd) codexFinal = false;
           const answer = classifyAnswer(event);
           const internal = answer && (turn.replies || (compact && experimentalMode) || sent.has(answer.text.trim()) || repeatedIntro(turn, answer.text));
