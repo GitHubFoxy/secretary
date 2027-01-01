@@ -247,6 +247,7 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
+    this.get(SECRETARY_ID).ownerReplies.drain();
     this.reports.restore();
     this.jobs.restore();
   }
@@ -521,6 +522,8 @@ export class Sessions {
     }
   }
 
+  private notificationRetry?:ReturnType<typeof setTimeout>;
+
   private publishReplies(cursors: number[]) {
     this.publishReadState();
     // A later cursor must never overtake a failed or still delayed notification.
@@ -532,7 +535,16 @@ export class Sessions {
         if (item) await this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item}, undefined, since);
         this.pendingNotifications.delete(cursor);
       }
-    }).catch(error => console.error('Reply notification failed', error));
+    }).catch(error => {
+      console.error('Reply notification failed',error);
+      if(!this.notificationRetry) {
+        this.notificationRetry=setTimeout(()=>{
+          this.notificationRetry=undefined;
+          if(this.pendingNotifications.size) this.publishReplies([]);
+        },1500);
+        this.notificationRetry.unref();
+      }
+    });
   }
 
   private attach(row: SessionRow) {

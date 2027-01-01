@@ -304,9 +304,9 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
 
 // Share the allow-list between live messages and replay. Leave agent context and journals intact.
 export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
-  if (event.type === 'owner_response_status' && event.clientMessageIds?.length)
+  if (event.type === 'owner_response_status' && event.failed && event.clientMessageIds?.length)
     return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
-      text:event.failed ? 'Не удалось получить ответ' : 'Ответ не отправлен в чат'};
+      text:'Не удалось получить ответ'};
   if (!message || event.callId || event.liveTranscript || event.summaryPilot || event.voice ||
       event.service || event.delegationIntro) return null;
   switch (message.kind) {
@@ -316,10 +316,10 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
       break;
     case 'agent':
       if (message.service || message.progress) return null;
-      if (event.type === 'owner_reply' && ['failure','fallback'].includes(event.replySource) &&
+      if (event.type === 'owner_reply' && event.replySource === 'failure' &&
           event.clientMessageIds?.length) {
         return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
-          text:event.replySource === 'failure' ? 'Не удалось передать поручение' : 'Ответ не отправлен в чат'};
+          text:'Не удалось передать поручение'};
       }
       if (event.type === 'agent_files' && message.files?.length)
         return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};

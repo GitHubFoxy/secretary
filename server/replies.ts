@@ -147,7 +147,13 @@ export async function publishUnread(db: Database, event: {type: 'secretary_reply
 
 // A final event alone is not proof that the harness accepted and completed the turn.
 export function restoreReplies(db: Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS confirmed_replies (
+  db.exec(`CREATE TABLE IF NOT EXISTS owner_reply_outbox (
+    id TEXT PRIMARY KEY, running INTEGER, text TEXT, cursor INTEGER UNIQUE, CHECK ((text IS NULL) != (cursor IS NULL))
+  );
+  CREATE TRIGGER IF NOT EXISTS forget_owner_reply AFTER DELETE ON events BEGIN
+    DELETE FROM owner_reply_outbox WHERE cursor=OLD.rowid;
+  END;
+  CREATE TABLE IF NOT EXISTS confirmed_replies (
     cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, seen INTEGER NOT NULL
   );
   CREATE TRIGGER IF NOT EXISTS delete_confirmed_reply AFTER DELETE ON events BEGIN
