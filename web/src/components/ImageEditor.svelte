@@ -172,7 +172,7 @@
       drag = null;
       group = null;
       if (!moved && event.type === 'pointerup') {
-        if (hit) input.focus();
+        if (hit) focusText();
         else newText(start);
       }
       return;
@@ -208,6 +208,12 @@
     selected = { ...position, text: '', size: shortSide * 0.08,
       color: colors.Белый, font: 'sans-serif', style: 'outline' };
     await tick();
+    focusText();
+  }
+
+  function focusText() {
+    // Android скрывает клавиатуру по «Назад», оставляя фокус в поле.
+    input?.blur();
     input?.focus();
   }
 
@@ -316,6 +322,10 @@
           <div class="row">
             <textarea rows="2" bind:this={input} aria-label="Надпись" placeholder="Введите текст" value={selected.text}
               oninput={e => updateText({ text: e.target.value }, input)} onblur={() => group = null}></textarea>
+            <button type="button" class="finish-text" aria-label="Завершить ввод"
+              onpointerdown={e => e.preventDefault()} onclick={() => input.blur()}>
+              <svg viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+            </button>
             <button type="button" aria-label="Добавить надпись" title="Добавить надпись" onclick={() => newText()}>Т+</button>
             <button type="button" aria-label="Удалить надпись" title="Удалить надпись" disabled={!box}
               onclick={() => { change(selected, null); newText(); redraw(); }}>
@@ -346,7 +356,7 @@
         <button type="button" aria-label="Перо" title="Перо" aria-pressed={tool === 'pen'} onclick={() => chooseTool('pen')}>
           <svg viewBox="0 0 24 24" class="pen"><path d="M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4"/></svg>
         </button>
-        <button type="button" aria-label="Текст" title="Текст" aria-pressed={tool === 'text'} onclick={() => selected ? input.focus() : newText()}>Т</button>
+        <button type="button" aria-label="Текст" title="Текст" aria-pressed={tool === 'text'} onclick={() => selected ? focusText() : newText()}>Т</button>
         <button type="button" aria-label="Перемещение"  title="Перемещение" aria-pressed={tool === 'pan'} onclick={() => chooseTool('pan')}>
           <svg viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>
         </button>
@@ -399,4 +409,12 @@
   input { flex: 1; min-width: 56px; accent-color: white; }
   i { width: 24px; height: 24px; border-radius: 50%; border: 1px solid #ffffff55; }
   [aria-pressed=true] i { outline: 2px solid white; outline-offset: 2px; }
+  .finish-text { display: none; }
+  @media (max-height: 480px) {
+    footer:has(textarea:focus) {
+      padding-bottom: 6px;
+      .row:not(:first-child), .row button:not(.finish-text), fieldset:not(.text-tools) { display: none; }
+      .finish-text { display: grid; }
+    }
+  }
 </style>
