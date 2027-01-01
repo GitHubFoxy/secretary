@@ -1,3 +1,5 @@
+import { runningRevision } from './update-receipt';
+import { symlinkSync } from 'node:fs';
 import { test, expect } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,18 +29,22 @@ test('Host после штатного завершения и потери си
     } finally { host.kill(); await host.exited; }
   }
   try {
+    const revision=runningRevision();
+    symlinkSync(Bun.which('git')!,join(home,'git'));
     prepareWatch(db);
     for(const id of [1,2]) db.run("INSERT INTO sessions(id,folder,harness,model,status) VALUES(?,?,'codex','model','idle')",[id,id===1?root:home]);
     db.run("INSERT INTO request_steps(id,session,kind,state,created) VALUES(100,1,'request','silent',0)");
     db.run("INSERT INTO request_steps(id,session,kind,created,parent) VALUES(101,2,'send',0,100)");
     db.run("UPDATE request_steps SET state='accepted',turn_id=id WHERE id=101");
     db.run("UPDATE assignment_watch SET phase='waiting'");
-    db.run('INSERT INTO update_wait(step,ticket) VALUES(101,?)',[ticket]);
+    db.run('INSERT INTO update_wait(step,ticket,revision) VALUES(101,?,?)',[ticket,revision]);
     finishStep(db,101,'silent',undefined,'NO_REPLY');
     await boot(0);
     await boot(0);
     // Installer commits while Host is offline. No live notification can arrive.
-    const receipt=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket],{cwd:home,env});
+    const wrong=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,'b'.repeat(40)],{cwd:home,env});
+    expect(wrong.exitCode).not.toBe(0);
+    const receipt=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
     expect(receipt.exitCode).toBe(0);
     await boot(1);
     await boot(1);

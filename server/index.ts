@@ -1,3 +1,4 @@
+import {observeUpdate} from './update-receipt';
 import {ProtocolDevices,realGrantFile} from './protocol-devices';
 import {DeviceActions} from './device-actions';
 import { knowledgeAccess } from './knowledge';
@@ -461,7 +462,7 @@ const appsChanged = () => publish({ type: 'apps_changed' });
 serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: camera.request });
 servePreview();
 sessions.resumePending();
-db.run('UPDATE update_wait SET restarted=1 WHERE restarted=0');
+observeUpdate(db);
 sessions.schedules.tick();
 reconcileAssignments(sessions);
 setInterval(() => {

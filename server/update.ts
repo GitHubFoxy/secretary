@@ -1,6 +1,6 @@
 import { recordUpdate } from './update-receipt';
 import { Database } from 'bun:sqlite';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { writeFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,6 +35,7 @@ try {
   run('tar', '-xzf', join(staging, 'secretary.tar.gz'), '-C', release);
   for (const file of ['server/index.ts', 'web/dist/index.html', 'secretary', 'server/update.ts'])
     if (!existsSync(join(release, file))) throw new Error(`В релизе нет ${file}`);
+  writeFileSync(join(release,'.release-sha256'),hash,{flag:'wx'});
   run('systemctl', '--user', 'stop', 'secretary.service');
   stopped = true;
   mkdirSync(backup);
@@ -59,7 +60,7 @@ try {
     const path = join(folder, 'releases', name);
     if (path !== previous && path !== release) rmSync(path, { recursive: true, force: true });
   }
-  if (ticket) recordUpdate([ticket]);
+  if (ticket) recordUpdate(ticket,hash);
   console.log('\nОбновление завершено.');
 } catch (error) {
   console.error('Ошибка обновления:', error);
