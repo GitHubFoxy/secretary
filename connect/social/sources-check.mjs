@@ -5,6 +5,7 @@ import {sources} from '../../server/social/sources.js';
 const {chromium} = await import(process.env.PLAYWRIGHT || 'playwright-core');
 const origin = 'https://host.invalid';
 const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium',
+  ignoreDefaultArgs:['--disable-back-forward-cache'],
   args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
 let profile;
 try {
@@ -73,9 +74,26 @@ try {
   page.setDefaultTimeout(6000);
   const click = (id,name)=>page.locator(id).getByRole('button',{name,exact:true}).click();
   const status = (id,text)=>page.locator(id+' p').filter({hasText:text}).waitFor();
+  const second = async (id,op)=>{
+    const body = JSON.stringify({id,op});
+    const response = await handler(new Request(origin+'/api/connect/sources',{method:'POST',
+      headers:{origin,'content-type':'application/json','content-length':String(body.length)},body}),'other-device');
+    return response.json();
+  };
   await peer.goto(origin+'/connect');
   await peer.locator('#x[data-status="disconnected"]').waitFor();
   await page.goto(origin+'/connect');
+  await page.evaluate(()=>window.addEventListener('pageshow',event=>{
+    if (event.persisted) document.body.dataset.restored = 'yes';
+  }));
+  await click('#x','Подключить');
+  await page.getByText('Allow fixture').waitFor();
+  assert.equal((await second('x','revoke')).status,'disconnected');
+  await page.evaluate(()=>history.back());
+  await page.locator('body[data-restored="yes"]').waitFor();
+  await page.locator('#x[data-status="disconnected"] button:enabled').waitFor();
+  assert.deepEqual(calls,[]);
+  console.log('PASS OAuth Back: BFCache restored, remote revoke observed, reconnect enabled');
   await click('#youtube','Подключить');
   await status('#youtube','Войдите');
   await click('#youtube','Проверить');
@@ -96,12 +114,6 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({path:'connect-'+width+'.png',fullPage:true});
   }
-  const second = async (id,op)=>{
-    const body = JSON.stringify({id,op});
-    const response = await handler(new Request(origin+'/api/connect/sources',{method:'POST',
-      headers:{origin,'content-type':'application/json','content-length':String(body.length)},body}),'other-device');
-    return response.json();
-  };
   assert.deepEqual((await second('x','state')).x,{status:'other_device'});
   assert.deepEqual(await second('x','check'),{status:'other_device'});
   assert.deepEqual(await second('youtube','check'),{status:'other_device'});
