@@ -6239,3 +6239,87 @@ test('сжатие Specialist при нехватке памяти показы�
   expect(chatPage(db,s.id).messages.filter(m=>m.kind === 'error')).toMatchObject([{resourceNotice:true}]);
   expect(calls).toHaveLength(2);
 });
+
+async function automaticReports(count:number) {
+  const env=setup();
+  const {sessions,calls,create,db}=env;
+  const secretary=sessions.get(1);
+  secretary.send('MAIN',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  calls[0].start();
+  const root=secretary.requestSource!;
+  const specialists=[];
+  for (let i=0;i<count;i++) {
+    const specialist=await create();
+    specialists.push(specialist);
+    sessions.sendToSpecialist(specialist.id,'TASK '+i,{delegated:true,parent:root,mode:'follow_up',clientMessageId:crypto.randomUUID()});
+    await tick();
+    calls[i+1].start();
+  }
+  expect(db.query('SELECT count(*) FROM assignment_watch WHERE root=?').values(root)).toEqual([[count]]);
+  return {...env,secretary,root,specialists};
+}
+
+test('steer: совместимые события до финала — автоматические отчёты Worker → Specialist → Secretary',async()=>{
+  const {secretary,sessions,root,specialists,create,calls,db}=await automaticReports(5);
+  const worker=await create({parentId:specialists[0].id});
+  const received:string[][]=[[],[]];
+  const ack=Promise.withResolvers<'accepted'>();
+  for (const index of [0,1]) calls[index].options.onSteer!(async(text,dispatch)=>{
+    dispatch(); received[index].push(text);
+    if (!index && received[index].length===1) return ack.promise;
+    return 'accepted';
+  });
+  worker.sendDelegated('WORK','follow_up',crypto.randomUUID(),false,false,specialists[0].workerAssignment);
+  await tick();
+  calls[6].start(); calls[6].answer('WORKER-RESULT'); await tick();
+  expect(received[1]).toHaveLength(1);
+  expect(received[1][0]).toContain('WORKER-RESULT');
+  expect(received[0]).toEqual([]);
+  expect(calls[1].options.interrupt.aborted).toBe(false);
+  for (let i=1;i<=5;i++) { calls[i].answer('SPECIALIST-'+i); await tick(); }
+  expect(received[0]).toHaveLength(1);
+  ack.resolve('accepted'); await tick();
+  expect(received[0]).toHaveLength(5);
+  received[0].forEach((text,i)=>expect(text).toContain('SPECIALIST-'+(i+1)));
+  expect(received[0].join('')).not.toContain('WORKER-RESULT');
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  expect(secretary.requestSource).toBe(root);
+  expect(db.query("SELECT count(*) FROM request_steps WHERE kind='report' AND session=1 AND turn_id=? AND state='accepted'").values(root)).toEqual([[5]]);
+  calls[0].answer('DONE'); await tick();
+  expect(calls).toHaveLength(7);
+  expect(pending(db)).toBe(0);
+  const restored=setup(Database.deserialize(db.serialize()));
+  restored.sessions.resumePending(); await tick();
+  expect(restored.calls).toHaveLength(0);
+});
+
+for (const scenario of ['lost','cancel','other']) test('steer: совместимые события до финала — защита отчёта '+scenario,async()=>{
+  const {secretary,calls,db}=await automaticReports(1);
+  let current=calls[0];
+  if (scenario==='other') {
+    current.answer('NO_REPLY'); await tick();
+    secretary.send('OTHER',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+    await tick(); current=calls[2]; current.start();
+  }
+  let sent=0;
+  current.options.onSteer!(async(_,dispatch)=>{
+    if (scenario==='cancel') db.run("UPDATE assignment_watch SET phase='cancelled'");
+    dispatch(); sent++;
+    throw Error('ACK lost');
+  });
+  calls[1].answer('RESULT'); await tick();
+  expect(sent).toBe(scenario==='lost'?1:0);
+  if (scenario==='lost') {
+    expect(db.query("SELECT state FROM request_steps WHERE kind='report'").values()).toEqual([['unknown']]);
+    current.answer('DONE'); await tick();
+    const restored=setup(Database.deserialize(db.serialize()));
+    restored.sessions.resumePending(); await tick();
+    expect(restored.calls).toHaveLength(0);
+  } else {
+    current.answer('NO_REPLY'); await tick();
+    if (scenario==='other') {
+      expect(calls[3].text).toContain('RESULT');
+      calls[3].start(); calls[3].answer('DONE'); await tick();
+    } else expect(calls).toHaveLength(2);
+  }
+});

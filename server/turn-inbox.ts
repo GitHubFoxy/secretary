@@ -32,9 +32,12 @@ export class TurnInbox {
 
   constructor(private queue: MessageQueue, private route: ReportRoute, private turnId?:number) {}
 
+  private compatible(item: Message) {
+    return this.queue.canSteer(item, this.turnId, this.latest);
+  }
+
   offer(item: Message) {
-    // Protected transfers need their own dispatch check and step, even during an active turn.
-    if (this.closed || item.assignmentTask) return;
+    if (this.closed || !this.compatible(item)) return;
     // Only non-private parent reports can cross into a delegated turn.
     if (item.route !== this.route && (item.plainMessage || item.route !== ReportRoute.Parent || this.route !== ReportRoute.Secretary)) return;
     this.waiting.add(item);
@@ -83,6 +86,8 @@ export class TurnInbox {
         const reply = channel(harnessText(batch), () => {
           if (this.closed || !batch.every(message => this.queue.has(message)) || this.channel !== channel || this.dispatched)
             throw new Error('Ход уже завершён');
+          // Ownership, cancellation or the active request may change while waiting for the channel.
+          if (!this.compatible(item)) throw new Error('Поручение больше не относится к этому ходу');
           this.queue.inFlight(batch);
           this.dispatched = batch;
         }, item.ownerInput || item.ownerPriority ? late : undefined, item.images);
