@@ -16,7 +16,7 @@
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
-  import { insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
+  import { createSendOrder, insertVoices, mergeApprovals, receiveMessage, deliveryRows, uniqueMessages } from './history.js';
   import { createHistoryLoader } from './history-loader.js';
   import { shouldReloadNotes } from './notes.js';
   import { createInterruptFeedback } from './interrupt-feedback.js';
@@ -472,6 +472,7 @@
   // navigation because another message may leave the pending queue while away.
   let cleanTimeline = createCleanTimeline();
   let localOrder = 0;
+  let sendOrder = createSendOrder();
   let restoredChecks = [];
   let uploadScope, receiptLookup = false, idempotentChat = false;
   async function lookupReceipt(id, clientMessageId) {
@@ -880,6 +881,7 @@
       if (historyHost !== msg.replyHost) {
         rejectedApprovals = new Set();
         cleanTimeline = createCleanTimeline();
+        sendOrder = createSendOrder();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -1395,13 +1397,13 @@
   ];
   $: messages = waitingForMode ? [] : clean ? withAcceptance(
     cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
-    acceptedRequest, connected) : [
+    acceptedRequest, connected) : sendOrder(selected, [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
     ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:groupedHistory.some(m => m.live), pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
-  ];
+  ], local, historyLoaded);
   $: retriesToCancel = clean ? cancellableRetries(queue, messages, current?.switchOffer) : [];
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
