@@ -20,10 +20,12 @@ test.skipIf(process.env.WORKER_ISOLATION_TEST !== '1')('Worker: OOM дочерн
   const sibling = worker('setsid sleep 60 & echo ready; wait');
   try {
     expect((await sibling.child.stdout.getReader().read()).done).toBe(false);
-    const probe = worker('cat /proc/self/cgroup','specialist');
-    const path = await new Response(probe.child.stdout).text();
-    await probe.close();
-    expect(path).toContain('.service/workers/');
+    for (const context of [{mcpRole:'specialist' as const}, {assignmentCheck:true}]) {
+      const probe = spawnHarness(['/bin/cat','/proc/self/cgroup'],process.cwd(),{...options,...context});
+      const path = await new Response(probe.child.stdout).text();
+      await probe.close();
+      expect(path).toContain('.service/workers/');
+    }
     for (const role of ['worker','specialist'] as const) {
       const heavy = worker('python3 -I -c "a=bytearray(300*1024**2)" & wait',role);
       await heavy.child.exited;
