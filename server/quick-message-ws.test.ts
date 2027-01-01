@@ -222,10 +222,9 @@ test('Отозванный WS исключён из рассылки до пер
   try {
     const owner=await app.connect();
     await owner.next(e=>e.type==='hello');
-    const token='d'.repeat(64);
+    const token=app.desktop;
     const hash=createHash('sha256').update(token).digest('hex');
     const auth=new Database(join(app.root,'auth.sqlite'));
-    auth.run('INSERT INTO devices VALUES (?)',[hash]);
     const client=await app.connect(token);
     await client.next(e=>e.type==='approvals');
     const closed=Promise.withResolvers<number>();
