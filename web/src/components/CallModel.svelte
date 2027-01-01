@@ -1,5 +1,5 @@
 <script>
-  import { isChat, nativeOnly, supportsRoute, callLabel } from '../call-route.js';
+  import { selectRoute, isChat, nativeOnly, supportsRoute, callLabel } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
   import CallPicker from './CallPicker.svelte';
   import VoicePreview from './VoicePreview.svelte';
@@ -39,13 +39,17 @@
       if (id?.llm?.startsWith('voice-pag/')) details.push('PAG на Host сохраняет запросы и ответы.');
       if (!confirm([...details, isChat(id) ? 'Озвучка · Piper на Host' : 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
     }
-    const previous = model && typeof id !== typeof model ? {id:model, voice} : other;
-    onchoose({id, voice:nextVoice, other:previous});
+    onchoose(selectRoute(route,id,nextVoice));
   }
 
-  function enableMode(useCascade) {
-    if (other && useCascade !== cascade && !missing) return choose(other.id, other.voice);
-    if (!useCascade) return select('direct', direct[0].id);
+  function enableDirect(useChat) {
+    const saved = [other,route.alternate].find(item => typeof item?.id === 'string' && isChat(item.id) === useChat);
+    if (saved && supportsRoute(catalog,saved.id,saved.voice)) return choose(saved.id,saved.voice);
+    select('direct', (useChat ? inputs : direct)[0].id);
+  }
+
+  function enableCascade() {
+    if (other && !missing) return choose(other.id, other.voice);
     if (!compact && cloud.llm[0].id.startsWith('voice-pag/') &&
         !confirm('Использовать PAG · ' + cloud.llm[0].name + '? PAG сохраняет запросы и ответы. Возможна оплата.')) return;
     const tts = cloud.tts[0];
@@ -94,11 +98,11 @@
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
       <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || (!cascade && !chat && !!model) || (cascade && missing)}
-        onclick={() => enableMode(false)}>Native</button>
+        onclick={() => enableDirect(false)}>Native</button>
       <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
-        onclick={() => enableMode(true)}>Cascade</button>
+        onclick={() => enableCascade()}>Cascade</button>
       <button class="col-span-2" aria-pressed={!!chat && available} disabled={disabled || !inputs.length || (chat && available)}
-        onclick={() => select('direct',inputs[0].id)}>Голосовой чат с Secretary</button>
+        onclick={() => enableDirect(true)}>Голосовой чат с Secretary</button>
     </div>
     {#if missing && (compact || (cascade ? direct.length : canCascade))}
       <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Текущий режим сохранён. Другой вариант можно выбрать после звонка.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
@@ -125,19 +129,19 @@
       <p>ASR распознаёт речь, LLM отвечает, выбранный TTS озвучивает разговор и одобренные ответы Secretary.</p>
     {:else if chat}
       <p>{model === 'secretary-local' ? 'Речь распознаёт Host.' : 'Аудио получает выбранный сервис распознавания.'} Отвечает основной чат Secretary. Озвучивает Piper на Host.</p>
+    {:else if engine?.voices.length === 1 && voice === 'default'}
+      <p>Live получает аудио и отвечает встроенным голосом. Передача поручений и ответов требует согласия. После новой реплики или закрытия запроса Live поздний ответ останется в чате.</p>
     {:else}
       <p>Модель получает аудио и отвечает своим голосом. Для поручений и передачи ответов Secretary требуется согласие.</p>
     {/if}
-    {#if compact && !available && cascade}
-      {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
-      {@render selector('Озвучка (TTS)', 'tts', cloud.tts, model.tts)}
-      {#if engine}{@render selector('Голос', 'voice', voices(engine), voice)}{/if}
-    {/if}
-    {#if !compact && cascade}
+    {#if cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
     {/if}
     {@render selector(modelLabel, cascade ? 'llm' : 'direct', models, current)}
-    {#if compact && !cascade && engine}
+    {#if compact && cascade}
+      {@render selector('Озвучка (TTS)', 'tts', cloud.tts, model.tts)}
+    {/if}
+    {#if compact && engine}
       {@render selector('Голос', 'voice', voices(engine), voice)}
     {/if}
     {#if !compact}

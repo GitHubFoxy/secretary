@@ -155,6 +155,7 @@ export class Cascade {
     this.ids.add(id);
     this.resetInput();
     this.discardUntilCommit = false;
+    this.nextReport();
   }
 
   private tooLong() {
@@ -167,6 +168,7 @@ export class Cascade {
     if (this.discardUntilCommit) return;
     if (!this.input) {
       this.cancelResponse();
+      this.handoff?.interrupt();
       this.bridge.interruptAndroid();
       const input = this.input = this.providers.openAsr(this.model.asr);
       this.inputDeadline = setTimeout(()=>this.tooLong(),asrLimitMs);
@@ -201,6 +203,7 @@ export class Cascade {
       this.discardUntilCommit = false;
       this.ids.add(id);
       this.event({kind:'done',turnId:id});
+      this.nextReport();
       return;
     }
     const input = this.input;
@@ -253,7 +256,7 @@ export class Cascade {
       if (this.submit || this.handoff) {
         this.recent=[];
         this.delegated=true;
-        if(this.handoff) this.handoff.request(user,r.id);
+        if(this.handoff) this.handoff.request(user,r.id,record);
         else this.submit!(user,r.id);
         return this.done(r);
       }

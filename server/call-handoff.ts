@@ -2,38 +2,55 @@ import type {Decision} from './live-bridge';
 import type {Submit} from './call-conversation';
 import {sensitive} from './voice-context';
 
-type Offer = {token:string;action:'handoff'|'speak';text:string;accept:()=>void};
+type Offer = {token:string;action:'handoff'|'speak';text:string;accept:()=>void;reject:()=>void};
 
-// A model can propose a turn but never choose its text or authorize its execution.
-// Only this stream holds the return address and the one-use consent tokens.
+// A model can propose a turn but never choose its text or authorize execution.
 export class CallHandoff {
   private offers:Offer[]=[];
   private closed=false;
+  private expiry?:ReturnType<typeof setTimeout>;
   constructor(private event:(event:object)=>void,private submit:Submit,
-    private speak:(text:string)=>void,private destination:string) {}
+    private speak:(text:string,id:string)=>void,private destination:string) {}
 
-  request(text:string,id:string) {
-    this.offer('handoff',text,()=>this.submit(text,id));
+  request(text:string,id:string,reject:()=>void) {
+    this.interrupt();
+    this.offer('handoff',text,()=>this.submit(text,id),reject);
   }
 
-  result(text:string) {
+  result(text:string,id:string) {
     if(this.closed || !text.trim()) return;
     if(sensitive(text) || text.length>2000)
       return this.event({kind:'task',message:'Ответ содержит личные данные или слишком длинный. Откройте чат.'});
-    this.offer('speak',text,()=>this.speak(text));
+    this.offer('speak',text,()=>this.speak(text,id),()=>{});
   }
 
-  private offer(action:Offer['action'],text:string,accept:()=>void) {
+  private offer(action:Offer['action'],text:string,accept:()=>void,reject:()=>void) {
     if(this.closed || !text.trim()) return;
-    if(this.offers.length>=16) return this.event({kind:'task',message:'Слишком много запросов. Проверьте чат.'});
-    this.offers.push({token:crypto.randomUUID(),action,text,accept});
+    if(this.offers.length>=16) {
+      reject();
+      return this.event({kind:'task',message:'Слишком много запросов. Проверьте чат.'});
+    }
+    this.offers.push({token:crypto.randomUUID(),action,text,accept,reject});
     if(this.offers.length===1) this.show();
   }
 
   private show() {
+    clearTimeout(this.expiry);
     if(!this.offers.length) return;
     const {action,text,token}=this.offers[0];
+    this.expiry=setTimeout(()=>this.decide({token,action:'reject',task:0,text:''}),60000);
     this.event({kind:'proposal',action,text,token,destination:this.destination});
+  }
+
+  interrupt() {
+    const index=this.offers.findIndex(o=>o.action==='handoff');
+    if(index<0) return;
+    const [offer]=this.offers.splice(index,1);
+    if(!index) {
+      this.event({kind:'dismiss',token:offer.token});
+      this.show();
+    }
+    offer.reject();
   }
 
   decide(cmd:Decision) {
@@ -44,10 +61,12 @@ export class CallHandoff {
     this.event({kind:'dismiss',token:offer.token});
     this.show();
     if(cmd.action===offer.action) offer.accept();
+    else offer.reject();
   }
 
   close() {
     this.closed=true;
-    this.offers=[];
+    clearTimeout(this.expiry);
+    for(const offer of this.offers.splice(0)) offer.reject();
   }
 }

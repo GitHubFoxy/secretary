@@ -43,7 +43,7 @@ function* spokenParts(answer:string) {
 
 // Keep the return address in memory only. Normal chat history survives disconnection.
 export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;callId:string;streamId:string},
-  send:Send,reader?:Reader,externalReply?:(text:string)=>void) {
+  send:Send,reader?:Reader,externalReply?:(text:string,id:string)=>void) {
   const active=calls.requireActive(cmd,send);
   const control=new AbortController();
   const close=()=>control.abort();
@@ -54,7 +54,6 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
   let tail=Promise.resolve();
   function reply(text:string) {
     if(control.signal.aborted || !text.trim()) return;
-    if(externalReply) return externalReply(text);
     tail=tail.then(async()=>{
       if(control.signal.aborted) return;
       if(!reader) throw Error();
@@ -79,7 +78,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
     if(control.signal.aborted || !text.trim() || /^стоп[.!?…]*$/iu.test(text.trim())) return;
     try {
       const session=sessions.get(SECRETARY_ID);
-      const target=Object.assign(calls.target(cmd,send),{localReply:reply,signal:control.signal});
+      const target=Object.assign(calls.target(cmd,send),{localReply:externalReply ? (answer:string)=>{if(!control.signal.aborted) externalReply(answer,id);} : reply,signal:control.signal});
       session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}
   };
