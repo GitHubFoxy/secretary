@@ -388,3 +388,57 @@ test('Node Codex: фото только в своём ходе, без копи�
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
   expect(nodes.canSendImages(id)).toBe(false);
 });
+
+test('VM привязана к родителю, спит без потери маршрута и возобновляется по заданию', async()=>{
+  const {nodes,add,db}=fixture();
+  const {id}=await add('MacBook');
+  const frames:any[]=[];
+  const socket={send(data:string){frames.push(JSON.parse(data));return data.length},close(){}};
+  const send=(message:object)=>nodes.receive(id,socket,JSON.stringify(message));
+  const connect=()=>{
+    nodes.connect(id,socket);
+    send({type:'hello',platform:'darwin',home:'/Users/me',harnesses:['codex'],backgroundVM:true});
+  };
+  connect();
+  expect(nodes.list()[0].vmState).toBe('available');
+  nodes.configureVM(id,true);
+  expect(frames.at(-1)).toMatchObject({type:'configureVM',enabled:true});
+  const guest=nodes.list()[1];
+  expect(guest).toMatchObject({parentNodeId:id,name:'MacBook VM',home:'/workspace',platform:'linux'});
+  expect(()=>nodes.issue('MacBook VM')).toThrow();
+  expect(()=>nodes.configureVM(guest.id,true)).toThrow();
+  send({type:'vmStatus',state:'running'});
+  nodes.disconnect(id,socket);
+  expect(nodes.list()[1].online).toBe(false);
+  connect();
+  expect(frames.at(-1)).toMatchObject({type:'ready',backgroundVM:true});
+  expect(nodes.list()[1].online).toBe(false);
+  send({type:'vmStatus',state:'stopped'});
+  expect(nodes.list()[1]).toMatchObject({id:guest.id,online:true,vmState:'stopped'});
+  await nodes.prepareFolder(guest.id,'/workspace');
+  await expect(nodes.prepareFolder(guest.id,'/Users/me')).rejects.toThrow();
+  const turn=nodes.turn(guest.id,9,'codex')({
+    folder:'/workspace',model:'test',reasoning:null,resumeId:null,
+    interrupt:new AbortController().signal,stop:new AbortController().signal,
+    onAccepted(){},onDispatching(){},onSessionId(){},onEvent(){}
+  },'ps',[]);
+  const start=frames.at(-1);
+  expect(start).toMatchObject({type:'start',vm:true,text:'ps'});
+  expect(()=>nodes.configureVM(id,false)).toThrow();
+  send({type:'accepted',turnId:start.turnId,seq:1});
+  send({type:'finish',turnId:start.turnId,seq:2,ok:true});
+  expect(await turn).toBe(true);
+  nodes.configureVM(id,false);
+  send({type:'vmStatus',state:'error',error:'stop failed'});
+  expect(nodes.list()[1]).toMatchObject({vmState:'error',vmError:'stop failed'});
+  nodes.configureVM(id,false);
+  send({type:'vmStatus',state:'stopped'});
+  expect(nodes.list()[1].vmState).toBe('stopping');
+  send({type:'vmStatus',state:'disabled'});
+  expect(nodes.list()).toHaveLength(1);
+  nodes.configureVM(id,true);
+  expect(nodes.list()[1].id).toBe(guest.id);
+  nodes.revoke(id);
+  expect(nodes.list()).toHaveLength(0);
+  db.close();
+});

@@ -1,3 +1,4 @@
+import { BackgroundVM, supportedVM } from './vm';
 import { prepareFolder } from './new-folder';
 import { Database } from 'bun:sqlite';
 import { lstatSync, linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -77,7 +78,7 @@ async function pair(host: string, replace: boolean) {
   console.log(`Сопряжение завершено. Настройки сохранены в ${config}`);
 }
 
-export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, vm?: BackgroundVM) {
   const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
@@ -95,9 +96,12 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
     if (Date.now() >= deadline || ws.readyState !== WebSocket.OPEN) return close();
     try { ws.send(JSON.stringify(frame)); } catch { close(); }
   }
-  const turns = nodeTurns(executors, claim, send);
+  let enabled = false;
+  let configuring:Promise<void> | undefined;
+  const turns = nodeTurns(executors, claim, send, ()=>enabled ? vm : undefined);
+  const supported = !!vm && harnesses.includes('codex');
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', ...(supported?{backgroundVM:true}:{}), prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
@@ -106,11 +110,20 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
       if (!ready && frame.type !== 'ready') return close();
       if (frame.type === 'ready' || frame.type === 'ping') {
         if (ready && frame.type === 'ready') return close();
+        if (!ready && vm && supported) {
+          enabled = frame.backgroundVM===true;
+          vm.publish = send;
+          if (enabled) send(vm.snapshot());
+        }
         ready = true;
         deadline = Date.now() + timeout;
         clearTimeout(timer);
         timer = setTimeout(close, timeout);
         if (frame.type === 'ping') send({ type: 'pong' });
+      } else if (frame.type==='configureVM' && vm && supported) {
+        enabled=frame.enabled===true;
+        configuring = (enabled ? vm.use(async()=>{}) : vm.stop().then(()=>send({type:'vmStatus',state:'disabled'})))
+          .catch(()=>{}); // BackgroundVM publishes failures through vmStatus.
       } else if (frame.type === 'prepareFolder') {
         let ok=false;
         try { prepareFolder(frame.folder,frame.maxNew); ok=true; } catch {}
@@ -120,7 +133,8 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   };
   await disconnected.promise;
   signal.removeEventListener('abort', close);
-  await turns.shutdown();
+  if (vm) vm.publish=undefined;
+  await Promise.all([turns.shutdown(), configuring]);
   return ready;
 }
 
@@ -141,6 +155,10 @@ async function run(db: Database) {
   const url = host.replace(/^http/, 'ws') + '/node';
   const instance = crypto.randomUUID();
   const controller = new AbortController();
+  const vm = supportedVM(process.platform,process.arch) ? new BackgroundVM(process.platform==='win32'
+    ? (await import('./vm-windows')).windowsProvider : (await import('./vm-provider')).limaProvider) : undefined;
+  // A killed agent can leave its private hypervisor running without an idle timer.
+  if (vm) await vm.stop().catch(()=>{});
   const stop = () => controller.abort();
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
@@ -152,7 +170,7 @@ async function run(db: Database) {
     let backoff = 1000;
     while (!signal.aborted) {
       const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
-      if (await connect(executors, url, token, instance, claim, signal)) backoff = 1000;
+      if (await connect(executors, url, token, instance, claim, signal, vm)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;
@@ -162,6 +180,7 @@ async function run(db: Database) {
       backoff = Math.min(30000, backoff * 2);
     }
   } finally {
+    if (vm && vm.snapshot().state!=='stopped') await vm.stop().catch(()=>{});
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }

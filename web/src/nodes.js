@@ -3,7 +3,10 @@ export function machineInfo(nodeId, nodes, connected = true, revoked = []) {
   const node = nodes.find(n => n.id === nodeId);
   const former = !node && revoked.find(n => n.id === nodeId);
   const name = node?.name || former?.name || 'Машина';
-  const status = former ? 'Доступ отозван' : !node || !connected ? 'Статус неизвестен' : node.online ? 'В сети' : 'Не в сети';
+  const vmStatus = node?.parentNodeId && {checking:'Проверяем', stopping:'Останавливаем', running:'Работает', stopped:'Спит', starting:'Запускается', error:'Ошибка запуска'}[node.vmState];
+  const status = former ? 'Доступ отозван'
+    : !node || !connected ? 'Статус неизвестен'
+    : vmStatus || (node.online ? 'В сети' : 'Не в сети');
   return {name, label:`${name} · ${status}`};
 }
 

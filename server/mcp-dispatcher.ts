@@ -164,7 +164,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
     ],
     [
       'list',
-      lead ? 'Твои исполнители и принятые требования фичи с уточнениями.' : remote ? 'Показать своих Workers на этой Node.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes, ресурсы текущего Host (resources) и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
+      lead ? 'Твои исполнители и принятые требования фичи с уточнениями.' : remote ? 'Показать своих Workers и доступные машины.' : `Показать список ${targetGen} (id, имя, папка, harness, модель, статус, node_id), машины nodes, ресурсы текущего Host (resources) и доступные на этом Host модели с уровнями reasoning. Скрытые владельцем — завершённые — показываются только с hidden: true.`,
       { hidden: { type: 'boolean', description: 'Показать только скрытые владельцем' } },
       [],
       async ({ sessions, callerId, allowed, availableModels }: ToolContext, args: any) => {
@@ -183,9 +183,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         }
         const nodes = sessions.nodes;
         if (remote) {
-          const children = all.filter(s => s.node_id === nodeId).map(({ id, name, folder, harness, model, reasoning, status }) =>
-            ({ id, name, folder, harness, model, reasoning, status, node_id: nodeId }));
-          return { sessions: children, nodes: nodes.filter(n => n.id === nodeId), models: {} };
+          const children = all.map(({ id, name, folder, harness, model, reasoning, status, node_id }) =>
+            ({ id, name, folder, harness, model, reasoning, status, node_id }));
+          return { sessions: children, nodes: nodes.filter(n => n.id === nodeId || n.parentNodeId===nodeId), models: {} };
         }
         const [models, resources] = await Promise.all([
           availableModels(), hostResources(sessions.get(callerId).info.folder),
@@ -214,7 +214,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       'send',
       isSecretary
         ? specialistDelivery
-        : remote ? 'Создать Worker на своей Node по name или отправить сообщение своему Worker по id. Папка и настройки наследуются.'
+        : remote ? 'Создать Worker на своей Node или её VM по name или отправить сообщение своему Worker по id. Папка и настройки наследуются.'
         : 'Отправить задачу Worker. С id — пишет существующему (по умолчанию в очередь; immediate: true прерывает ход). Без id — создаёт нового Worker по name (folder необязателен, по умолчанию твоя папка; worktree: true создаёт отдельный worktree от HEAD без незакоммиченных файлов; harness, model, reasoning наследуются).',
       {
         message: { type: 'string', description: 'Текст задачи или сообщения' },
@@ -224,7 +224,7 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         immediate: { type: 'boolean', description: 'Совместимость без mode. true означает interrupt только с id, false — follow_up.' },
         name: { type: 'string', minLength: 1, description: isSecretary ? 'Короткое имя Specialist по области ответственности (например, Заметки, [Название проекта], Исследователь, Общий)' : 'Короткое имя Worker по сути задачи' },
         ...(!lead ? { folder: { type: 'string', description: isSecretary ? 'Рабочая папка (обязательно без id)' : 'Рабочая папка или путь к git worktree (по умолчанию твоя папка)' } } : {}),
-        ...(isSecretary ? { node: { type: 'string', description: 'Имя Node из list для нового Specialist. Без node используется Host.' } } : {}),
+        ...(!lead ? { node: { type: 'string', description: 'Имя машины из list для новой сессии. Без node используется текущая машина. Для VM папка /workspace.' } } : {}),
         ...(!isSecretary && !remote && !lead ? { group: { type:'boolean', description:'Только при создании с mode и UUID. Назначить Worker ответственным за фичу с правом создавать исполнителей одного уровня.' } } : {}),
         ...(!isSecretary && !remote ? { worktree: { type: 'boolean', description: 'Создать Worker в отдельном git worktree от текущего HEAD; без id и folder' } } : {}),
         harness: { type: 'string', enum: harnesses, description: 'Harness (по умолчанию — см. описание send)' },
@@ -251,8 +251,8 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         if (clientMessageId !== undefined && ((mode === undefined && (!isSecretary || args.id === undefined)) || typeof clientMessageId !== 'string' || !clientUuid.test(clientMessageId))) {
           throw new Error('Для clientMessageId нужны UUID v4 и mode');
         }
-        if ('nodeId' in args || 'node_id' in args || ('node' in args && (!isSecretary || args.id !== undefined))) {
-          throw new Error('Машину можно выбрать только по имени node для нового Specialist');
+        if ('nodeId' in args || 'node_id' in args || ('node' in args && (lead || args.id !== undefined || args.group || args.worktree))) {
+          throw new Error('Выберите node только для новой сессии без group и worktree');
         }
         if (remote && args.worktree) throw new Error('worktree недоступен на Node');
         if (args.worktree === true && (isSecretary || args.id !== undefined || args.folder !== undefined)) throw new Error('worktree доступен только для нового Worker без folder');
@@ -284,14 +284,15 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
         const caller = sessions.get(callerId).info;
         let destination = nodeId;
         if (args.node !== undefined) {
-          const matches = (sessions.nodes).filter(n => n.name === args.node);
+          const matches = (sessions.nodes).filter(n => n.name === args.node && (!remote || n.id===nodeId || n.parentNodeId===nodeId));
           if (matches.length !== 1) throw new Error('Укажите уникальное имя Node из list');
           destination = matches[0].id;
         }
         const folder = typeof args.folder === 'string' && args.folder.trim()
           ? args.folder.trim()
-          : (isSecretary ? '' : caller.folder);
-        if (!folder) throw new Error('Укажите folder для нового Specialist');
+          : (destination && sessions.nodes.find(n=>n.id===destination)?.parentNodeId ? '/workspace'
+             : isSecretary || destination!==nodeId ? '' : caller.folder);
+        if (!folder) throw new Error('Укажите folder для новой сессии');
         using reservation = sessions.reserveChild(callerId);
         if (clientMessageId) checkCreator(sessions, callerId, nodeId);
         const creation = clientMessageId ? sessions.creations.reserve(callerId, clientMessageId, args, independentVoice) : undefined;
@@ -668,7 +669,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     function resolveTarget(id: unknown, allowSelf = false) {
       const target = sessions.get(id);
       const nodeId = sessions.get(callerId).info.node_id;
-      if (nodeId !== null && target.info.node_id !== nodeId) throw new Error('Нет доступа к Session');
+      if (nodeId !== null && target.info.node_id !== nodeId && !sessions.nodes.some(n=>n.id===target.info.node_id && n.parentNodeId===nodeId)) throw new Error('Нет доступа к Session');
       if (!allowSelf && target.id === callerId) throw new Error('Нельзя выполнить это действие для самой себя');
       if (target.id === SECRETARY_ID && !allowSelf) throw new Error('Нельзя выполнить это действие для Secretary Agent');
       if (isSecretary ? !allowed.includes(target.id) : target.info.parent_id !== callerId) throw new Error('Нет доступа к чужой сессии');

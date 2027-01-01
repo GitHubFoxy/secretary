@@ -3434,3 +3434,16 @@ for (const source of ['exception','adapter','codex','guard']) for (const accepte
     expect(calls[3].text).toContain('Компиляция остановлена');
   });
 }
+
+test('Specialist с Host создаёт Worker в VM и продолжает по id, worktree остаётся на Host',async()=>{
+  const vm={id:'n/vm',parentNodeId:'n',name:'Mac VM',online:true,home:'/workspace',platform:'linux',harnesses:['codex']};
+  const {server,sessions,callTool}=setup(undefined,undefined,undefined,undefined,[vm]);
+  servers.push(server);
+  const parent=await sessions.create({folder:'/project',parentId:1,harness:'codex',model:'test',reasoning:null});
+  const task={name:'info',node:vm.name,message:'uname'};
+  expect((await callTool(parent.id,'send',{...task,worktree:true})).isError).toBe(true);
+  const result=await callTool(parent.id,'send',task);
+  expect(result.isError).not.toBe(true);
+  expect(sessions.get(result.data.id).info).toMatchObject({node_id:vm.id,folder:'/workspace',parent_id:parent.id});
+  expect((await callTool(parent.id,'send',{id:result.data.id,message:'ps'})).isError).not.toBe(true);
+});

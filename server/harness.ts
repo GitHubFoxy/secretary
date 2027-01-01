@@ -13,6 +13,7 @@ export type Steer = (text: string, onDispatching: () => void, onLateAcceptance?:
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
+  vmExec?: import('./vm').Provider['exec'];
   ephemeralFrames?: boolean;
   assignmentCheck?: boolean;
   allowCodexSkills?: boolean;

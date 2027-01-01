@@ -1,4 +1,5 @@
 <script>
+  import BackgroundCompute from './BackgroundCompute.svelte';
   import MachineSetupHint from './MachineSetupHint.svelte';
   import Icon from './Icon.svelte';
   import { machineLabel, pairingOrigin } from '../nodes.js';
@@ -45,11 +46,18 @@
           <p class="text-xs text-neutral-400">{node.platform} · {node.harnesses.join(', ') || 'Нет агентов'}</p>
           <code class="break-all text-xs text-neutral-500">{node.home}</code>
         </div>
-        <button class="text-red-400 disabled:opacity-40" disabled={busy || !connected} onclick={() => manage(node)}>Отозвать</button>
+        {#if node.parentNodeId}
+          <p class="w-full text-xs text-neutral-400">Запустится автоматически, когда поступит задача и компьютер будет в сети. Выключится через 10 минут простоя.</p>
+        {:else}
+          <button class="text-red-400 disabled:opacity-40" disabled={busy || !connected} onclick={() => manage(node)}>Отозвать</button>
+        {/if}
         {#if node.harnesses.length}
           <button class="btn w-full break-all" disabled={!connected || busy} onclick={() => onthread(node.id)}>Создать тред на {node.name}</button>
-        {:else}
+        {:else if !node.parentNodeId}
           <MachineSetupHint online={connected && node.online} />
+        {/if}
+        {#if !node.parentNodeId && node.vmState && node.harnesses.includes('codex')}
+          <BackgroundCompute {node} {request} {connected} />
         {/if}
       </div>
     {/each}
