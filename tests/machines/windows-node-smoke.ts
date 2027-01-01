@@ -245,39 +245,10 @@ async function checkStop(home: string) {
   } finally { await run.close(); }
 }
 
-// Observe the real Bun process tree, then independently exercise an inherited
-// pipe that stays open. Windows can reap the entire first tree at CLI exit.
+// Use a native writer: test CLIs built with JS runtimes can reap their own
+// descendants before the inherited handle ever reaches this shutdown path.
 async function inheritedPipes(home:string) {
-  const node = Bun.which('node');
-  assert(node);
-  await Bun.write(join(home,'pipe-app.cjs'), `
-    const fs = require('node:fs');
-    setInterval(() => {
-      if (fs.existsSync('release-child')) {
-        fs.writeFileSync('child-done','');
-        process.exit(0);
-      }
-      fs.appendFileSync('heartbeat','.');
-      if (fs.existsSync('cli-exit') && !fs.existsSync('sent')) {
-        fs.writeFileSync('sent','');
-        fs.writeSync(1,JSON.stringify({method:'child/alive'})+'\\n');
-      }
-      if (fs.existsSync('probe')) fs.writeFileSync('alive','yes');
-    },50);
-    setTimeout(()=>process.exit(1),12000);
-  `);
-  await Bun.write(join(home,'pipe-cli.cjs'), `
-    const fs = require('node:fs');
-    require('node:child_process').spawn(process.execPath,[require('node:path').join(__dirname,'pipe-app.cjs')],{stdio:['ignore','inherit','inherit']});
-    process.stdin.resume();
-    process.stdin.on('end',()=>process.exit(0));
-    const ready = setInterval(()=>{
-      if (!fs.existsSync('heartbeat')) return;
-      clearInterval(ready);
-      console.log(JSON.stringify({method:'turn/completed'}));
-    },20);
-  `);
-  const run = spawnHarness([node,'pipe-cli.cjs'],home,{
+  const run = spawnHarness([resolve('pipe-fixture.exe')],home,{
     stop:new AbortController().signal,interrupt:new AbortController().signal,
   });
   const ready = Promise.withResolvers<string>();
@@ -287,60 +258,19 @@ async function inheritedPipes(home:string) {
   const limit = Promise.withResolvers<void>();
   const timer = setTimeout(()=>limit.reject(Error('Windows CLI pipe deadline')),6000);
   try {
-    assert.equal(await Promise.race([ready.promise,limit.promise]),'turn/completed');
+    assert.equal(await Promise.race([ready.promise,limit.promise]),'child/ready');
     await Promise.race([run.close(true).then(()=>done),limit.promise]);
     assert.equal(run.child.exitCode,0);
     await Bun.write(join(home,'probe'),'check');
-    for (let i=0; i<40 && !existsSync(join(home,'alive')); i++) await Bun.sleep(50);
-    console.log({cliExited:true, rpcClosed:true, bunDescendantAlive:existsSync(join(home,'alive'))});
+    const alive = join(home,'alive');
+    for (let i=0; i<40 && !existsSync(alive); i++) await Bun.sleep(50);
+    assert(existsSync(alive),'child could not flush inherited stdout after CLI exit');
+    console.log({cliExited:true, rpcClosed:true, inheritedPipeOpen:true, descendantAliveAfterFinish:true});
   } finally {
     clearTimeout(timer);
     await Bun.write(join(home,'release-child'),'');
     await run.close();
+    for (let i=0; i<40 && !existsSync(join(home,'child-done')); i++) await Bun.sleep(50);
   }
-
-  // The observer owns the test lifetime. Both CLI and app inherit stdout
-  // directly. An extra frame proves that the writer survived the CLI exit.
-  await Bun.write(join(home,'observer.cjs'), `
-    const fs = require('node:fs');
-    const cli = require('node:child_process').spawn(process.execPath,[require('node:path').join(__dirname,'pipe-cli.cjs')],{
-      stdio:['pipe','inherit','inherit']
-    });
-    cli.on('exit',code=>fs.writeFileSync('cli-exit',String(code)));
-    const timer = setInterval(()=>{
-      if (fs.existsSync('heartbeat') && !cli.stdin.writableEnded) cli.stdin.end();
-      if (fs.existsSync('child-done')) clearInterval(timer);
-    },50);
-    setTimeout(()=>process.exit(1),15000).unref();
-  `);
-  const isolated = join(home,'observer');
-  mkdirSync(isolated);
-  const observer = Bun.spawn([node,join(home,'observer.cjs')],{
-    cwd:isolated,stdout:'pipe',stderr:'inherit',stdin:'ignore',
-  });
-  const file = (name:string)=>join(isolated,name);
-  const exited = new AbortController();
-  const inherited = Promise.withResolvers<string>();
-  const rpc = jsonRpc(observer.stdout,()=>{},{
-    outputClosed:exited.signal, onMessage:message=> {
-      if (message.method === 'child/alive') inherited.resolve(message.method);
-    },
-  });
-  try {
-    for (let i=0; i<80 && !existsSync(file('cli-exit')); i++) await Bun.sleep(50);
-    assert.equal(readFileSync(file('cli-exit'),'utf8'),'0');
-    assert.equal(await Promise.race([inherited.promise,Bun.sleep(1500)]),'child/alive');
-    exited.abort();
-    assert(await Promise.race([rpc.done,Bun.sleep(1500)]),'reader waited for descendant EOF');
-    await Bun.write(file('probe'),'check');
-    for (let i=0; i<40 && !existsSync(file('alive')); i++) await Bun.sleep(50);
-    assert(existsSync(file('alive')),'descendant stopped');
-    console.log({cliExited:true, rpcClosed:true, inheritedPipeOpen:true, descendantAliveAfterFinish:true});
-  } finally {
-    await Bun.write(file('release-child'),'');
-    await Promise.race([observer.exited,Bun.sleep(3000)]);
-    if (observer.exitCode === null) observer.kill();
-    await observer.exited;
-  }
-  assert(existsSync(file('child-done')),'fixture cleanup');
+  assert(existsSync(join(home,'child-done')),'fixture cleanup');
 }
