@@ -40,16 +40,35 @@ export function youtubeHistory(profile) {
   let current;
   async function readPage(task) {
     task.page = await context.newPage();
-    if (current !== task) return {status:'revoked'};
+    if (task.revoked) return {status:'revoked'};
     const response = await task.page.goto(historyURL,{waitUntil:'domcontentloaded',timeout:15000});
-    if (current !== task) return {status:'revoked'};
+    if (task.revoked) return {status:'revoked'};
     const url = new URL(task.page.url());
     if (url.origin === 'https://accounts.google.com') return {status:'login_required'};
     if (url.origin+url.pathname !== historyURL || !response?.ok()) return {status:'unexpected_page'};
     const result = await task.page.waitForFunction(snapshot,historyURL,{timeout:10000,polling:250});
     return result.jsonValue();
   }
+  // Share an in-flight close between read and revoke. Keep the handle on failure.
+  async function closeTab(task) {
+    if (!task.page) return 'cleanup_pending';
+    if (!task.closing) {
+      task.closing = (async()=>{
+        try {
+          await task.page.close();
+          return 'disconnected';
+        } catch {
+          return task.page.isClosed?.() ? 'disconnected' : 'cleanup_failed';
+        }
+      })();
+    }
+    const status = await task.closing;
+    task.failed = status === 'cleanup_failed';
+    if (!task.failed && current === task) current = undefined;
+    return status;
+  }
   async function read() {
+    if (current?.failed) return {status:'cleanup_failed'};
     if (!enabled) return {status:'disconnected'};
     if (current) return {status:'busy'};
     const task = {};
@@ -59,11 +78,11 @@ export function youtubeHistory(profile) {
       data = await readPage(task);
     } catch {
       data = {status:'unavailable'};
-    } finally {
-      await task.page?.close().catch(()=>{});
     }
-    if (current !== task) return {status:'revoked'};
-    current = undefined;
+    if (task.page) {
+      if (await closeTab(task) === 'cleanup_failed') return {status:'cleanup_failed'};
+    } else if (current === task) current = undefined;
+    if (task.revoked) return {status:'revoked'};
     return data;
   }
   async function check() {
@@ -77,9 +96,10 @@ export function youtubeHistory(profile) {
   async function revoke() {
     enabled = false;
     const task = current;
-    current = undefined;
-    await task?.page?.close().catch(()=>{});
-    return {status:'disconnected'};
+    if (!task) return {status:'disconnected'};
+    task.revoked = true;
+    if (task.failed) { task.failed = false; task.closing = undefined; }
+    return {status:await closeTab(task)};
   }
   return {connect,check,read,reconnect:connect,revoke};
 }

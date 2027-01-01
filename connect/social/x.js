@@ -10,8 +10,11 @@ export function xBookmarks({clientId,redirectUri,allowFreeRead,send=fetch}) {
   if (!clientId || redirect.protocol !== 'https:' || redirect.username || redirect.password ||
       redirect.search || redirect.hash || redirect.href !== redirectUri) throw Error('invalid_client');
   let pending, access, active;
+  // Aborting a token request cannot undo issuance at the provider.
+  let unconfirmed = false;
   function connect() {
     if (active || access) throw Error('disconnect_first');
+    if (unconfirmed) throw Error('remote_revocation_unconfirmed');
     const verifier = random();
     pending = {verifier,state:random(),expires:Date.now()+300000};
     const params = new URLSearchParams({
@@ -30,8 +33,11 @@ export function xBookmarks({clientId,redirectUri,allowFreeRead,send=fetch}) {
     return request('/oauth2/'+path,{method:'POST',body:new URLSearchParams({...params,client_id:clientId})},signal);
   }
   async function release(token) {
-    try { return (await post('revoke',{token,token_type_hint:'access_token'})).ok; }
-    catch { return false; }
+    unconfirmed = true;
+    try {
+      if ((await post('revoke',{token,token_type_hint:'access_token'})).ok) unconfirmed = false;
+    } catch { /* No confirmation from the provider. */ }
+    return !unconfirmed;
   }
   async function complete(callback) {
     let url;
@@ -44,22 +50,30 @@ export function xBookmarks({clientId,redirectUri,allowFreeRead,send=fetch}) {
     if (Date.now() >= attempt.expires || query.has('error') || query.getAll('code').length!==1 || !query.get('code'))
       return {status:'authorization_required'};
     const task = active = new AbortController();
+    unconfirmed = true;
     try {
       const response = await post('token',{grant_type:'authorization_code',code:query.get('code'),
         code_verifier:attempt.verifier,redirect_uri:redirectUri},task.signal);
-      if (!response.ok) return {status:'authorization_required'};
       const data = await response.json();
+      if (!response.ok) {
+        if ([400,401].includes(response.status) && typeof data?.error === 'string' && !data.access_token) {
+          unconfirmed = false;
+          return {status:'authorization_required'};
+        }
+        return {status:'local_only'};
+      }
       const token = data?.access_token;
-      if (typeof token !== 'string' || !token) return {status:'authorization_required'};
+      if (typeof token !== 'string' || !token) return {status:'local_only'};
       const granted = new Set(String(data.scope ?? scopes.join(' ')).split(' '));
       if (active !== task || String(data.token_type).toLowerCase() !== 'bearer' ||
           granted.size !== scopes.length || !scopes.every(scope=>granted.has(scope))) {
         if (!await release(token)) return {status:'local_only'};
         return {status:active === task ? 'invalid_grant' : 'revoked'};
       }
+      unconfirmed = false;
       access = token;
       return {status:'authorized'};
-    } catch { return {status:active === task ? 'unavailable' : 'revoked'}; }
+    } catch { return {status:'local_only'}; }
     finally { if (active === task) active = undefined; }
   }
   async function read() {
@@ -105,7 +119,8 @@ export function xBookmarks({clientId,redirectUri,allowFreeRead,send=fetch}) {
     active = undefined;
     const token = access;
     access = undefined;
-    return {status:!token || await release(token) ? 'disconnected' : 'local_only'};
+    if (token) await release(token);
+    return {status:unconfirmed ? 'local_only' : 'disconnected'};
   }
   async function reconnect() {
     const result = await revoke();

@@ -114,7 +114,7 @@ test('YouTube rejects shared profiles and closes a late tab without navigation',
   expect((await adapter.read()).status).toBe('disconnected');
   const pending=adapter.connect();
   expect((await adapter.read()).status).toBe('busy');
-  await adapter.revoke();
+  expect((await adapter.revoke()).status).toBe('cleanup_pending');
   let closed=false;
   delayed.resolve({close:async()=>{closed=true;}});
   expect((await pending).status).toBe('revoked');
@@ -126,9 +126,10 @@ test('X late token after revoke is discarded and sent only to revocation endpoin
   const late=Promise.withResolvers();
   replies.push(late.promise,new Response());
   const pending=adapter.complete(callback(adapter.connect()));
-  await adapter.revoke();
+  expect((await adapter.revoke()).status).toBe('local_only');
   late.resolve(Response.json({token_type:'bearer',access_token:'late-fixture'}));
   expect(await pending).toEqual({status:'revoked'});
+  expect((await adapter.revoke()).status).toBe('disconnected');
   expect(calls.at(-1).url).toBe('https://api.x.com/2/oauth2/revoke');
   expect(calls.at(-1).options.body.get('token')).toBe('late-fixture');
   expect((await adapter.check()).status).toBe('authorization_required');
@@ -148,4 +149,72 @@ test('YouTube revoke while closing a tab suppresses stale history',async()=>{
   closed.resolve();
   await revoke;
   expect(await check).toEqual({status:'revoked',count:0});
+});
+
+test('X lost token response never confirms remote revoke or permits silent reconnect',async()=>{
+  const {adapter,replies,callback,calls}=setup();
+  const response=Promise.withResolvers();
+  replies.push(response.promise);
+  const exchange=adapter.complete(callback(adapter.connect()));
+  const revoked=await adapter.revoke();
+  response.reject(Error('response lost after issuance'));
+  const outcome=await exchange;
+  expect(revoked.status).toBe('local_only');
+  expect(outcome.status).toBe('local_only');
+  expect((await adapter.revoke()).status).toBe('local_only');
+  await expect(adapter.reconnect()).rejects.toThrow('remote_revocation_unconfirmed');
+  expect((await adapter.read()).status).toBe('authorization_required');
+  expect(calls).toHaveLength(1);
+});
+
+test('X interrupted token body before revoke also leaves remote status uncertain',async()=>{
+  const {adapter,replies,callback}=setup();
+  replies.push(new Response('{'));
+  expect((await adapter.complete(callback(adapter.connect()))).status).toBe('local_only');
+  expect((await adapter.revoke()).status).toBe('local_only');
+});
+
+test('YouTube reports a failed close and retries only the retained tab on revoke',async()=>{
+  let opened=0,attempts=0;
+  const page={
+    goto:async()=>({ok:()=>true}),url:()=> 'https://www.youtube.com/feed/history',
+    waitForFunction:async()=>({jsonValue:async()=>({status:'ready',items:[{title:'fixture'}]})}),
+    close:async()=>{if (++attempts<3) throw Error('close failed');}
+  };
+  const adapter=youtubeHistory({...profile,context:{newPage:async()=>{opened++;return page;}}});
+  expect(await adapter.connect()).toEqual({status:'cleanup_failed',count:0});
+  expect((await adapter.read()).status).toBe('cleanup_failed');
+  expect((await adapter.revoke()).status).toBe('cleanup_failed');
+  expect((await adapter.revoke()).status).toBe('disconnected');
+  expect((await adapter.revoke()).status).toBe('disconnected');
+  expect(attempts).toBe(3);
+  expect(opened).toBe(1);
+});
+
+test('YouTube read and concurrent revoke share a failed close and retry once',async()=>{
+  const closing=Promise.withResolvers(), result=Promise.withResolvers();
+  let attempts=0;
+  const page={
+    goto:async()=>({ok:()=>true}),url:()=> 'https://www.youtube.com/feed/history',
+    waitForFunction:async()=>({jsonValue:async()=>({status:'ready',items:[{title:'fixture'}]})}),
+    close:async()=>{if (++attempts===1) {closing.resolve();await result.promise;}}
+  };
+  const adapter=youtubeHistory({...profile,context:{newPage:async()=>page}});
+  const read=adapter.connect();
+  await closing.promise;
+  const revoke=adapter.revoke();
+  result.reject(Error('synthetic close failure'));
+  expect(await revoke).toEqual({status:'cleanup_failed'});
+  expect(await read).toEqual({status:'cleanup_failed',count:0});
+  expect(attempts).toBe(1);
+  expect(await adapter.revoke()).toEqual({status:'disconnected'});
+  expect(attempts).toBe(2);
+});
+
+test('X explicit OAuth rejection allows a fresh attempt',async()=>{
+  const {adapter,replies,callback}=setup();
+  replies.push(Response.json({error:'invalid_grant'},{status:400}));
+  expect((await adapter.complete(callback(adapter.connect()))).status).toBe('authorization_required');
+  expect((await adapter.revoke()).status).toBe('disconnected');
+  expect(await adapter.reconnect()).toStartWith('https://x.com/');
 });
