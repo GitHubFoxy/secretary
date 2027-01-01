@@ -43,13 +43,17 @@ export class TurnInbox {
 
   bind(channel: Steer | null, supportsImages = false) {
     this.supportsImages = supportsImages;
-    if (!channel) this.closed = true;
-    else this.channel = channel;
+    // Node can announce another sender for the same accepted turn.
+    this.channel = channel ?? undefined;
     this.pump();
   }
 
-  async close() {
+  seal() {
     this.closed = true;
+  }
+
+  async close() {
+    this.seal();
     await this.sending;
   }
 
@@ -61,7 +65,7 @@ export class TurnInbox {
     let batch: Message[] = [];
     this.sending = Promise.resolve().then(async () => {
       // A higher priority waiting item may have arrived since pump was scheduled.
-      if (this.closed || this.queue.peekWaiting(this.waiting) !== item) return;
+      if (this.closed || this.channel !== channel || this.queue.peekWaiting(this.waiting) !== item) return;
       batch = this.queue.steerBatch(item, this.waiting);
       for (const message of batch) this.waiting.delete(message);
       this.queue.begin(batch);
