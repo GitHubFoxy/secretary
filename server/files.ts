@@ -6,7 +6,7 @@ import { secretaryFolder } from './config';
 
 const maxSize = 100 * 1024 * 1024;
 const fileIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-export type FileAttachment = { file: true; id: string; name: string; size: number; type: string };
+export type FileAttachment = { file: true; caption?: string; id: string; name: string; size: number; type: string };
 
 function safeName(name: string) {
   let safe = name.split(/[\\/]/).pop()!.replace(/\.\./g, '').replace(/[\x00-\x1f\x7f]/g, '').trim();
@@ -72,7 +72,7 @@ async function checksum(file:Blob) {
 }
 
 // A file the agent shows the owner is copied, so later edits to the original do not change the chat.
-export async function storeFile(path: string, root = secretaryFolder): Promise<FileAttachment> {
+function describeFile(path: string): FileAttachment {
   const name = safeName(basename(path));
   if ([basename(path), name].some(value => /\.csv$/i.test(value))) {
     throw new Error('Владельцу нельзя отправлять CSV. Покажи таблицу в сообщении.');
@@ -80,10 +80,30 @@ export async function storeFile(path: string, root = secretaryFolder): Promise<F
   let stat;
   try { stat = statSync(path); } catch { throw new Error(`Файл не найден: ${path}`); }
   if (!stat.isFile()) throw new Error(`Это не файл: ${path}`);
-  const file: FileAttachment = { file:true, id:randomUUID(), name, size:stat.size, type:Bun.file(path).type };
-  await mkdir(join(root, 'files', file.id), { recursive:true });
-  await copyFile(path, filePath(file, root));
-  return file;
+  return { file:true, id:randomUUID(), name, size:stat.size, type:Bun.file(path).type };
+}
+
+export async function storeFiles(items: {path:string; caption?:string}[], photosOnly:boolean, root = secretaryFolder) {
+  const files = items.map(({path, caption}) => {
+    const file = describeFile(path);
+    if (photosOnly && !file.type.startsWith('image/')) throw Error('В альбом можно добавить только изображения');
+    if (caption) file.caption = caption;
+    return file;
+  });
+  const created: string[] = [];
+  try {
+    await mkdir(join(root,'files'), {recursive:true});
+    for (const [index,file] of files.entries()) {
+      const dir = join(root,'files',file.id);
+      await mkdir(dir);
+      created.push(dir);
+      await copyFile(items[index].path, filePath(file,root));
+    }
+    return files;
+  } catch (error) {
+    await Promise.all(created.map(dir => rm(dir,{recursive:true,force:true})));
+    throw error;
+  }
 }
 
 export function validateFiles(value: unknown, root = secretaryFolder): FileAttachment[] {

@@ -1,4 +1,5 @@
 <script>
+  import { groupAlbums } from '../photo-albums.js';
   import { harnessCaption } from '../retry.js';
   import SwitchOffer from './SwitchOffer.svelte';
   import { chatOffers, offerKey } from '../model-switch.js';
@@ -302,7 +303,7 @@
         </section>
       {/if}
     {/if}
-    {#each messages as m (m.key)}
+    {#each groupAlbums(messages) as m (m.key)}
       {#if m.kind === 'call'}
         <CallRecord call={m} {loadTranscript} />
       {:else}
