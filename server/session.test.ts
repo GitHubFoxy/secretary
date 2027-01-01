@@ -5828,3 +5828,29 @@ for (const cancel of [true,false]) test('Сверка поручения А пр
   }
   expect(calls).toHaveLength(cancel ? 3 : 5);
 });
+
+for (const cancel of [true,false]) test('Старый отчёт привязывается к поручению до восстановления очереди, отмена '+cancel, async()=>{
+  const {db,sessions,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const report=crypto.randomUUID();
+  db.run('UPDATE request_steps SET report=? WHERE id=?',[report,step]);
+  const item=sessions.get(1).queue.add('Отчёт А',[],false,false,undefined,[],{origin:{kind:'report',report},mode:'steer'});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.assignmentTask','$.isolated') WHERE id=?",[item.id]);
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  const restored=setup(db);
+  const saved=db.query("SELECT json_extract(images,'$.assignmentTask'),json_extract(images,'$.isolated') FROM pending_messages WHERE id=?").values(item.id);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(cancel ? 0 : 1);
+  if (!cancel) {
+    const call=restored.calls[0];
+    expect(call.options.onSteer).toBeUndefined();
+    call.start();
+    expect(restored.sessions.get(1).requestSource).toBe(item.id);
+    call.answer('NO_REPLY');
+    await tick();
+  }
+  expect(saved).toEqual([[step,1]]);
+  expect(pending(db)).toBe(0);
+});
