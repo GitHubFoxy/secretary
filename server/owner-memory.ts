@@ -17,7 +17,7 @@ function parse(input:string) {
     if (/(?:^|[\s,])(?:не|говори|сказал[аи]?|написал[аи]?|сказать|напиши|повтори|произнеси|цитируй|слово|фраза|команда|попросил[аи]?|писал[аи]?)$/iu.test(body)) return;
     if (body && !/^запомни(?=$|[\s,:])/iu.test(body)) {
       if (/\?\s*$/u.test(input) || /^(?:как |переведи |объясни |он сказал|она сказала|в отч[её]те |цитата|пример:|\[)/iu.test(body)) return;
-      return {action:'save',body};
+      return {action:'save',body:body.split(/[.!?;]\s+/u).at(-1)!};
     }
   }
   const m=/^(запомни|сохрани в памяти|покажи (?:мою )?память|покажи[,]? что (?:ты )?запомнил|покажи (?:факты|записи) из памяти|что ты помнишь обо мне|забудь|удали из памяти|поправь в памяти|исправь в памяти|поправь(?= это на )|исправь(?= это на )|измени в памяти|отмени изменение памяти)(?=$|[\s,:])[, :]*(.*)$/isu.exec(text);
@@ -43,7 +43,29 @@ export class OwnerMemory {
   private previous=new WeakMap<Peer,Previous>();
   private latest=new WeakMap<Peer,{key:string;version:number;until:number;callId?:string}>();
   private edits=new WeakMap<Peer,Edit>();
+  private disconnected=new Map<string,{device:string; edit:Edit}>();
   constructor(private access:FactAccess) {}
+
+  disconnect(peer:Peer,device:string) {
+    const edit=this.edits.get(peer);
+    if (!edit || edit.callId || edit.signal || edit.until<=Date.now()) return;
+    this.edits.delete(peer);
+    this.disconnected.set(edit.token,{device,edit});
+    setTimeout(()=>this.disconnected.delete(edit.token),edit.until-Date.now()).unref();
+  }
+
+  restore(peer:Peer,device:string,token:string) {
+    const pending=this.disconnected.get(token);
+    if (!pending || pending.device!==device || this.edits.has(peer)) return;
+    const {edit}=pending;
+    this.disconnected.delete(token);
+    const {scope,epoch,facts}=this.access.ownerFacts();
+    const previous=facts.find(f=>norm(f.key)===norm(edit.key));
+    if (edit.until<=Date.now() || scope!==edit.scope || epoch!==edit.epoch ||
+        (previous?.version ?? 0)!==edit.version) return;
+    this.edits.set(peer,edit);
+    return {type:'ownerMemory',token,key:edit.key,value:edit.value,old:previous?.value,source:edit.source,until:edit.until};
+  }
 
   rememberInput(peer:Peer,text:string,callId?:string) {
     this.previous.delete(peer);
@@ -103,6 +125,7 @@ export class OwnerMemory {
     const clarify=()=>({clarify:true,message:'Что именно запомнить? Выберите нужное сообщение в чате или уточните правило.'});
     let literal=cmd.action==='literal';
     let body=literal ? cmd.body : cmd.body.replace(/^что\s+/iu,'');
+    if (cmd.action==='save' && safe(body)) body=body.split(/[.!?;]\s+/u,1)[0].trim();
     const recent=this.latest.get(peer);
     if(!literal && cmd.action!=='save' && /^это(?=$|\s)/iu.test(body)) {
       if(!recent || recent.callId!==callId || recent.until<Date.now() ||

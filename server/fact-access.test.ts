@@ -439,3 +439,26 @@ test('Навык · после отказа и перезапуска предл
     expect(a.sessions.approvals.skills.list()).toEqual([]);
   } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
 });
+
+test('Память · восстановление только на исходном устройстве и пока живо предложение',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{}, next=()=>{};
+  try {
+    const {token}=api.selected(peer,'Синтетическая запись');
+    api.disconnect(peer,'first');
+    expect(api.restore(next,'other',token!)).toBeUndefined();
+    expect(api.restore(next,'first',token!)?.value).toBe('Синтетическая запись');
+    expect(api.restore(peer,'first',token!)).toBeUndefined();
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+    api.decide(next,token!,false,markdown);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally {a.db.close();}
+});
+
+test('Память · содержимое предложения не попадает в журнал инструментов',async()=>{
+  const {MemoryEvents}=await import('./memory-events');
+  const events=new MemoryEvents();
+  const item={type:'mcpToolCall',tool:'memory_propose',arguments:{text:'Синтетическая запись'}};
+  expect(events.filter({params:{item}})).toBeUndefined();
+  expect(JSON.stringify(events.filter({params:{turn:{items:[item]}}}))).not.toContain('Синтетическая запись');
+  expect(events.filter({message:{content:[{type:'tool_use',id:'offer',name:'mcp__secretary__memory_propose',input:item.arguments}]}})).toBeUndefined();
+});

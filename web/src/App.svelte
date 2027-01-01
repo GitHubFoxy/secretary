@@ -108,6 +108,24 @@
 
   let chatOwnerCard;
 
+  function rememberCard(card) {
+    try {
+      if (card?.type === 'ownerMemory' && card.token) sessionStorage.setItem('memory-card:'+historyHost,card.token);
+      else sessionStorage.removeItem('memory-card:'+historyHost);
+    } catch {}
+  }
+  async function restoreCard() {
+    const epoch=connectionEpoch;
+    let token;
+    try { token=sessionStorage.getItem('memory-card:'+historyHost); } catch { return; }
+    if (!token) return;
+    try {
+      const {card}=await connection.request({type:'memoryRestore',token},10000);
+      if (epoch!==connectionEpoch || chatCard || hostChanged) return;
+      if (card?.token===token) chatCard=card;
+      else rememberCard(null);
+    } catch { /* Keep the token for reconnection. */ }
+  }
   function proposeMemory(text) {
     if (!canProposeMemory) return;
     chatCard = null;
@@ -782,6 +800,7 @@
         if (activeCall?.callId === msg.callId) memoryCard = msg;
       } else if (current?.secretary && (!activeCall || msg.type === 'ownerShortcut')) {
         chatCard = msg;
+        rememberCard(msg);
       }
       return;
     }
@@ -864,6 +883,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      restoreCard();
       geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
@@ -1659,7 +1679,7 @@
             {#key chatCard}
               <OwnerCard bind:this={chatOwnerCard}
                 onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
-                close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
+                close={() => { rememberCard(null); chatCard = null; }} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

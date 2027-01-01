@@ -269,18 +269,14 @@ export class Session {
     return turn.android.signal;
   }
 
-  get memoryOfferRequested() {
-    const items=this.turn?.items;
-    return items?.length===1 && this.memoryOffers.has(items[0]);
-  }
-
   proposeMemory(text:unknown) {
     const item=this.acceptedItem;
     const peer=item && this.memoryOffers.get(item);
     if (!peer || !item || this.id!==SECRETARY_ID || this.requestSource!==item.id || this.turn?.userInterrupt)
       throw Error('Нужна прямая просьба владельца предложить запись.');
-    this.memoryOffers.delete(item);
+    if (typeof text!=='string' || /[.!?;]\s+/u.test(text)) throw Error('Предложите один факт без контекста.');
     const card=this.facts.ownerMemory.selected(peer,text);
+    this.memoryOffers.delete(item);
     peer({type:'ownerMemory',...card});
     return {saved:false, message:card.message};
   }
@@ -736,14 +732,15 @@ export class Session {
       },
     });
     if(direct) this.facts.ownerMemory.rememberInput(direct,text,callId);
+    if (direct && message.ownerInput && !voice && !callId && !independentVoice &&
+        /^(?:пожалуйста[, ]+)?(?:(?:предложи|подготовь) (?:запись|карточку|факт) (?:в память|для памяти)|(?:можешь |прошу )запомнить|хочу,? чтобы ты запомнил|сохрани в память|добавь в память|внеси в память|[^\n]+[.!?]\s+запомни)(?=$|[\s,:.!?])/iu.test(text.trim()))
+      this.memoryOffers.set(message,direct);
     if(control)this.controls.set(message,control[2]);
     if (this.row.node_id === null && message.ownerInput &&
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) {
       const reserve = direct && typeof ownerInput === 'object'
         ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
-      if (direct && /^(?:пожалуйста[, ]+)?(?:предложи|подготовь) (?:запись|карточку) (?:в память|для памяти)(?: по (?:предыдущему (?:ответу|сообщению)|нашей беседе))?[.!]?$/iu.test(text.trim()))
-        this.memoryOffers.set(message,direct);
       if (direct && !reserve && !this.memoryOffers.has(message)) this.suggestionPeers.set(message,direct);
       this.direct.set(message,reserve);
     } else if (peer && typeof ownerInput === 'object') {
