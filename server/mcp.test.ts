@@ -3576,3 +3576,45 @@ test('Specialist с Host создаёт Worker в VM и продолжает п�
   expect(sessions.get(result.data.id).info).toMatchObject({node_id:vm.id,folder:'/workspace',parent_id:parent.id});
   expect((await callTool(parent.id,'send',{id:result.data.id,message:'ps'})).isError).not.toBe(true);
 });
+
+test('HTTP MCP: пять защищённых отчётов приходят ровно один раз до финала Secretary', async () => {
+  const {server, sessions, calls, db, callTool} = setup();
+  servers.push(server);
+  const secretary = sessions.get(1);
+  secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+  calls[0].start();
+  const root = secretary.requestSource!;
+  const live: string[] = [];
+  calls[0].options.onSteer!(async (text, dispatch) => {
+    dispatch();
+    live.push(text);
+    return 'accepted';
+  });
+  const steps: number[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const task = {...creationRequest(), name:'S'+i};
+    const result = await callTool(1, 'send', task);
+    expect(result.isError).toBe(false);
+    const {id, queueId} = result.data;
+    calls[i].start();
+    expect((await callTool(1, 'send', task)).data).toMatchObject({id, queueId});
+    expect(db.query('SELECT root,owner FROM assignment_watch WHERE step=?').values(queueId)).toEqual([[root,id]]);
+    steps.push(queueId);
+  }
+  for (let i = 1; i <= 5; i++) {
+    calls[i].answer('RESULT-'+i);
+    await Bun.sleep(0);
+  }
+  const receipts = db.query(`SELECT parent,turn_id,state FROM request_steps
+    WHERE session=1 AND kind='report' ORDER BY parent`);
+  expect(receipts.values().map(row => row[0])).toEqual(steps);
+  expect(live).toHaveLength(5);
+  live.forEach((text,i) => expect(text).toContain('RESULT-'+(i+1)));
+  expect(receipts.values()).toEqual(steps.map(step => [step,root,'accepted']));
+  expect(secretary.requestSource).toBe(root);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('DONE');
+  await Bun.sleep(0);
+  expect(calls).toHaveLength(6);
+  expect(receipts.values()).toEqual(steps.map(step => [step,root,'reported']));
+});
