@@ -34,6 +34,7 @@ import { selectHarnesses, type Harness } from './harnesses';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
+import { eventTime } from './event-archive';
 import { VoiceTools } from './voice-tools';
 import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
@@ -103,7 +104,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
-    const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
+    const time = cursor === undefined ? '' : eventTime(db, cursor) ?? '';
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (clean && event.type === 'agent_preview') return;
     if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});

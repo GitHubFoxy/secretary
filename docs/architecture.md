@@ -59,7 +59,7 @@ Android-приложение — оболочка Capacitor, которая за
 SQLite в `server/secretary.sqlite`:
 
 - `sessions` — Session: harness, модель, reasoning, папка, id сессии harness для resume, статус, родитель, имя, скрыта ли.
-- `events` — сырые события harness как есть, плюс события самого Secretary (`user`, `status`, `error`, `cancelled`, `delivery_uncertain`). Агенты читают их через MCP `read`, браузер — через `chat.ts`.
+- `events` — сырые события harness как есть, плюс события самого Secretary (`user`, `status`, `error`, `cancelled`, `delivery_uncertain`). Агенты читают их через MCP `read`, браузер — через `chat.ts`. Старые события можно явно перенести в сжатый архив по сессиям; серверные SQL-потребители читают live-строки и архив вместе, см. [sqlite-archive.md](sqlite-archive.md).
 - `pending_messages` — очередь сообщений, которые ещё не ушли в ход. Она переживает перезапуск.
 
 Коды сопряжения и токены устройств лежат отдельно, в `~/.secretary/auth.sqlite`.

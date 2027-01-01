@@ -7,6 +7,7 @@ import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
 import { writeEvent } from './database';
+import { eventRows, parseEventRow } from './event-archive';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
 
@@ -373,16 +374,21 @@ export class MessageQueue {
     this.release(batch);
   }
 
+  private latestReceipt(id: number) {
+    for (const row of eventRows(this.db, this.sessionId, { order: 'desc' })) {
+      const event = parseEventRow(row);
+      if (event?.queueId === id) return { event, cursor: row.rowid };
+    }
+  }
+
   status(id: number) {
     const item = this.items.find(m => m.id === id);
     if (item?.uncertain) return 'uncertain';
     if (item) return item.delivering ? 'dispatching' : 'queued';
-    const row = this.db.query<{type:string}, [number,number]>(
-      "SELECT json_extract(json,'$.type') AS type FROM events WHERE session_id=? AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1"
-    ).get(this.sessionId, id);
-    if (row?.type === 'user' || row?.type === 'steer_accepted') return 'accepted';
-    if (row?.type === 'delivery_uncertain') return 'uncertain';
-    if (row?.type === 'cancelled') return 'cancelled';
+    const type = this.latestReceipt(id)?.event.type;
+    if (type === 'user' || type === 'steer_accepted') return 'accepted';
+    if (type === 'delivery_uncertain') return 'uncertain';
+    if (type === 'cancelled') return 'cancelled';
   }
 
   inFlight(batch: Message[]) {
@@ -404,15 +410,14 @@ export class MessageQueue {
   confirmLateSteer(item: Message) {
     if (!(item.ownerInput || item.ownerPriority) || !item.clientMessageId || item.mode !== 'steer' || item.isolated) return;
     const original = this.db.transaction(() => {
-      const row = this.db.query(`SELECT rowid,json FROM events WHERE session_id=?
-        AND json_extract(json,'$.queueId')=? ORDER BY rowid DESC LIMIT 1`).get(this.sessionId,item.id) as {rowid:number;json:string}|null;
-      if (!row) return;
-      const event = JSON.parse(row.json);
+      const receipt = this.latestReceipt(item.id);
+      if (!receipt) return;
+      const { event } = receipt;
       if (event.type !== 'delivery_uncertain' || event.clientMessageId !== item.clientMessageId ||
           !this.db.query('SELECT 1 FROM message_receipts WHERE session_id=? AND id=? AND pending_id=?')
             .get(this.sessionId,item.clientMessageId,item.id)) return;
       writeEvent(this.db,this.sessionId,{type:'steer_accepted',queueId:item.id,clientMessageId:item.clientMessageId});
-      return {event,cursor:row.rowid};
+      return receipt;
     })();
     if (original) this.publish(original.event,original.cursor);
   }

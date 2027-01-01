@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { eventById, messageProofs, parseEventRow } from './event-archive';
 import type { Database } from 'bun:sqlite';
 import type { FileAttachment } from './files';
 import type { Image } from './images';
@@ -31,9 +32,10 @@ export function receivedQueueId(db: Database, session: number, id: string) {
 // rules out sending another copy, even when execution remains unknown.
 export function receivedMessage(db: Database, session: number, id: string) {
   if (receivedQueueId(db,session,id) !== undefined) return true;
-  return !!db.query(`SELECT 1 FROM events WHERE session_id=? AND instr(json,'"clientMessageId"')>0
-    AND json_valid(json) AND json_extract(json,'$.clientMessageId')=?
-    AND json_extract(json,'$.type') IN ('user','delivery_uncertain','cancelled') LIMIT 1`).get(session,id);
+  for (const event of messageProofs(db,session,id)) {
+    if (['user','delivery_uncertain','cancelled'].includes(event.type)) return true;
+  }
+  return false;
 }
 
 export function forgetReceipts(db: Database, session: number) {
@@ -85,15 +87,17 @@ export function cancelledPhotoRetry(db: Database, session: number, event: any) {
   // A busy chat adds a routing mode after hashing. Verify its provenance before
   // treating the cancellation as a retryable direct upload.
   if (event.mode && session !== SECRETARY_ID && event.personalChat !== true) return;
-  const receipt = db.query<{digest:string; mode:string|null}, [string,number,number,number]>(`
-    SELECT r.digest, json_extract(e.json,'$.mode') AS mode
+  const receipt = db.query<{digest:string; input:number|null}, [string,number,number,number]>(`
+    SELECT r.digest, s.input
     FROM message_receipts r LEFT JOIN request_steps s ON s.id=r.pending_id
-    LEFT JOIN events e ON e.rowid=s.input AND e.session_id=r.session_id
     WHERE r.id=? AND r.session_id=? AND r.pending_id=?
       AND ((s.session=r.session_id AND s.kind='request' AND s.state='cancelled')
         OR (r.session_id<>? AND s.id IS NULL))
   `).get(event.clientMessageId, session, event.queueId, SECRETARY_ID);
-  if (session === SECRETARY_ID && receipt?.mode !== (event.mode ?? null)) return;
+  if (session === SECRETARY_ID && receipt) {
+    const source = receipt.input == null ? null : eventById(db,receipt.input);
+    if (!source || source.session_id !== session || parseEventRow(source).mode !== event.mode) return;
+  }
   if (!receipt || receipt.digest !== messageDigest(event.text, event.images, event.files ?? [], false, false)) return;
   // One replacement across devices, even for old cancellations. Keep the wire
   // format expected by Session.send and let the normal receipt deduplicate it.

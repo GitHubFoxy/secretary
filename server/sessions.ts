@@ -1,4 +1,5 @@
 import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
+import {latestEvent} from './event-archive';
 import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import { newFolderLimit } from './new-folder';
@@ -318,8 +319,7 @@ export class Sessions {
     let after = this.facts.afterEvent(id);
     const role = this.mcpRole(row);
     if (role === 'lead' || role === 'recall') {
-      const reset = this.db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid>?
-        AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
+      const reset = latestEvent(this.db, id, 'context_reset', after);
       if (reset) after = reset.rowid;
     }
     return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);

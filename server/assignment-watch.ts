@@ -1,3 +1,4 @@
+import {eventById,parseEventRow} from './event-archive';
 import {agentAnswer} from './chat';
 import type {Database} from 'bun:sqlite';
 import type {Sessions} from './sessions';
@@ -160,14 +161,14 @@ export function canDispatch(db:Database,owner:number,task:number,message:number)
 
 // Resolve evidence at dispatch, after the forgetting boundary. Never persist a copy in the queue.
 export function checkEvidence(db:Database,owner:number,step:number,after:number) {
-  const row=db.query<{json:string|null;file:string|null},[number,number,number]>(`
-    SELECT e.json,t.file FROM assignment_watch w
+  const row=db.query<{result:number|null;file:string|null},[number,number]>(`
+    SELECT original.result,t.file FROM assignment_watch w
     JOIN request_steps original ON original.id=w.step
-    LEFT JOIN events e ON e.rowid=original.result AND e.session_id=w.owner AND e.rowid>?
     LEFT JOIN job_tests t ON t.id=w.checkpoint AND t.code=0
-    WHERE w.owner=? AND w.task=?`).get(after,owner,step);
+    WHERE w.owner=? AND w.task=?`).get(owner,step);
   if (!row) return;
-  const report=row.json && agentAnswer(JSON.parse(row.json));
+  const event = row.result && row.result > after ? eventById(db, row.result) : null;
+  const report = event?.session_id === owner ? agentAnswer(parseEventRow(event)) : undefined;
   return JSON.stringify({test:row.file,report:report?.slice(-2500)});
 }
 
