@@ -7,6 +7,33 @@ const { createInterface } = require('node:readline');
 
 const root = join(process.resourcesPath, 'runtime');
 const config = join(homedir(), '.secretary', 'node.json');
+const mac = process.platform === 'darwin';
+const harnesses = join(homedir(), '.secretary', 'desktop-harnesses');
+const firstRun = join(app.getPath('userData'), 'access-intro');
+let accessWindow;
+function accessSetup() {
+  if (accessWindow) return accessWindow.focus();
+  accessWindow = new BrowserWindow({width:540,height:580,
+    webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true}});
+  accessWindow.on('closed',()=>{ accessWindow = undefined; });
+  accessWindow.loadFile('access.html').then(()=>writeFileSync(firstRun, 'seen'));
+}
+
+ipcMain.handle('mac-access', (event, action)=>{
+  if (!mac || event.sender !== accessWindow?.webContents) return;
+  const {systemPreferences} = require('electron');
+  if (action === 'status') return {
+    access:systemPreferences.isTrustedAccessibilityClient(false),
+    screen:systemPreferences.getMediaAccessStatus('screen') === 'granted',
+  };
+  if (action === 'done') {
+    return accessWindow.close();
+  }
+  if (action === 'show') return shell.showItemInFolder(dirname(dirname(dirname(process.execPath))));
+  const pane = new Map([['disk','AllFiles'],['access','Accessibility'],['screen','ScreenCapture']]).get(action);
+  if (pane) return shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_'+pane);
+});
+
 const linux = process.platform === 'linux';
 const autostart = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'autostart', 'secretary-node.desktop');
 let tray, window, agent, quitting = false, status = 'Нет подключения';
@@ -29,6 +56,8 @@ function login(enabled) {
 
 function launch(args, input) {
   const env = {...process.env};
+  if (!env.SECRETARY_HARNESSES && existsSync(harnesses))
+    env.SECRETARY_HARNESSES = readFileSync(harnesses,'utf8').trim();
   if (process.platform !== 'win32') {
     env.PATH = [env.PATH, '/opt/homebrew/bin', '/usr/local/bin', join(homedir(),'.local/bin'),
       join(homedir(),'.bun/bin'), '/Applications/Codex.app/Contents/Resources'].filter(Boolean).join(delimiter);
@@ -57,6 +86,7 @@ function menu() {
       ...(!agent ? [{label:'Повторить подключение', click:start}] : []),
     ] : []),
     ...(!agent ? [{label:'Подключить компьютер…', click:pairWindow}] : []),
+    ...(mac ? [{label:'Разрешения macOS…',click:accessSetup}] : []),
     {type:'separator'},
     {label:'Запускать при входе',type:'checkbox',checked:login(),click:item=>{
       try { login(item.checked); } catch (error) { dialog.showErrorBox('Автозапуск',error.message); }
@@ -111,6 +141,7 @@ ipcMain.handle('pair', async (event,host,code)=>{
   try { login(true); } catch (e) { dialog.showErrorBox('Автозапуск',e.message); }
   window?.close();
   start();
+  if (mac) accessSetup();
   return '';
 });
 
@@ -129,7 +160,13 @@ else {
     const icon = nativeImage.createFromPath(join(root,'icon.png'));
     tray = new Tray(icon.resize({width:process.platform === 'darwin' ? 18 : 24}));
     menu();
-    if (existsSync(config)) start();
+    if (existsSync(config)) {
+      if (mac && !existsSync(firstRun)) {
+        try { if (!login()) login(true); } catch (e) { dialog.showErrorBox('Автозапуск',e.message); }
+        accessSetup();
+      }
+      start();
+    }
     else pairWindow();
   });
 }
