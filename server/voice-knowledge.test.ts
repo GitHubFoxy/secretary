@@ -130,7 +130,8 @@ for (const input of [question,'Почему небо голубое?','']) test(
   await Bun.sleep(0);
   f.ask(input);
   send('Запомни это');
-  expect(messages.at(-1)).toContain('Какой факт запомнить');
+  expect(messages.at(-1)).toContain('Что именно запомнить?');
+  expect(messages.at(-1)).not.toContain('синий');
 });
 
 test('После смены маршрута только явная ссылка на быстрый ответ возвращает проверенный источник',async()=>{
