@@ -5,14 +5,17 @@
   let { open, sessionId, secretary = false, connection, connected, revision, onclose, oncount, onbusy } = $props();
   let notes = $state([]), editing = $state(null), title = $state(''), text = $state('');
   let editingSession = null, loadGeneration = 0;
-  const autosave = createNoteAutosave({request: command => connection.request(command, 30000), onError: error => status = 'Не сохранено: ' + error.message, onBusy: busy => { onbusy(busy); if (!busy) status = ''; }});
+  let loading = $state(false), saving = $state(false), removing = $state([]);
+  const autosave = createNoteAutosave({request: command => connection.request(command, 30000), onError: error => status = 'Не сохранено: ' + error.message, onBusy: busy => { saving = busy; onbusy(busy); if (!busy) status = ''; }});
   let loadedKey = $state(''), minimized = $state(false);
   const scope = () => `${secretary ? 'all' : 'one'}:${sessionId}`;
-  async function load(id) {
+  async function load(id, countOnly) {
     const generation = ++loadGeneration;
+    loading = !countOnly;
     try {
-      const result = await connection.request({type:'notes', id});
+      const result = await connection.request({type:'notes', id, countOnly});
       if (id === sessionId && generation === loadGeneration) {
+        if (countOnly) return oncount(result.count ?? result.notes.length);
         notes = autosave.overlay(result.notes, id, secretary);
         oncount(notes.length);
         if (editing && !autosave.busy(editing)) {
@@ -24,19 +27,28 @@
     }
     // Before the socket reconnects the request fails at once; revision++ on reconnect reloads, so this error is not shown.
     catch (error) { if (generation === loadGeneration && !error.disconnected) status = error.message; }
+    finally { if (generation === loadGeneration) loading = false; }
   }
   let status = $state('');
   $effect(() => {
     if (sessionId != null) {
       revision;
-      if (loadedKey !== scope()) { autosave.flush(); editing = null; notes = autosave.overlay([], sessionId, secretary); loadedKey = scope(); }
-      load(sessionId);
+      if (untrack(() => loadedKey) !== scope()) { autosave.flush(); editing = null; notes = autosave.overlay([], sessionId, secretary); loadedKey = scope(); }
+      // A count refresh cannot validate old bodies after another client deletes a note.
+      if (!open) {
+        notes = autosave.overlay([], sessionId, secretary);
+        title = text = '';
+      }
+      load(sessionId, !open);
     }
   });
   $effect(() => { if (connected) untrack(() => autosave.flush()); });
   $effect(() => { if (!open) untrack(() => { back(); minimized = false; }); });
   function save() {
-    if (editing) autosave.change({type:'noteSave', id:editingSession, noteId:editing, text, title});
+    if (!editing) return;
+    autosave.change({type:'noteSave', id:editingSession, noteId:editing, text, title});
+    notes = autosave.overlay(notes, sessionId, secretary);
+    oncount(notes.length);
   }
   function change(field, event) {
     if (field === 'title') title = event.target.value;
@@ -56,9 +68,15 @@
     editing = note.id; editingSession = noteSessionId(note, sessionId);
     title = note.title ?? ''; text = note.text;
   }
-  function remove(note) {
+  async function remove(note) {
+    if (removing.includes(note.id)) return;
+    removing = [...removing, note.id];
     if (editing === note.id) editing = null;
-    autosave.remove({type:'noteDelete', id:noteSessionId(note, sessionId), noteId:note.id}).catch(error => status = error.message);
+    try {
+      await autosave.remove({type:'noteDelete', id:noteSessionId(note, sessionId), noteId:note.id});
+      notes = notes.filter(n => n.id !== note.id);
+    } catch (error) { status = error.message; }
+    finally { removing = removing.filter(id => id !== note.id); }
   }
 </script>
 <svelte:window onkeydown={(event) => { if (open && event.key === 'Escape') { event.stopPropagation(); close(); } }} />
@@ -75,9 +93,11 @@
         <button class="icon-btn" aria-label="Свернуть в пузырь" onclick={() => minimized = true}><Icon name="chevron" class="size-4" /></button>
         <button class="icon-btn" aria-label="Закрыть" onclick={close}><Icon name="close" class="size-4" /></button>
       </div>
+      {#if loading && !notes.length}<p role="status" class="px-3 text-xs text-neutral-400">Обновляем заметки…</p>{/if}
+      {#if saving || removing.length}<p role="status" class="px-3 text-xs text-neutral-400">{connected ? 'Сохраняем…' : 'Ждём подключения…'}</p>{/if}
       {#if status}<p class="px-3 text-sm text-red-400">{status} <button class="underline" onclick={() => { status = ''; autosave.flush(); }}>Повторить</button></p>{/if}
       <div class="max-h-[40%] shrink-0 overflow-y-auto py-1.5">
-        {#each notes as note (note.id)}
+        {#each notes.filter(n => !removing.includes(n.id)) as note (note.id)}
           <div class="mx-2 flex items-center gap-2 rounded-xl px-3 py-2 {editing === note.id ? 'bg-neutral-900' : ''}">
             <button class="min-w-0 flex-1 text-left" onclick={() => openNote(note)}>
               <span class="block truncate text-sm font-medium text-neutral-200">{noteTitle(note)}</span>

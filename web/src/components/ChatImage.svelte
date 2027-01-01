@@ -40,7 +40,7 @@
   <button type="button" class="{album ? 'w-[calc(50%-0.125rem)]' : 'block max-w-full'} cursor-zoom-in select-none rounded-lg" aria-label="Открыть изображение"
     onclick={() => { if (!viewing) open(); }} oncontextmenu={context}
     ontouchstart={begin} ontouchmove={cancel} ontouchend={end} ontouchcancel={cancel}>
-    <img class={album ? 'aspect-square w-full rounded-lg object-cover' : 'max-h-80 max-w-full rounded-lg'} draggable="false" {src} alt={name || 'Прикреплённое изображение'} onerror={() => failed = true} />
+    <img loading="lazy" decoding="async" class={album ? 'aspect-square w-full rounded-lg object-cover' : 'max-h-80 max-w-full rounded-lg'} draggable="false" {src} alt={name || 'Прикреплённое изображение'} onerror={() => failed = true} />
   </button>
   {#if overlay}<div class="absolute right-1 top-1">{@render overlay()}</div>{/if}
   {#if viewing}

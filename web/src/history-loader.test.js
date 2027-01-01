@@ -219,6 +219,66 @@ test('reset другой Session не переносит старую грани
   expect(requests[1].query).toEqual({type:'read', id:'b', before:200});
 });
 
+test('revalidate the same history but always take the new queue, forget version on reset', async () => {
+  const {view, loader, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({messages:rows(5), version:'v1', queue:[1]});
+  await open;
+  const sync = loader.sync();
+  expect(requests[1].query.pageVersion).toBe('v1');
+  requests[1].resolve({unchanged:true, version:'v1', queue:[2]});
+  await sync;
+  expect(view.messages).toEqual(rows(5));
+  expect(view.queue).toEqual([2]);
+  loader.reset();
+  const fresh = loader.open();
+  expect(requests[2].query.pageVersion).toBe('');
+  requests[2].resolve({messages:rows(6)});
+  await fresh;
+});
+
+test('reconstruct the validated suffix, refresh the queue and forget versions on Host change', async () => {
+  const {loader, view, requests} = setup();
+  const open = loader.open();
+  requests[0].resolve({version:'a1',messages:rows(1,4,8)});
+  await open;
+  const sync = loader.sync();
+  expect(requests[1].query.pageVersion).toBe('a1');
+  requests[1].resolve({base:'a1',keep:2,messages:rows(11),queue:['new'],version:'a2'});
+  await sync;
+  expect(view.messages).toEqual(rows(1,4,8,11));
+  expect(view.queue).toEqual(['new']);
+  loader.reset();
+  view.messages = [];
+  const other = loader.open();
+  expect(requests[2].query.pageVersion).toBe('');
+  requests[2].resolve({messages:rows(9)});
+  await other;
+  expect(view.messages).toEqual(rows(9));
+});
+
+test('returning to a Worker validates its own page and evicts old pages', async () => {
+  const {loader, view, requests} = setup();
+  async function visit(id, expected) {
+    view.id = id;
+    view.messages = [];
+    loader.reset(undefined,true);
+    const open = loader.open();
+    const request = requests.at(-1);
+    expect(request.query.pageVersion).toBe(expected);
+    expect(view.messages).toEqual([]);
+    request.resolve(expected ? {unchanged:true,version:id} : {messages:rows(id.charCodeAt(0)),version:id});
+    await open;
+    expect(view.messages).toEqual(rows(id.charCodeAt(0)));
+  }
+  await visit('a','');
+  await visit('b','');
+  await visit('a','a');
+  await visit('c','');
+  await visit('d','');
+  await visit('b','');
+});
+
 test('сверяет старую неопределённость вне страницы по cursor и ID, сохраняет остальные',async()=>{
   const uncertain=cursor=>({cursor,clientMessageId:'msg'+cursor,kind:'uncertain'});
   const {loader,view,requests}=setup([uncertain(1),uncertain(2),uncertain(3),...rows(40)]);

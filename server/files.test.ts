@@ -105,6 +105,23 @@ test('до 20 оригиналов только с соответствующи�
   } finally { await rm(root, {recursive:true, force:true}); }
 });
 
+test('seek and resume return only requested bytes with the original privacy headers', async () => {
+  const root = await mkdtemp(join(tmpdir(),'seek-'));
+  try {
+    const file = await saveFile(new Request('http://localhost/files?name=x.webm',{method:'POST',body:'0123456789'}),root);
+    const read = (range:string) => fileResponse(file.id,file.name,false,root,false,range);
+    for (const [range,expected] of [['bytes=3-5','345'],['bytes=8-','89'],['bytes=-3','789'],['bytes=9-90','9']]) {
+      const result = await read(range);
+      expect(result?.status).toBe(206);
+      expect(result?.headers.get('Cache-Control')).toBe('no-store');
+      expect(await result?.text()).toBe(expected);
+    }
+    expect((await read('bytes=10-'))?.headers.get('Content-Range')).toBe('bytes */10');
+    expect((await read('bytes=-0'))?.status).toBe(416);
+    expect((await read('bytes=1-3,6-7'))?.status).toBe(200);
+  } finally { await rm(root,{recursive:true}); }
+});
+
 test('повтор POST после потери ответа и гонка дают один целый оригинал', async () => {
   const root = await mkdtemp(join(tmpdir(), 'upload-'));
   try {

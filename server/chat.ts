@@ -258,7 +258,12 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files };
   const answer = agentAnswer(event);
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
-  const images: Image[] = event?.images || [];
+  // The chat displays one poster. Keep all frames in storage and agent transcripts.
+  const source: Image[] = event?.images || [];
+  const images = db && Array.isArray(source) ? source.filter(image =>
+    !image.video || !image.originalId || !image.video.time ||
+    !source.some(first => first.originalId === image.originalId && first.video?.time === 0)
+  ) : source;
   const files: FileAttachment[] = event?.files || [];
   const queued = event?.queueId != null && event.mode ? {queueId:event.queueId} : {};
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
@@ -484,7 +489,7 @@ export function chatHistory(db: Database, sessionId: number, limit: number, afte
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown) {
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown, limit = 20) {
   const deliveryUpdates = [];
   if (!before && Array.isArray(refreshUncertain)) {
     for (const cursor of new Set(refreshUncertain.slice(-100))) {
@@ -499,8 +504,8 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
         hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
     }
   }
-  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
-  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-20), hasMore:messages.length > 20};
+  const messages = recentMessages(db, sessionId, limit + 1, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-limit), hasMore:messages.length > limit};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
@@ -510,5 +515,32 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
+  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-limit), hasMore: messages.length > limit, ...(refreshedCalls.length && {refreshedCalls})};
+}
+
+// Keep fingerprints only. Losing this bounded cache just costs one full read.
+// Cursors need not be consecutive: other threads and filtered events share the sequence.
+const windows = new Map<string, {session:number; hashes:string[]}>();
+const digest = (json:string) => new Bun.CryptoHasher('sha256').update(json).digest('hex');
+
+export function validatePage(page: ReturnType<typeof chatPage>, known: unknown, session?: number) {
+  if (typeof known !== 'string') return page;
+  const json = JSON.stringify(page);
+  if (json.length < 1024 || json.length > 1024 * 1024) return page;
+  const version = digest(json);
+  if (known === version) return {unchanged:true, version};
+  if (session !== undefined) {
+    const old = windows.get(known);
+    const hashes = page.messages.map(row => digest(JSON.stringify(row)));
+    if (windows.size >= 128) windows.delete(windows.keys().next().value!);
+    windows.set(version, {session, hashes});
+    if (old?.session === session && hashes.length) {
+      const start = old.hashes.indexOf(hashes[0]);
+      const keep = old.hashes.length - start;
+      if (start >= 0 && keep <= hashes.length && old.hashes.slice(start).every((hash,i) => hash === hashes[i])) {
+        return {...page, base:known, keep, messages:page.messages.slice(keep), version};
+      }
+    }
+  }
+  return {...page, version};
 }

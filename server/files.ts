@@ -113,7 +113,7 @@ export function validateFiles(value: unknown, root = secretaryFolder, images: Im
 
 // Картинки и видео открываются в браузере, остальное скачивается: загруженный HTML или SVG
 // не должен исполняться на адресе приложения, где есть вход.
-export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false): Promise<Response | null> {
+export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false, range?: string | null): Promise<Response | null> {
   let name: string;
   try { name = decodeURIComponent(encodedName); } catch { return null; }
   if (!fileIdPattern.test(id) || safeName(name) !== name) return null;
@@ -125,5 +125,16 @@ export async function fileResponse(id: string, encodedName: string, download = f
   }
   const inline = !download && /^(image\/(?!svg)|video\/|audio\/)/.test(file.type);
   const disposition = inline ? 'inline' : `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
-  return new Response(file, { headers: { 'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+  const headers = new Headers({'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges':'bytes'});
+  const match = range?.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match || (!match[1] && !match[2])) return new Response(file, {headers});
+  const size = file.size;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) {
+    headers.set('Content-Range', `bytes */${size}`);
+    return new Response(null, {status:416, headers});
+  }
+  headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+  return new Response(file.slice(start, end + 1), {status:206, headers});
 }

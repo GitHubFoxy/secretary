@@ -50,7 +50,7 @@
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
   import { applySwitchReply, decisionLocks } from './model-switch.js';
-  import ProfileScreen from './components/ProfileScreen.svelte';
+  import { applySessionDelta, previewSessions, sessionEdits } from './session-edits.js';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
   import { createDownloads } from './downloads.js';
@@ -552,6 +552,10 @@
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
       cancelPowerLaunch();
+      if (edits.size && !hostChanged) error = 'Связь прервалась. Сверим изменения после подключения.';
+      sessionChanges.clear();
+      sessionRevision = undefined; repairing = false;
+      drawerError = '';
       connectionEpoch++;
       desktopNode = false;
       desktops = [];
@@ -791,7 +795,7 @@
       returnToChat = null;
       reportState = saved.reportState;
       history = saved.history.map(m => receipts.apply(selected, m));
-      historyLoader.reset(saved.position);
+      historyLoader.reset(saved.position, true);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
       historyLoaded = true;
@@ -799,11 +803,11 @@
       historyLoader.sync();
     } else {
       reportState = new Map();
-      historyLoader.reset();
+      historyLoader.reset(undefined, true);
       historyLoader.open();
     }
   }
-  let sessionsReceived = false;
+  let sessionsReceived = false, sessionRevision, repairing = false;
   function restoreSessionFromUrl() {
     if (!sessionsReceived) return;
     const requested = useSessionUrl ? sessionFromUrl() : null;
@@ -898,7 +902,7 @@
       reconnecting = false;
       // A shared gateway may reconnect this document to another database with matching thread IDs.
       if (historyHost !== undefined && historyHost !== msg.replyHost &&
-          (!cacheChat || pendingInput || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
+          (!cacheChat || pendingInput || notesBusy || drafts.busy || attachmentDrafts.size || voiceMessages.length ||
            voiceMode || composer?.busyForUpdate() || shareBusy || shared.length || todoOpen || notesOpen || profileOpen)) {
         lockHost();
         return;
@@ -1007,9 +1011,23 @@
       revoked = msg.revoked ?? [];
       nodesReady = true;
     }
-    if (msg.type === 'sessions') {
-      sessions = msg.sessions;
-      decisions.sync(msg.sessions);
+    if (msg.type === 'sessions' || msg.type === 'sessionDelta') {
+      const next = msg.type === 'sessions' ? msg.sessions : applySessionDelta(sessions, sessionRevision, msg);
+      if (!next) {
+        if (!repairing) {
+          repairing = true;
+          connection.request({type:'refreshSessions'}, 10000).catch(() => {
+            repairing = false;
+            if (connected) error = 'Не удалось обновить список чатов';
+          });
+        }
+        return;
+      }
+      repairing = false;
+      sessionRevision = msg.revision;
+      sessions = next;
+      drawerError = '';
+      decisions.sync(sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
@@ -1284,7 +1302,26 @@
     try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
-  function setHidden(session, hidden) { if (connected) { showError(); command({type:'visibility', id:session.id, hidden}); } }
+  let edits = new Map(), drawerError = '';
+  const sessionChanges = sessionEdits({
+    request: connection.request,
+    change: next => edits = next,
+    failed: (err, cmd) => {
+      const reason = err.uncertain ? 'Нет подтверждения. Сверьте список чатов.' : err.message;
+      if (drawerOpen) drawerError = reason;
+      else error = reason;
+      if (cmd.type === 'rename' && selected === cmd.id && !renameOpen && !err.uncertain) renameOpen = true;
+    },
+    refresh: () => connection.request({type:'refreshSessions'}, 10000).catch(() => {
+      error = 'Не удалось обновить список чатов';
+    }),
+  });
+  $: displaySessions = previewSessions(sessions, edits);
+  function setHidden(session, hidden) {
+    if (!connected || !sessionsReceived) return;
+    drawerError = '';
+    sessionChanges.submit({type:'visibility', id:session.id, hidden});
+  }
   function openSettings() { initialNodeId = undefined; settingsOpen = true; }
   function newThread(nodeId) {
     profileOpen = false;
@@ -1292,7 +1329,12 @@
     settingsOpen = true;
   }
   function openRename() { newName = title; settingsOpen = false; renameOpen = true; }
-  function rename() { if (!connected || !newName.trim()) return; showError(); command({type:'rename', id:selected, name:newName}); renameOpen = false; }
+  function rename() {
+    if (!connected || !sessionsReceived || edits.has(selected) || !newName.trim()) return;
+    error = '';
+    sessionChanges.submit({type:'rename', id:selected, name:newName.trim()});
+    renameOpen = false;
+  }
   async function createThread({harness, model, reasoning, name, folder, nodeId}) {
     if (!current) return;
     try {
@@ -1496,7 +1538,7 @@
   $: readingChat = chatVisible && (current.secretary || readSync);
   $: chatVisible = current && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
-  $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
+  $: title = edits.get(selected)?.name || current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
   // Высота поля ввода и высота экранной клавиатуры (iOS не сжимает layout viewport, поэтому берём visualViewport).
   let composerHeight = 0, keyboard = 0, chatViewport;
@@ -1528,6 +1570,7 @@
     const reconnect = () => {
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
+      if (connected && !activeCall && navigator.onLine) connection.probe(() => !activeCall && !document.hidden);
       delivery.wake();
       restorePhone();
       power?.check();
@@ -1611,7 +1654,10 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {desktopNode} {desktops} initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
+  {#await import('./components/ProfileScreen.svelte')}
+    <p role="status" class="p-4 text-sm text-neutral-400">Открываем профиль…</p>
+  {:then profile}
+  <svelte:component this={profile.default} {desktopNode} {desktops} initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
@@ -1634,6 +1680,9 @@
     onrequestAssistant={requestAssistant}
     onresetHost={() => { if (confirm('Сбросить адрес Host и забыть вход?')) host.reset(); }}
   />
+  {:catch}
+    <button class="btn" onclick={() => profileOpen = false}>Профиль недоступен · Назад</button>
+  {/await}
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200" style:padding-bottom="var(--voice-preview-bottom, 0px)">
     {#if overlay && !voiceMode}
@@ -1675,7 +1724,9 @@
     {#if todoOpen}
       <UserTodo {connection} {connected} revision={todoRevision} onclose={()=>todoOpen=false} />
     {/if}
+    {#key historyHost}
     <Notes open={notesOpen} sessionId={selected} secretary={!!current?.secretary} {connection} {connected} onbusy={busy => notesBusy = busy} revision={notesRevision} oncount={count => notesCount = count} onclose={() => (notesOpen = false)} />
+    {/key}
     <Modal open={renameOpen} title="Переименовать чат" onclose={() => (renameOpen = false)}>
       <form class="flex flex-col gap-4" onsubmit={e => { e.preventDefault(); rename(); }}>
         <label class="flex flex-col gap-2 text-sm">Название чата
@@ -1683,7 +1734,7 @@
         </label>
         <div class="flex justify-end gap-2">
           <button type="button" class="btn-ghost" onclick={() => (renameOpen = false)}>Отмена</button>
-          <button class="btn" disabled={!connected || !newName.trim()}>Сохранить</button>
+          <button class="btn" disabled={!connected || !sessionsReceived || edits.has(selected) || !newName.trim()}>Сохранить</button>
         </div>
       </form>
     </Modal>
@@ -1731,6 +1782,9 @@
     {/if}
     {#if androidStatus && androidStatus !== 'Телефон подключён'}
       <button class="px-4 py-2 text-sm" onclick={() => androidStatus = ''}>{androidStatus} ×</button>
+    {/if}
+    {#if edits.get(selected)?.type === 'rename'}
+      <p role="status" class="text-center text-xs text-neutral-400">Сохраняем название…</p>
     {/if}
     {#if sessionUnavailable || error}
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
@@ -1803,7 +1857,7 @@
 
 
     {#key routeHost}
-      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} {sessions} {selected} {connected} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
+      <SessionDrawer {unread} {sessionHref} {nodes} open={drawerOpen} sessions={displaySessions} {selected} connected={connected && sessionsReceived} {drawerError} saving={edits.size > 0} {ownerName} onhide={s => setHidden(s, true)} onrestore={s => setHidden(s, false)} onselect={select} onclose={() => (drawerOpen = false)} onprofile={() => openProfile()} onmachines={() => openProfile(true)} {revoked} onlimits={openLimits} onapps={() => { drawerOpen = false; appsOpen = true; }} ondownloads={() => { drawerOpen = false; downloadsOpen = true; }} />
     {/key}
   </div>
 {/if}

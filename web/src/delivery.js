@@ -34,8 +34,8 @@ export function deliveryError(error) {
 }
 
 export function createDelivery({ready = true, lookup, confirmRequest, onRestored, recoveryScope, delays, uploadHost = () => undefined, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
-  const uploads = new Map();
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
+  const uploads = new Map();
   let preparing = [], resume, waiting;
   // A new socket cannot rely on the previous socket's write order. Keep the
   // original positions until receipt checks settle or the exact writes resume.
@@ -126,7 +126,12 @@ export function createDelivery({ready = true, lookup, confirmRequest, onRestored
       if (!command) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
-        command = {...await prepare(controller.signal), type:'send', id:sessionId, clientMessageId:key};
+        // Local codecs may not support abort. Stop waiting without releasing a send.
+        const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), {once:true}));
+        const work = prepare(controller.signal);
+        const result = await (work?.then ? Promise.race([work, aborted]) : work);
+        if (controller.signal.aborted) return false;
+        command = {...result, type:'send', id:sessionId, clientMessageId:key};
         if (reconciled && recoveryScope?.() && supportsReceipts()) command.receiptScope = uploadScope();
       }
       await previous;

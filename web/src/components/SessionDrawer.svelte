@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte';
   import { harnessInfo, modelLabel } from '../agents.js';
   import { ownerInitial, ownerLabel } from '../owner.js';
-  let { unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
+  let { drawerError = '', saving = false, unread = {}, open = false, sessions = [], nodes = [], revoked = [], onmachines, selected, connected = false, ownerName = '', onhide, onrestore, sessionHref, onselect, onclose, onprofile, onlimits, onapps, ondownloads } = $props();
 
   function follow(event, id) {
     if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -47,8 +47,13 @@
   const secretaryId = $derived(secretary?.id);
   function groups(list) {
     const ids = new Set(list.map(s => s.id));
+    const children = new Map();
+    for (const s of list) {
+      if (!children.has(s.parent_id)) children.set(s.parent_id, []);
+      children.get(s.parent_id).push(s);
+    }
     function node(session) {
-      const workers = list.filter(w => w.parent_id === session.id).map(node);
+      const workers = (children.get(session.id) ?? []).map(node);
       return {
         session, workers,
         selectedBelow: workers.some(w => w.session.id === selected || w.selectedBelow),
@@ -136,11 +141,11 @@
       </button>
     {/if}
     {#if s.hidden}
-      <button class="icon-btn mr-1 shrink-0 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Вернуть сессию ${title} в список`} title="Вернуть в список" disabled={!connected} onclick={() => onrestore(s)}>
+      <button class="icon-btn mr-1 shrink-0 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Вернуть сессию ${title} в список`} title="Вернуть в список" disabled={!connected || s.saving} onclick={() => onrestore(s)}>
         <Icon name="eye" />
       </button>
     {:else}
-      <button class="icon-btn mr-1 shrink-0 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Скрыть сессию ${title} из списка`} title="Скрыть из списка" disabled={!connected} onclick={() => onhide(s)}>
+      <button class="icon-btn mr-1 shrink-0 disabled:cursor-not-allowed disabled:opacity-30" aria-label={`Скрыть сессию ${title} из списка`} title="Скрыть из списка" disabled={!connected || s.saving} onclick={() => onhide(s)}>
         <Icon name="eye-off" />
       </button>
     {/if}
@@ -165,6 +170,9 @@
         <Icon name="close" />
       </button>
     </div>
+    {#if saving || drawerError}
+      <p role="status" class="px-4 pt-2 text-xs {drawerError ? 'text-red-300' : 'text-neutral-400'}">{drawerError || 'Сохраняем…'}</p>
+    {/if}
     <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
       {#each visibleGroups as g (g.session.id)}
         <div class="flex flex-col gap-0.5">{@render sessionRow(g)}</div>

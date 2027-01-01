@@ -271,6 +271,43 @@ test('подпись не пропускает распознавание ком
   expect(sent[0]).toMatchObject({text:'[Голосовое 0:02] План\n\nЗдесь вход', images:[{data:'red', originalId:'marked'}]});
 });
 
+test('discard aborts active uploads without sending, reviving the row or blocking the next item', async () => {
+  let signal, rows;
+  const started = Promise.withResolvers();
+  const calls = [];
+  const delivery = createDelivery({
+    onChange:items => rows = items,
+    request:async cmd => calls.push(cmd.clientMessageId),
+    fetch:(_, opts) => new Promise((_,reject) => {
+      signal = opts.signal;
+      signal.addEventListener('abort', () => reject(signal.reason));
+      started.resolve();
+    }),
+  });
+  const image = {ready:Promise.resolve({file:{name:'example.mp4'},frames:[]})};
+  const upload = delivery.send({sessionId:1,id:'clip',images:[image]});
+  await started.promise;
+  delivery.discard('clip');
+  expect(signal.aborted).toBe(true);
+  await upload;
+  expect(rows).toEqual([]);
+  await delivery.send({sessionId:1,id:'next',images:[],text:'OK'});
+  expect(calls).toEqual(['next']);
+});
+
+test('discard while decoding does not hold up the next message or upload late frames', async () => {
+  const calls = [], frame = Promise.withResolvers();
+  const delivery = createDelivery({onChange:() => {}, request:async cmd => calls.push(cmd.clientMessageId),
+    fetch:async () => calls.push('upload')});
+  const first = delivery.send({sessionId:1,id:'a',images:[{ready:frame.promise}]});
+  delivery.discard('a');
+  await delivery.send({sessionId:1,id:'b',images:[],text:'OK'});
+  await first;
+  frame.resolve({file:{name:'late'},frames:[]});
+  await new Promise(setImmediate);
+  expect(calls).toEqual(['b']);
+});
+
 test('удалённый чат получает кадры без загрузки оригиналов, в том числе при повторе', async () => {
   const commands = [], uploads = [];
   const delivery = createDelivery({request: async command => {
