@@ -7,7 +7,7 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
-import { eventById, latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
+import { messageProofs, eventById, latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
@@ -276,11 +276,10 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
     if (event.type === 'delivery_uncertain' && db && sessionId && typeof event.clientMessageId === 'string' && event.clientMessageId) {
       // The matching acceptance may be outside the visible history page.
       const id = event.clientMessageId;
-      for (const row of eventRows(db, sessionId, {types:['user','steer_accepted'], order:'desc'})) {
-        const proof = parseEventRow(row);
-        if (proof.clientMessageId !== id || proof.internalAnswer) continue;
+      for (const proof of messageProofs(db,sessionId,id)) {
+        if (proof.internalAnswer) continue;
         if (proof.type === 'user') return null;
-        if (proof.queueId === event.queueId) agentReceived = true;
+        if (proof.type === 'steer_accepted' && event.queueId != null && proof.queueId === event.queueId) agentReceived = true;
       }
       const queueId = receivedQueueId(db,sessionId,id);
       hostReceived = queueId !== undefined && (queueId === null || event.queueId == null || queueId === event.queueId);

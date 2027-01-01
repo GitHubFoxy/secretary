@@ -1,3 +1,4 @@
+import { messageProofs } from './event-archive';
 import type { Database } from 'bun:sqlite';
 // Both startup consumers must join on the Session as well as the queue id.
 export const pendingWithReceipts = `(
@@ -26,9 +27,10 @@ export function receivedQueueId(db: Database, session: number, id: string) {
 // rules out sending another copy, even when execution remains unknown.
 export function receivedMessage(db: Database, session: number, id: string) {
   if (receivedQueueId(db,session,id) !== undefined) return true;
-  return !!db.query(`SELECT 1 FROM events WHERE session_id=? AND instr(json,'"clientMessageId"')>0
-    AND json_valid(json) AND json_extract(json,'$.clientMessageId')=?
-    AND json_extract(json,'$.type') IN ('user','delivery_uncertain','cancelled') LIMIT 1`).get(session,id);
+  for (const event of messageProofs(db,session,id)) {
+    if (['user','delivery_uncertain','cancelled'].includes(event.type)) return true;
+  }
+  return false;
 }
 
 export function forgetReceipts(db: Database, session: number) {

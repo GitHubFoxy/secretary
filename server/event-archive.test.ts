@@ -1,3 +1,4 @@
+import { receivedMessage } from './message-receipts';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { linkSync, existsSync, symlinkSync, mkdtempSync, rmSync } from 'node:fs';
@@ -768,5 +769,38 @@ for (const [invalid, rowid, json] of [
     expect(archiveEvents(db).events).toBe(1);
     expect(restoreArchivedEvents(db).events).toBe(1);
     expect(snapshot(db)).toEqual(before.filter((row:any) => row.rowid !== rowid));
+  } finally { db.close(); }
+});
+
+test('архив различает позднее подтверждение уточнения и принятие исходного сообщения', () => {
+  const db = openDatabase(':memory:');
+  try {
+    const clientMessageId = crypto.randomUUID();
+    const cursor = writeEvent(db, 1, {type:'delivery_uncertain',clientMessageId,text:'пример',queueId:1});
+    writeEvent(db,2,{type:'user',clientMessageId,message:{content:'пример'}});
+    writeEvent(db,1,{type:'steer_accepted',clientMessageId,queueId:2});
+    archiveEvents(db);
+    expect(receivedMessage(db,1,clientMessageId)).toBe(true);
+    expect(receivedMessage(db,3,clientMessageId)).toBe(false);
+    const refresh = () => chatPage(db,1,undefined,undefined,false,[cursor]).deliveryUpdates;
+    expect(refresh()?.[0]?.agentReceived).toBeUndefined();
+    writeEvent(db,1,{type:'steer_accepted',clientMessageId,queueId:1});
+    archiveEvents(db);
+    expect(refresh()).toMatchObject([{cursor,clientMessageId,superseded:false,agentReceived:true}]);
+    writeEvent(db,1,{type:'user',clientMessageId,message:{content:'пример'}});
+    archiveEvents(db);
+    expect(refresh()).toEqual([{cursor,clientMessageId,superseded:true}]);
+  } finally { db.close(); }
+});
+
+test('приватный маршрут отбирается до лимита для чтения и поиска в архиве и живой истории', () => {
+  const db = openDatabase(':memory:');
+  try {
+    writeEvent(db,2,{type:'result',result:'сверка доступна',personalChat:true});
+    for(let i=0;i<15;i++) writeEvent(db,2,{type:'result',result:'сверка скрыта',personalChat:false});
+    archiveEvents(db,{keepRecent:2});
+    expect(recall(db,2,'сверка',0,true).map(m=>m.text)).toEqual(['сверка доступна']);
+    expect(chatHistory(db,2,1,0,true)).toMatchObject([{text:'сверка доступна'}]);
+    expect(Session.prototype.eventsForMcp.call({db,id:2},1,0,true)).toMatchObject([{result:'сверка доступна'}]);
   } finally { db.close(); }
 });

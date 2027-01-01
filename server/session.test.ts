@@ -1,3 +1,4 @@
+import { archiveEvents } from './event-archive';
 import {prepareFolder} from './new-folder';
 import {existsSync,symlinkSync} from 'node:fs';
 import { createDispatcher, dispatcherFor } from './mcp-dispatcher';
@@ -3868,6 +3869,7 @@ test(`отмена фото до передачи в активном чате �
   expect(live).toMatchObject({kind:'cancelled',canRetryPhoto:true});
   if (live?.kind!=='cancelled') throw Error('нет отмены');
   expect(live.retryPhotoId).toBeString();
+  archiveEvents(db);
   const row=chatPage(db,target.id).messages.find(m=>m.kind==='cancelled' && m.clientMessageId===key);
   expect(row).toMatchObject({retryPhotoId:live.retryPhotoId});
   expect(calls).toHaveLength(1);

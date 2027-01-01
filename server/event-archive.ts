@@ -532,6 +532,19 @@ function* archiveBlockRows(db: Database, sessionId: number, options: EventRowOpt
   yield* drain(step * Infinity);
 }
 
+// Receipt checks need existence, not chronology. Probe the indexed live log first.
+export function* messageProofs(db: Database, session: number, id: string) {
+  using live = db.prepare<{json:string}, [number,string]>(`SELECT json FROM events
+    WHERE session_id=? AND instr(json,'"clientMessageId"')>0 AND json_valid(json)
+    AND json_extract(json,'$.clientMessageId')=?`);
+  for (const row of live.iterate(session,id)) yield parseEventRow(row);
+  if (!hasEventArchive(db)) return;
+  for (const row of archiveBlockRows(db,session,{order:'desc',types:['user','delivery_uncertain','cancelled','steer_accepted']})) {
+    const event = parseEventRow(row);
+    if (event.clientMessageId === id) yield event;
+  }
+}
+
 export function* archivedEventsInTimeRange(db: Database, fromTime: string, toTime: string) {
   if (!hasEventArchive(db)) return;
   assertBlockReferences(db);
@@ -939,8 +952,10 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
       if (!events) return null;
 
       const saved = dropAllEventTriggers(db);
-      const deleted = db.query(`DELETE FROM events WHERE session_id = ?
-        AND EXISTS (SELECT 1 FROM event_archive_index a WHERE a.event_rowid = events.rowid AND a.session_id = ?)`).run(sessionId, sessionId).changes;
+      db.query(`DELETE FROM events WHERE session_id = ?
+        AND EXISTS (SELECT 1 FROM event_archive_index a WHERE a.event_rowid = events.rowid AND a.session_id = ?)`).run(sessionId, sessionId);
+      // Bun counts auxiliary writes from FTS too. SQLite changes() counts only the deleted source rows.
+      const deleted = (db.query("SELECT changes() AS n").get() as { n: number }).n;
       restoreEventTriggers(db, saved);
       if (deleted !== events) throw new Error('Не совпало число перенесённых событий');
       bumpDeletedMax(db, maxRowid);
