@@ -8,4 +8,4 @@ exec timeout 120 bwrap --unshare-all --die-with-parent --clearenv \
   --dev /dev --proc /proc --tmpfs /tmp --dir /tmp/.X11-unix \
   --setenv __EGL_VENDOR_LIBRARY_FILENAMES /usr/share/glvnd/egl_vendor.d/50_mesa.json \
   --ro-bind "$PWD" /site --setenv PATH /usr/bin --setenv HOME /tmp --setenv LANG C.UTF-8 \
-  --chdir /site xvfb-run -a -s '-screen 0 1200x850x24 -extension GLX' bash /site/browser-fixture.sh
+  --chdir /site xvfb-run -a -s '-screen 0 1200x850x24 -extension GLX' python3 -B /site/browser_fixture.py

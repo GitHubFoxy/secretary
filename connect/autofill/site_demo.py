@@ -13,7 +13,7 @@ FORM = """
 <form action="/enter" method="post">
 <label>Пользователь<input id="account" name="username" autocomplete="username" required></label>
 <label>Пароль<input id="pass" name="password" type="password" autocomplete="current-password" required></label>
-<button accesskey="j">Войти</button>
+<button>Войти</button>
 <small>Ожидается автозаполнение браузера</small><aside></aside>
 </form>"""
 STYLE = """
@@ -24,8 +24,6 @@ font:inherit;margin:6px 0 16px;border:1px solid #ccd7e5;border-radius:10px}
 aside{position:fixed;left:16px;bottom:16px;padding:12px;background:white}
 aside::after{content:"Ожидание"}
 form:has(#account:autofill):has(#pass:autofill) aside::after{content:"Автозаполнение";color:green}
-body::before{content:"";position:fixed;inset:0 auto 0 0;width:16px;background:#eff4fb}
-body:has(#account:autofill):has(#pass:autofill)::before{background:#2256be}
 button{color:white;background:#2256be;display:none}
 form:has(#account:autofill):has(#pass:autofill) button{display:block}
 form:has(#account:autofill):has(#pass:autofill) small{display:none}
