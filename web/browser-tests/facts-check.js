@@ -12,8 +12,12 @@ const projects = [
 ];
 const calls = [];
 let conflict = false, imported;
-async function request(command) {
+async function request(command, timeout) {
   calls.push(JSON.parse(JSON.stringify(command)));
+  if (command.type === 'facts') {
+    check(timeout > 0 && timeout <= 15000, 'Запрос памяти должен завершаться по таймауту');
+    if (calls.length === 1) throw Object.assign(Error('Потерян ответ'), {uncertain:true});
+  }
   if (conflict) throw Error('Версия изменилась');
   if (command.type === 'factJoin') projects[0].scope = 'b';
   if (command.file) imported = { key: command.key, value: command.value, source: command.file, version: 1, updatedAt: '2026-04-15T10:00:00Z' };
@@ -66,6 +70,8 @@ export async function run(snapshot = async () => {}) {
   buttons().find(b => b.textContent.includes('Память')).click();
   await tick();
   await tick();
+  await tick();
+  check(calls.length === 2 && calls.every(c => c.type === 'facts' && c.id === 1), 'Один повтор чтения без записи');
   check(find('select').value === '1', 'Общая память по умолчанию');
   await snapshot('facts');
   find('summary').click();

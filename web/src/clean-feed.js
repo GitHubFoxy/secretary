@@ -128,3 +128,12 @@ export function cancellableRetries(queue, messages, offer) {
 export function retainCleanSend(sessionId, selected, experimental, connected) {
   return experimental && sessionId === 1 && (selected !== sessionId || !connected);
 }
+
+// A transient receipt belongs to the accepted request, never to the persisted conversation.
+export function withAcceptance(rows, liveId, connected) {
+  const last = rows.at(-1);
+  if (!connected || !last?.key || last.error || last.uncertain) return rows;
+  const accepted = last.cleanLocal ? last.acknowledged && ['user','voice'].includes(last.kind)
+    : last.kind === 'user' && last.key === liveId;
+  return accepted ? [...rows, {kind:'activity', key:'accepted:'+last.key, text:'Ок'}] : rows;
+}

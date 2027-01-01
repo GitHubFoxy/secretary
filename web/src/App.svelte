@@ -1,6 +1,6 @@
 <script>
   import FailureStatus from './components/FailureStatus.svelte';
-  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { withAcceptance, retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -759,6 +759,8 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   // Older Hosts send the machine list immediately before hello.
   let pendingNodes;
+  let acceptedRequest;
+  $: if (!clean || !connected || current?.status === 'idle') acceptedRequest = null;
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
@@ -922,6 +924,7 @@
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
+      if (clean && m.kind === 'user') acceptedRequest = m.clientMessageId;
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -1329,7 +1332,9 @@
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
+  $: messages = waitingForMode ? [] : clean ? withAcceptance(
+    cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
+    runningHere ? acceptedRequest : null, connected) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1482,7 +1487,7 @@
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
-    request={value => connection.request(value)}
+    request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}

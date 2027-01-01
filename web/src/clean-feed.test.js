@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {receiveMessage, mergeHistory} from './history.js';
-import {retainCleanSend, failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
+import {withAcceptance, retainCleanSend, failureKey, failureLabels, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries} from './clean-feed.js';
 
 const row = (kind, fields = {}) => ({kind, cursor:1, cleanVisible:true, text:'Тест', ...fields});
 const feed = (history, local = [], active = []) => cleanMessages(history, active, local, 1);
@@ -203,4 +203,18 @@ test('виджет Host остаётся рядом с ответом один �
     expect(feed([{...visual,...fields}])).toEqual([]);
   expect(feed([visual,visual,row('agent',{cursor:3})]).map(m=>m.kind)).toEqual(['visual','agent']);
   expect(feed([visual])[0]).toMatchObject({...visual,key:'1:2'});
+});
+
+test('Ок только для принятой просьбы до ответа, без дубля после ACK и истории', () => {
+  const local = {kind:'user',key:'a',acknowledged:true};
+  const user = row('user',{clientMessageId:'a'});
+  const show = (rows,id='a',connected=true) => withAcceptance(rows,id,connected).map(m=>m.text);
+  expect(show(feed([], [local]))).toEqual([undefined,'Ок']);
+  expect(show(feed([user,user],[local]))).toEqual(['Тест','Ок']);
+  expect(show(feed([user,row('agent',{cursor:2,text:'Готово'})]))).toEqual(['Тест','Готово']);
+  expect(show(feed([user]),null)).toEqual(['Тест']);
+  expect(show(feed([user]),'a',false)).toEqual(['Тест']);
+  expect(show(feed([user,row('user',{cursor:2,clientMessageId:'b'})]),'b')).toEqual(['Тест','Тест','Ок']);
+  for (const fields of [{error:true},{acknowledged:false},{uncertain:true}])
+    expect(show(feed([], [{...local,...fields}]))).not.toContain('Ок');
 });

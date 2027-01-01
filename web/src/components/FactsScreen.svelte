@@ -3,7 +3,7 @@
   import Icon from './Icon.svelte';
   import MemoryEditor from './MemoryEditor.svelte';
 
-  let { request, onback, procedures = false, dirty = $bindable(false) } = $props();
+  let { request, connected = true, onback, procedures = false, dirty = $bindable(false) } = $props();
   let id = $state(1), data = $state(null), busy = $state(false), error = $state('');
   let markdown = $state(false), fileDirty = $state(false), draft = $state(null);
   let project = $derived(data?.projects.find(p => p.id === id));
@@ -16,17 +16,33 @@
 
   $effect(() => { dirty = fileDirty || !!draft; });
 
-  async function load(nextId) {
+  let recover = $state(null);
+  let generation = 0;
+  $effect(() => {
+    if (connected && recover !== null && !busy && !draft && !markdown) load(recover);
+  });
+
+  async function load(nextId, retry = true) {
+    const current = ++generation;
+    recover = null;
     busy = true;
     error = '';
     try {
-      const result = await request({ type: 'facts', id: nextId });
+      const result = await request({ type: 'facts', id: nextId }, 15000);
+      if (current !== generation) return;
       data = result;
       id = nextId;
     } catch (e) {
-      data = null;
-      error = e.message;
-    } finally { busy = false; }
+      if (current !== generation) return;
+      if (e.disconnected && !connected) {
+        recover = nextId;
+        error = 'Нет связи. Память загрузится после подключения.';
+      } else if (retry && (e.uncertain || e.disconnected)) {
+        return load(nextId, false);
+      } else {
+        error = e.uncertain ? 'Память не ответила вовремя. Попробуйте обновить.' : e.message;
+      }
+    } finally { if (current === generation) busy = false; }
   }
 
   async function mutate(command) {
