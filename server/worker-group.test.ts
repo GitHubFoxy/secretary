@@ -16,15 +16,21 @@ test.skipIf(process.env.WORKER_ISOLATION_TEST !== '1')('Worker: OOM дочерн
   expect(isolation.tasksLeft).toBeLessThanOrEqual(512);
   const stop = new AbortController();
   const options = {stop:stop.signal,interrupt:new AbortController().signal};
-  const worker = (script:string) => spawnHarness(['/bin/sh','-c',script],process.cwd(),{...options,mcpRole:'worker'});
+  const worker = (script:string, mcpRole:'worker'|'specialist'='worker') => spawnHarness(['/bin/sh','-c',script],process.cwd(),{...options,mcpRole});
   const sibling = worker('setsid sleep 60 & echo ready; wait');
   try {
     expect((await sibling.child.stdout.getReader().read()).done).toBe(false);
-    const heavy = worker('python3 -I -c "a=bytearray(300*1024**2)" & wait');
-    await heavy.child.exited;
-    expect(await heavy.close().then(()=>undefined,resourceFailure)).toBe('OOM');
-    expect(sibling.child.exitCode).toBeNull();
-    const control = spawnHarness(['/bin/cat','/proc/self/cgroup'],process.cwd(),{...options,mcpRole:'specialist'});
+    const probe = worker('cat /proc/self/cgroup','specialist');
+    const path = await new Response(probe.child.stdout).text();
+    await probe.close();
+    expect(path).toContain('.service/workers/');
+    for (const role of ['worker','specialist'] as const) {
+      const heavy = worker('python3 -I -c "a=bytearray(300*1024**2)" & wait',role);
+      await heavy.child.exited;
+      expect(await heavy.close().then(()=>undefined,resourceFailure)).toBe('OOM');
+      expect(sibling.child.exitCode).toBeNull();
+    }
+    const control = spawnHarness(['/bin/cat','/proc/self/cgroup'],process.cwd(),{...options,mcpRole:'secretary'});
     expect(await new Response(control.child.stdout).text()).toContain('.service/control');
     await control.close();
     const killed = worker('kill -KILL $$');

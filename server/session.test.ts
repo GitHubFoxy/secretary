@@ -5986,3 +5986,18 @@ test('Android trust: только новый прямой текст с ключ
   await check(false);
   db.close();
 });
+
+test('сжатие Specialist при нехватке памяти показывает понятную причину без повтора', async () => {
+  const {calls,create,db} = setup();
+  const s = await create();
+  s.send('привет');
+  calls[0].start();
+  calls[0].answer('ответ');
+  await tick();
+  const compact = s.compact();
+  const {WorkerPressure} = await import('./resources');
+  calls[1].fail(new WorkerPressure('MEMORY_RESERVE'));
+  await compact;
+  expect(chatPage(db,s.id).messages.filter(m=>m.kind === 'error')).toMatchObject([{resourceNotice:true}]);
+  expect(calls).toHaveLength(2);
+});
