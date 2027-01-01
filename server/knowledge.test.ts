@@ -1,11 +1,15 @@
+import { mkdtempSync,rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { archiveEvents } from './event-archive';
 import { expect,test } from 'bun:test';
 import { openDatabase,writeEvent } from './database';
 import { grantKnowledge,knowledgeReply,publishKnowledge,revokeKnowledge } from './knowledge';
 
 const question = 'Какая у меня завтра тренировка?';
 const explain = 'Откуда ты это знаешь?';
-function fixture() {
-  const db = openDatabase(':memory:');
+function fixture(path=':memory:') {
+  const db = openDatabase(path);
   db.run("INSERT INTO owner_settings VALUES('fastMode',1)");
   for (const id of [1,2,3])
     db.run("INSERT INTO sessions(id,folder,harness,model,status) VALUES(?,?,'claude','test','idle')",[id,'/test/'+id]);
@@ -96,4 +100,31 @@ test('Один источник не может подменить другой,
   publishKnowledge(db,3,{key:'calendar',expected:0,entries,validUntil:new Date(Date.now()+86400000).toISOString()});
   expect(knowledgeReply(db,meeting,+midnight-1)?.text).toContain('Встреча в 16');
   expect(knowledgeReply(db,meeting,+midnight)).toBeUndefined();
+});
+
+test('Архив сохраняет источник Fast и не возвращает отменённый ответ после открытия БД',()=>{
+  const dir = mkdtempSync(join(tmpdir(),'fast-archive-'));
+  const path = join(dir,'test.sqlite');
+  const {db,entry,publish,read,validUntil} = fixture(path);
+  let current = db;
+  try {
+    publish(0);
+    writeEvent(db,1,{type:'owner_reply',...read()});
+    expect(archiveEvents(db,{keepRecent:0}).events).toBe(1);
+    expect(read(explain)?.text).toContain(entry.source);
+    writeEvent(db,2,{type:'user',queueId:42,message:{content:'Перенеси занятие'}});
+    expect(read()).toBeUndefined();
+    expect(archiveEvents(db,{keepRecent:0}).events).toBe(1);
+    expect(read()).toBeUndefined();
+    db.close();
+    current = openDatabase(path);
+    expect(knowledgeReply(current,question)).toBeUndefined();
+    expect(knowledgeReply(current,explain)?.text).toContain('больше не подтверждён');
+    publishKnowledge(current,2,{key:'plan',expected:1,entries:[{...entry,answer:'Отдых'}],
+      validUntil});
+    expect(knowledgeReply(current,question)?.text).toContain('Отдых');
+  } finally {
+    current.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
 });

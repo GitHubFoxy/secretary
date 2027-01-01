@@ -3,6 +3,7 @@ import type { Database } from 'bun:sqlite';
 import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session-id';
 import { explicitSource, localDay, queryDay, shift, sourceQuestion } from './knowledge-query';
 import { chatMessage } from './chat';
+import { eventRows, maxEventRowid } from './event-archive';
 import { fastEnabled } from './fast-setting';
 
 type Entry = {day:string; answer:string; source:string};
@@ -99,7 +100,7 @@ export function publishKnowledge(db:Database,id:number,args:unknown) {
       !(expires>published && expires<=published+86400000)) throw Error('Проверьте даты, источник, срок и полноту ответа');
   return db.transaction(()=>{
     if (!specialist(db,id)) throw Error('Нет доступа к публикации');
-    const cursor = db.query('SELECT coalesce(max(rowid),0) FROM events').values()[0][0];
+    const cursor = maxEventRowid(db,id);
     const publication = entries.length ? JSON.stringify({entries,published,expires,cursor,token:crypto.randomUUID()}) : null;
     const updated = db.query(`UPDATE knowledge_grants SET publication=?, revision=revision+1
       WHERE specialist=? AND key=? AND revision=? AND questions IS NOT NULL`).run(publication,id,key,expected);
@@ -114,8 +115,7 @@ type Context = {
 };
 
 function previousAnswer(db:Database,client:string|undefined,now:number,callId?:string,explicit=false) {
-  using rows = db.prepare<{json:string},[number]>('SELECT json FROM events WHERE session_id=? ORDER BY rowid DESC LIMIT 32');
-  for (const {json} of rows.iterate(SECRETARY_ID)) {
+  for (const {json} of eventRows(db,SECRETARY_ID,{order:'desc',limit:32})) {
     const event = JSON.parse(json);
     if (event.type==='context_reset' || (event.callId && event.callId!==callId)) return;
     const message = chatMessage(event);
@@ -201,10 +201,13 @@ function currentEntry(db:Database,grant:Grant,day:string,now:number,token?:strin
   const record:Publication = JSON.parse(stored.publication);
   if (record.published>now || record.expires<=now || (token && token!==record.token)) return;
   // A new instruction may change the plan before a replacement has been published.
-  if (db.query('SELECT 1 FROM pending_messages WHERE session_id=? LIMIT 1').get(grant.specialist) ||
-      db.query(`SELECT 1 FROM events WHERE session_id=? AND rowid>? AND
-        (json_extract(json,'$.type') IN ('context_reset','delivery_uncertain') OR
-        (json_extract(json,'$.type')='user' AND json_extract(json,'$.queueId') IS NOT NULL)) LIMIT 1`).get(grant.specialist,record.cursor)) return;
+  if (db.query('SELECT 1 FROM pending_messages WHERE session_id=? LIMIT 1').get(grant.specialist)) return;
+  for (const {json} of eventRows(db,grant.specialist,{
+    afterRowid:record.cursor, types:['context_reset','delivery_uncertain','user'],
+  })) {
+    const event = JSON.parse(json);
+    if (event.type!=='user' || event.queueId!=null) return;
+  }
   const entry = record.entries.find(e=>e.day===day);
   if (!entry) return;
   return {record,entry};
