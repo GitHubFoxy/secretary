@@ -64,6 +64,7 @@ type ActiveTurn = {
   ownerFiles?: boolean;
   albums?: Map<string,string>;
   answered?: boolean;
+  interruptTarget: string;
   inbox: TurnInbox;
   items: Message[];
   startedAt: number;
@@ -990,7 +991,11 @@ export class Session {
     turn.dispatchDeadline.unref();
   }
 
-  interrupt(requestId?: string) {
+  get interruptTarget() { return this.turn?.interruptTarget; }
+
+  interrupt(requestId?: string, expectedTurn?: string) {
+    // Match before touching receipts, speech, checkpoints or the next launch.
+    if (expectedTurn !== undefined && expectedTurn !== this.interruptTarget) return false;
     if (requestId && this.db.query('SELECT 1 FROM interrupt_receipts WHERE session_id=? AND request_id=?').get(this.id,requestId)) return false;
     const remember = () => {
       if (requestId) this.db.run('INSERT INTO interrupt_receipts VALUES (?,?)',[this.id,requestId]);
@@ -1347,7 +1352,7 @@ export class Session {
       ? this.db.query<{thread:string|null},[number,number]>('SELECT thread FROM chat_threads WHERE session_id=? AND personal=?')
           .get(this.id,Number(personal))?.thread ?? null
       : target.harness_session_id;
-    const turn: ActiveTurn = this.turn = { startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
+    const turn: ActiveTurn = this.turn = { interruptTarget:crypto.randomUUID(), startedAt: Date.now(), inbox:new TurnInbox(this.queue, route, items[0]?.id), items, route, voice: items.some(item => item.voice || item.callId), interrupt: new AbortController(), stop: new AbortController(), delivery: 'waiting', restarting: false, answer: '' };
     // Queue recovery and restart cannot recreate the socket capability.
     if (items.length === 1 && items[0].stopReply) {
       turn.userInterrupt = {keepInput:true};
@@ -1359,7 +1364,9 @@ export class Session {
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
-    this.setStatus('running');
+    // An urgent handoff can replace a turn without an intermediate idle status.
+    if (this.info.status === 'running') this.publish({type:'turn_changed'});
+    else this.setStatus('running');
     const callId = items[0]?.callId;
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     const localReply=this.id===SECRETARY_ID && items.length===1 ? items[0].speechTarget?.localReply : undefined;

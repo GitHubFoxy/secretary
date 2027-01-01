@@ -1327,11 +1327,11 @@
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
   function stop() { command({type:'stop', id:selected}); }
   async function interrupt() {
-    stopSpeech();
-    if (!current?.status || current.status !== 'running' || !connected || interruptStates[selected]?.pending) return;
-    const id = selected, requestId = crypto.randomUUID();
-    interruptFeedback.start(id, requestId);
-    try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
+    if (current?.id !== selected || current?.status !== 'running' || !connected) return;
+    const id = selected, requestId = crypto.randomUUID(), interruptTarget = current.interruptTarget;
+    if (!interruptFeedback.start(id, requestId)) return;
+    speech.stop();
+    try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId, interruptTarget})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
   let edits = new Map(), drawerError = '';

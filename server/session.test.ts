@@ -6245,6 +6245,7 @@ test('Стоп: 19 запоздалых кликов по первому ход�
   const s=sessions.get(1);
   s.send('LONG'); calls[0].start();
   const target=sessions.list().find(row=>row.id===s.id)!.interruptTarget;
+  expect(target).toBeString();
   const ids=Array.from({length:19},(_,i)=>i%2
     ? s.enqueueReport('report '+i).id
     : s.sendDelegated('task '+i,'follow_up',crypto.randomUUID()).queueId);
@@ -6282,4 +6283,21 @@ test('Стоп: явная отмена очищает очередь и не в
   expect(again.deliveryStatus(report.id)).toBe('cancelled');
   await tick();
   expect(restored.calls).toHaveLength(0);
+});
+
+test('Стоп: срочная смена хода обновляет цель даже без промежуточного idle', async()=>{
+  const {sessions,calls}=setup();
+  const s=sessions.get(1);
+  s.send('first'); calls[0].start();
+  const old=s.interruptTarget;
+  s.send('urgent',[],true);
+  calls[0].end(false); await tick();
+  const current=sessions.list().find(row=>row.id===1)!.interruptTarget;
+  expect(current).toBeString();
+  expect(current).not.toBe(old);
+  expect(s.interrupt('old',old)).toBe(false);
+  calls[1].start();
+  expect(s.interrupt('fresh',current)).toBe(true);
+  expect(calls[1].options.interrupt.aborted).toBe(true);
+  calls[1].end(false); await tick();
 });

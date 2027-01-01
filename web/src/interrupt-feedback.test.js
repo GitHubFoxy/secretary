@@ -3,8 +3,9 @@ import { createInterruptFeedback } from './interrupt-feedback.js';
 
 function fixture() {
   const states = new Map(), timers = new Map();
-  let next = 0;
+  let next = 0, time = 0;
   const feedback = createInterruptFeedback({
+    now: () => time += 1000,
     onChange: (id, state) => states.set(id, state),
     schedule: (callback, delay) => { const id = ++next; timers.set(id, {callback, delay}); return id; },
     cancel: id => timers.delete(id),
@@ -37,7 +38,7 @@ test('потеря связи, ошибка и таймаут не утверж�
 
 test('ответы разных запросов и сессий не смешиваются', () => {
   const {feedback, states} = fixture();
-  feedback.start(1, 'old'); feedback.start(1, 'new'); feedback.start(2, 'other');
+  feedback.start(1, 'old'); feedback.result(1, 'old', 'ended'); feedback.start(1, 'new'); feedback.start(2, 'other');
   feedback.result(1, 'old', 'ended');
   expect(states.get(1)).toMatchObject({requestId:'new', pending:true});
   feedback.ack(2, 'other', false);
@@ -46,4 +47,22 @@ test('ответы разных запросов и сессий не смеши
   expect(states.get(1).message).toBe('Ход завершился до подтверждения остановки.');
   feedback.clear(1);
   expect(states.get(1)).toBeNull();
+});
+
+test('серия Стоп не переходит на следующий ход, отдельное нажатие после паузы доступно', () => {
+  let time=0;
+  const feedback=createInterruptFeedback({now:()=>time, onChange(){}});
+  try {
+    expect(feedback.start(1,'first')).toBe(true);
+    feedback.result(1,'first','ended');
+    for(let i=0;i<19;i++) {
+      time+=150;
+      expect(feedback.start(1,'repeat'+i)).toBe(false);
+    }
+    expect(feedback.start(2,'other')).toBe(true);
+    time+=1000;
+    expect(feedback.start(1,'next')).toBe(true);
+    time+=1000;
+    expect(feedback.start(1,'pending')).toBe(false);
+  } finally { feedback.dispose(); }
 });
