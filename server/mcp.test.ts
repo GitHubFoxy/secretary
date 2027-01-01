@@ -3611,6 +3611,10 @@ test('HTTP MCP: пять защищённых отчётов приходят р
   expect(live).toHaveLength(5);
   live.forEach((text,i) => expect(text).toContain('RESULT-'+(i+1)));
   expect(receipts.values()).toEqual(steps.map(step => [step,root,'accepted']));
+  expect(db.query(`SELECT w.step FROM assignment_watch w
+    JOIN request_steps s ON s.id=w.step AND s.session=w.owner
+    WHERE w.root=? AND w.phase='review' AND s.state='reported' ORDER BY w.step`).values(root))
+    .toEqual(steps.map(step => [step]));
   expect(secretary.requestSource).toBe(root);
   expect(calls[0].options.interrupt.aborted).toBe(false);
   calls[0].answer('DONE');
