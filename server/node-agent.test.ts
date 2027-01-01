@@ -249,3 +249,38 @@ test('Node заменяет конфиг только явно, после ус�
     rmSync(home, { recursive: true, force: true });
   }
 }, 10000);
+
+test('Mac wizard keeps a cancelled native operation exclusive across reconnects',async()=>{
+  const {MacWizard}=await import('./node-agent');
+  const original=globalThis.Worker;
+  const workers:FakeWorker[]=[];
+  class FakeWorker {
+    onmessage!:(event:{data:unknown})=>void;
+    cancelled!:Int32Array;
+    terminated=false;
+    constructor(){workers.push(this)}
+    postMessage(data:{cancelled:Int32Array}){this.cancelled=data.cancelled}
+    unref(){}
+    terminate(){this.terminated=true}
+  }
+  try {
+    globalThis.Worker=FakeWorker as unknown as typeof Worker;
+    const wizard=new MacWizard(), a={}, b={};
+    const replies:unknown[]=[];
+    const done=(value:unknown)=>replies.push(value);
+    wizard.start(a,'first','next',done);
+    wizard.cancel(b,'first');
+    wizard.cancel(a,'wrong');
+    expect(workers[0].cancelled[0]).toBe(0);
+    wizard.cancel(a);
+    expect(workers[0].cancelled[0]).toBe(1);
+    wizard.start(b,'second','next',done);
+    expect(workers).toHaveLength(1);
+    expect(replies).toEqual([null]);
+    workers[0].onmessage({data:'late'});
+    expect(workers[0].terminated).toBe(true);
+    wizard.start(b,'third','check',done);
+    workers[1].onmessage({data:'fresh'});
+    expect(replies).toEqual([null,'fresh']);
+  } finally {globalThis.Worker=original}
+});

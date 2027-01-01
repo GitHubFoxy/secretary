@@ -1,3 +1,4 @@
+import { permissionAction } from './node-permissions';
 import { prepareFolder } from './new-folder';
 import { Database } from 'bun:sqlite';
 import { lstatSync, linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -77,7 +78,39 @@ async function pair(host: string, replace: boolean) {
   console.log(`Сопряжение завершено. Настройки сохранены в ${config}`);
 }
 
-export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal) {
+// A TCC prompt may outlive its WebSocket. Keep its slot until the native step returns.
+export class MacWizard {
+  private active?: {id:string; owner:object; cancelled:Int32Array};
+
+  cancel(owner:object, id?:string) {
+    const current=this.active;
+    if (current?.owner===owner && (id===undefined || id===current.id))
+      Atomics.store(current.cancelled,0,1);
+  }
+
+  start(owner:object,id:string,action:string,finish:(access:unknown)=>void) {
+    if (this.active) return finish(null);
+    const cancelled=new Int32Array(new SharedArrayBuffer(4));
+    const current={id,owner,cancelled};
+    let worker:Worker | undefined;
+    const done=(access:unknown)=>{
+      if (this.active!==current) return;
+      this.active=undefined;
+      worker?.terminate();
+      if (!Atomics.load(cancelled,0)) finish(access);
+    };
+    this.active=current;
+    try {
+      worker=new Worker(new URL('./node-permissions-worker.ts',import.meta.url).href);
+      worker.unref();
+      worker.onmessage=event=>done(event.data);
+      worker.onerror=()=>done(null);
+      worker.postMessage({action,cancelled});
+    } catch { done(null); }
+  }
+}
+
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, wizard = new MacWizard()) {
   const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
@@ -87,6 +120,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
     if (closed) return;
     closed = true;
     clearTimeout(timer);
+    wizard.cancel(ws);
     disconnected.resolve();
     ws.terminate();
   }
@@ -97,7 +131,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   }
   const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
@@ -111,6 +145,11 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
         clearTimeout(timer);
         timer = setTimeout(close, timeout);
         if (frame.type === 'ping') send({ type: 'pong' });
+      } else if (frame.type === 'cancelMacPermissions') {
+        if (typeof frame.requestId==='string') wizard.cancel(ws,frame.requestId);
+      } else if (frame.type === 'macPermissions' && process.platform==='darwin' && permissionAction(frame.action)) {
+        const finish = (access:unknown) => send({type:'macAccess',requestId:frame.requestId,access});
+        wizard.start(ws,frame.requestId,frame.action,finish);
       } else if (frame.type === 'prepareFolder') {
         let ok=false;
         try { prepareFolder(frame.folder,frame.maxNew); ok=true; } catch {}
@@ -149,10 +188,11 @@ async function run(db: Database) {
     const insert = db.query('INSERT OR IGNORE INTO started VALUES (?, ?)');
     const claim = (turnId: string) => insert.run(id, turnId).changes === 1;
     const { signal } = controller;
+    const wizard=new MacWizard();
     let backoff = 1000;
     while (!signal.aborted) {
       const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
-      if (await connect(executors, url, token, instance, claim, signal)) backoff = 1000;
+      if (await connect(executors, url, token, instance, claim, signal, wizard)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;

@@ -1,5 +1,6 @@
 <script>
   import MachineSetupHint from './MachineSetupHint.svelte';
+  import MacPermissions from './MacPermissions.svelte';
   import Icon from './Icon.svelte';
   import { machineLabel, pairingOrigin } from '../nodes.js';
 
@@ -50,6 +51,13 @@
           <button class="btn w-full break-all" disabled={!connected || busy} onclick={() => onthread(node.id)}>Создать тред на {node.name}</button>
         {:else}
           <MachineSetupHint online={connected && node.online} />
+        {/if}
+        {#if node.platform === "darwin"}
+          {#if connected && node.online && node.macSession}
+            {#key node.macSession}<MacPermissions {node} {request} />{/key}
+          {:else}
+            <p class="w-full text-xs text-neutral-400">{connected && node.online ? "Для настройки разрешений обновите Mac Node." : "Подключите Mac для проверки разрешений."}</p>
+          {/if}
         {/if}
       </div>
     {/each}
