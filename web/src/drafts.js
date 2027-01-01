@@ -90,6 +90,7 @@ export function createDrafts({request, selected, setText, onError, onBusy, inDel
       if (deferred && deferred.sessionId === selected()) apply(deferred);
     },
     get busy() { return pending.size > 0; },
+    get generation() { return token; },
     schedule,
     save,
     take(id) {

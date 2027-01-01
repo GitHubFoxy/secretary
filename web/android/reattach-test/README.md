@@ -28,3 +28,57 @@ bash web/android/reattach-test/run.sh 23d55c8 --negative 2a9233d
 Activity загружает синтетическую страницу https://localhost через shouldInterceptRequest. Страница наблюдает pageshow и отправляет start только по команде теста. Проверка сравнивает маркер документа и счётчики до и после removeView/addView. Первичный pageshow ожидается, повторного быть не должно. Проверяются ответы моста и возврат dispatchKeyEvent для ACTION_UP обеих кнопок громкости. Физическая громкость, захват микрофона и воспроизведение звука не проверяются.
 
 Временную и постоянную потерю фокуса вызывает второй AudioFocusRequest. При навигации тестовая Activity вызывает endCallAudio в onPageStarted, как MainActivity. Тест проверяет этот контракт, но не установку обработчика в MainActivity. По правилам WebView сначала снимается с окна, затем вызывается destroy. Пока процесс жив, проверяется отсутствие приложения в стеке аудиофокуса. Это проверка итогового состояния, она не отделяет освобождение при detach от destroy и не проверяет сборку мусора.
+
+## Одинаковый smoke на Host и Mac
+
+Запуск вручную с Linux Host. Используйте только проверенную версию самих
+скриптов, доверенные зависимости и APK из публичного main. Не запускайте
+скрипты из внешнего PR и не подключайте личные машины к CI. Проверка
+SHA-256 обнаруживает подмену при передаче. Происхождение файла она не доказывает.
+
+Сначала сверьте origin/main с публичным GitHubFoxy/secretary. Скрипт сборки
+берёт исходники и тестовую Activity из архива этой ревизии. Нужны bwrap,
+JDK 21, подготовленные кеши Gradle и каталог зависимостей web вне checkout
+из доверенной установки с тем же lock-файлом. Подставьте локальные пути.
+SDK монтируется только для чтения.
+
+```bash
+export JAVA_HOME=/path/to/jdk21
+export WEB_MODULES=/trusted/web/node_modules
+export ANDROID_HOME=/path/to/build-sdk
+test "$(git rev-parse origin/main)" = "$(gh api repos/GitHubFoxy/secretary/commits/main --jq .sha)" &&
+  bash web/android/reattach-test/prepare-smoke.sh /tmp/route-debug.apk
+```
+
+Сохраните напечатанную сумму. Сравнение включает передачу и возврат
+результата. Сборка общая для обеих машин. Запускайте по одному сценарию
+и дожидайтесь подтверждения очистки. При недоступности SSH можно выбрать
+`local` с тем же APK. Автоматического переключения при обрыве связи нет,
+поскольку предыдущий AVD может ещё завершаться.
+
+```bash
+sha=...  # 64 символа из вывода доверенной сборки
+script=web/android/reattach-test/smoke.py
+python3 -I "$script" mac /tmp/route-debug.apk --trusted-sha256 "$sha"
+ANDROID_HOME=/path/to/emulator-sdk python3 -I "$script" local /tmp/route-debug.apk --trusted-sha256 "$sha"
+```
+
+- Mac использует настроенный SSH-профиль `macbook` с проверенным ключом,
+  /usr/bin/python3, sandbox-exec и SDK в ~/Library/Android/sdk. Образ API 36
+  google_apis_playstore arm64-v8a. Сценарий передаётся по SSH, APK через stdin.
+  Сетевые подключения ограничены loopback, доступ к домашнему каталогу
+  закрыт, кроме чтения SDK. На Mac не нужен checkout или рабочий Node.
+- На Host нужны KVM, bwrap и образ API 35 google_apis x86_64.
+  Сеть, процессы и временные файлы изолированы средствами bwrap.
+- На обеих машинах создаются временные HOME, AVD и ADB. Параметры AVD
+  одинаковые, 2 ядра, 2048 МиБ, без окна и снимков состояния. На Mac
+  требуется нормальное давление памяти. На Host для старта требуется
+  3000 МиБ MemAvailable, при падении ниже 512 МиБ сценарий прерывается.
+- Первый JSON содержит этапы загрузки AVD, установки, smoke и очистки в
+  секундах. Проверяйте код выхода 0, список passes, focus=released,
+  removed=true и ports_free=true. Второй JSON показывает подготовку канала,
+  передачу до подтверждения SHA, возврат результата и полное время в секундах.
+  Разные API и ABI влияют на длительность, это не сравнение производительности CPU.
+- Тесты без SSH и AVD запускаются командой
+  `python3 -B web/android/reattach-test/test_smoke.py`. Входной APK остаётся
+  у инициатора. После сравнения удалите только свою копию.

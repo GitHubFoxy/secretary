@@ -76,3 +76,19 @@ for (const initialScreen of ['schedules', 'calls']) {
     expect(closed).toBe(true);
   });
 }
+
+test('из управления телефоном возврат ведёт к месту входа', async () => {
+  let action;
+  const props = {phone:{}, onphone:value => action = value};
+  const profile = page(props);
+  profile.querySelector('[data-screen="phone"]').click();
+  await settle();
+  profile.activeElement.click();
+  await settle();
+  expect(profile.activeElement.dataset.screen).toBe('phone');
+  expect(action).toBeUndefined();
+
+  const direct = page({...props, initialPhone:true});
+  direct.querySelector('[aria-label="Назад"]').click();
+  expect(action).toBe('chat');
+});

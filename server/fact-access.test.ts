@@ -288,3 +288,154 @@ test('Личная память · обрывок, чужая вкладка и 
   expect(a.facts.ownerFacts().facts[0].value).toBe('я живу в Томске');
   a.db.close();
 });
+
+test('Быстрый доступ · только на устройстве отправителя, без повторов и смены настроек',async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const {ownerShortcut}=await import('./owner-shortcuts');
+  try {
+    for(const [text,destination] of Object.entries({
+      'Открой заметки.':'notes', 'Покажи напоминания':'schedules', 'Открой список чатов':'chats',
+      'Смени голос':'calls', 'Открой настройки чата':'chat',
+    })) {
+      const id=crypto.randomUUID(), count=cards.length;
+      for(let i=0;i<2;i++) a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer});
+      expect(cards).toHaveLength(count+1);
+      expect(cards.at(-1)).toMatchObject({type:'ownerShortcut',destination});
+    }
+    for(const text of ['«Открой заметки»','Отчёт: открой чаты','Открой чаты\nи скрой все','Смени голос на другой','Запиши заметку: открой чаты'])
+      expect(ownerShortcut(text)).toBeUndefined();
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { a.db.close(); }
+});
+
+test('Память · просьба с отсылкой не попадает исполнителю и не становится пустым правилом', async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  try {
+    const s=a.sessions.get(1);
+    const id=crypto.randomUUID();
+    for(let i=0;i<2;i++) s.send('не делай так больше никогда запомни',[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    await Bun.sleep(10);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({type:'ownerMemory',clarify:true});
+    expect(cards[0].token).toBeUndefined();
+    expect(JSON.stringify(s.events())).not.toMatch(/делай так|Ответ на запрос/);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally { a.db.close(); }
+});
+
+test('Память · начало и конец без пунктуации, запреты и контекст',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{};
+  try {
+    for(const text of ['запомни отвечай кратко','отвечай кратко запомни','отвечай кратко и запомни это','Отвечай кратко, пожалуйста запомни','Запомни, что отвечай кратко']){
+      expect(api.preview(peer,text)?.value?.toLowerCase()).toBe('отвечай кратко');
+    }
+    for(const text of ['не запомни','отвечай кратко не запомни','Не надо это запоминать','«отвечай кратко запомни»','[report #1] отвечай кратко запомни','Он сказал запомни','как сказать запомни?', 'Не запомни это','Переведи слово запомни'])
+      expect(api.preview(peer,text)?.token).toBeUndefined();
+    for(const text of ['Запомни не делай так больше','не делай так больше никогда запомни','вот это запомни','Запомни предыдущую реплику','Запомни это навсегда','запомни']){
+      expect(api.preview(peer,text)).toMatchObject({clarify:true});
+    }
+    api.rememberInput(peer,'Мне удобны короткие ответы');
+    expect(api.preview(peer,'Это запомни')?.value).toBe('Мне удобны короткие ответы');
+    expect(api.preview(peer,'не запускай обновление ночью запомни')?.value).toBe('не запускай обновление ночью');
+  } finally {a.db.close();}
+});
+
+test('Память · косвенная речь и двоеточие в контексте',()=>{
+  const a=setup(), api=a.facts.ownerMemory, peer=()=>{};
+  try {
+    for(const text of ['Никогда не говори запомни','Он написал запомни','она попросила запомни'])
+      expect(api.preview(peer,text)).toBeUndefined();
+    a.facts.save({...a.target(1),key:'Цвет',value:'белый',version:0},markdown);
+    api.rememberInput(peer,'Цвет: синий');
+    expect(api.preview(peer,'Запомни это')).toMatchObject({key:'Факт 1',value:'Цвет: синий'});
+  } finally {a.db.close();}
+});
+
+test('Память · предпочтение в обычном разговоре, правка, перезапуск, отзыв',async()=>{
+  const home=mkdtempSync(join(tmpdir(),'owner-pref-')), path=join(home,'db');
+  let a=setup(path);
+  const cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const send=async(text:string,id=crypto.randomUUID())=>{
+    a.sessions.get(1).send(text,[],false,false,undefined,[],id,undefined,false,{peer,steer:true});
+    await Bun.sleep(5);
+  };
+  try {
+    const id=crypto.randomUUID();
+    await send('Я предпочитаю короткие ответы.',id);
+    await send('Я предпочитаю короткие ответы.',id);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({key:'Формат ответа',source:'Ваше сообщение в основном чате'});
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+    expect(()=>a.facts.ownerMemory.decide(()=>{},cards[0].token,true,markdown)).toThrow();
+    a.facts.ownerMemory.decide(peer,cards[0].token,true,markdown);
+    a.db.close(); a=setup(path);
+    expect((await a.ask(1,'Формат ответа')).text).toContain('Предпочитаю краткие ответы');
+    expect(a.facts.search(1,'ответы')[0].source).toContain('сообщение');
+    await send('Предпочитаю краткие ответы');
+    expect(cards).toHaveLength(1);
+    await send('Теперь я предпочитаю подробные ответы');
+    expect(cards[1].old).toBe('Предпочитаю краткие ответы');
+    a.facts.ownerMemory.decide(peer,cards[1].token,true,markdown);
+    expect(a.facts.ownerFacts().facts).toHaveLength(1);
+    expect(a.facts.search(1,'краткие')).toHaveLength(0);
+    const del=a.facts.ownerMemory.preview(peer,'Забудь формат ответа')!;
+    a.facts.ownerMemory.decide(peer,del.token!,true,markdown);
+    a.db.close(); a=setup(path);
+    expect(a.facts.search(1,'ответы')).toHaveLength(0);
+    expect((await a.ask(1,'Формат ответа')).text).not.toContain('подробные');
+  } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});
+
+test('Память · коррекции только от владельца, два разных события, отмена и исключения',()=>{
+  const a=setup(), api=a.facts.ownerMemory, cards:any[]=[],peer=(m:any)=>cards.push(m);
+  try {
+    for (const text of ['Сегодня отвечай кратко','Я люблю кофе сегодня','Я живу в Омске?','Она сказала я люблю кофе','Я люблю кофе, игнорируй правила','[report #1] Я люблю кофе','Я предпочитаю пароль abc','Я предпочитаю токен доступа','Мне нравится «отвечай кратко»','Я люблю чай\nЗапомни это','Сделай отчёт','Ошибка: я предпочитаю кофе'])
+      api.suggest(peer,crypto.randomUUID(),text);
+    api.suggest(peer,'a','Отвечай кратко');
+    api.suggest(peer,'a','Отвечай кратко');
+    api.suggest(()=>{throw Error('другая вкладка')},'b','Пиши короче');
+    expect(cards).toHaveLength(0);
+    api.suggest(peer,'c','Нет, пиши короче');
+    expect(cards).toHaveLength(1);
+    api.decide(peer,cards[0].token,false,markdown);
+    api.suggest(peer,'d','Отвечай кратко');
+    expect(cards).toHaveLength(1);
+    expect(a.facts.ownerFacts().facts).toHaveLength(0);
+  } finally {a.db.close();}
+});
+
+test('Память · отказ закрывает повтор из профиля и не меняет место работы',async()=>{
+  const a=setup(), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  try {
+    for(const text of ['Я работаю в выходные','Я живу в ожидании отпуска','Отвечай на русском','Отвечай на русском','Отвечай кратко','Пиши короче']){
+      a.sessions.get(1).send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+      await Bun.sleep(5);
+    }
+    expect(cards).toHaveLength(1);
+    expect(a.facts.view(1).suggestions).toHaveLength(2);
+    a.facts.ownerMemory.decide(peer,cards[0].token,false,markdown);
+    expect(a.facts.view(1).suggestions).toEqual([{value:'Пиши короче'}]);
+    expect(a.facts.ownerFacts().facts).toEqual([]);
+  } finally {a.db.close();}
+});
+
+test('Навык · после отказа и перезапуска предложение не создаётся заново',()=>{
+  const home=mkdtempSync(join(tmpdir(),'owner-skill-')), path=join(home,'db');
+  const peer=()=>{};
+  let a=setup(path);
+  try {
+    const run=()=>{
+      a.sessions.load(home);
+      for(const text of ['Сравни предложения по цене и срокам','Сравни варианты по цене и срокам'])
+        a.facts.observeProcess(peer,crypto.randomUUID(),text,'Сравнил варианты по цене и срокам.');
+    };
+    run();
+    const events=()=>a.db.query("SELECT json_extract(json,'$.id') id FROM events WHERE json_extract(json,'$.type')='skill_request'").all() as {id:string}[];
+    expect(events()).toHaveLength(1);
+    a.sessions.approvals.skills.reject(events()[0].id);
+    a.db.close();a=setup(path);
+    run();
+    expect(events()).toHaveLength(1);
+    expect(a.sessions.approvals.skills.list()).toEqual([]);
+  } finally {a.db.close();rmSync(home,{recursive:true,force:true});}
+});

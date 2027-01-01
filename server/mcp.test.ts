@@ -1212,7 +1212,7 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   const child = await sessions.create({folder:'/tmp', parentId:1, harness:'claude', model:'m', reasoning:null});
   expect((await callTool(child.id, 'reply_to_user', {text:'нет'})).isError).toBe(true);
   expect((await reply(' **ответ** ')).isError).toBe(false);
-  expect(delivered).toEqual([{type:'secretary_reply', text:'ответ', cursor:expect.any(Number)}]);
+  expect(delivered).toEqual([{type:'secretary_reply', replySource:'tool', text:'ответ', cursor:expect.any(Number)}]);
   await reply('**ответ**');
   calls[0].answer('внутренний финал');
   await Bun.sleep(0);
@@ -1227,28 +1227,28 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   expect(sessions.authorizeMcp(1, 'Bearer ' + token)).toBe(false);
   const failWrite = "CREATE TRIGGER fail BEFORE INSERT ON events WHEN json_extract(NEW.json,'$.type')='owner_reply' BEGIN SELECT RAISE(FAIL,'disk'); END";
   db.run(failWrite);
-  expect((await reply('ответ')).isError).toBe(true);
+  expect((await reply('ответ')).data).toMatchObject({delivered:false,replyId:expect.any(String)});
   db.run('DROP TRIGGER fail');
   calls[1].answer('запасной ответ');
-  await Bun.sleep(0);
-  expect(agents()).toEqual(['**ответ**', 'запасной ответ']);
+  await Bun.sleep(650);
+  expect(agents()).toEqual(['**ответ**', 'ответ']);
   expect(delivered).toHaveLength(2);
 
   main.send('ещё раз');
   calls[2].start();
   expect((await reply('проверяю')).isError).toBe(false);
   db.run(failWrite);
-  expect((await reply('не потерять')).isError).toBe(true);
+  expect((await reply('не потерять')).data).toMatchObject({delivered:false,replyId:expect.any(String)});
   db.run('DROP TRIGGER fail');
   calls[2].answer('NO_REPLY');
-  await Bun.sleep(0);
+  await Bun.sleep(650);
   expect(agents().slice(-2)).toEqual(['проверяю', 'не потерять']);
   expect(delivered).toHaveLength(4);
   expect(new Set(delivered.map(e => e.cursor)).size).toBe(4);
   expect(delivered.every(e => Number.isSafeInteger(e.cursor))).toBe(true);
 });
 
-test('после успешной отправки финал восстанавливает только отклонённую часть ответа', async () => {
+test('после успешной отправки финал не обходит отказ инструмента', async () => {
   const { server, sessions, calls, callTool, delivered } = setup();
   servers.push(server);
   sessions.setExperimentalMode(true);
@@ -1260,9 +1260,9 @@ test('после успешной отправки финал восстанав
     calls[i].answer(final);
     await Bun.sleep(0);
   }
-  expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 2', 'часть 1']);
+  expect(delivered.map(e => e.text)).toEqual(['часть 1', 'часть 1']);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent').map(m => m.text))
-    .toEqual(['часть 1', 'часть 2', 'часть 1']);
+    .toEqual(['часть 1', 'часть 1']);
 });
 
 test('HTTP и внутренний Secretary используют общие схемы и проверяют маршрут квитанций', async () => {
@@ -1439,7 +1439,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   sessions.resumePending(node.id);
   calls[0].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered).toMatchObject([{text:'Сейчас разберусь.'}]);
+  expect(delivered).toMatchObject(mode ? [] : [{text:'Сейчас разберусь.'}]);
   expect(calls[2].text).toContain(`[report #${mac.id} codex /Users/test] pong`);
   calls[2].start();
   calls[2].answer('NO_REPLY');
@@ -1451,7 +1451,7 @@ for (const mode of [false, true]) test('MCP ping возвращает один �
   await Bun.sleep(0);
   expect(calls).toHaveLength(4);
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'report')).toMatchObject([{text:'pong'}]);
-  expect(delivered).toHaveLength(1);
+  expect(delivered).toHaveLength(mode ? 0 : 1);
 });
 
 for (const mode of [false,true]) test('делегирование с NO_REPLY оставляет один ответ в истории, режим reply_to_user='+mode, async()=>{
@@ -1475,13 +1475,13 @@ for (const mode of [false,true]) test('делегирование с NO_REPLY о
     turn.options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
     turn.end(true);
     await Bun.sleep(0);
-    expect(delivered).toHaveLength(index);
+    expect(delivered).toHaveLength(mode ? 0 : index);
   }
   const visible = () => chatPage(db,1).messages.filter(m=>m.kind==='agent' && !m.progress);
   const messages = visible();
   expect(messages.map(m=>m.text)).toEqual(Array(2).fill('Сейчас разберусь.'));
   expect(visible()).toEqual(messages);
-  expect(messages.map(m=>m.cursor)).toEqual(delivered.map(m=>m.cursor));
+  expect(delivered.map(m=>m.cursor)).toEqual(mode ? [] : messages.map(m=>m.cursor));
   expect(new Set(messages.map(m=>m.cursor)).size).toBe(2);
 });
 
@@ -1502,7 +1502,7 @@ for (const mode of [false,true]) test('делегирование не дубл�
   await callTool(1,'send',{id:child.data.id,message:'уточнение'});
   calls[2].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Сейчас разберусь.']);
   expect(sessions.chatHistory(1,20).filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Сейчас разберусь.']);
 });
 
@@ -1555,7 +1555,7 @@ for (const mode of [false, true]) test('сбой и промежуточный N
     turn.options.onEvent({method:'turn/completed', params:{turn:{status}}});
     turn.end(scenario !== 'abort');
     await Bun.sleep(0);
-    expect(delivered.map(m => m.text)).toEqual(Array(['commentary','failed','abort'].indexOf(scenario)+1).fill('Сейчас разберусь.'));
+    expect(delivered.map(m => m.text)).toEqual(mode ? [] : Array(['commentary','failed','abort'].indexOf(scenario)+1).fill('Сейчас разберусь.'));
   }
 });
 test('после забывания факта read скрывает старый контекст и в raw, сохраняя новые события', async () => {
@@ -2097,7 +2097,7 @@ for (const mode of [false, true]) test('одна реплика до send, по�
   expect((await begin('NO_REPLY')).isError).toBe(true);
   expect((await begin('Checking.')).data).toEqual({delivered:true});
   await begin('Again.');
-  expect(delivered.map(m=>m.text)).toEqual(['Checking.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Checking.']);
   expect(calls).toHaveLength(1);
   const args = {name:'One',folder:'/tmp',message:'do it',mode:'follow_up',clientMessageId:crypto.randomUUID()};
   const first = await callTool(1,'send',args);
@@ -2125,7 +2125,7 @@ for (const mode of [false,true]) test('скрытое «Передал» не с
   if (mode) await callTool(1,'reply_to_user',{text:'Передал'});
   calls[0].answer('Уже передал');
   await Bun.sleep(0);
-  expect(delivered.at(-1)?.text).toBe('Специалист #2 — ошибка отправки.');
+  expect(delivered.at(-1)?.text).toBe(mode ? undefined : 'Специалист #2 — ошибка отправки.');
   main.send('повтори');
   calls[1].start();
   expect((await callTool(1,'send',args)).isError).toBe(true);
@@ -2134,7 +2134,7 @@ for (const mode of [false,true]) test('скрытое «Передал» не с
   expect((await callTool(1,'send',args)).isError).toBe(false);
   calls[1].answer('NO_REPLY');
   await Bun.sleep(0);
-  expect(delivered.map(m=>m.text)).toEqual(['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ['Сейчас разберусь.','Специалист #2 — ошибка отправки.','Сейчас разберусь.']);
 });
 
 test('просьба через steer во время отчёта разрешает начальную реплику только после принятия', async () => {
@@ -2174,7 +2174,7 @@ for (const mode of [false,true]) test('координация: свободны�
   expect(main.info.status).toBe('idle');
   expect(sessions.get(specialist).info.status).toBe('idle');
   expect(calls).toHaveLength(3);
-  expect(delivered.map(m=>m.text)).toEqual(["Проверю шапку."]);
+  expect(delivered.map(m=>m.text)).toEqual(mode ? [] : ["Проверю шапку."]);
 
   main.send('Только яркость');
   calls[3].start();
@@ -2379,7 +2379,7 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   expect(spoken).toEqual([final]);
 });
 
-for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
+for(const route of ['Chat','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
   const offline=route==='Local';
   const {db,sessions,calls}=setup();
   const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
@@ -2388,8 +2388,8 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   let transcript=phrase;
   const prompts:any[]=[], audio:any[]=[];
   const pipeline={mode:'cascade' as const,asr:'mic',tts:'out',llm:route==='PAG'?'voice-pag/sample':'llm'};
-  const model=offline?'secretary-local':route==='Native'?'gpt-realtime':pipeline;
-  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline?'default':'marin'};
+  const model=offline?'secretary-local':route==='Chat'?'secretary-chat/gpt-realtime':pipeline;
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline || route==='Chat'?'default':'marin'};
   voice.start(cmd,owner);
   const sent:any[]=[];
   const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
@@ -2408,7 +2408,7 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   try{
     const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
     const ready=rt.start(cmd,owner);
-    if(route==='Native'){
+    if(route==='Chat'){
       ws.onopen();
       expect(sent[0].session.instructions).toContain('Распознай');
       expect(sent[0].session.instructions).not.toContain('delegate');
@@ -2433,20 +2433,40 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
     const pcm=offline?await (await import('./speech')).piperReport(phrase,AbortSignal.timeout(8000)):Buffer.alloc(9600);
     for(let i=0;i<pcm.length;i+=4800)stream.audio(pcm.subarray(i,i+4800).toString('base64'),id);
     stream.commit(id);stream.commit(id);
-    if(route==='Native'){
+    if(route==='Chat'){
       receive('input_audio_buffer.committed',{item_id:id});
       for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:phrase});
+    }
+    const approve=async(action:string)=>{
+      await flush();
+      const offer=output.findLast(e=>e.kind==='proposal');
+      expect(offer.action).toBe(action);
+      const cmd={action,token:offer.token,task:0,text:''};
+      await stream.decision(cmd);
+      await expect(stream.decision(cmd)).rejects.toThrow();
+    };
+    if(typeof model==='object') {
+      expect(calls).toHaveLength(0);
+      await approve('handoff');
     }
     const limit=Date.now()+8000;
     while(!calls.length && Date.now()<limit) await Bun.sleep(20);
     expect(calls.length).toBe(1);
     expect(calls[0].text).toContain(phrase.slice(0,-1));
     calls[0].start();
-    const answer=crypto.randomUUID();
+    const answer="Тренировка в семь.";
     calls[0].answer(answer);
     await flush();
-    expect(spoken).toEqual([answer]);
-    expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    if(typeof model==='object') {
+      expect(spoken).toEqual([]);
+      expect(audio).toHaveLength(1);
+      await approve('speak');
+      expect(audio.pop()).toEqual({tts:'out',voice:'marin',text:answer});
+      stream.played(output.findLast(e=>e.kind==='answer').turnId);
+    } else {
+      expect(spoken).toEqual([answer]);
+      expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    }
     expect(JSON.stringify(sent)).not.toContain(answer);
     expect(sent.some(e=>e.type==='response.create')).toBe(false);
     if(typeof model==='object'){
@@ -2467,19 +2487,22 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
         transcript=line;
         const turn=crypto.randomUUID();
         stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+        await approve('handoff');
+        await approve('speak');
+        stream.played(output.findLast(e=>e.kind==='answer').turnId);
         await flush();
       }
       expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
-      expect(spoken.slice(1)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
+      expect(audio.slice(2).map(a=>a.text)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
       expect(prompts).toHaveLength(2);
-      expect(audio).toHaveLength(2);
+      expect(audio).toHaveLength(4);
     }
-    if(!offline) {
+    if(route==='Chat') {
       const turn=crypto.randomUUID();
       transcript='Сразу обновляй, запомни это';
       stream.audio(Buffer.alloc(9600).toString('base64'),turn);
       stream.commit(turn);stream.commit(turn);
-      if(route==='Native'){
+      if(route==='Chat'){
         receive('input_audio_buffer.committed',{item_id:turn});
         receive('conversation.item.input_audio_transcription.completed',{item_id:turn,transcript});
       }
@@ -2493,6 +2516,18 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       sessions.facts.ownerMemory.decide(owner,cards[0].token,true,new (await import('./memory')).Memory('/nonexistent'));
       await flush();
       expect(spoken.at(-1)).toBe('Запомнил.');
+      const open=crypto.randomUUID();
+      transcript='Открой заметки';
+      stream.audio(Buffer.alloc(9600).toString('base64'),open);
+      stream.commit(open);stream.commit(open);
+      if(route==='Chat'){
+        receive('input_audio_buffer.committed',{item_id:open});
+        receive('conversation.item.input_audio_transcription.completed',{item_id:open,transcript});
+      }
+      await flush();
+      expect(output.filter(m=>m.type==='ownerShortcut')).toMatchObject([{destination:'notes'}]);
+      expect(spoken.at(-1)).toContain('Открыть заметки');
+      expect(JSON.stringify(prompts)).not.toContain('Открой заметки');
       expect(sessions.facts.ownerFacts().facts).toHaveLength(1);
     }
   }finally{rt.close(owner);voice.close(owner);}
@@ -2571,4 +2606,624 @@ test('#234 подтверждённая диктовка в основной ч�
   await flush();
   expect(calls).toHaveLength(0);
   expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
+});
+
+for (const [protocol,target] of [[2,'rostics_demo'],[3,'ru.kfc.kfc_delivery']] as const) {
+test('Android v' + protocol + ' доступен только в принятом текстовом ходе владельца и не переносится в следующий', async () => {
+  const {sessions,android,callTool,calls,server,rpc} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:any[] = [];
+  const screen = crypto.randomUUID();
+  const phone = (event:any) => {
+    events.push(event);
+    if (event.type !== 'android_action') return;
+    if (protocol === 3) expect(android.check(phone,event.id).allowed).toBe(true);
+    android.reply(phone,event.id,'verified',{screen,elements:[]});
+  };
+  android.register(phone,[target],protocol);
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const start = () => {
+    main.send('Проверь тестовые купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+    calls.at(-1)!.start();
+  };
+  expect((await capabilities()).installed).toEqual([]);
+  start();
+  const tools = (await rpc(1,'tools/list')).body.result.tools;
+  const schema = tools.find((t:any) => t.name === 'android_action').inputSchema.properties;
+  if (protocol === 2) expect(schema.target.enum).toContain(target);
+  else {
+    expect(target).toMatch(new RegExp(schema.target.pattern));
+    expect(schema.action.enum).not.toContain('swipe_up');
+  }
+  const internal = createDispatcher(sessions,{android,device:phone});
+  expect(JSON.stringify(internal.schemas())).not.toContain('rostics_demo');
+  const info = await capabilities();
+  expect(info).toMatchObject({protocol,installed:[target]});
+  const args = {target,registration:info.registration,action:protocol === 3 ? 'open' : 'inspect'};
+  await expect(internal.execute('android_action',args)).rejects.toThrow();
+  expect(events).toHaveLength(0);
+  expect((await callTool(1,'android_action',args)).data).toMatchObject({status:'verified',screen,elements:[]});
+  calls[0].answer('готово');
+  await flush();
+  start();
+  expect((await callTool(1,'android_action',{...args,action:'back',screen})).isError).toBe(true);
+  expect((await callTool(1,'android_action',args)).isError).toBe(true);
+  expect(events).toHaveLength(2);
+  expect(events[1]).toEqual({type:'android_revoke',registration:info.registration});
+  calls[1].answer('готово');
+  await flush();
+});
+
+for (const end of ['stop','interrupt','finish']) test('Android v' + protocol + ' отзывает незавершённое действие при ' + end, async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const sent = Promise.withResolvers<string>();
+  const revoked:object[] = [];
+  const phone = (event:any) => {
+    if (event.type === 'android_action') sent.resolve(event.id);
+    else revoked.push(event);
+  };
+  const {registration} = android.register(phone,[target],protocol)!;
+  main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  calls[0].start();
+  const info = await callTool(1,'android_action',{action:'capabilities'});
+  expect(info.data.registration).toBe(registration);
+  const result = callTool(1,'android_action',{action:'open',target,registration});
+  const id = await sent.promise;
+  expect(android.check(phone,id)).toEqual({allowed:true});
+  if (end === 'stop') sessions.stop(1);
+  else if (end === 'interrupt') main.interrupt();
+  else {
+    calls[0].answer('готово');
+    await flush();
+  }
+  expect(android.check(phone,id)).toEqual({allowed:false});
+  expect(android.registrationFor(phone)).toBeUndefined();
+  android.reply(phone,id,'verified',{screen:crypto.randomUUID(),elements:[]});
+  expect((await result).isError).toBe(true);
+  if (end !== 'finish') calls[0].end(false);
+  await flush();
+  expect(revoked).toEqual([{type:'android_revoke',registration}]);
+});
+}
+
+for (const mode of [false,true]) test('медленное тело android_action не переходит в новый текстовый ход, reply_to_user=' + mode, async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const {registration} = android.register(e => events.push(e),['telegram'])!;
+  main.send('первый');
+  calls[0].start();
+  const headers = {host:server.url.host,authorization:'Bearer ' + calls[0].options.mcpToken};
+  const delayed = () => {
+    let stream!:ReadableStreamDefaultController;
+    const body = new ReadableStream({start(c) { stream = c; }});
+    const result = server.fetch(new Request(server.url + 'mcp/1',{method:'POST',headers,body}));
+    return () => {
+      stream.enqueue(Buffer.from(JSON.stringify({id:1,method:'tools/call',params:{
+        name:'android_action',arguments:{target:'telegram',action:'open',registration},
+      }})));
+      stream.close();
+      return result;
+    };
+  };
+  const idle = delayed();
+  const next = delayed();
+  calls[0].answer('готово');
+  await flush();
+  const response = await idle();
+  if (mode) expect(response.status).toBe(401);
+  else {
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).result.isError).toBe(true);
+  }
+  main.send('второй');
+  calls[1].start();
+  expect(calls[1].options.mcpToken).not.toBe(calls[0].options.mcpToken);
+  expect((await next()).status).toBe(401);
+  expect((await callTool(1,'list')).isError).toBe(false);
+  expect(events).toHaveLength(0);
+  calls[1].answer('готово');
+  await flush();
+});
+
+test('Android v3 отзывает согласие после первого принятого текста даже без вызова MCP', async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
+  const start = () => {
+    main.send('Привет',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+    calls.at(-1)!.start();
+  };
+  start();
+  calls[0].answer('Привет');
+  await flush();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  start();
+  const info = await callTool(1,'android_action',{action:'capabilities'});
+  expect(info.data).toMatchObject({available:false,installed:[]});
+  calls[1].answer('Готово');
+  await flush();
+});
+
+for (const late of ['до принятия','после принятия']) test('Android v3 не даёт уже запущенному ходу новую регистрацию ' + late, async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const target = 'ru.kfc.kfc_delivery';
+  const send = () => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  android.register(phone,[target],3);
+  send();
+  if (late === 'после принятия') calls[0].start();
+  const {registration} = android.register(phone,[target],3)!;
+  if (late === 'до принятия') calls[0].start();
+  expect(await capabilities()).toMatchObject({available:false,installed:[]});
+  expect((await callTool(1,'android_action',{action:'open',target,registration})).isError).toBe(true);
+  calls[0].answer('Нет доступа');
+  await flush();
+  expect(events).toEqual([]);
+  send();
+  calls[1].start();
+  expect(await capabilities()).toMatchObject({available:true,installed:[target],registration});
+  calls[1].answer('Готово');
+  await flush();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+});
+
+test('Android v3 сохраняет согласие до принятого текста владельца при служебном ходе', async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
+  main.send('Служебное сообщение');
+  calls[0].start();
+  calls[0].answer('Готово');
+  await flush();
+  expect(events).toEqual([]);
+  main.send('Открой приложение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:android.registrationFor(phone)});
+  calls[1].options.onDispatching();
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  expect(await capabilities()).toMatchObject({available:false,installed:[]});
+  calls[1].options.onAccepted();
+  expect(await capabilities()).toMatchObject({available:true,registration});
+  calls[1].answer('Готово');
+  await flush();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+});
+
+for (const timing of ['active','late','pending']) test('Android v3 отзывает согласие при уточнении владельца через steer: ' + timing, async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const target = 'ru.kfc.kfc_delivery';
+  const events:any[] = [];
+  const sent = Promise.withResolvers<string>();
+  const phone = (event:any) => {
+    events.push(event);
+    if (event.type === 'android_action') sent.resolve(event.id);
+  };
+  const send = (steer = false) => main.send('Проверь купоны',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer,peer:phone,androidRegistration:android.registrationFor(phone)});
+  const capabilities = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const register = () => android.register(phone,[target],3)!.registration;
+  let registration = timing === 'active' ? register() : '';
+  send();
+  calls[0].start();
+  const ack = Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async (_,dispatch) => { dispatch(); return ack.promise; });
+  if (timing === 'late') registration = register();
+  const job = timing === 'active' ? callTool(1,'android_action',{action:'open',target,registration}) : undefined;
+  if (job) {
+    expect(android.check(phone,await sent.promise).allowed).toBe(true);
+  }
+  send(true);
+  await flush();
+  if (timing === 'pending') registration = register();
+  if (job) expect(android.check(phone,events[0].id).allowed).toBe(false);
+  ack.resolve('accepted');
+  await flush();
+  expect(events.at(-1)).toEqual({type:'android_revoke',registration});
+  if (job) expect((await job).data.status).toBe('disconnected');
+  expect((await capabilities()).available).toBe(false);
+  calls[0].answer('Готово');
+  await flush();
+  send();
+  calls[1].start();
+  expect((await capabilities()).available).toBe(false);
+  calls[1].answer('Готово');
+  await flush();
+});
+
+test('Android v3 не выдаёт управление уточнению, которое стало отдельным ходом', async () => {
+  const {sessions,android,callTool,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  calls[0].start();
+  main.send('Уточнение',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  const {registration} = android.register(phone,['ru.kfc.kfc_delivery'],3)!;
+  calls[0].answer('Готово');
+  await flush();
+  calls[1].start();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  calls[1].answer('Готово');
+  await flush();
+});
+
+test('Android v3 отзывает доступ при локальном ответе без запуска агента', () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  const events:object[] = [], cards:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const {registration} = android.register(phone,['org.example.catalog'],3)!;
+  sessions.get(1).send('Сразу обновляй, запомни это',[],false,false,undefined,[],crypto.randomUUID(),
+    undefined,false,{peer:event => cards.push(event)});
+  expect(cards[0]).toMatchObject({type:'ownerMemory'});
+  expect(calls).toHaveLength(0);
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+});
+
+test('Android v3 отзывает позднюю регистрацию при срочном тексте и не расходует новую на дубле', () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.send('Первый запрос',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  calls[0].start();
+  const events:object[] = [];
+  const phone = (event:object) => events.push(event);
+  const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
+  const registration = register();
+  const id = crypto.randomUUID();
+  const urgent = () => main.send('Прерви задачу',[],true,false,undefined,[],id,undefined,false,true);
+  urgent();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  const next = register();
+  urgent();
+  expect(android.registrationFor(phone)).toBe(next);
+});
+
+test('Android v3: два клиента, чужой сокет и MCP без сокета не получают согласие телефона', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const phone = (_:object) => {};
+  const tab = (_:object) => {};
+  const target = 'ru.kfc.kfc_delivery';
+  const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  for (const peer of [tab,undefined,phone]) {
+    const {registration} = android.register(phone,[target],3)!;
+    main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+      {peer,androidRegistration:peer === phone ? undefined : registration});
+    calls.at(-1)!.start();
+    expect(await info()).toMatchObject({available:false,installed:[]});
+    expect((await callTool(1,'android_action',{action:'open',target,registration})).isError).toBe(true);
+    calls.at(-1)!.answer('Отказ');
+    await flush();
+  }
+});
+
+test('Android v3: два телефона, переподключение до приёма, потерянный ACK и обычный текст', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const events:any[] = [];
+  const phone = (event:object) => events.push(event);
+  const other = (_:object) => {};
+  const target = 'org.example.catalog';
+  const register = (peer:typeof other) => android.register(peer,[target],3)!.registration;
+  const send = (peer:typeof other,androidRegistration:string,id=crypto.randomUUID()) =>
+    main.send('Проверь каталог',[],false,false,undefined,[],id,undefined,false,{peer,androidRegistration,steer:true});
+  const info = async () => (await callTool(1,'android_action',{action:'capabilities'})).data;
+  const old = register(other);
+  const lost = crypto.randomUUID();
+  send(other,old,lost);
+  android.remove(other);
+  const registration = register(phone);
+  send(phone,registration,lost);
+  expect(calls).toHaveLength(1);
+  calls[0].start();
+  expect(await info()).toMatchObject({available:false,installed:[]});
+  calls[0].answer('Отказ');
+  await flush();
+  send(phone,old);
+  calls[1].start();
+  expect(await info()).toMatchObject({available:false});
+  calls[1].answer('Отказ');
+  await flush();
+  register(other);
+  send(other,registration);
+  android.remove(other);
+  calls[2].start();
+  expect(await info()).toMatchObject({available:false});
+  calls[2].answer('Отказ');
+  await flush();
+  const id = crypto.randomUUID();
+  send(phone,registration,id);
+  calls[3].start();
+  send(other,registration,id);
+  expect(await info()).toMatchObject({available:true,registration,installed:[target]});
+  expect(events).toHaveLength(0);
+  calls[3].answer('Готово');
+  await flush();
+  expect(events).toEqual([{type:'android_revoke',registration}]);
+  expect(calls).toHaveLength(4);
+});
+
+test('Android v3: сообщение из очереди не получает согласие даже на том же сокете', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  main.send('Первый запрос');
+  calls[0].start();
+  const phone = (_:object) => {};
+  const register = () => android.register(phone,['org.example.catalog'],3)!.registration;
+  main.send('Запрос в очередь',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:register()});
+  expect(android.registrationFor(phone)).toBeUndefined();
+  const next = register();
+  calls[0].answer('Первый ответ');
+  await flush();
+  calls[1].start();
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  expect(android.registrationFor(phone)).toBe(next);
+  calls[1].answer('Второй ответ');
+  await flush();
+});
+
+test('Android v3: ожидание выбора модели отзывает резерв до повторного запуска', async () => {
+  const {sessions,android,calls,server,callTool} = setup();
+  servers.push(server);
+  const main = sessions.get(1);
+  const phone = (_:object) => {};
+  const {registration} = android.register(phone,['org.example.catalog'],3)!;
+  let waiting = true;
+  const policy = main['switches']!;
+  policy.requiresRoute = () => waiting;
+  policy.check = async () => ({delay:0});
+  main.send('Проверь каталог',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,
+    {peer:phone,androidRegistration:registration});
+  await flush();
+  expect(calls).toHaveLength(0);
+  expect(android.registrationFor(phone)).toBeUndefined();
+  waiting = false;
+  main.resumePending();
+  calls[0].start();
+  expect((await callTool(1,'android_action',{action:'capabilities'})).data.available).toBe(false);
+  calls[0].answer('Отказ');
+  await flush();
+});
+
+test('Android кадры — HTTP MCP возвращает только разрешённый JPEG и одноразовую прокрутку', async () => {
+  const {sessions,android,callTool,calls,server,rpc,db} = setup();
+  servers.push(server);
+  sessions.get(1).configure('codex','test',null);
+  const target = 'sample.catalog';
+  const image = Buffer.from([255,216,255, ...Array(128).fill(0),255,217]).toString('base64');
+  const sent:string[] = [];
+  const phone = (event:any) => {
+    if (event.type !== 'android_action') return;
+    sent.push(event.action);
+    expect(android.check(phone,event.id).allowed).toBe(true);
+    android.reply(phone,event.id,'verified',event.action==='open'
+      ? {screen:crypto.randomUUID(),elements:[]} : {image,more:event.action==='screenshot'});
+  };
+  const {registration} = android.register(phone,[target],3,false,true)!;
+  const ask = (action:string,extra={}) => rpc(1,'tools/call',{name:'android_action',arguments:{action,target,registration,...extra}});
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer:phone,androidRegistration:registration});
+  calls[0].start();
+  const cap = await callTool(1,'android_action',{action:'capabilities'});
+  expect(cap.data.actions).toEqual(['open','screenshot','screenshot_next']);
+  expect((await ask('screenshot')).body.result.isError).toBe(true);
+  await ask('open');
+  const {content} = (await ask('screenshot')).body.result;
+  expect(content[1]).toEqual({type:'image',mimeType:'image/jpeg',data:image});
+  expect(content[0].text).not.toContain(image);
+  const {screen} = JSON.parse(content[0].text);
+  expect((await ask('screenshot_next',{screen:'stale'})).body.result.isError).toBe(true);
+  expect((await ask('screenshot_next',{screen})).body.result.content[1].data).toBe(image);
+  expect((await ask('screenshot_next',{screen})).body.result.isError).toBe(true);
+  expect(sent).toEqual(['open','screenshot','screenshot_next']);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'mcpToolCall',result:{content}}}});
+  expect(calls[0].options.ephemeralFrames).toBe(true);
+  expect(calls[0].options.resumeId).toBeNull();
+  const options = calls[0].options;
+  options.onSessionId('never-resume');
+  expect(sessions.get(1).info.harness_session_id).not.toBe('never-resume');
+  for (const delta of [image.slice(0,40),image.slice(40)])
+    options.onEvent({method:'item/agentMessage/delta',params:{delta}});
+  options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽',extra:image}}});
+  options.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{content}]}}});
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(0,40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).not.toContain(image.slice(40));
+  expect(JSON.stringify(db.query("SELECT json FROM events").values())).toContain('Крылья 249 ₽');
+  calls[0].end(true);
+  await flush();
+});
+
+test('Android кадры — обычный harness не получает доступ к снимку', async () => {
+  const {sessions,android,calls,server} = setup();
+  servers.push(server);
+  sessions.get(1).configure('claude','test',null);
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  sessions.get(1).send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  await flush();
+  expect(android.registrationFor(peer)).toBeUndefined();
+  expect(calls.length).toBe(0);
+});
+
+for (const mode of [true,false]) test('Кадры меню изолированы от записи через инструменты, experimental='+mode, async () => {
+  const {sessions,android,calls,server,db,callTool,rpc} = setup();
+  servers.push(server);
+  sessions.setExperimentalMode(mode);
+  const main = sessions.get(1);
+  main.configure('codex','test',null);
+  const original = main.context.mcpToken;
+  const peer = () => {};
+  const {registration} = android.register(peer,['sample.catalog'],3,false,true)!;
+  main.send('Покажи меню',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer,androidRegistration:registration});
+  calls[0].start();
+  const token = calls[0].options.mcpToken;
+  const marker = Buffer.from('synthetic-menu-no-storage-'.repeat(8)).toString('base64');
+  const reply = await callTool(1,'reply_to_user',{text:marker});
+  expect(db.query('SELECT count(*) FROM events WHERE instr(json, ?) > 0').values(marker)).toEqual([[0]]);
+  expect(reply.isError).toBe(true);
+  expect((await callTool(1,'send_file',{path:marker})).isError).toBe(true);
+  expect((await rpc(1,'tools/list')).body.result.tools.map((v:any)=>v.name)).toEqual(['android_action']);
+  expect(calls[0].options.todoKey).toBeUndefined();
+  expect(token).not.toBe(original);
+  expect(sessions.authorizeMcp(1,'Bearer '+original)).toBe(false);
+  calls[0].options.onEvent({method:'item/completed',params:{item:{type:'agentMessage',phase:'final_answer',text:'Крылья 249 ₽'}}});
+  calls[0].options.onEvent({method:'turn/completed',params:{turn:{status:'completed'}}});
+  calls[0].end(true);
+  await flush();
+  expect(sessions.authorizeMcp(1,'Bearer '+token)).toBe(false);
+  expect((await rpc(1,'tools/list')).body.result.tools.length).toBeGreaterThan(1);
+});
+
+test('memory_propose · только текущая явная просьба владельца, без записи и повторов',async()=>{
+  const {sessions,server,calls,callTool}=setup();
+  servers.push(server);
+  const main=sessions.get(1), cards:any[]=[], peer=(m:any)=>cards.push(m);
+  const offer=()=>callTool(1,'memory_propose',{text:'Не дублировать отчёты'});
+  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{peer});
+  send('Расскажи о памяти');
+  calls[0].start();
+  expect((await offer()).isError).toBe(true);
+  calls[0].answer('готово');
+  await flush();
+  send('Предложи запись в память по предыдущему ответу');
+  calls[1].start();
+  expect((await offer()).isError).toBe(false);
+  expect((await offer()).isError).toBe(true);
+  expect(cards).toHaveLength(1);
+  expect(cards[0]).toMatchObject({type:'ownerMemory',value:'Не дублировать отчёты'});
+  expect(sessions.facts.ownerFacts().facts).toHaveLength(0);
+  calls[1].end(true);
+});
+
+test('Чистый чат — шесть отдельных файлов и один адресный ответ при повторе MCP', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'clean-send-file-'));
+  try {
+    const {db,sessions,server,calls,callTool} = setup(root);
+    servers.push(server);
+    sessions.setExperimentalMode(true);
+    sessions.get(1).send('Пришли материалы');
+    calls[0].start();
+    for (let i=0;i<6;i++) {
+      const path=join(root,'файл-'+i+'.txt');
+      await writeFile(path,'образец '+i);
+      expect((await callTool(1,'send_file',{path,caption:i%2?'Материал':i===2?'NO_REPLY':''})).isError).toBe(false);
+    }
+    for (let i=0;i<2;i++) expect((await callTool(1,'reply_to_user',{text:'Готово'})).isError).toBe(false);
+    calls[0].answer('Готово');
+    await Bun.sleep(0);
+    const read=()=>chatPage(db,1,undefined,undefined,true).messages;
+    const page=read();
+    expect(page.map(m=>m.text)).toEqual(['Пришли материалы','','Материал','','Материал','','Материал','Готово']);
+    const files=page.flatMap(m=>m.kind==='agent'?m.files??[]:[]);
+    expect(new Set(files.map(f=>f.id)).size).toBe(6);
+    for(const [i,file] of files.entries())
+      expect(await readFile(join(root,'files',file.id,file.name),'utf8')).toBe('образец '+i);
+    expect(read()).toEqual(page);
+  } finally {await rm(root,{recursive:true,force:true})}
+});
+
+test('LiveKit Native с Sessions: аудио, один вызов, согласие, фоновый ответ и перебивание',async()=>{
+  const {db,sessions,calls}=setup();
+  const voice=new VoiceCalls(db,()=>{}),events:any[]=[],sent:any[]=[],history:any[]=[];
+  const owner=(e:any)=>events.push(e);
+  const model='voice-livekit/'+crypto.randomUUID()+'/openai/gpt-realtime-2.1';
+  const account={options:()=>[{id:model,name:'openai/gpt-realtime-2.1'}],resolve:()=>({model:'openai/gpt-realtime-2.1',key:'test'})};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'cedar'};
+  voice.start(cmd,owner);
+  const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
+  const rt=new Realtime(voice,e=>history.push(e),{},url=>{
+    expect(url.hostname).toBe('agent-gateway.livekit.cloud');
+    return ws;
+  },{list:()=>[]} as any,undefined,undefined,undefined,account as any,async()=>{throw Error('Piper');},sessions);
+  const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
+  const pcm=Buffer.alloc(9600).toString('base64');
+  try {
+    const ready=rt.start(cmd,owner);
+    ws.onopen();
+    expect(sent[0].session.audio.output.voice).toBe('cedar');
+    expect(sent[0].session.instructions).not.toContain('Распознай');
+    receive('session.updated',{session:{audio:{output:{voice:'cedar'}}}});
+    await ready;
+    const stream=rt.stream(cmd,owner);
+    function ask(text:string) {
+      const id=crypto.randomUUID();
+      stream.audio(pcm,id);
+      expect(sent.at(-1)).toEqual({type:'input_audio_buffer.append',audio:pcm});
+      stream.commit(id);
+      receive('input_audio_buffer.committed',{item_id:id});
+      receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:text});
+      expect(sent.at(-1).response.tools[0].name).toBe('delegate_to_secretary');
+      receive('response.created',{response:{id}});
+      return id;
+    }
+    function answer(id:string,text:string) {
+      receive('response.output_audio.delta',{response_id:id,item_id:id,delta:'AAA='});
+      receive('response.output_audio_transcript.done',{response_id:id,item_id:id,transcript:text});
+      receive('response.done',{response:{id,status:'completed'}});
+    }
+    const first=ask('Привет');
+    answer(first,'Здравствуйте');
+    stream.played(first);
+    expect(history.map(e=>e.result ?? e.message.content)).toEqual(['Привет','Здравствуйте']);
+    const mixed=ask('Ещё вопрос');
+    receive('response.output_audio.delta',{response_id:mixed,item_id:'mixed',delta:'AAA='});
+    receive('response.done',{response:{id:mixed,status:'completed',output:[{type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'mixed'}]}});
+    expect(events.some(e=>e.kind==='audio' && e.turnId===mixed || e.kind==='proposal')).toBeFalse();
+    const id=ask('Поручи проверить расписание');
+    const tool={response:{id,status:'completed',output:[{type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'abc'}]}};
+    receive('response.done',tool);
+    receive('response.done',tool);
+    expect(sent.at(-1).item.call_id).toBe('abc');
+    expect(calls).toHaveLength(0);
+    const accept=async(action:string)=>{
+      const offer=events.findLast(e=>e.kind==='proposal');
+      expect(offer.action).toBe(action);
+      const decision={action,token:offer.token,text:'',task:0};
+      await stream.decision(decision);
+      await expect(stream.decision(decision)).rejects.toThrow();
+    };
+    await accept('handoff');
+    await flush();
+    expect(calls).toHaveLength(1);
+    calls[0].start();
+    const next=ask('Как дела?');
+    const result='Встреча в среду';
+    calls[0].answer(result);
+    await flush();
+    expect(JSON.stringify(sent)).not.toContain(result);
+    await accept('speak');
+    expect(JSON.stringify(sent)).not.toContain(result);
+    answer(next,'Хорошо');
+    stream.played(next);
+    expect(sent.at(-1).response.instructions).toContain(result);
+    const report=events.findLast(e=>e.kind==='answer').turnId;
+    receive('response.created',{response:{id:'report'}});
+    answer('report',result);
+    expect(events.some(e=>e.kind==='audio' && e.turnId===report)).toBe(true);
+    stream.cancel(0,report);
+    expect(sent.at(-1).type).toBe('conversation.item.truncate');
+    expect(events.some(e=>e.kind==='secretaryAudio')).toBe(false);
+    expect(calls).toHaveLength(1);
+  } finally {rt.close(owner);voice.close(owner);}
 });

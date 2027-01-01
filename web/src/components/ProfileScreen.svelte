@@ -1,6 +1,7 @@
 <script>
   import { getContext, tick, untrack } from 'svelte';
   const hostFetch = getContext('hostFetch');
+  import PhoneControl from './PhoneControl.svelte';
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
@@ -20,6 +21,7 @@
 
   let {
     connected = false,
+    initialPhone = false, phone, onphone,
     realtime,
     initialScreen = 'main', callActive = false,
     showProgress, onchangeprogress,
@@ -60,7 +62,7 @@
     browserNotifications = notificationsEnabled(host);
     event.target.checked = browserNotifications;
   }
-  let screen = $state(untrack(() => initialMachines ? 'nodes' : initialScreen));
+  let screen = $state(untrack(() => initialPhone ? 'phone' : initialMachines ? 'nodes' : initialScreen));
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
   let detail, list = $state();
   let profileTop = 0;
@@ -167,6 +169,8 @@
     {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
       <SwitchSettings pair={currentAgent} {request} {connected} onback={back} />
     {/key}
+  {:else if screen === 'phone'}
+    <PhoneControl {phone} {connected} {onphone} onback={initialPhone ? () => onphone('chat') : back} />
   {:else if screen === 'apk'}
     <ApkUpdateScreen onback={back} />
   {:else if screen === 'nodes'}
@@ -332,6 +336,9 @@
         <section>
           <h2>Подключения и импорт</h2>
           <div class="group">
+            {#if phone}
+              {@render row('phone', 'Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ')}
+            {/if}
             {@render row('nodes', 'Машины', 'Подключение и отзыв доступа')}
             {@render row('mcp', 'MCP-серверы', 'Внешние инструменты агентов')}
             {@render row('hermes', 'Импорт Hermes', 'Отдельный архив на сервере')}
