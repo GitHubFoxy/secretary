@@ -1389,7 +1389,7 @@
     await decisions.send(id, offer, decision);
   }
 
-  let profileStart = 'main', scheduleChat = null;
+  let profileStart = 'main', scheduleChatId = null;
   function openShortcut({destination,callId}) {
     if (!connected || hostChanged || profileOpen || settingsOpen || notesOpen || notesBusy ||
         machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen)
@@ -1406,8 +1406,8 @@
     if (destination === 'chat' && !voiceMode) openSettings();
     if (destination === 'schedules' || (destination === 'calls' && !voiceMode)) openProfile(false, null, destination);
   }
-  function openProfile(machines = false, agentId = null, start = 'main', chat = null) {
-    scheduleChat = chat;
+  function openProfile(machines = false, agentId = null, start = 'main', chatId = null) {
+    scheduleChatId = chatId;
     profileStart = start;
     profileAgent = agentId;
     profileMachines = machines;
@@ -1550,6 +1550,7 @@
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
+  $: if (profileOpen && scheduleChatId != null && current?.id !== scheduleChatId) profileOpen = false;
   $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
   $: canAttach = !remote || (current.harness === 'codex' && !node?.parentNodeId);
@@ -1698,7 +1699,7 @@
   {#await import('./components/ProfileScreen.svelte')}
     <p role="status" class="p-4 text-sm text-neutral-400">Открываем профиль…</p>
   {:then profile}
-  <svelte:component this={profile.default} {desktopNode} {desktops} initialScreen={profileStart} {scheduleChat} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
+  <svelte:component this={profile.default} {desktopNode} {desktops} initialScreen={profileStart} scheduleChat={scheduleChatId == null ? null : current} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
@@ -1738,7 +1739,7 @@
     <TopBar unread={unreadTotal} secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
-      onschedules={current ? () => openProfile(false, null, 'schedules', current) : undefined}
+      onschedules={current ? () => openProfile(false, null, 'schedules', current.id) : undefined}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
       {ready}
       status={current?.status}

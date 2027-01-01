@@ -10,7 +10,7 @@ const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], o
 async function mockHost(page, extra = [], machine = laptop, messages = []) {
   const commands = [];
   const sessions = [{id:1, secretary:true, internal:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}, ...extra];
-  let emit;
+  let emit, nextSchedules;
   await page.route('**/*', route => {
     const {pathname} = new URL(route.request().url());
     if (pathname === '/' || pathname.startsWith('/assets/')) {
@@ -30,6 +30,11 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
         reply.timeZone = 'UTC';
         reply.schedules = sessions.map(({id}) => ({id, session_id:id, text:'Задача ' + id, cron:null}));
       }
+      if (cmd.type === 'schedules' && nextSchedules) {
+        nextSchedules(() => emit(reply));
+        nextSchedules = undefined;
+        return;
+      }
       if (cmd.type === 'draft') reply.text = '';
       if (cmd.type === 'read') Object.assign(reply, {messages, queue:[]});
       if (cmd.type === 'create') {
@@ -45,7 +50,7 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
+  return {commands, holdSchedules() { return new Promise(resolve => { nextSchedules = resolve; }); }, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
     const workers = Array.from({length:count-1}, (_,i) => ({id:10+i, parent_id:id, name:'Worker '+i, harness:'codex', status:'running'}));
     emit({type:'sessions',sessions:[...sessions.map(s=>s.id===id?{...s,status:'running'}:s), ...workers]});
   }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
@@ -203,6 +208,35 @@ test('часы в главном чате и на Node открывают рас
     await clock.waitFor();
     await heading.waitFor();
   }
+});
+
+test('часы в главном чате закрываются при смене чата до ответа, профиль показывает все расписания', async t => {
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:360,height:720}});
+  page.setDefaultTimeout(5000);
+  const host = await mockHost(page, [{id:2,parent_id:1,name:'Сборка',harness:'codex',folder:'/work',status:'idle'}]);
+  const button = name => page.getByRole('button',{name,exact:true});
+  await page.goto('https://host.test/?session=1');
+  const pending = host.holdSchedules();
+  await button('Расписания').click();
+  await page.getByText('Загрузка расписаний…').waitFor();
+  const reply = await pending;
+  await page.evaluate(() => {
+    history.pushState(null, '', '?session=2');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await page.getByRole('heading',{name:'Сборка',exact:true}).waitFor();
+  reply();
+  await button('Расписания').click();
+  await page.getByText('Задача 2',{exact:true}).waitFor();
+  assert.equal(await page.locator('summary').count(), 1);
+  await button('Назад').click();
+  await button('Список сессий').click();
+  await button('Профиль').click();
+  await button('Расписания').click();
+  await page.getByRole('combobox',{name:'Сессия'}).waitFor();
+  assert.equal(await page.locator('summary').count(), 2);
 });
 
 test('Машина в шапке открывает полный путь без дополнительной строки', async t => {
