@@ -104,3 +104,29 @@ test('из управления телефоном через устройств
   await settle();
   expect(doc.querySelector('h1').textContent).toBe('Устройства и подключения');
 });
+
+test('часы ограничивают расписания текущим чатом или непосредственным родителем Worker', async () => {
+  const sessions = [
+    {id:1, secretary:true, parent_id:null},
+    {id:2, name:'Проект', parent_id:1},
+    {id:3, name:'Группа', parent_id:2},
+    {id:4, name:'Исполнитель', parent_id:3},
+    {id:5, name:'Отдельный', parent_id:null},
+  ];
+  const schedules = sessions.map(({id}) => ({id, session_id:id, text:'Задача ' + id, cron:null}));
+  const request = async () => ({schedules, timeZone:'UTC'});
+  const tasks = doc => [...doc.querySelectorAll('summary > span:first-child')].map(el => el.textContent);
+  for (const [index, owner] of [[0,1],[1,2],[2,2],[3,3],[4,5]]) {
+    const doc = page({initialScreen:'schedules', scheduleChat:sessions[index], sessions, request});
+    await settle();
+    expect(tasks(doc)).toEqual(['Задача ' + owner]);
+    expect(doc.querySelector('[aria-label="Сессия"]')).toBeNull();
+    expect(doc.querySelector('[aria-label="Тип расписания"]')).not.toBeNull();
+    if (index === 3) expect(doc.body.textContent).toContain('Родительский чат · Группа');
+  }
+  const doc = page({sessions, request});
+  doc.querySelector('[data-screen="schedules"]').click();
+  await settle();
+  expect(tasks(doc)).toEqual(schedules.map(row => row.text));
+  expect(doc.querySelector('[aria-label="Сессия"]').value).toBe('all');
+});

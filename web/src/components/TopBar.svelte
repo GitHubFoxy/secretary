@@ -1,7 +1,7 @@
 <script>
   import Icon from './Icon.svelte';
   import { messengerLabels, topBarStatus } from '../top-bar-status.js';
-  let { experimentalMode = false, sessionsReceived = false, unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, ontodo, onnotes, notesCount = 0 } = $props();
+  let { experimentalMode = false, sessionsReceived = false, unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onschedules, onmenu, onsettings, oncall, calling = false, ontodo, onnotes, notesCount = 0 } = $props();
   const indicator = $derived(topBarStatus({ secretary, status, connected, experimentalMode, sessionsReceived }));
   const plural = new Intl.PluralRules('ru');
   const agents = {one:'агент', few:'агента', many:'агентов'};
@@ -17,7 +17,16 @@
   </button>
   <div class="min-w-0 flex-1 min-[350px]:px-1 text-[11px] min-[380px]:text-xs">
     <div class="flex items-center gap-1 min-[350px]:gap-2">
-      <h1 class="truncate text-xs min-[350px]:text-sm font-medium text-neutral-100">{title}</h1>
+      <h1 aria-label={title} class="truncate text-xs min-[350px]:text-sm font-medium text-neutral-100">
+        {#if onmachine && !machine}
+          <button class="flex h-8 max-w-full items-center gap-1" aria-label="Машина и папка" aria-haspopup="dialog"
+            aria-description={connected ? 'Host · В сети' : 'Нет связи с Host'} title="Host · Машина и папка" onclick={onmachine}>
+            <span class="truncate">{title}</span><Icon name="chevron" class="size-3 shrink-0 text-neutral-400" />
+          </button>
+        {:else}
+          {title}
+        {/if}
+      </h1>
       {#if !machine}
         <span role="status" aria-label={indicator.pulse ? indicator.label : connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
           title={reconnecting ? 'Переподключение…' : undefined}
@@ -39,8 +48,13 @@
     {#if machine || showWorking}
       <div class="flex items-center gap-1 whitespace-nowrap">
         {#if machine}
-          <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
-            class="truncate {ready ? 'text-green-400' : 'text-amber-400'}">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
+          <button class="flex h-6 min-w-0 items-center gap-1 {ready ? 'text-green-400' : 'text-amber-400'}"
+            aria-label="Машина и папка" aria-haspopup="dialog" aria-description={machine} title={machine} onclick={onmachine}>
+            <Icon name="laptop" class="size-4 shrink-0" />
+            <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
+              class="truncate">{machine}{!connected ? ' · Нет связи с Host' : ''}</span>
+            {#if !ready}<span aria-hidden="true" class="font-bold">!</span>{/if}
+          </button>
         {/if}
         {#if showWorking}
           <button class="flex h-6 shrink-0 items-center gap-0.5 text-neutral-300 hover:text-white" aria-haspopup="dialog" onclick={onworking}>
@@ -50,12 +64,9 @@
       </div>
     {/if}
   </div>
-  {#if onmachine}
-    {@const warning = !connected || (machine && !ready)}
-    <button class="icon-btn relative shrink-0" aria-label="Машина и папка" aria-haspopup="dialog"
-      aria-description={machine || (connected ? 'Host · В сети' : 'Нет связи с Host')} title={machine || 'Host'} onclick={onmachine}>
-      <Icon name={machine ? 'laptop' : 'monitor'} class="size-5 {warning ? 'text-amber-300' : machine ? 'text-emerald-400' : 'text-neutral-400'}" />
-      {#if warning}<span aria-hidden="true" class="absolute right-0 top-0 rounded-full bg-amber-300 px-1 text-[10px] font-bold text-black">!</span>{/if}
+  {#if onschedules}
+    <button class="icon-btn shrink-0" aria-label="Расписания" title="Расписания" onclick={onschedules}>
+      <Icon name="clock" />
     </button>
   {/if}
   <button class="grid size-9 shrink-0 cursor-pointer place-items-center rounded-lg bg-transparent text-neutral-300 hover:text-white focus-visible:outline-white" aria-label="Мои дела" aria-haspopup="dialog" onclick={ontodo}><Icon name="check" /></button>
@@ -69,6 +80,9 @@
 </header>
 
 <style>
+  @media (max-width: 359px) {
+    header > button { width: 30px; }
+  }
   .reserve::before { content: attr(data-label); }
   @media (prefers-reduced-motion: no-preference) {
     .pulse { animation: working 1.8s ease-in-out infinite; }

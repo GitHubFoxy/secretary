@@ -47,6 +47,20 @@ jobs:
       - run: bun install --cwd web --frozen-lockfile
       - run: bun run test:web
       - run: bun run check:build
+        if: github.event_name != 'pull_request'
+      - name: Chat schedules in Chrome
+        if: github.event_name == 'pull_request'
+        run: |
+          (cd web && ./node_modules/.bin/vite build --outDir "$RUNNER_TEMP/header-build" --emptyOutDir)
+          npm install --prefix "$RUNNER_TEMP/header" --ignore-scripts --no-audit --no-fund playwright-core@1.55.1
+          cp web/browser-tests/nodes-164.js "$RUNNER_TEMP/header/header.mjs"
+          CHROME="$(command -v google-chrome)" HEADER_SHOTS="$RUNNER_TEMP/header-shots" node --test-name-pattern="часы в главном чате|Машина в шапке" "$RUNNER_TEMP/header/header.mjs" "$RUNNER_TEMP/header-build"
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'pull_request'
+        with:
+          name: chat-header
+          path: ${{ runner.temp }}/header-shots
+          retention-days: 7
   mac-report:
     if: github.event_name == 'pull_request'
     runs-on: macos-26-intel

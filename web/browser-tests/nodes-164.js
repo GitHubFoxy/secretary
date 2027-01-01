@@ -10,7 +10,7 @@ const laptop = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], o
 async function mockHost(page, extra = [], machine = laptop, messages = []) {
   const commands = [];
   const sessions = [{id:1, secretary:true, internal:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}, ...extra];
-  let emit;
+  let emit, nextSchedules;
   await page.route('**/*', route => {
     const {pathname} = new URL(route.request().url());
     if (pathname === '/' || pathname.startsWith('/assets/')) {
@@ -26,6 +26,15 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
       const cmd = JSON.parse(data);
       commands.push(cmd);
       const reply = {type:'reply', requestId:cmd.requestId};
+      if (cmd.type === 'schedules') {
+        reply.timeZone = 'UTC';
+        reply.schedules = sessions.map(({id}) => ({id, session_id:id, text:'Задача ' + id, cron:null}));
+      }
+      if (cmd.type === 'schedules' && nextSchedules) {
+        nextSchedules(() => emit(reply));
+        nextSchedules = undefined;
+        return;
+      }
       if (cmd.type === 'draft') reply.text = '';
       if (cmd.type === 'read') Object.assign(reply, {messages, queue:[]});
       if (cmd.type === 'create') {
@@ -41,7 +50,7 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
     emit({type:'hello', messageReceipts:1, optimisticMessages:1});
     emit({type:'nodes', nodes:[machine]});
   });
-  return {commands, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
+  return {commands, holdSchedules() { return new Promise(resolve => { nextSchedules = resolve; }); }, idle() { emit({type:'sessions', sessions}); }, running(id, count = 1) {
     const workers = Array.from({length:count-1}, (_,i) => ({id:10+i, parent_id:id, name:'Worker '+i, harness:'codex', status:'running'}));
     emit({type:'sessions',sessions:[...sessions.map(s=>s.id===id?{...s,status:'running'}:s), ...workers]});
   }, offline() { emit({type:'nodes', nodes:[{...machine, online:false}]}); }, revoke() {
@@ -53,7 +62,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
   const machine = platform === 'win32' ? {...laptop, platform, home:'D:\\Users\\Demo'} : laptop;
   const project = platform === 'win32' ? 'D:\\Users\\Demo\\My Project' : '/home/dev/project';
   test(`#164 Chromium ${platform} ${mobile ? 'mobile' : 'desktop'}`, async t => {
-    const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
+    const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium', args:['--disable-background-networking']});
     t.after(() => browser.close());
     const page = await browser.newPage({
       serviceWorkers:'block', isMobile:mobile, hasTouch:mobile,
@@ -143,7 +152,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
 }
 
 test('Машина и конец пути делят одну строку рядом с кнопками', async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
   t.after(() => browser.close());
   for (const width of [320, 390, 1280]) {
     const mobile = width < 600;
@@ -172,8 +181,66 @@ test('Машина и конец пути делят одну строку ря�
   }
 });
 
+test('часы в главном чате и на Node открывают расписания с возвратом в чат', async t => {
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:320,height:640}});
+  page.setDefaultTimeout(4000);
+  const parent = {id:2, parent_id:1, name:'Сборка', node_id:laptop.id, harness:'codex', folder:'/work', status:'idle'};
+  await mockHost(page, [parent, {...parent,id:3,parent_id:2,name:'Проверка'}]);
+  for (const width of [320,1280]) for (const [id, owner] of [[1,1],[2,2],[3,2]]) {
+    await page.setViewportSize({width,height:720});
+    const shot = async state => {
+      if (process.env.HEADER_SHOTS) await page.screenshot({path:join(process.env.HEADER_SHOTS, width+'-'+id+'-'+state+'.png')});
+    };
+    await page.goto('https://host.test/?session=' + id);
+    const heading = page.getByRole('heading',{name:['Secretary','Сборка','Проверка'][id-1],exact:true});
+    await heading.waitFor();
+    const clock = page.getByRole('button',{name:'Расписания',exact:true});
+    await shot('chat');
+    await clock.click();
+    await page.getByText('Задача ' + owner,{exact:true}).waitFor();
+    assert.equal(await page.locator('summary').count(), 1);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    await shot('schedules');
+    assert.equal(await page.getByRole('combobox',{name:'Сессия'}).count(), 0);
+    await page.getByRole('button',{name:'Назад',exact:true}).click();
+    await clock.waitFor();
+    await heading.waitFor();
+  }
+});
+
+test('часы в главном чате закрываются при смене чата до ответа, профиль показывает все расписания', async t => {
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:360,height:720}});
+  page.setDefaultTimeout(5000);
+  const host = await mockHost(page, [{id:2,parent_id:1,name:'Сборка',harness:'codex',folder:'/work',status:'idle'}]);
+  const button = name => page.getByRole('button',{name,exact:true});
+  await page.goto('https://host.test/?session=1');
+  const pending = host.holdSchedules();
+  await button('Расписания').click();
+  await page.getByText('Загрузка расписаний…').waitFor();
+  const reply = await pending;
+  await page.evaluate(() => {
+    history.pushState(null, '', '?session=2');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await page.getByRole('heading',{name:'Сборка',exact:true}).waitFor();
+  reply();
+  await button('Расписания').click();
+  await page.getByText('Задача 2',{exact:true}).waitFor();
+  assert.equal(await page.locator('summary').count(), 1);
+  await button('Назад').click();
+  await button('Список сессий').click();
+  await button('Профиль').click();
+  await button('Расписания').click();
+  await page.getByRole('combobox',{name:'Сессия'}).waitFor();
+  assert.equal(await page.locator('summary').count(), 2);
+});
+
 test('Машина в шапке открывает полный путь без дополнительной строки', async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
   t.after(() => browser.close());
   for (const width of [320,390,1280]) {
     const mobile = width < 600;
@@ -221,7 +288,8 @@ test('Машина в шапке открывает полный путь без
         assert.equal(await button.getAttribute('aria-haspopup'), 'dialog');
         assert.equal(await header.getByRole('button',{name:'Мои дела'}).count(), 1);
         assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 2);
-        assert(work.x + work.width <= (await button.boundingBox()).x);
+        const clock = header.getByRole('button',{name:'Расписания',exact:true});
+        assert(work.x + work.width <= (await clock.boundingBox()).x);
         assert((await header.boundingBox()).height <= 60);
         await shot(n === 1 ? 'running' : 'running-' + n);
       }
@@ -238,7 +306,7 @@ test('Машина в шапке открывает полный путь без
 });
 
 for (const width of [320,390,1280]) test('Worker Groups: дерево без кнопки остановки '+width, {timeout:15000}, async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium', args:['--disable-background-networking']});
   t.after(() => browser.close());
   const page = await browser.newPage({serviceWorkers:'block', hasTouch:width<600, isMobile:width<600, viewport:{width,height:820}});
   page.setDefaultTimeout(4000);
