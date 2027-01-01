@@ -54,6 +54,8 @@ test('серия Стоп не переходит на следующий ход
   const feedback=createInterruptFeedback({now:()=>time, onChange(){}});
   try {
     expect(feedback.start(1,'first')).toBe(true);
+    time+=1000;
+    expect(feedback.start(1,'still-pending')).toBe(false);
     feedback.result(1,'first','ended');
     for(let i=0;i<19;i++) {
       time+=150;
