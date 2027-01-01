@@ -31,7 +31,7 @@
 
   function choose(id, nextVoice) {
     if (!supportsRoute(catalog, id, nextVoice)) return;
-    if (compact) {
+    if (compact || (id?.mode === 'cascade' && (missing || (cascade && !available)))) {
       const label = (options, value) => callLabel(options.find(item => item.id === value));
       const details = typeof id === 'string'
         ? [(isChat(id) ? 'Голосовой чат с Secretary · ' : 'Native · ') + label(all, id)]
@@ -45,11 +45,13 @@
   function enableDirect(useChat) {
     const saved = [other,route.alternate].find(item => typeof item?.id === 'string' && isChat(item.id) === useChat);
     if (saved && supportsRoute(catalog,saved.id,saved.voice)) return choose(saved.id,saved.voice);
-    select('direct', (useChat ? inputs : direct)[0].id);
+    const item = (useChat ? inputs : direct)[0];
+    if (saved && !compact && !confirm('Сохранённый маршрут недоступен. Выбрать ' + callLabel(item) + '? Аудио получит этот сервис. Возможна оплата.')) return;
+    select('direct', item.id);
   }
 
   function enableCascade() {
-    if (other && !missing) return choose(other.id, other.voice);
+    if (other?.id?.mode === 'cascade' && !missing) return choose(other.id, other.voice);
     if (!compact && cloud.llm[0].id.startsWith('voice-pag/') &&
         !confirm('Использовать PAG · ' + cloud.llm[0].name + '? PAG сохраняет запросы и ответы. Возможна оплата.')) return;
     const tts = cloud.tts[0];
@@ -97,15 +99,15 @@
 <div class="grid min-w-0 grid-cols-1 gap-1 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || (!cascade && !chat && !!model) || (cascade && missing)}
+      <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || (!cascade && !chat && !!model)}
         onclick={() => enableDirect(false)}>Native</button>
-      <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
+      <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) }
         onclick={() => enableCascade()}>Cascade</button>
       <button class="col-span-2" aria-pressed={!!chat && available} disabled={disabled || !inputs.length || (chat && available)}
         onclick={() => enableDirect(true)}>Голосовой чат с Secretary</button>
     </div>
-    {#if missing && (compact || (cascade ? direct.length : canCascade))}
-      <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Текущий режим сохранён. Другой вариант можно выбрать после звонка.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
+    {#if missing}
+      <p>Один из сохранённых маршрутов недоступен. Для замены потребуется подтверждение.</p>
     {/if}
     {#if cascade && missing && !compact && direct.length}
       {@render selector('Модель Native', 'direct', direct, '')}

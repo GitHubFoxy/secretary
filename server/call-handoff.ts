@@ -2,7 +2,7 @@ import type {Decision} from './live-bridge';
 import type {Submit} from './call-conversation';
 import {sensitive} from './voice-context';
 
-type Offer = {token:string;action:'handoff'|'speak';text:string;accept:()=>void;reject:()=>void};
+type Offer = {turn:string;token:string;action:'handoff'|'speak';text:string;accept:()=>void;reject:()=>void};
 
 // A model can propose a turn but never choose its text or authorize execution.
 export class CallHandoff {
@@ -14,23 +14,25 @@ export class CallHandoff {
 
   request(text:string,id:string,reject:()=>void) {
     this.interrupt();
-    this.offer('handoff',text,()=>this.submit(text,id),reject);
+    this.offer(id,'handoff',text,()=>this.submit(text,id),reject);
   }
 
-  result(text:string,id:string) {
+  result(text:string,id:string,reject:()=>void=()=>{}) {
     if(this.closed || !text.trim()) return;
-    if(sensitive(text) || text.length>2000)
+    if(sensitive(text) || text.length>2000) {
+      reject();
       return this.event({kind:'task',message:'Ответ содержит личные данные или слишком длинный. Откройте чат.'});
-    this.offer('speak',text,()=>this.speak(text,id),()=>{});
+    }
+    this.offer(id,'speak',text,()=>this.speak(text,id),reject);
   }
 
-  private offer(action:Offer['action'],text:string,accept:()=>void,reject:()=>void) {
+  private offer(turn:string,action:Offer['action'],text:string,accept:()=>void,reject:()=>void) {
     if(this.closed || !text.trim()) return;
     if(this.offers.length>=16) {
       reject();
       return this.event({kind:'task',message:'Слишком много запросов. Проверьте чат.'});
     }
-    this.offers.push({token:crypto.randomUUID(),action,text,accept,reject});
+    this.offers.push({turn,token:crypto.randomUUID(),action,text,accept,reject});
     if(this.offers.length===1) this.show();
   }
 
@@ -42,8 +44,8 @@ export class CallHandoff {
     this.event({kind:'proposal',action,text,token,destination:this.destination});
   }
 
-  interrupt() {
-    const index=this.offers.findIndex(o=>o.action==='handoff');
+  interrupt(turn?:string) {
+    const index=this.offers.findIndex(o=>turn ? o.turn===turn : o.action==='handoff');
     if(index<0) return;
     const [offer]=this.offers.splice(index,1);
     if(!index) {

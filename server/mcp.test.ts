@@ -3186,6 +3186,10 @@ test('LiveKit Native с Sessions: аудио, один вызов, соглас�
     answer(first,'Здравствуйте');
     stream.played(first);
     expect(history.map(e=>e.result ?? e.message.content)).toEqual(['Привет','Здравствуйте']);
+    const mixed=ask('Ещё вопрос');
+    receive('response.output_audio.delta',{response_id:mixed,item_id:'mixed',delta:'AAA='});
+    receive('response.done',{response:{id:mixed,status:'completed',output:[{type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'mixed'}]}});
+    expect(events.some(e=>e.kind==='audio' && e.turnId===mixed || e.kind==='proposal')).toBeFalse();
     const id=ask('Поручи проверить расписание');
     const tool={response:{id,status:'completed',output:[{type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'abc'}]}};
     receive('response.done',tool);

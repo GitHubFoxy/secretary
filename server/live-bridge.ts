@@ -146,13 +146,20 @@ export class LiveBridge {
   constructor(private tasks:LiveTasks, private write:(event:object, recorded?:string)=>void, private send:Send, private emit:Send, private chat?:LiveChat, private tools?:Tools, private handoff?:CallHandoff) {}
 
   // Continuous Live only accepts a response to an outstanding delegation.
-  private pending?:{id:string;turn:string};
+  private pending?:{id:string;turn:string;offered?:boolean};
   private abandon() {
     const current=this.pending;
     if(!current) return;
     this.pending=undefined;
-    this.handoff?.interrupt();
+    this.handoff?.interrupt(current.turn);
     this.reply(current.id,'Ответ в чате. Не повторяй действие.');
+  }
+
+  offerResult(turn:string,text:string) {
+    if(!this.pending || this.pending.turn!==turn || this.pending.offered)
+      return this.send({kind:'task',message:'Ответ сохранён в чате. Запрос Live закрыт или уже получил ответ.'});
+    this.pending.offered=true;
+    this.handoff!.result(text,turn,()=>{if(this.pending?.turn===turn) this.abandon();});
   }
 
   readResult(turn:string,text:string) {
@@ -268,8 +275,9 @@ export class LiveBridge {
       if (typeof id !== 'string' || !id) return;
       this.request.reset();
       if(this.pending?.id===id) {
+        const {turn}=this.pending;
         this.pending=undefined;
-        this.handoff?.interrupt();
+        this.handoff?.interrupt(turn);
       }
       if (this.requiredReply === id) this.requiredReply = undefined;
       if (this.earlyDelegation === id) {

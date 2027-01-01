@@ -44,13 +44,22 @@ test('Live с Sessions запрашивает согласие, привязыв
     expect(sent).toHaveLength(0);
     h.decide({token:offer.token,action:'handoff',task:0,text:''});
     expect(sent).toHaveLength(1);
-    h.result('Готово',sent[0].id);
+    live.offerResult(sent[0].id,'Готово');
     expect(wire).toHaveLength(0);
     h.decide({token:events.at(-1).token,action:'speak',task:0,text:''});
     expect(wire.at(-1)).toMatchObject({delegation_id:'one',content:'{"read_verbatim":"Готово"}'});
+    const denied=ask('denied');
+    h.decide({token:denied.token,action:'handoff',task:0,text:''});
+    live.offerResult(sent[1].id,'Отказ');
+    h.decide({token:events.at(-1).token,action:'reject',task:0,text:''});
+    expect(wire.at(-1).delegation_id).toBe('denied');
+    expect(JSON.stringify(wire)).not.toContain('Отказ');
+    const before=events.length;
+    live.offerResult(sent[1].id,'Поздний');
+    expect(events.length).toBe(before);
     const second=ask('two');
     live.receive({type:'session.delegation.cancelled',delegation_id:'two'});
     expect(()=>h.decide({token:second.token,action:'handoff',task:0,text:''})).toThrow();
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
   } finally {live.close();h.close();}
 });

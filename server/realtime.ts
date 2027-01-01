@@ -213,7 +213,10 @@ export class Realtime {
     const release=()=>{handoff?.close();link?.close();this.active=undefined;};
     const submit:Submit|undefined=this.sessions ? (text,id)=>{
       if(this.active!==stream) return;
-      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined,handoff && ((text,id)=>handoff!.result(text,id)));
+      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined,handoff && ((text,id)=>{
+        if(stream instanceof Stream) stream.offerResult(id,text);
+        else handoff!.result(text,id);
+      }));
       link.submit(text,id);
     } : undefined;
     const delegate=(destination:string)=>{
@@ -279,7 +282,7 @@ export class Realtime {
   }
 }
 
-type Turn = { report?:boolean; turnId?:string; played?:boolean; completed?:boolean;
+type Turn = { bufferedAudio?:string[]; report?:boolean; turnId?:string; played?:boolean; completed?:boolean;
   playback?:{expected:string;frames:string[];transcript?:string;invalid?:boolean}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; done:boolean};
 
@@ -640,6 +643,11 @@ class Stream {
   }
 
   private reports:string[]=[];
+  offerResult(id:string,text:string) {
+    if(this.bridge) this.bridge.offerResult(id,text);
+    else this.handoff!.result(text,id);
+  }
+
   report(text:string,id:string) {
     if(this.bridge) return this.bridge.readResult(id,text);
     this.reports.push(text);
@@ -664,6 +672,8 @@ class Stream {
     this.responding = this.current;
     const required=!!this.current.request;
     if ((required && (this.dispatch?.native || this.handoff) || this.handoff && !this.v4 && this.current.user) && !this.current.toolId && !this.receipt) {
+      // A function call can follow speech. Wait for the final output before playing either.
+      if(!required) this.current.bufferedAudio=[];
       this.write({type:'response.create',response:{
         tools:[{type:'function',name:'delegate_to_secretary',
           description:'Для памяти, личных данных, поиска, действий и поручений вызови Secretary без аргументов. Сам не выполняй.',
@@ -862,6 +872,12 @@ class Stream {
           !output.some((item:any)=>item?.type==='message');
         this.write({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,
           output:valid?'Запрошено подтверждение владельца. Не повторяй.':'Не выполнено. Не повторяй.'}});
+        if(!valid) {
+          if(turn.itemId) this.truncate(turn,0);
+          turn.outputBytes=0;
+          this.event('task',{message:'Неоднозначный вызов. Поручение не отправлено.'});
+        }
+        turn.bufferedAudio=undefined;
         if(valid && !this.closed) {
           this.handoff.request(text!,turn.turnId!,()=>this.emit({type:'user',callId:this.callId,liveTranscript:true,message:{content:text}}));
           turn.user='';
@@ -887,7 +903,10 @@ class Stream {
         if (turn.outputBytes<=48000*60) turn.playback.frames.push(e.delta);
         return;
       }
-      this.event('audio', {turnId:turn.turnId, audio:e.delta});
+      if(turn.bufferedAudio) {
+        if(turn.outputBytes>48000*60) return this.close('Слишком длинный ответ Realtime');
+        turn.bufferedAudio.push(e.delta);
+      } else this.event('audio', {turnId:turn.turnId, audio:e.delta});
     } else if (e.type === 'response.output_text.done') {
       if (!turn.playback) turn.assistant = e.text.trim();
     } else if (e.type === 'response.output_audio_transcript.done') {
@@ -901,6 +920,12 @@ class Stream {
       turn.done = true;
       this.responding = undefined;
       turn.completed = e.response.status === 'completed';
+      if(turn.bufferedAudio) {
+        if(turn.completed && !turn.cancelled) {
+          for(const audio of turn.bufferedAudio) this.event('audio',{turnId:turn.turnId,audio});
+        } else turn.outputBytes=0;
+        turn.bufferedAudio=undefined;
+      }
       if (turn.playback && !turn.cancelled) {
         const {expected,frames}=turn.playback;
         const normalize=(text:string)=>text.normalize('NFC').replace(/\s+/gu,' ').trim();
