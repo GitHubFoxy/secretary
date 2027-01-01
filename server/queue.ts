@@ -67,6 +67,15 @@ const legacyInterrupted = -2;
 const needsAction = -3;
 const permanentFailure = -1;
 
+// An older Host must leave a verified continuation parked, even before its
+// first launch. It understands needsAction, but cannot validate updateTicket.
+const failuresSql = "coalesce(json_extract(images,'$.updateFailures'),launch_failures)";
+const legacyFailures = `CASE WHEN json_extract(images,'$.updateTicket') IS NULL THEN ?1 ELSE ${needsAction} END`;
+const failureEnvelope = `CASE WHEN json_type(images)='array' THEN json_object('images',json(images))
+          WHEN json_extract(images,'$.updateTicket') IS NOT NULL THEN json_set(images,'$.updateFailures',?1)
+          ELSE images END`;
+const launchingPath = "CASE WHEN json_extract(images,'$.updateTicket') IS NULL THEN '$.launching' ELSE '$.updateLaunching' END";
+
 function retryDelay(failures: number | null) {
   return failures !== null && failures > 0 ? retryDelays[failures - 1] : undefined;
 }
@@ -84,6 +93,11 @@ function canLaunch(item: Message, failures: number | null, mode: Selection) {
 // The row leaves pending_messages in the same transaction that writes the event, so a crash can't keep both or neither.
 export class MessageQueue {
   private items: Message[];
+  private awaitingVerification = new Set<number>();
+
+  releaseVerified(id:number) {
+    return this.awaitingVerification.delete(id);
+  }
 
   constructor(private db: Database, private sessionId: number, private publish: (event: object, cursor?: number) => void, interruptedOnHost = false) {
     // A legacy interrupted queue has no receipt proving why launch stopped.
@@ -96,6 +110,15 @@ export class MessageQueue {
     `).all(sessionId) as { id: number; clientMessageId: string | null; urgent: number; text: string; images: string; in_flight: number; voice: number; launch_failures: number | null }[];
     this.items = rows.map(row => {
       const saved = JSON.parse(row.images);
+      // A rollback invalidates the receipt, not the queued ID. In-flight rows
+      // still follow the ordinary uncertain-delivery path.
+      if (!row.in_flight && saved.updateTicket &&
+          db.query('SELECT 1 FROM release_wait WHERE ticket=? AND verified=0').get(saved.updateTicket))
+        this.awaitingVerification.add(row.id);
+      if (saved.updateTicket) {
+        saved.launching = saved.updateLaunching ?? saved.launching;
+        row.launch_failures = saved.updateFailures ?? row.launch_failures;
+      }
       if (!row.in_flight && saved.launching) {
         const used = saved.launchCount ?? Math.max(0,row.launch_failures ?? 0) + 1;
         this.saveFailure(row.id,used,Date.now(),0,saved.failureKind ?? 'interrupted');
@@ -123,9 +146,10 @@ export class MessageQueue {
   }
 
   get newestId() { return this.items.reduce((max, item) => Math.max(max, item.id), 0); }
-  private get available() { return this.items.filter(item => !item.uncertain); }
+  private get available() { return this.items.filter(item => !item.uncertain && !this.awaitingVerification.has(item.id)); }
   get length() { return this.available.length; }
   private visible(item: Message) {
+    if (this.awaitingVerification.has(item.id)) return false;
     return !item.system || this.launchState(item).failures !== 0;
   }
 
@@ -165,7 +189,7 @@ export class MessageQueue {
 
   private launchState(item: Message) {
     return this.db.query(`
-      SELECT launch_failures AS failures, json_extract(images,'$.launchCount') AS used,
+      SELECT ${failuresSql} AS failures, json_extract(images,'$.launchCount') AS used,
         json_extract(images, '$.retryAt') AS retryAt
       FROM pending_messages WHERE id = ?
     `).get(item.id) as { failures: number | null; used:number|null; retryAt: number | null };
@@ -179,7 +203,7 @@ export class MessageQueue {
       for (const item of batch) {
         const row = this.db.query(`SELECT json_extract(images,'$.launchRoute') route,
           json_extract(images,'$.failureKind') kind, json_extract(images,'$.recovering') recovering,
-          coalesce(json_extract(images,'$.launchCount'), max(0,coalesce(launch_failures,0))) used
+          coalesce(json_extract(images,'$.launchCount'), max(0,coalesce(${failuresSql},0))) used
           FROM pending_messages WHERE id=? AND in_flight=0`).get(item.id) as {route:string|null;used:number;kind:string|null;recovering:number|null}|null;
         if (!row || (row.route && row.route !== route) || row.used >= retryDelays.length + 1) return false;
         // A restart before the first dispatch still belongs to the original assignment.
@@ -188,16 +212,16 @@ export class MessageQueue {
       }
       for (const c of claims) this.db.run(`UPDATE pending_messages SET images=json_set(
         CASE json_type(images) WHEN 'array' THEN json_object('images',json(images)) ELSE images END,
-        '$.launchRoute', ?, '$.launching', 1, '$.launchCount', ?, '$.recovering', ?,
+        '$.launchRoute', ?, ${launchingPath}, 1, '$.launchCount', ?, '$.recovering', ?,
         '$.expiresAt', coalesce(json_extract(images,'$.expiresAt'),?)) WHERE id=?`,[route,c.count,Number(recovering),expiresAt ?? null,c.id]);
       return {recovering};
     })();
   }
 
   private retryInfo(item: Pick<Message,'id'>) {
-    const row = this.db.query(`SELECT launch_failures attempts, json_extract(images,'$.retryAt') retryAt,
+    const row = this.db.query(`SELECT ${failuresSql} attempts, json_extract(images,'$.retryAt') retryAt,
       json_extract(images,'$.expiresAt') expiresAt, json_extract(images,'$.failureKind') kind
-      FROM pending_messages WHERE id=? AND launch_failures <> 0`).get(item.id) as any;
+      FROM pending_messages WHERE id=? AND ${failuresSql} <> 0`).get(item.id) as any;
     if (!row?.kind) return {};
     return { retry: { ...row,attempts:Math.max(0,row.attempts-1),automatic:!!retryDelay(row.attempts) } };
   }
@@ -209,13 +233,18 @@ export class MessageQueue {
   select(mode: Selection, queueId?: number) {
     const expired = this.items.filter(item => item.jobUntil && item.jobUntil <= Date.now() && !item.delivering && !item.uncertain);
     if (expired.length) this.drop(expired, 'cancelled');
-    if (queueId && !expired.some(item => item.id === queueId)) return {items:this.available.filter(item => item.id === queueId),delay:0};
-    if (typeof mode === 'object') return { items: [mode.manual], delay: 0 };
-    const batch = this.peek();
+    const selected = queueId && !expired.some(item => item.id === queueId);
+    if (!selected && typeof mode === 'object') return { items: [mode.manual], delay: 0 };
+    const batch = selected ? this.available.filter(item => item.id === queueId) : this.peek();
     for (const item of batch) {
       const expires = this.expiry(item.id);
-      if (expires && expires <= Date.now()) this.db.run('UPDATE pending_messages SET launch_failures=? WHERE id=?',[needsAction,item.id]);
+      if (expires != null && expires <= Date.now()) {
+        this.db.run(`UPDATE pending_messages SET launch_failures=${legacyFailures},
+          images=json_remove(${failureEnvelope}, '$.retryAt') WHERE id=?`, [needsAction,item.id]);
+        if (selected) return {items:[],delay:0};
+      }
     }
+    if (selected) return {items:batch,delay:0};
     const eligible = batch.map(item => ({ item, ...this.launchState(item) }))
       .filter(({ item, failures }) => canLaunch(item, failures, mode));
     // Never combine a one-shot recovery instruction with a new owner turn.
@@ -247,9 +276,9 @@ export class MessageQueue {
     const delay = kind === 'interrupted' && failures === 1 ? 0 : retryDelay(failures);
     // Older rows stored the image array directly instead of a message envelope.
     this.db.query(`
-      UPDATE pending_messages SET launch_failures = ?, images = json_set(
-        CASE json_type(images) WHEN 'array' THEN json_object('images', json(images)) ELSE images END,
-        '$.failureKind', ?, '$.launching', 0, '$.retryAt', ?, '$.expiresAt', coalesce(json_extract(images,'$.expiresAt'), ?)
+      UPDATE pending_messages SET launch_failures = ${legacyFailures},
+        images = json_set(${failureEnvelope},
+        '$.failureKind', ?, ${launchingPath}, 0, '$.retryAt', ?, '$.expiresAt', coalesce(json_extract(images,'$.expiresAt'), ?)
       ) WHERE id = ?
     `).run(failures, kind, delay === undefined ? retryAt || null : Math.max(now + delay, retryAt), now + lifetime, id);
   }
@@ -279,6 +308,9 @@ export class MessageQueue {
       }
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
+      if (origin?.kind==='resume') this.db.run(`UPDATE pending_messages SET launch_failures=?,
+        images=json_set(images,'$.updateFailures',0) WHERE id=? AND json_extract(images,'$.updateTicket') IS NOT NULL`,
+        [needsAction,Number(row.lastInsertRowid)]);
       if (clientMessageId) enqueueVoice(this.db, this.sessionId, clientMessageId);
       return row;
     })();
@@ -305,7 +337,9 @@ export class MessageQueue {
     if (item.retrying || (state.retryAt && state.retryAt > Date.now())) return;
     // A delayed retry click must not reorder a new turn or reset its retry deadline.
     if (item.mode && (!interrupted || item.retrying)) return;
-    this.db.query("UPDATE pending_messages SET urgent = 1, launch_failures = 0, images = json_remove(images, '$.retryAt', '$.expiresAt', '$.launchCount', '$.launching', '$.failureKind') WHERE id = ?").run(item.id);
+    this.db.query(`UPDATE pending_messages SET urgent = 1, launch_failures=${legacyFailures},
+      images=json_remove(${failureEnvelope}, '$.retryAt', '$.expiresAt', '$.launchCount', ${launchingPath}, '$.failureKind')
+      WHERE id=?`).run(0,item.id);
     item.urgent = true;
     this.items.sort((a, b) => priority(a) - priority(b) || a.id - b.id);
     return item;

@@ -2,11 +2,12 @@ import {eventById,parseEventRow} from './event-archive';
 import {agentAnswer} from './chat';
 import type {Database} from 'bun:sqlite';
 import type {Sessions} from './sessions';
+import {observeUpdate} from './update-receipt';
 import {SECRETARY_ID} from './session-id';
 
 const delays=[60_000,300_000,900_000];
 const backoff=delays.map((ms,i)=>`WHEN ${i} THEN ${ms}`).join(' ');
-export const phases=['retry','waiting','paused','blocked','review'];
+export const phases=['update','retry','waiting','paused','blocked','review'];
 
 // The ledger is independent of active_turns. Never adopt historical sends on upgrade.
 export function prepareWatch(db:Database) {
@@ -30,6 +31,28 @@ export function prepareWatch(db:Database) {
         SELECT task,parent,-task,${SECRETARY_ID},due FROM lost_assignments`);
       db.run('DROP TABLE lost_assignments');
     }
+    db.run(`CREATE TABLE IF NOT EXISTS release_wait(
+      step INTEGER PRIMARY KEY, ticket TEXT UNIQUE NOT NULL,
+      restarted INTEGER NOT NULL DEFAULT 0, verified INTEGER NOT NULL DEFAULT 0,
+      revision TEXT NOT NULL)`);
+    // Old Hosts dispatch on update_wait.verified without checking the running release.
+    // They recreate that table on startup, which also fences a return to this version.
+    if (db.query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='update_wait'").get()) {
+      db.run('DROP TRIGGER IF EXISTS update_wait_changed');
+      db.run('DROP TRIGGER IF EXISTS update_wait_closed');
+      db.run('UPDATE release_wait SET verified=0,restarted=0');
+      if (!db.query("SELECT 1 FROM pragma_table_info('update_wait') WHERE name='revision'").get())
+        db.run("ALTER TABLE update_wait ADD COLUMN revision TEXT");
+      db.run(`INSERT INTO release_wait(step,ticket,revision)
+        SELECT step,ticket,coalesce(revision,'') FROM update_wait`);
+      db.run('DROP TABLE update_wait');
+    }
+    observeUpdate(db);
+    db.run(`CREATE TRIGGER IF NOT EXISTS release_wait_changed AFTER UPDATE OF phase,step,owner ON assignment_watch
+      WHEN NEW.phase!='waiting' OR OLD.step!=NEW.step OR OLD.owner!=NEW.owner
+      BEGIN DELETE FROM release_wait WHERE step=OLD.step; END`);
+    db.run(`CREATE TRIGGER IF NOT EXISTS release_wait_closed AFTER DELETE ON assignment_watch
+      BEGIN DELETE FROM release_wait WHERE step=OLD.step; END`);
     // Older queues tracked the report parent but lacked the dispatch and rollback guards.
     // A retired or deleted parent fails canDispatch, preserving a cancellation receipt.
     db.run(`UPDATE pending_messages AS m
@@ -57,7 +80,9 @@ export function prepareWatch(db:Database) {
     db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
         UPDATE assignment_watch SET step=NEW.id,
-          phase=CASE WHEN phase IN ('retry','review') THEN 'open' ELSE phase END,
+          phase=CASE WHEN phase IN ('retry','review') OR (phase='waiting' AND EXISTS(
+            SELECT 1 FROM release_wait WHERE step=NEW.parent AND verified=1 AND restarted=1))
+            THEN 'open' ELSE phase END,
           due=unixepoch()*1000+${delays[0]}
         WHERE step=NEW.parent AND owner=NEW.session;
       END`);
@@ -127,14 +152,29 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
     JOIN request_steps r ON r.id=w.step WHERE j.id=? AND j.owner=? AND w.step=?
     AND json_extract(j.route,'$.assignmentStep')=w.step AND j.created>=r.created AND j.finished IS NOT NULL AND t.code=0`).get(checkpoint,owner,step)))
     throw Error('Нужен успешный тест текущего поручения');
-  const row=db.query(`UPDATE assignment_watch SET phase=?,checkpoint=coalesce(?,checkpoint)
-    WHERE step=? AND owner=? AND phase IN ('open','retry','review') AND notified=0
-    RETURNING task,phase,checkpoint`).get(phase,(checkpoint as string) ?? null,step,owner);
-  if (!row) throw Error('Поручение недоступно');
-  return row;
+  return db.transaction(()=>{
+    if (phase==='update') {
+      if (typeof args.revision!=='string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(args.revision))
+        throw Error('Нужен полный SHA выпуска');
+      // The MCP response may have been lost after the hold committed.
+      const existing=db.query(`SELECT w.task,w.checkpoint,u.ticket FROM assignment_watch w
+        JOIN release_wait u ON u.step=w.step
+        WHERE w.step=? AND w.owner=? AND w.phase='waiting' AND u.revision=?`).get(step,owner,args.revision);
+      if (existing) return {...existing,phase};
+    }
+    const ticket=phase==='update' ? crypto.randomUUID() : undefined;
+    // Older Hosts must also treat this as a hold, never an ordinary retry.
+    const row=db.query(`UPDATE assignment_watch SET phase=?,checkpoint=coalesce(?,checkpoint)
+      WHERE step=? AND owner=? AND phase IN ('open','retry','review') AND notified=0
+      RETURNING task,phase,checkpoint`).get(ticket ? 'waiting' : phase,(checkpoint as string) ?? null,step,owner);
+    if (!row) throw Error('Поручение недоступно');
+    if (!ticket) return row;
+    db.run('INSERT INTO release_wait(step,ticket,revision) VALUES(?,?,?)',[step,ticket,args.revision as string]);
+    return {...row,phase,ticket};
+  })();
 }
 
-type Watch={task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
+type Watch={ticket:string|null;task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
 export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
   const source=kind==='resume' ? parent : db.query<{step:number},[number]>(`
@@ -153,7 +193,12 @@ export function continuationTask(db:Database,kind:'send'|'resume',parent:number)
 export function canDispatch(db:Database,owner:number,task:number,message:number) {
   return !!db.query(`SELECT 1 FROM assignment_watch w JOIN request_steps p ON p.id=w.root
     JOIN request_steps m ON m.id=? AND m.session=?
-    WHERE w.task=? AND w.phase IN ('open','retry','review')
+    LEFT JOIN pending_messages q ON q.id=m.id
+    WHERE w.task=? AND CASE WHEN json_extract(q.images,'$.updateTicket') IS NOT NULL
+      THEN w.phase='waiting' AND m.kind='resume' AND w.owner=m.session AND EXISTS(
+        SELECT 1 FROM release_wait WHERE step=w.step AND verified=1 AND restarted=1
+          AND ticket=json_extract(q.images,'$.updateTicket'))
+      ELSE w.phase IN ('open','retry','review') END
     AND (m.id=w.step OR m.parent=w.step OR (m.kind='send' AND EXISTS(
       SELECT 1 FROM request_steps receipt WHERE receipt.id=m.parent AND receipt.parent=w.step AND receipt.kind='report')))
     AND p.replaced IS NULL AND p.verified IS NULL AND p.state!='cancelled'`).get(message,owner,task);
@@ -174,17 +219,29 @@ export function checkEvidence(db:Database,owner:number,step:number,after:number)
 
 export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
   const db=sessions.db;
-  const rows=db.query<Watch,[number]>(`SELECT w.*,r.state,r.result,s.status,s.harness FROM assignment_watch w
+  const parked=db.query<{owner:number;id:number},[]>(`SELECT w.owner,q.id FROM release_wait u
+    JOIN assignment_watch w ON w.step=u.step AND w.phase='waiting'
+    JOIN request_steps m ON m.parent=w.step AND m.kind='resume' AND m.state='queued'
+    JOIN pending_messages q ON q.id=m.id AND q.session_id=w.owner
+    WHERE u.verified=1 AND u.restarted=1 AND json_extract(q.images,'$.updateTicket')=u.ticket`).all();
+  for (const {owner,id} of parked) {
+    const session=sessions.get(owner);
+    if (session.queue.releaseVerified(id)) session.resumePending(true);
+  }
+  const rows=db.query<Watch,[number,number]>(`SELECT w.*,u.ticket,r.state,r.result,s.status,s.harness FROM assignment_watch w
+    LEFT JOIN release_wait u ON u.step=w.step AND u.verified=1 AND u.restarted=1
     LEFT JOIN request_steps r ON r.id=w.step JOIN sessions s ON s.id=w.owner
     JOIN request_steps parent ON parent.id=w.root
-    WHERE w.phase IN ('open','retry','blocked','review') AND w.due<=? AND NOT w.notified
+    WHERE ((w.phase IN ('open','retry','blocked','review') AND w.due<=?)
+      OR (w.phase='waiting' AND u.ticket IS NOT NULL AND r.state IN ('silent','reported','unknown')
+        AND (w.failures=0 OR w.due<=?))) AND NOT w.notified
     AND NOT EXISTS (SELECT 1 FROM request_steps receipt WHERE receipt.parent=w.step
       AND receipt.kind='report' AND (receipt.state IN ('queued','accepted') OR EXISTS(
         SELECT 1 FROM request_steps follow WHERE follow.parent=receipt.id AND follow.kind='send' AND follow.state='queued')))
     AND NOT EXISTS (SELECT 1 FROM request_steps next WHERE next.parent=w.step
       AND next.kind='resume' AND next.state IN ('queued','accepted'))
     AND parent.replaced IS NULL AND parent.verified IS NULL AND parent.state!='cancelled'
-    AND s.status!='stopped' AND NOT s.orphaned_worker AND s.node_id IS NULL ORDER BY w.due`).all(now);
+    AND s.status!='stopped' AND NOT s.orphaned_worker AND s.node_id IS NULL ORDER BY w.due`).all(now,now);
   for(const w of rows) {
     let dispatching=false;
     try {
@@ -199,22 +256,38 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         OR EXISTS(SELECT 1 FROM schedules WHERE continuation=? AND cron IS NULL AND next_run IS NOT NULL)
         OR EXISTS(SELECT 1 FROM async_jobs WHERE owner IN tree AND (state='waiting' OR notified=0))`).get(w.owner,w.owner,w.step)) continue;
       if(['cancelled','queued'].includes(w.state)) continue;
+      const interrupted=w.state==='unknown';
       const why = w.failures>=delays.length ? 'Не удалось сохранить сверку в очереди'
-        : w.owner!==SECRETARY_ID && w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку'
+        : (!w.ticket || interrupted) && w.owner!==SECRETARY_ID && w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку'
         : w.state==='limit' ? 'Исполнитель достиг лимита'
         : w.phase==='blocked' ? 'Исполнитель сообщил о препятствии'
-        : w.attempts>=delays.length ? 'Проверки не подтвердили результат' : null;
+        : !w.ticket && w.attempts>=delays.length ? 'Проверки не подтвердили результат' : null;
       if (why) {
         sessions.get(SECRETARY_ID).ownerReplies.send(-w.task,
           `Поручение №${w.task}. ${why}. Автоповторы остановлены. Подробности в чате №${w.owner}.`);
         db.run("UPDATE assignment_watch SET notified=1,phase='blocked' WHERE task=?",[w.task]);
         continue;
       }
+      if (w.ticket) {
+        dispatching=true;
+        const text=interrupted
+          ? `Ход поручения №${w.task} прерван до фиксации ответа. Обновление проверено установщиком. Только сверь локальные свидетельства и сообщи Secretary следующий безопасный шаг. Не повторяй установку, команды и отправки.`
+          : `Обновление проверено установщиком. Продолжи поручение №${w.task} с последней проверенной точки (${w.checkpoint ?? 'см. историю'}). Сначала сверь результат. Не повторяй установку, команды и отправки.`;
+        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,id=>{
+          const claim=db.query(`UPDATE assignment_watch SET failures=0,attempts=0,due=?
+            WHERE task=? AND step=? AND owner=? AND phase='waiting'
+            AND EXISTS (SELECT 1 FROM release_wait WHERE step=? AND ticket=? AND verified=1 AND restarted=1)`)
+            .run(now+delays[0],w.task,w.step,w.owner,w.step,w.ticket);
+          if (!claim.changes) throw Error('Ожидание обновления уже закрыто');
+          db.run("UPDATE pending_messages SET images=json_set(images,'$.updateTicket',?) WHERE id=?",[w.ticket,id]);
+        });
+        continue;
+      }
       const text=w.owner===SECRETARY_ID
         ? `Исполнитель поручения №${w.task} удалён. Проверь результат просьбы №${w.root}. Возьми ответственность за оставшуюся работу. Не повторяй исходное действие и не восстанавливай удалённые данные.`
         : `Проверка поручения №${w.task}. Последняя контрольная точка: ${w.checkpoint ?? 'нет'}. Последний итог в своей сессии: событие ${w.result ?? 'отсутствует'}. Сначала сверь фактический результат и журнал. Не повторяй команды, отправки, списания и выпуск. Разрешена только проверка локальных свидетельств. Передай Secretary проверенные факты и следующий безопасный шаг. Если данных нет, укажи, что мешает проверке.`;
       dispatching=true;
-      session.enqueueCheck(text,w.step,id=>{
+      session.enqueueAssignment('check',text,w.step,id=>{
         const claim=db.query(`UPDATE assignment_watch SET step=CASE WHEN step<0 THEN ? ELSE step END,failures=0,attempts=attempts+1,phase='open',due=?
           WHERE task=? AND step=? AND due<=? AND phase IN ('open','retry','review')`).run(id,now+delays[w.attempts],w.task,w.step,now);
         if(!claim.changes) throw Error('Проверка уже назначена');
