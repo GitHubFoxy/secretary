@@ -1,6 +1,7 @@
 import { readJsonLines } from './harness';
 
 type RpcOptions = {
+  outputClosed?: AbortSignal;
   onMessage?: (message: any) => void;
   errorMessage?: (error: any) => string;
   onEof?: () => Error | Promise<Error>;
@@ -9,7 +10,7 @@ type RpcOptions = {
 // Owns request correlation and the lifetime of every pending request on a JSON-RPC stream.
 // Protocol-specific notifications and server requests remain with the caller.
 export function jsonRpc(stream: ReadableStream<Uint8Array>, send: (message: object) => void, {
-  onMessage = () => {}, errorMessage = error => error.message ?? 'JSON-RPC error',
+  outputClosed, onMessage = () => {}, errorMessage = error => error.message ?? 'JSON-RPC error',
   onEof = () => new Error('JSON-RPC stream closed'),
 }: RpcOptions = {}) {
   let id = 0;
@@ -26,7 +27,7 @@ export function jsonRpc(stream: ReadableStream<Uint8Array>, send: (message: obje
       waiter.resolve(message.result);
     }
     pending.delete(message.id);
-  }).then(onEof)
+  }, outputClosed).then(onEof)
     .catch(error => error instanceof Error ? error : new Error(String(error)))
     .then(error => {
       closed = error;

@@ -101,7 +101,8 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.
   let stderrTail = '';
   const decoder = new TextDecoder();
-  const stderr = (async () => { for await (const chunk of child.stderr) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
+  const output = new AbortController();
+  const stderr = (async () => { for await (const chunk of outputChunks(child.stderr, output.signal)) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
   let closed = false;
   let closing: Promise<void> | undefined;
   let deadline: Timer | undefined;
@@ -127,12 +128,15 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
       } finally { clearTimeout(timeout); }
     } else kill();
     closed = true;
+    // A Windows GUI descendant can keep both pipes open indefinitely. All turn ACKs
+    // are settled before graceful close, so release our readers without killing it.
+    if (graceful) output.abort();
     if (await cleanup) throw new WorkerPressure('OOM');
   }
   onAbort(stop, kill);
   onAbort(interrupt, () => { deadline = setTimeout(kill, harnessTiming.interruptDeadlineMs); });
   return {
-    child,
+    child, outputClosed: output.signal,
     write(message: object) { try { child.stdin.write(JSON.stringify(message) + '\n'); child.stdin.flush(); } catch {} },
     async failure(name: string) {
       // A tool the harness started may still hold stderr open, so the tail is read only briefly after exit.
@@ -146,10 +150,30 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   };
 }
 
-export async function readJsonLines(stream: ReadableStream<Uint8Array>, onLine: (message: any) => void | boolean) {
+function outputChunks(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) {
+  return signal && process.platform === 'win32' ? readUntilClosed(stream, signal) : stream;
+}
+
+async function* readUntilClosed(stream: ReadableStream<Uint8Array>, signal: AbortSignal) {
+  const reader = stream.getReader();
+  const cancel = () => { void reader.cancel().catch(error => console.error('CLI pipe cancellation', error)); };
+  onAbort(signal, cancel);
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) return;
+      yield chunk.value;
+    }
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    reader.releaseLock();
+  }
+}
+
+export async function readJsonLines(stream: ReadableStream<Uint8Array>, onLine: (message: any) => void | boolean, signal?: AbortSignal) {
   const decoder = new TextDecoder();
   let buffer = '';
-  for await (const chunk of stream) {
+  for await (const chunk of outputChunks(stream, signal)) {
     buffer += decoder.decode(chunk, { stream: true });
     let end: number;
     while ((end = buffer.indexOf('\n')) >= 0) {

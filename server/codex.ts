@@ -101,6 +101,7 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
   const vmStop = new AbortController();
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
+    outputClosed: harness.outputClosed,
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {

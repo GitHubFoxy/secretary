@@ -3,6 +3,18 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
+if (process.platform === 'win32' && process.argv.includes('--hold-pipes')) {
+  const end = Date.now() + 12000;
+  setInterval(() => {
+    if (existsSync('release-child') || Date.now() > end) {
+      writeFileSync('child-done', 'done');
+      process.exit(0);
+    }
+    appendFileSync('child-heartbeat', '.');
+  }, 50);
+  await new Promise(() => {});
+}
+
 const send = (message: object) => process.stdout.write(JSON.stringify(message) + '\n');
 const thread = { id: 'codex-thread' };
 let busy = '';
@@ -110,6 +122,9 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'turn/start') {
     const text: string = params.input[0].text;
     appendFileSync('calls.log', JSON.stringify({ text, thread: params.threadId, prompt, model, summary:params.summary }) + '\n');
+    if (process.platform === 'win32' && text === 'INHERIT-PIPES') {
+      Bun.spawn([process.execPath, '--hold-pipes'], {stdin:'ignore', stdout:'inherit', stderr:'inherit'});
+    }
     if (text.includes('HANG')) return;
     const turn = { id: 'turn-1' };
     if (text.startsWith('EARLY-')) {

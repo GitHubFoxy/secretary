@@ -164,6 +164,22 @@ async function roundtrip(home: string) {
       console.log({ completedTurnClosedStdin: true });
       console.log({ delivered: true, duplicateAgentRejected: true });
 
+      const heartbeat = Bun.file(join(folder,'child-heartbeat'));
+      try {
+        const started = Date.now();
+        await deliver('INHERIT-PIPES');
+        assert(Date.now() - started < 6000, 'finish waited for inherited pipe EOF');
+        assert.equal(readFileSync(join(folder,'eof.log'),'utf8'), 'closed\nclosed\n');
+        const before = await heartbeat.exists() ? (await heartbeat.text()).length : 0;
+        for (let i=0; i<40 && (!await heartbeat.exists() || (await heartbeat.text()).length <= before); i++)
+          await Bun.sleep(50);
+        assert((await heartbeat.text()).length > before, 'descendant stopped at turn finish');
+        console.log({ finishBeforePipeEOF:true, descendantAliveAfterFinish:true });
+      } finally {
+        await Bun.write(join(folder,'release-child'),'done');
+        for (let i=0; i<40 && !existsSync(join(folder,'child-done')); i++) await Bun.sleep(50);
+      }
+      assert(existsSync(join(folder,'child-done')), 'fixture cleanup');
       const previous = hello;
       await deliver('LONG', true);
       const replay = start;
@@ -185,7 +201,7 @@ async function roundtrip(home: string) {
       await deliver('restarted');
       const calls = await Bun.file(join(folder, 'calls.log')).text();
       assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line).text),
-        ['first', 'LONG', 'reconnected', 'restarted']);
+        ['first', 'INHERIT-PIPES', 'LONG', 'reconnected', 'restarted']);
       console.log({ cwd: true, reconnected: true, restarted: true, duplicateIgnored: true });
 
       nodes.revoke(id);
