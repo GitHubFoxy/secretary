@@ -18,12 +18,12 @@
 <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
   <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
     <button class="icon-btn" aria-label="Назад" onclick={onback}><Icon name="back" /></button>
-    <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">Модель новых Specialists</h1>
+    <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">Модель новых специалистов</h1>
   </header>
-  <div class="flex flex-col gap-4 p-4">
-    <p class="text-xs text-neutral-500">С ней Secretary Agent создаёт Specialists, если ты не назвал модель сам. Уже созданные Specialists не меняются.</p>
+  <div class="mx-auto flex w-full max-w-2xl flex-col gap-4 overflow-y-auto p-4">
+    <p class="text-xs text-neutral-500">Применяется, если при создании специалиста ты не указал модель. У существующих специалистов модель не изменится.</p>
     <div role="group" aria-label="Источник модели" class="grid grid-cols-2 gap-1 rounded-xl bg-neutral-900 p-1 text-sm">
-      <button type="button" aria-pressed={!own} class="cursor-pointer rounded-lg py-2 {own ? 'text-neutral-400' : 'bg-neutral-800 text-neutral-100'}" onclick={() => (own = false)}>Как у Secretary Agent</button>
+      <button type="button" aria-pressed={!own} class="cursor-pointer rounded-lg py-2 {own ? 'text-neutral-400' : 'bg-neutral-800 text-neutral-100'}" onclick={() => (own = false)}>Как у Secretary</button>
       <button type="button" aria-pressed={own} class="cursor-pointer rounded-lg py-2 {own ? 'bg-neutral-800 text-neutral-100' : 'text-neutral-400'}" onclick={() => (own = true)}>Своя</button>
     </div>
     {#if own}<ModelPicker bind:harness={choice.harness} bind:model={choice.model} bind:reasoning={choice.reasoning} />{/if}

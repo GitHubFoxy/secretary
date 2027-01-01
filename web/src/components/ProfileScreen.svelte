@@ -1,5 +1,5 @@
 <script>
-  import { getContext } from 'svelte';
+  import { getContext, tick, untrack } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import PhoneControl from './PhoneControl.svelte';
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
@@ -45,8 +45,8 @@
   } = $props();
 
   const editors = {
-    secretary: { title: 'Secretary Agent', hint: 'Как Secretary Agent общается с тобой и что о тебе помнит.' },
-    specialist: { title: 'Specialists', hint: 'Общие инструкции для всех Specialists. Workers их не получают.' },
+    secretary: { title: 'Инструкции Secretary', hint: 'Как Secretary общается с тобой.' },
+    specialist: { title: 'Инструкции специалистов', hint: 'Общие для всех специалистов. Их исполнители этих инструкций не получают.' },
   };
   let browserNotifications = $state(false);
   let notificationStatus = $state('');
@@ -62,21 +62,65 @@
     browserNotifications = notificationsEnabled(host);
     event.target.checked = browserNotifications;
   }
-  let screen = $state('main');
   let phoneFromNodes = $state(false);
+  let screen = $state(untrack(() => initialPhone ? 'phone' : initialMachines ? 'nodes' : initialScreen));
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
-  screen = initialScreen;
-  if (initialMachines) screen = 'nodes';
+  let detail, list = $state();
+  let profileTop = 0;
+  let proceduresButton;
+  let editorDirty = $state(false);
   let specialistModel = $state(undefined);
-  let editedOwner = $state(ownerName);
+  let editedOwner = $state(null);
   let ownerStatus = $state('');
   let ownerSaving = $state(false);
-  $effect(() => { editedOwner = ownerName; });
+  let nameInput = $state(), nameButton = $state();
+  const nameChanged = $derived(editedOwner !== null && editedOwner.trim() !== ownerName);
+  $effect(() => { dirty = editorDirty || nameChanged; });
+
+  async function open(next, button) {
+    if (next === 'connect') return location.assign('/connect?login');
+    if (list) profileTop = list.scrollTop;
+    else proceduresButton = button;
+    screen = next;
+    await tick();
+    detail?.querySelector('header button:not([hidden] *)')?.focus();
+  }
+
+  async function back() {
+    if (screen === 'phone' && phoneFromNodes) {
+      phoneFromNodes = false;
+      screen = 'nodes';
+      return;
+    }
+    if (initialAgent != null || initialMachines || screen === initialScreen) return onback();
+    editorDirty = false;
+    const previous = screen;
+    screen = previous === 'procedures' ? 'skills' : 'main';
+    await tick();
+    if (list) {
+      list.scrollTop = profileTop;
+      list.querySelector(`[data-screen="${previous}"]`)?.focus({preventScroll:true});
+    } else proceduresButton?.focus({preventScroll:true});
+  }
+
+  async function editName() {
+    editedOwner = ownerName;
+    ownerStatus = '';
+    await tick();
+    nameInput?.focus();
+  }
+
+  async function finishName(status = '') {
+    editedOwner = null;
+    ownerStatus = status;
+    await tick();
+    nameButton?.focus({preventScroll:true});
+  }
 
   async function saveOwner(event) {
     event.preventDefault();
     const name = editedOwner.trim();
-    if (!name || ownerSaving) return;
+    if (!name || !nameChanged || ownerSaving) return;
     ownerSaving = true;
     ownerStatus = 'Сохраняю…';
     try {
@@ -84,16 +128,26 @@
       if (!response.ok) throw new Error(await response.text());
       const saved = await response.json();
       onownerchange?.(saved.name);
-      ownerStatus = 'Сохранено';
+      finishName('Сохранено');
     } catch (error) {
       ownerStatus = `Не удалось сохранить: ${error.message}`;
     } finally {
       ownerSaving = false;
+      await tick();
+      if (document.activeElement === document.body) nameInput?.focus();
     }
   }
 
+  $effect(() => { if (screen === 'model' && !secretary) back(); });
+
+  let modelError = $state(false);
   async function loadSpecialistModel() {
-    try { const response = await hostFetch('/settings/specialist-model'); if (response.ok) specialistModel = await response.json(); } catch {}
+    modelError = false;
+    try {
+      const response = await hostFetch('/settings/specialist-model');
+      if (!response.ok) throw new Error(await response.text());
+      specialistModel = await response.json();
+    } catch { modelError = true; }
   }
   async function saveSpecialistModel(value) {
     const response = await hostFetch('/settings/specialist-model', {method:'PUT', body:JSON.stringify(value)});
@@ -103,158 +157,237 @@
   loadSpecialistModel();
 </script>
 
-{#snippet row(label, hint, onclick)}
-  <button type="button" class="flex w-full cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-neutral-800/60" {onclick}>
-    <span class="min-w-0 flex-1"><span class="block text-sm text-neutral-100">{label}</span>{#if hint}<span class="block truncate text-xs text-neutral-500">{hint}</span>{/if}</span>
-    <Icon name="chevron" class="size-3.5 shrink-0 -rotate-90 text-neutral-600" />
+{#snippet row(target, label, hint = '', disabled = false)}
+  <button type="button" class="row" data-screen={target} {disabled} onclick={() => open(target)}>
+    <span class="min-w-0 flex-1">{label}{#if hint}<small>{hint}</small>{/if}</span>
+    <Icon name="chevron" class="size-4 shrink-0 -rotate-90 text-neutral-400" />
   </button>
 {/snippet}
 
+{#snippet heading(title, close)}
+  <header class="flex items-center gap-2 border-b border-neutral-800 p-2">
+    <button class="icon-btn" aria-label="Назад" onclick={close}><Icon name="back" /></button>
+    <h1 class="font-medium text-neutral-100">{title}</h1>
+  </header>
+{/snippet}
 
-{#if screen === 'switch' || initialAgent != null}
-  {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
-    <SwitchSettings pair={currentAgent} {request} {connected} onback={() => initialAgent != null ? onback() : (screen = 'main')} />
-  {/key}
-{:else if initialPhone || screen === 'phone'}
-  <PhoneControl {phone} {connected} {onphone} onback={() => initialPhone ? onphone('chat') : (screen = phoneFromNodes ? 'nodes' : 'main')} />
-{:else if screen === 'apk'}
-  <ApkUpdateScreen onback={() => (screen = 'main')} />
-{:else if screen === 'nodes'}
-  <Nodes {desktopNode} {desktops} {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
-    openPhone={() => { phoneFromNodes = true; screen = 'phone'; }} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
-{:else if screen === 'calls'}
-  <div class="h-full overflow-y-auto p-4 text-neutral-100">
-    <button class="mb-3 min-h-11" onclick={onback}>← Назад</button>
-    <h1 class="mb-3 font-medium">Звонки</h1>
-    <CallSettings {routeHost} {connected} {realtime} {callActive} />
-  </div>
-{:else if screen === 'schedules'}
-  <SchedulesScreen {request} {sessions} onback={() => initialScreen === 'schedules' ? onback() : (screen = 'main')} />
-{:else if screen === 'agent-view'}
-  <AgentView onback={() => (screen = 'main')} />
-{:else if screen === 'mcp'}
-  <McpServers {request} onback={() => (screen = 'main')} />
-{:else if screen === 'secretary' || screen === 'specialist'}
-  <InstructionsEditor role={screen} {...editors[screen]} bind:dirty onback={() => (screen = 'main')} />
-{:else if screen === 'hermes'}
-  {#key JSON.stringify([routeHost, connected])}
-    <HermesImport {request} {connected} onback={() => (screen = 'main')} />
-  {/key}
-{:else if screen === 'skills'}
-  <SkillsScreen {agent} {connected} {request} onprocedures={() => (screen = 'procedures')} onback={() => (screen = 'main')} />
-{:else if screen === 'procedures'}
-  <FactsScreen {connected} procedures {request} bind:dirty onback={() => (screen = 'skills')} />
-{:else if screen === 'memory'}
-  <FactsScreen {connected} {request} bind:dirty onback={() => (screen = 'main')} />
-{:else if screen === 'model' && secretary}
-  <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={() => (screen = 'main')} />
-{:else}
-  <div style:padding-bottom="var(--voice-preview-bottom, 0px)" class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
-    <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
-      <button class="icon-btn" aria-label="Назад" onclick={onback}><Icon name="back" /></button>
-      <h1 class="min-w-0 flex-1 truncate px-1 text-sm font-medium text-neutral-100">Профиль</h1>
-    </header>
-
-    <div class="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-4">
-      <section class="flex flex-col gap-2">
-        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Owner</h2>
-        <form class="flex flex-col gap-2 rounded-xl border border-neutral-800 bg-neutral-900/50 p-3.5" onsubmit={saveOwner}>
-          <label class="flex flex-col gap-1.5 text-sm text-neutral-100" for="owner-name">Имя
-            <input id="owner-name" class="field" bind:value={editedOwner} maxlength="80" autocomplete="name" placeholder="Как к тебе обращаться" />
-          </label>
-          <div class="flex items-center justify-between gap-3">
-            <span role="status" class="text-xs text-neutral-400">{ownerStatus}</span>
-            <button class="btn shrink-0" disabled={!editedOwner.trim() || ownerSaving || editedOwner.trim() === ownerName}>Сохранить</button>
-          </div>
-        </form>
-        <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
-          <span>Промежуточные отчёты
-            <span class="mt-1 block text-xs text-neutral-400">Со следующего хода Secretary кратко сообщает о важном прогрессе. Итог и вопросы, требующие вашего решения, приходят всегда.</span>
-          </span>
-          <input type="checkbox" checked={intermediateReports} disabled={!connected} onclick={event => {
-            event.preventDefault();
-            onreportschange(!intermediateReports);
-          }} />
-        </label>
-        <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
-          <span>Экспериментальный режим
-            <span class="mt-1 block text-xs text-neutral-400">Скрывает Thinking в чате Secretary. Новый способ доставки ответов и уведомлений действует со следующего хода.</span>
-          </span>
-          <input type="checkbox" checked={experimentalMode} disabled={!connected} onclick={event => {
-            event.preventDefault();
-            onexperimentalchange(!experimentalMode);
-          }} />
-        </label>
-      </section>
-
-      <section class="flex flex-col gap-2">
-        <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Агенты</h2>
-        <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50">
-          {@render row('Смена модели при лимите', 'Общие правила для всех чатов, Specialists и Workers', () => (screen = 'switch'))}
-          {@render row('Расписания', 'Запланированные сообщения всех Session', () => (screen = 'schedules'))}
-          {@render row('Что видят агенты', 'Промпты, инструменты и параметры Session', () => (screen = 'agent-view'))}
-          {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}
-          {@render row('Skills', 'Навыки текущего агента и версии Secretary', () => (screen = 'skills'))}
-          {@render row('Импорт Hermes', 'Изолированный архив на Host', () => (screen = 'hermes'))}
-          {@render row('Устройства и подключения', 'Компьютеры, разрешения и отзыв доступа', () => (screen = 'nodes'))}
-          {@render row('MCP-серверы', 'Внешние инструменты агентов', () => (screen = 'mcp'))}
-          {@render row('Память', 'Факты и договорённости', () => (screen = 'memory'))}
-          {@render row('Specialists', 'Инструкции для всех Specialists', () => (screen = 'specialist'))}
-          <button type="button" class="flex w-full cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-neutral-800/60 disabled:cursor-default" disabled={!secretary} onclick={() => (screen = 'model')}>
-            <span class="flex-1 text-sm text-neutral-100">Модель новых Specialists</span>
-            {#if specialistModel !== undefined}
-              <span class="flex min-w-0 items-center gap-1 truncate text-xs text-neutral-400">
-                {#if specialistModel}<Icon name={specialistModel.harness} class="size-3.5 shrink-0 {harnessInfo(specialistModel.harness).accent}" />{modelLabel(specialistModel.model)}{#if specialistModel.reasoning} · {specialistModel.reasoning}{/if}{:else}Как у Secretary Agent{/if}
-              </span>
-            {/if}
-            <Icon name="chevron" class="size-3.5 shrink-0 -rotate-90 text-neutral-600" />
-          </button>
+<div bind:this={detail} class:settings={screen !== 'mcp' && screen !== 'calls'}>
+  {#if screen === 'switch' || initialAgent != null}
+    {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
+      <SwitchSettings pair={currentAgent} {request} {connected} onback={back} />
+    {/key}
+  {:else if screen === 'phone'}
+    <PhoneControl {phone} {connected} {onphone} onback={initialPhone ? () => onphone('chat') : back} />
+  {:else if screen === 'apk'}
+    <ApkUpdateScreen onback={back} />
+  {:else if screen === 'nodes'}
+    <Nodes {desktopNode} {desktops} {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
+      openPhone={() => { phoneFromNodes = true; screen = 'phone'; }} {request} onback={back} />
+  {:else if screen === 'schedules'}
+    <SchedulesScreen {request} {sessions} onback={back} />
+  {:else if screen === 'agent-view'}
+    <AgentView onback={back} />
+  {:else if screen === 'mcp'}
+    <McpServers {request} onback={back} />
+  {:else if screen === 'secretary' || screen === 'specialist'}
+    <InstructionsEditor role={screen} {...editors[screen]} bind:dirty={editorDirty} onback={back} />
+  {:else if screen === 'hermes'}
+    {#key JSON.stringify([routeHost, connected])}
+      <HermesImport {request} {connected} onback={back} />
+    {/key}
+  {:else if screen === 'skills' || screen === 'procedures'}
+    <div hidden={screen === 'procedures'}>
+      <SkillsScreen {agent} {connected} {request} onprocedures={event => open('procedures', event.currentTarget)} onback={back} />
+    </div>
+    {#if screen === 'procedures'}
+      <FactsScreen {connected} procedures {request} bind:dirty={editorDirty} onback={back} />
+    {/if}
+  {:else if screen === 'memory'}
+    <FactsScreen {connected} {request} bind:dirty={editorDirty} onback={back} />
+  {:else if screen === 'model' && secretary}
+    <SpecialistModel value={specialistModel} {secretary} onsave={saveSpecialistModel} onback={back} />
+  {:else if screen === 'calls'}
+    <div class="page">
+      {@render heading('Звонки', back)}
+      <div class="overflow-y-auto p-4">
+        <div class="mx-auto max-w-3xl">
+          <CallSettings {routeHost} {connected} {realtime} {callActive} />
         </div>
-      </section>
+      </div>
+    </div>
+  {/if}
+</div>
 
-      <section class="flex flex-col gap-2">
-        <h2 class="text-[11px] uppercase tracking-wide text-neutral-400">Звонки</h2>
-        <CallSettings {routeHost} {connected} {realtime} {callActive} />
-        <label class="flex items-center justify-between rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-2.5 text-sm">
-          Кадры видео
-          <select class="bg-neutral-900 py-1 text-right text-neutral-200 disabled:text-neutral-400"
-            value={videoInterval} disabled={!videoInterval || callActive} onchange={onsaveVideoInterval}>
-            <option value="1">1 в секунду</option>
-            <option value="2">1 в 2 секунды</option>
-          </select>
-        </label>
-        {#if voiceStatus}<p role="alert" class="text-sm font-medium text-neutral-100">{voiceStatus}</p>{/if}
-      </section>
-
-        <section class="flex flex-col gap-2">
-          <h2 class="text-[11px] uppercase tracking-wide text-neutral-500">Это устройство</h2>
-          <div class="divide-y divide-neutral-800/80 overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/50 text-sm">
-            <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">
-              Показывать ход работы
-              <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
-                class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
-            </label>
-            {#if Capacitor.isNativePlatform() && location.protocol === 'https:'}
-              {@render row('Secretary Connect', 'Подтверждение входа на другом устройстве', () => location.assign('/connect?login'))}
-            {/if}
-            {#if phone}
-              {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => { phoneFromNodes = false; screen = 'phone'; })}
-            {/if}
-            {#if Capacitor.isNativePlatform()}
-            {#if Capacitor.isPluginAvailable('ApkUpdate')}
-              {@render row('Обновление приложения', null, () => (screen = 'apk'))}
-            {/if}
-            <button type="button" class="flex w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left text-neutral-100 hover:bg-neutral-800/60" onclick={onrequestAssistant}>
-              Открывать Secretary по Power
-              {#if assistantStatus}<span role="status" class="text-xs text-neutral-400">{assistantStatus}</span>{/if}
-            </button>
-            <button type="button" class="w-full cursor-pointer px-3.5 py-3 text-left text-red-400 hover:bg-red-950/30" onclick={onresetHost}>Сбросить адрес Host</button>
+{#if screen === 'main' && initialAgent == null}
+  <div class="page">
+    {@render heading('Профиль', () => {
+      if (!ownerSaving && (!nameChanged || confirm('Выйти без сохранения имени?'))) onback();
+    })}
+    <div bind:this={list} class="min-h-0 flex-1 overflow-y-auto">
+      <div class="mx-auto grid max-w-2xl gap-5 p-3 sm:p-5">
+        <section>
+          <h2>Личные данные</h2>
+          <div class="group">
+            {#if editedOwner === null}
+              <button class="row" bind:this={nameButton} onclick={editName}>
+                <span class="min-w-0 flex-1">{ownerName || 'Указать имя'}</span>
+                <span class="text-sm text-teal-300">{ownerName ? 'Изменить имя' : 'Добавить'}</span>
+              </button>
             {:else}
-            <label class="flex items-center justify-between gap-3 px-3.5 py-3 text-neutral-100">Уведомления в браузере <input type="checkbox" disabled={routeHost === null} checked={browserNotifications} onchange={toggleNotifications} /></label>
+              <form class="grid gap-2 p-3" onsubmit={saveOwner}>
+                <label for="owner-name">Имя</label>
+                <input id="owner-name" class="field" bind:this={nameInput} bind:value={editedOwner} maxlength="80"
+                  disabled={ownerSaving} autocomplete="name" placeholder="Как к тебе обращаться"
+                  oninput={() => ownerStatus = ''}
+                  onkeydown={event => { if (event.key === 'Escape' && !event.isComposing) finishName(); }} />
+                <div class="flex flex-wrap justify-end gap-2">
+                  <button type="button" class="btn-ghost" disabled={ownerSaving} onclick={() => finishName()}>Отмена</button>
+                  <button class="btn" disabled={!editedOwner.trim() || !nameChanged || ownerSaving}>Сохранить</button>
+                </div>
+              </form>
+            {/if}
+            {#if ownerStatus}<p role="status" class="px-3 pb-3 text-sm text-neutral-300">{ownerStatus}</p>{/if}
+          </div>
+        </section>
+
+        <section>
+          <h2>Общение</h2>
+          <div class="group">
+            {@render row('calls', 'Звонки', 'Голос и модель на этом устройстве')}
+            {@render row('schedules', 'Расписания')}
+            <label class="row">
+              <span>Кадры видеосообщений<small>На всех устройствах</small>
+                {#if callActive}<small>Можно изменить после звонка</small>
+                {:else if !videoInterval}<small>Настройка ещё не загружена</small>{/if}
+              </span>
+              <select class="max-w-full rounded-lg bg-neutral-800 px-2 text-sm" value={videoInterval}
+                disabled={!videoInterval || callActive} onchange={onsaveVideoInterval}>
+                <option value="1">1 в секунду</option>
+                <option value="2">1 в 2 секунды</option>
+              </select>
+            </label>
+            {#if voiceStatus}<p role="alert" class="p-3 text-sm">{voiceStatus}</p>{/if}
+            <label class="row">
+              <span>Промежуточные отчёты
+                <small>Со следующего хода на всех устройствах. Итоги и вопросы приходят всегда.</small>
+              </span>
+              <input type="checkbox" role="switch" checked={intermediateReports} disabled={!connected} onclick={event => {
+                event.preventDefault();
+                onreportschange(!intermediateReports);
+              }} />
+            </label>
+            <label class="row">
+              <span>Экспериментальный режим
+                <small>Скрывает рассуждения Secretary на всех устройствах. Со следующего хода меняет доставку ответов и уведомлений.</small>
+              </span>
+              <input type="checkbox" role="switch" checked={experimentalMode} disabled={!connected} onclick={event => {
+                event.preventDefault();
+                onexperimentalchange(!experimentalMode);
+              }} />
+            </label>
+            {#if !connected}<p role="status" class="p-3 text-sm">Чтобы изменить отчёты и режим, подключись к серверу.</p>{/if}
+          </div>
+        </section>
+
+        <section>
+          <h2>Это устройство</h2>
+          <div class="group">
+            <label class="row">
+              <span>Показывать ход работы</span>
+              <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)} />
+            </label>
+            {#if Capacitor.isNativePlatform()}
+              {#if Capacitor.isPluginAvailable('ApkUpdate')}
+                {@render row('apk', 'Обновление приложения')}
+              {/if}
+              <button type="button" class="row" onclick={onrequestAssistant}>
+                <span>Открывать Secretary кнопкой питания
+                  {#if assistantStatus}<small role="status">{assistantStatus}</small>{/if}
+                </span>
+              </button>
+              <button type="button" class="row text-red-400" onclick={onresetHost}>Сбросить адрес сервера и забыть вход</button>
+            {:else}
+              <label class="row">
+                <span>Уведомления в браузере
+                  {#if routeHost === null}<small>Дождись подключения к серверу</small>{/if}
+                </span>
+                <input type="checkbox" role="switch" disabled={routeHost === null} checked={browserNotifications} onchange={toggleNotifications} />
+              </label>
             {/if}
           </div>
           {#if notificationStatus}<p role="alert" class="text-sm text-red-400">{notificationStatus}</p>{/if}
         </section>
+
+        <section>
+          <h2>Инструкции и память</h2>
+          <div class="group">
+            {@render row('secretary', editors.secretary.title)}
+            {@render row('specialist', editors.specialist.title)}
+            {@render row('memory', 'Память', 'Факты и договорённости')}
+            {@render row('skills', 'Навыки', 'Навыки текущего агента и версии Secretary')}
+          </div>
+        </section>
+
+        <section>
+          <h2>Модели и агенты</h2>
+          <div class="group">
+            {@render row('switch', 'Смена модели при лимите')}
+            {@render row('model', 'Модель новых специалистов', !secretary ? 'Нет данных о Secretary'
+              : modelError ? 'Не удалось загрузить модель' : specialistModel === undefined ? 'Загрузка…'
+              : specialistModel ? [harnessInfo(specialistModel.harness).title, modelLabel(specialistModel.model), specialistModel.reasoning].filter(Boolean).join(' · ')
+              : 'Как у Secretary', !secretary || specialistModel === undefined)}
+            {#if modelError}<button class="row" onclick={loadSpecialistModel}>Повторить загрузку</button>{/if}
+            {@render row('agent-view', 'Что видят агенты', 'Инструкции, инструменты и параметры сессии')}
+          </div>
+        </section>
+
+        <section>
+          <h2>Подключения и импорт</h2>
+          <div class="group">
+            {#if Capacitor.isNativePlatform() && location.protocol === 'https:'}
+              {@render row('connect', 'Secretary Connect', 'Подтверждение входа на другом устройстве')}
+            {/if}
+            {#if phone}
+              {@render row('phone', 'Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ')}
+            {/if}
+            {@render row('nodes', 'Устройства и подключения', 'Компьютеры, разрешения и отзыв доступа')}
+            {@render row('mcp', 'MCP-серверы', 'Внешние инструменты агентов')}
+            {@render row('hermes', 'Импорт Hermes', 'Отдельный архив на сервере')}
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 {/if}
+
+<style>
+  .page { display:flex; flex-direction:column; height:100dvh; padding-bottom:var(--voice-preview-bottom, 0px); overflow-wrap:anywhere }
+  .group { background:#111; border:1px solid #303030; border-radius:1rem; overflow:hidden }
+  .group > :global(* + *) { border-top:1px solid #292929 }
+  h2 { margin:0 .75rem .4rem; font-size:.875rem; font-weight:500; color:#b5b5b5 }
+  .row { display:flex; width:100%; min-height:48px; align-items:center; justify-content:space-between;
+    gap:.625rem; padding:.65rem .875rem; text-align:left; cursor:pointer }
+  .row:has(select) { flex-wrap:wrap }
+  .row:has(input) span { flex:1; min-width:0 }
+  .row:hover { background:#1b1b1b }
+  .row:disabled, .row:has(:disabled) { cursor:default; color:#aaa }
+  small { display:block; font-size:.8125rem; color:#b5b5b5; margin-top:.125rem }
+  .row input, .settings :global(.line input[type=checkbox]) {
+    appearance:none; flex:none; width:44px; height:24px; padding:4px; background:#666;
+    border-radius:99px; cursor:pointer;
+  }
+  .row input:checked, .settings :global(.line input[type=checkbox]:checked) { background:#0d9488 }
+  .row input::before, .settings :global(.line input[type=checkbox]::before) {
+    content:''; display:block; height:16px; width:16px; background:white; border-radius:50%;
+  }
+  .row input:checked::before, .settings :global(.line input[type=checkbox]:checked::before) { transform:translateX(20px) }
+  .row input:disabled, .settings :global(.line input:disabled) { opacity:.5; cursor:default }
+  .settings { overflow-wrap:anywhere }
+  .settings :global(header) { border-color:#262626; padding:8px; gap:8px }
+  .settings :global(header h1) { min-width:0; font-size:1rem; white-space:normal; line-height:1.35 }
+  .settings :global(.text-neutral-500) { color:#aaa }
+  .settings :global(:is(button,select,summary)), button, select, input.field { min-height:44px }
+  .settings :global(header .icon-btn), header .icon-btn { min-width:44px }
+  .settings :global(:focus-visible), .page :focus-visible { outline:2px solid #5eead4; outline-offset:-2px }
+  input.field { font-size:1rem }
+</style>
