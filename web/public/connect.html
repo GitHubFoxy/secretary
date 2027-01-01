@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secretary Connect</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.5 system-ui; background: #10171e; color: #f7fbff }
+  main { max-width: 430px; margin: 8vh auto; padding: 16px }
+  h1 { font-size: 26px; margin: 6px 0 }
+  a, small { color: #96e6d1 }
+  article { padding: 20px; margin: 24px 0; border-radius: 22px; background: #1a2631 }
+  p { color: #c9d8e2; overflow-wrap: anywhere }
+  strong { display: block; font-size: 22px }
+  button, input { box-sizing: border-box; width: 100%; padding: 14px; margin-top: 12px; font: inherit; border-radius: 12px; border: 0 }
+  button { background: #96e6d1; color: #10271f; font-weight: 600 }
+  button+button { background: #304050; color: white }
+  button:disabled { opacity: .5 }
+  input { text-transform: uppercase; letter-spacing: 2px; background: #10171e }
+</style>
+<main>
+  <small>Secretary Connect</small>
+  <h1>Вход с другого устройства</h1>
+  <p id="domain"></p>
+  <article>
+    <strong id="title"></strong>
+    <p id="status" role="status">Проверяем подключение…</p>
+    <label hidden>Номер запроса<input maxlength="10" autocomplete="off" spellcheck="false"></label>
+    <div></div>
+  </article>
+  <a href="/?login">Вернуться в Secretary</a>
+</main>
+<script type="module" src="/connect.js"></script>
+</html>

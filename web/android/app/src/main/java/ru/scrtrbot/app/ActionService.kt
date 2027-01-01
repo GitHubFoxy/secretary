@@ -66,10 +66,14 @@ class ActionService : AccessibilityService() {
         serviceInfo = serviceInfo.apply { eventTypes = 0 }
     }
 
-    fun unlocked(): Boolean {
+    fun locked(): Boolean {
         val lock = getSystemService(KeyguardManager::class.java)
-        return current === this && getSystemService(PowerManager::class.java).isInteractive &&
-            !lock.isKeyguardLocked && !lock.isDeviceLocked &&
+        return !getSystemService(PowerManager::class.java).isInteractive ||
+            lock.isKeyguardLocked || lock.isDeviceLocked
+    }
+
+    fun unlocked(): Boolean {
+        return current === this && !locked() &&
             getSystemService(AccessibilityManager::class.java)
                 .getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
                 .any { it.resolveInfo.serviceInfo.packageName == packageName &&
@@ -83,13 +87,20 @@ class ActionService : AccessibilityService() {
         return true
     }
 
-    fun showStop(): Boolean {
+    private var ownerStop: (() -> Boolean)? = null
+
+    internal fun stopByOwner(): Boolean = ownerStop?.invoke() ?: run {
+        onInterrupt()
+        PhoneTrustStore(noBackupFilesDir).forget()
+    }
+
+    fun showStop(label: String = "Secretary", onStop: (() -> Boolean)? = null): Boolean {
         if (!unlocked() || revoke == null) return false
         val button = Button(this).apply {
-            text = "Secretary · СТОП"
+            text = "$label · СТОП"
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(160, 12, 24))
-            setOnClickListener { onInterrupt() }
+            setOnClickListener { stopByOwner() }
         }
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -100,6 +111,7 @@ class ActionService : AccessibilityService() {
             getSystemService(WindowManager::class.java).addView(button, params)
         } catch (_: WindowManager.BadTokenException) { return false }
           catch (_: SecurityException) { return false }
+        ownerStop = onStop
         stop = button
         serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
         return true
@@ -109,7 +121,16 @@ class ActionService : AccessibilityService() {
     internal var menuWindowCheck: (() -> Unit)? = null
     internal fun stopVisible() = stop?.isShown == true
 
+    internal fun changeTrustTurn(): Boolean {
+        snapshot = null
+        val interrupt = finish ?: return true
+        // An in-flight action may already have reached Android. Do not start another concurrently.
+        interrupt("unverified")
+        return false
+    }
+
     fun stopControl() {
+        ownerStop = null
         revoke = null
         snapshot = null
         finish?.invoke("unverified")
@@ -164,12 +185,12 @@ class ActionService : AccessibilityService() {
 
     internal fun execute(
         activity: MainActivity, pkg: String, command: ControlCommand, expires: Long, app: SelectedApp?,
-        authorized: () -> Boolean, canLeave: (String) -> Boolean,
+        authorized: () -> Boolean, turnActive: () -> Boolean, route: (String) -> OpenRoute,
         reply: (String, String?, List<ControlElement>, String?) -> Unit
     ) {
         val deadline = ActionDeadline(expires, System.currentTimeMillis(), SystemClock.elapsedRealtime())
         fun inTime() = deadline.live(System.currentTimeMillis(), SystemClock.elapsedRealtime())
-        fun valid() = unlocked() && stop?.isShown == true && authorized() && inTime()
+        fun valid() = unlocked() && stop?.isShown == true && authorized() && inTime() && turnActive()
         if (finish != null || !valid()) return reply("blocked", null, emptyList(), if (inTime()) "authorization" else "expired")
         val previous = snapshot
         snapshot = null
@@ -183,6 +204,7 @@ class ActionService : AccessibilityService() {
             if (current === this && stop != null && serviceInfo.eventTypes != AccessibilityEvent.TYPE_WINDOWS_CHANGED)
                 serviceInfo = serviceInfo.apply { eventTypes = AccessibilityEvent.TYPE_WINDOWS_CHANGED }
             if (!inTime()) return reply("unverified", null, emptyList(), "expired")
+            if (!turnActive()) return reply("unverified", null, emptyList(), "authorization")
             if (screen != null) snapshot = UUID.randomUUID().toString() to screen
             val cause = when {
                 status == "verified" -> null
@@ -198,7 +220,7 @@ class ActionService : AccessibilityService() {
 
         // A slow accessibility provider must never queue STOP behind a tree traversal.
         fun read(consume: (Snapshot?, PublicWindow?, CouponWindow?) -> Unit): Unit {
-            fun live() = !cancelled.get() && inTime()
+            fun live() = !cancelled.get() && inTime() && turnActive()
             reader.execute {
                 if (!live()) return@execute
                 try {
@@ -254,6 +276,24 @@ class ActionService : AccessibilityService() {
             }
         }
 
+        // An open on the foreground target is read-only. The empty fallback used
+        // after startActivity is never proof of a public catalog.
+        fun checkCatalog(window: Int, first: PublicScreen? = null) {
+            read { screen, reader, _ ->
+                val catalog = screen?.catalog
+                when {
+                    !valid() -> done("blocked")
+                    version != windowVersion || screen == null || screen.window != window ->
+                        done("blocked", reason = "window_changed")
+                    catalog == null -> done("blocked", reason = reader?.reason ?: "unsupported_layout")
+                    !catalog.isActiveCatalog(pkg, window) -> done("blocked", reason = "unknown_screen")
+                    first == null -> checkCatalog(window, catalog)
+                    first != catalog -> done("blocked", reason = "screen_changed")
+                    else -> done("verified", screen)
+                }
+            }
+        }
+
         fun swipe() {
             if (!valid()) return done("blocked")
             val root = root(pkg) ?: return done("blocked")
@@ -291,11 +331,18 @@ class ActionService : AccessibilityService() {
         guarded {
             when {
                 command.action == "open" -> {
-                    val source = root()?.packageName?.toString() ?: return@guarded done("blocked")
-                    if (!canLeave(source)) return@guarded done("blocked")
+                    val foreground = root() ?: return@guarded done("blocked", reason = "unsupported_window")
+                    val source = foreground.packageName?.toString() ?: return@guarded done("blocked")
+                    when (route(source)) {
+                        OpenRoute.CHECK -> return@guarded checkCatalog(foreground.windowId)
+                        OpenRoute.BLOCK -> return@guarded done("blocked", reason = "wrong_package")
+                        OpenRoute.LAUNCH -> Unit
+                    }
                     val intent = packageManager.getLaunchIntentForPackage(pkg)
                     if (intent?.component?.packageName != pkg || app != null && intent.component != app.component || !valid()) return@guarded done("blocked")
-                    if (root(source) == null || !valid()) return@guarded done("blocked")
+                    if (root(source)?.windowId != foreground.windowId || version != windowVersion)
+                        return@guarded done("blocked", reason = "window_changed")
+                    if (!valid()) return@guarded done("blocked")
                     startActivity(intent)
                     handler.postDelayed({ guarded { observe() } }, 250)
                 }
@@ -320,7 +367,7 @@ class ActionService : AccessibilityService() {
                                         !cancelled.get() && root(pkg)?.windowId == screen.window &&
                                             SelectedApp.resolve(activity, pkg) == app && unlocked() &&
                                             HostAddress.get(activity) == host && version == windowVersion &&
-                                            inTime() && !cancelled.get()
+                                            inTime() && !cancelled.get() && turnActive()
                                     }
                                 } catch (_: RuntimeException) { null }
                                 handler.post {

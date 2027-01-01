@@ -154,7 +154,7 @@ export class Session {
   private deleted = false;
   callTask = false;
   private listeners: ((event: any, cursor?: number) => void)[] = [];
-  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'revokeControl'>;
+  androidActions?: Pick<import('./android').AndroidActions,'prepareTurn' | 'prepareTrusted' | 'revokeControl'>;
   onReplies?: (batch: ReturnType<typeof flushReplies>) => void;
   onComplete?: (answer: string, source?: string, reportId?: string, returnVoice?:(text:string)=>void) => void;
   onUsageLimit?: (limit: { resetsAt?: number; route: ReportRoute; sourceId?:number }, source?: string, recipient?: number) => void;
@@ -746,7 +746,9 @@ export class Session {
         !this.turn && this.queue.length === 1 && !mode && !parent && !delegated && !resetContext &&
         !voice && !callId && !independentVoice) {
       const reserve = direct && typeof ownerInput === 'object'
-        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) : undefined;
+        ? this.androidActions?.prepareTurn(direct,ownerInput.androidRegistration) ??
+          this.androidActions?.prepareTrusted(direct,text,ownerInput.androidRegistration)
+        : undefined;
       if (direct && !reserve && !this.memoryOffers.has(message)) this.suggestionPeers.set(message,direct);
       this.direct.set(message,reserve);
     } else if (peer && typeof ownerInput === 'object') {

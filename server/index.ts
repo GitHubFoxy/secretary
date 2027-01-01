@@ -20,7 +20,7 @@ import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
-import { openAuth } from './auth';
+import { openAuth, sessionCookie } from './auth';
 import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
@@ -191,7 +191,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
+  androidState: (cmd, send) => android.state(send, cmd),
+  androidTrustedStatus: (_,send) => android.trustedStatus(send),
   androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
@@ -362,7 +363,9 @@ const server = Bun.serve({
       connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      const hello = replyHello(db);
+      const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
+      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidTurnRevocation:true, desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -422,6 +425,14 @@ function handleRequest(request: Request, server: any) {
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')
       return new Response(Bun.file(`${webDir}/public${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
+    if (url.pathname === '/api/connect') return auth.connect(request, server.requestIP(request)?.address ?? 'unknown');
+    if (request.method === 'GET' && (url.pathname === '/connect' || url.pathname === '/connect.js')) {
+      const script = url.pathname.endsWith('.js');
+      return new Response(Bun.file(`${webDir}/public/connect.${script ? 'js' : 'html'}`), {headers:{
+        'Content-Type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+        'Cache-Control':'no-store',
+      }});
+    }
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.
@@ -429,7 +440,7 @@ function handleRequest(request: Request, server: any) {
       return request.formData().then(form => {
         const token = auth.pair(String(form.get('code') || ''), server.requestIP(request)?.address ?? 'unknown');
         if (!token) return new Response('Неверный или просроченный код.', { status: 401 });
-        const cookie = `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
+        const cookie = sessionCookie(token);
         if (request.headers.get('accept')?.includes('application/json'))
           return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
         return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
@@ -575,7 +586,8 @@ function handleRequest(request: Request, server: any) {
     }
     if (url.pathname === '/ws') {
       const identity = auth.identity(request);
-      const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      if (!identity) return new Response('Unauthorized',{status:401});
+      const failureProfile = new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
       return server.upgrade(request,{data:{device,identity,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;

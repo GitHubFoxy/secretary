@@ -830,3 +830,15 @@ test('после reload исчерпание проверок видно тол�
     else delete globalThis.localStorage;
   }
 });
+
+test('смена сокета до первого dispatch удаляет разрешение телефона', async()=>{
+  const frames=[], prepared=Promise.withResolvers();
+  const client=createDelivery({request:async frame=>frames.push(frame)});
+  const pending=client.submit(1,'id',()=>prepared.promise,null,{androidRegistration:'old'});
+  client.setReady(false);
+  client.setReady(true);
+  prepared.resolve({text:'Открой на телефоне'});
+  await pending;
+  expect(frames).toHaveLength(1);
+  expect(frames[0].androidRegistration).toBeUndefined();
+});
