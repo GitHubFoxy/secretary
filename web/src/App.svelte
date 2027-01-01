@@ -450,6 +450,9 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
+  // Clean mode belongs to the Secretary chat. Its send positions must outlive
+  // navigation because another message may leave the pending queue while away.
+  let cleanTimeline = createCleanTimeline();
   let localOrder = 0;
   const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
@@ -824,6 +827,7 @@
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
         rejectedApprovals = new Set();
+        cleanTimeline = createCleanTimeline();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -1325,7 +1329,6 @@
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
   $: pendingHere = pending.waiting.length + pendingRows.length;
-  $: cleanTimeline = createCleanTimeline(selected);
   $: local = [
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),

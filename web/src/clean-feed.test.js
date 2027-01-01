@@ -213,3 +213,26 @@ test('текст и голос сохраняют порядок после во
   expect(show(back,[old,echo('A',11),echo('B',12)],[])).toEqual(['old','A','B']);
   expect(show(createCleanTimeline(1),[old],[{...voice,localOrder:1},{...text,localOrder:2}])).toEqual(['old','B','A']);
 });
+
+for (const failedKind of ['preparing', 'voice']) {
+  for (const failedFirst of [true, false]) {
+    test(`возврат после частичного ACK · ошибка ${failedKind} в ${failedFirst ? 'первой' : 'второй'} отправке`, () => {
+      const timeline = createCleanTimeline();
+      const old = row('agent', {cursor:10, text:'old'});
+      const attachment = {kind:'preparing', images:[{name:'test.png'}]};
+      const voice = {kind:'voice', afterCursor:10};
+      const failed = {...(failedKind === 'voice' ? voice : attachment), key:'failed', error:'Ошибка', localOrder:failedFirst ? 1 : 2};
+      const ok = {...(failedKind === 'voice' ? attachment : voice), key:'ok', localOrder:failedFirst ? 2 : 1};
+      const local = failedKind === 'voice' ? [failed,ok] : [ok,failed];
+      const order = ['1:10', ...(failedFirst ? ['failed','ok'] : ['ok','failed'])];
+      const show = (history, items, loaded = true) =>
+        cleanMessages(history, [], items, 1, new Set(), timeline, loaded).map(m => m.key);
+      expect(show([old], local)).toEqual(order);
+      expect(show([], [], false)).toEqual([]);
+      const history = [old, row('user',{cursor:11,clientMessageId:'ok'})];
+      expect(show(history, [failed])).toEqual(order);
+      expect(show(history, [{...failed, error:''}])).toEqual(order);
+      expect(show([...history, row('user',{cursor:12,clientMessageId:'failed'})], [])).toEqual(order);
+    });
+  }
+}
