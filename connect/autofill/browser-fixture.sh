@@ -2,14 +2,18 @@
 set -euo pipefail
 # Только внутри check-browser.sh с отдельным X-сервером.
 [[ $PWD == /site && $HOME == /tmp && ! -e /tmp/test && ! -e /sys/class/net ]]
-/usr/lib/chromium/chromium --no-sandbox --disable-gpu --disable-dev-shm-usage \
+/usr/lib/chromium/chromium --disable-gpu --disable-dev-shm-usage \
   --no-first-run --no-default-browser-check --disable-background-networking --disable-sync \
   --password-store=basic --user-data-dir=/tmp/test --window-size=1200,850 --window-position=0,0 \
-  about:blank >/dev/null 2>&1 &
+  about:blank >/dev/null 2>/tmp/chromium-startup &
 browser=$!
 trap 'kill "$browser" ${server:+"$server"} 2>/dev/null || true; wait || true' EXIT
 
-win=$(xdotool search --sync --onlyvisible --limit 1 --class chromium)
+if ! win=$(timeout 15 xdotool search --sync --onlyvisible --limit 1 --class chromium); then
+  echo 'Не удалось запустить Chromium в песочнице' >&2
+  exit 1
+fi
+echo 'Chromium запущен со штатной песочницей внутри Bubblewrap'
 xdotool windowfocus "$win"
 navigate(){
   xdotool key ctrl+l
