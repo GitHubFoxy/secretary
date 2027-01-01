@@ -17,8 +17,9 @@ function proof({id,request}:any, key=phoneKey) {
     signature:sign('sha256',payload(request),key.privateKey).toString('base64url')};
 }
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(),'core-connect-'));
-  folders.push(dir);
+  const home = mkdtempSync(join(tmpdir(),'core-connect-'));
+  folders.push(home);
+  const dir = join(home,'.secretary');
   let auth = openAuth(dir);
   const pair = ()=>'secretary='+auth.pair(auth.createCode(),'local');
   const owner = pair(), other = pair();
@@ -37,7 +38,7 @@ function fixture() {
     expect((await send(owner,proof(r))).status).toBe('bound');
   }
   const restart = ()=>{auth=openAuth(dir);};
-  return {send,owner,other,bind,restart};
+  return {home,send,owner,other,bind,restart};
 }
 
 test('только авторизованный инициатор может завершить привязку, домен и поля подписаны',async()=>{
@@ -131,4 +132,34 @@ test('сервер ограничивает число запросов и по�
   expect((await send(owner,valid)).status).toBe('stale');
   for (let i=0;i<10;i++) await send('',{op:'start'});
   expect((await send('',{op:'start'})).status).toBe('limited');
+});
+
+test('локальный сброс отменяет привязку, ожидающий вход и одобрение без перезапуска Core',async()=>{
+  const {home,send,owner,other,bind}=fixture();
+  const reset = (...args:string[])=>Bun.spawnSync(['bash','./secretary','connect-reset',...args],{
+    cwd:join(import.meta.dir,'..'), env:{HOME:home,PATH:process.env.PATH},
+  }).exitCode;
+  const old=await send(other,{op:'bind'});
+  await bind();
+  const waiting=await send('',{op:'start'});
+  const approved=await send('',{op:'start'});
+  const confirm=await send(owner,{op:'inspect',id:approved.id});
+  expect((await send(owner,proof(confirm))).status).toBe('approved');
+  expect((await send(other,{op:'reset'})).status).toBe('unavailable');
+  expect((await send(other,{op:'revoke'})).status).toBe('unavailable');
+  expect(reset()).toBe(2);
+  expect(reset(origin+'/path')).toBe(2);
+  expect(reset('https://another.example')).toBe(0);
+  expect((await send(owner,{op:'state'})).status).toBe('bound');
+  expect((await send(waiting.cookie,{op:'claim',id:waiting.id})).status).toBe('waiting');
+  expect(reset(origin)).toBe(0);
+  expect((await send(other,proof(old))).status).toBe('stale');
+  expect((await send(owner,{op:'inspect',id:waiting.id})).status).toBe('stale');
+  expect((await send(approved.cookie,{op:'claim',id:approved.id})).status).toBe('stale');
+  expect((await send(owner,{op:'state'})).status).toBe('unbound');
+  const pending=await send(other,{op:'bind'});
+  expect(reset(origin)).toBe(0);
+  expect((await send(other,proof(pending))).status).toBe('stale');
+  expect((await send(other,proof(await send(other,{op:'bind'}),keys()))).status).toBe('bound');
+  expect((await send(owner,{op:'revoke'})).status).toBe('unavailable');
 });

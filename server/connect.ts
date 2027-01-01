@@ -1,4 +1,5 @@
-import type { Database } from 'bun:sqlite';
+import { homedir } from 'node:os';
+import { Database } from 'bun:sqlite';
 import { createPublicKey, randomBytes, verify } from 'node:crypto';
 
 type Challenge = {
@@ -11,6 +12,7 @@ type Challenge = {
 type Key = { owner: string; publicKey: string; generation: string };
 type Pending = {
   request: Challenge;
+  revision: number;
   owner: string;
   browser?: string;
   generation?: string;
@@ -47,13 +49,20 @@ export function openConnect(db: Database, identity: (req:Request)=>string|null, 
   db.run(`CREATE TABLE IF NOT EXISTS connect_keys (
     origin TEXT PRIMARY KEY, owner TEXT NOT NULL, publicKey TEXT NOT NULL, generation TEXT NOT NULL
   )`);
+  db.run('CREATE TABLE IF NOT EXISTS connect_resets (origin TEXT PRIMARY KEY, revision INTEGER NOT NULL)');
   // In-flight approvals deliberately do not survive a Core restart.
   const pending = new Map<string, Pending>();
   const attempts = new Map<string, {count:number; until:number}>();
 
   function handle(req: Request, origin: string, client: string, body: Record<string,unknown>) {
     const now = Date.now();
-    for (const [id,p] of pending) if (p.request.expiresAt <= now) pending.delete(id);
+    // A local reset runs in another process. Check its revision under the same
+    // write lock as bind/claim, including when there was no key to delete.
+    const reset = db.query('SELECT revision FROM connect_resets WHERE origin=?').get(origin) as {revision:number}|null;
+    const revision = reset?.revision ?? 0;
+    for (const [id,p] of pending) {
+      if (p.request.expiresAt <= now || (p.request.origin === origin && p.revision !== revision)) pending.delete(id);
+    }
     const owner = identity(req);
     const key = db.query('SELECT * FROM connect_keys WHERE origin=?').get(origin) as Key|null;
     const browser = req.headers.get('cookie')?.match(/(?:^|;\s*)__Host-connect=([\w-]{43})(?:;|$)/)?.[1];
@@ -78,11 +87,11 @@ export function openConnect(db: Database, identity: (req:Request)=>string|null, 
         device: login ? deviceName(req.headers.get('user-agent') ?? '') + ' ' + ref : 'Android',
       };
       if (!login) {
-        pending.set(ref,{request,owner:owner!});
+        pending.set(ref,{request,revision,owner:owner!});
         return reply('confirm',{id:ref,request});
       }
       const ticket = nonce();
-      pending.set(ref,{request,owner:key!.owner,generation:key!.generation,browser:ticket});
+      pending.set(ref,{request,revision,owner:key!.owner,generation:key!.generation,browser:ticket});
       return reply('waiting',{id:ref,device:request.device,expiresAt:request.expiresAt},
         `__Host-connect=${ticket}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=90`);
     }
@@ -140,4 +149,30 @@ export function openConnect(db: Database, identity: (req:Request)=>string|null, 
     if (!body || typeof body !== 'object') return new Response(null,{status:400});
     return db.transaction(()=>handle(req,origin,client,body)).immediate();
   };
+}
+
+// Local CLI only. Never expose this operation through the HTTP handler.
+if (import.meta.main) {
+  const args = Bun.argv.slice(2);
+  const url = URL.parse(args[0] ?? '');
+  if (args.length !== 1 || !url || url.protocol !== 'https:' || url.origin.length > 64 ||
+      (args[0] !== url.origin && args[0] !== url.origin + '/')) {
+    console.error('Укажите точный адрес Host, например secretary connect-reset https://host.example');
+    process.exit(2);
+  }
+  try {
+    const db = new Database(`${homedir()}/.secretary/auth.sqlite`, {readwrite:true, create:false});
+    try {
+      db.run('PRAGMA busy_timeout = 5000');
+      db.transaction(() => {
+        db.run('DELETE FROM connect_keys WHERE origin=?', [url.origin]);
+        db.run(`INSERT INTO connect_resets VALUES (?, 1)
+          ON CONFLICT(origin) DO UPDATE SET revision = revision + 1`, [url.origin]);
+      }).immediate();
+    } finally { db.close(); }
+    console.log(`Connect сброшен для ${url.origin}. Незавершённые запросы отменены. Действующие сессии сохранены.`);
+  } catch {
+    console.error('Не удалось сбросить Connect. Проверьте профиль и версию Core на Host.');
+    process.exitCode = 1;
+  }
 }
