@@ -1482,7 +1482,7 @@
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
-    request={value => connection.request(value)}
+    request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}

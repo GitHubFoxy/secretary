@@ -1,11 +1,15 @@
 <script>
   import Icon from './Icon.svelte';
   let { request, onback } = $props();
-  let servers = $state([]), error = $state(''), busy = $state(false), adding = $state(false);
+  let servers = $state(null), error = $state(''), busy = $state(false), adding = $state(false);
   let name = $state(''), type = $state('stdio'), command = $state(''), args = $state(''), url = $state(''), values = $state(''), roles = $state([]), confirmed = $state(false);
 
   async function load() {
-    try { servers = (await request({type:'mcpList'})).servers; } catch (e) { error = e.message; }
+    busy = true;
+    error = '';
+    try { servers = (await request({type:'mcpList'}, 15000)).servers; }
+    catch (e) { error = e.message; }
+    finally { busy = false; }
   }
   load();
   async function save(next) {
@@ -64,48 +68,53 @@
   </header>
   <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 text-sm [&>*]:shrink-0">
     <p class="text-neutral-400">Изменения действуют со следующего хода. Настройки самих harness могут подключать другие серверы.</p>
-    {#each servers as server (server.name)}
-      <section aria-label={server.name} class="rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5">
-        <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 font-medium text-neutral-100">
-          <span class="break-all">{server.name}</span>
-          <input type="checkbox" role="switch" checked={server.enabled} disabled={busy}
-            onchange={e => update(server, {enabled: e.currentTarget.checked}, e.currentTarget)}
-            class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
-        </label>
-        <details class="group mb-3 border-y border-neutral-800 text-neutral-400">
-          <summary class="flex min-h-11 cursor-pointer items-center gap-2 py-2">
-            <span class="min-w-0 flex-1 truncate group-open:whitespace-normal group-open:wrap-anywhere">{server.type === 'stdio' ? server.command : server.url}</span>
-            <Icon name="chevron" class="size-4 shrink-0 group-open:rotate-180" />
-          </summary>
-        </details>
-        {@render permissions(server.roles, server)}
-        <div class="mt-1 flex justify-end border-t border-neutral-800">
-          <button class="flex min-h-11 items-center gap-2 text-sm text-neutral-400 hover:text-red-400" disabled={busy}
-            onclick={() => {
-              if (confirm(`Удалить сервер «${server.name}»?`)) save(servers.filter(s => s.name !== server.name));
-            }}>
-            <Icon name="trash" class="size-4" /> Удалить
-          </button>
-        </div>
-      </section>
-    {/each}
-    {#if !adding}<button class="min-h-11 rounded-xl bg-neutral-800 px-3 py-2" onclick={() => adding = true}>Добавить сервер</button>
+    {#if servers === null}
+      {#if busy}<p role="status">Загрузка…</p>
+      {:else}<button class="btn-ghost" onclick={load}>Повторить</button>{/if}
     {:else}
-      <form class="flex flex-col [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11 [&_button]:min-h-11 gap-3 rounded-xl border border-neutral-800 bg-neutral-900 p-3" onsubmit={e => { e.preventDefault(); add(); }}>
-        <label>Имя <input class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={name} required /></label>
-        <label>Тип <select class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={type}><option value="stdio">stdio</option><option value="http">HTTP</option></select></label>
-        {#if type === 'stdio'}
-          <label>Команда <input class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={command} required /></label>
-          <label>Аргументы, по одному на строку <textarea class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={args}></textarea></label>
-        {:else}
-          <label>URL <input class="mt-1 block w-full rounded bg-neutral-800 p-2" type="url" bind:value={url} required /></label>
-        {/if}
-        <label>{type === 'stdio' ? 'Переменные окружения' : 'Заголовки'}, по одной строке ИМЯ=значение <textarea class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={values} placeholder={'TOKEN=${secret:NAME}'}></textarea></label>
-        <p class="text-neutral-400">Для секретов используйте ссылку ${'{secret:NAME}'} и запросите значение у агента.</p>
-        {@render permissions(roles, null)}
-        {#if type === 'stdio'}<label class="flex min-h-11 items-center gap-2 text-amber-300"><input type="checkbox" bind:checked={confirmed} /> Подтверждаю: сервер запускается с вашими правами на Host</label>{/if}
-        <div class="flex gap-3"><button class="rounded bg-amber-700 px-3 py-2" disabled={busy}>Добавить</button><button type="button" class="rounded bg-neutral-800 px-3 py-2" onclick={() => adding = false}>Отмена</button></div>
-      </form>
+      {#each servers as server (server.name)}
+        <section aria-label={server.name} class="rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5">
+          <label class="flex min-h-12 cursor-pointer items-center justify-between gap-3 font-medium text-neutral-100">
+            <span class="break-all">{server.name}</span>
+            <input type="checkbox" role="switch" checked={server.enabled} disabled={busy}
+              onchange={e => update(server, {enabled: e.currentTarget.checked}, e.currentTarget)}
+              class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
+          </label>
+          <details class="group mb-3 border-y border-neutral-800 text-neutral-400">
+            <summary class="flex min-h-11 cursor-pointer items-center gap-2 py-2">
+              <span class="min-w-0 flex-1 truncate group-open:whitespace-normal group-open:wrap-anywhere">{server.type === 'stdio' ? server.command : server.url}</span>
+              <Icon name="chevron" class="size-4 shrink-0 group-open:rotate-180" />
+            </summary>
+          </details>
+          {@render permissions(server.roles, server)}
+          <div class="mt-1 flex justify-end border-t border-neutral-800">
+            <button class="flex min-h-11 items-center gap-2 text-sm text-neutral-400 hover:text-red-400" disabled={busy}
+              onclick={() => {
+                if (confirm(`Удалить сервер «${server.name}»?`)) save(servers.filter(s => s.name !== server.name));
+              }}>
+              <Icon name="trash" class="size-4" /> Удалить
+            </button>
+          </div>
+        </section>
+      {/each}
+      {#if !adding}<button class="min-h-11 rounded-xl bg-neutral-800 px-3 py-2" onclick={() => adding = true}>Добавить сервер</button>
+      {:else}
+        <form class="flex flex-col [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11 [&_button]:min-h-11 gap-3 rounded-xl border border-neutral-800 bg-neutral-900 p-3" onsubmit={e => { e.preventDefault(); add(); }}>
+          <label>Имя <input class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={name} required /></label>
+          <label>Тип <select class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={type}><option value="stdio">stdio</option><option value="http">HTTP</option></select></label>
+          {#if type === 'stdio'}
+            <label>Команда <input class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={command} required /></label>
+            <label>Аргументы, по одному на строку <textarea class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={args}></textarea></label>
+          {:else}
+            <label>URL <input class="mt-1 block w-full rounded bg-neutral-800 p-2" type="url" bind:value={url} required /></label>
+          {/if}
+          <label>{type === 'stdio' ? 'Переменные окружения' : 'Заголовки'}, по одной строке ИМЯ=значение <textarea class="mt-1 block w-full rounded bg-neutral-800 p-2" bind:value={values} placeholder={'TOKEN=${secret:NAME}'}></textarea></label>
+          <p class="text-neutral-400">Для секретов используйте ссылку ${'{secret:NAME}'} и запросите значение у агента.</p>
+          {@render permissions(roles, null)}
+          {#if type === 'stdio'}<label class="flex min-h-11 items-center gap-2 text-amber-300"><input type="checkbox" bind:checked={confirmed} /> Подтверждаю: сервер запускается с вашими правами на Host</label>{/if}
+          <div class="flex gap-3"><button class="rounded bg-amber-700 px-3 py-2" disabled={busy}>Добавить</button><button type="button" class="rounded bg-neutral-800 px-3 py-2" onclick={() => adding = false}>Отмена</button></div>
+        </form>
+      {/if}
     {/if}
     {#if error}<p role="alert" class="wrap-anywhere text-red-400">{error}</p>{/if}
   </div>

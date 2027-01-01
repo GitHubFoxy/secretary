@@ -21,9 +21,9 @@ const tick = () => new Promise(setImmediate);
 const server = {name: 'docs', enabled: true, roles: ['secretary', 'worker'], type: 'http',
   url: 'https://docs.example.org/' + 'a'.repeat(120), headers: {}};
 
-async function page(save) {
+async function page(save, load = () => ({servers:[server]})) {
   const {window} = new JSDOM('', {url: 'https://host.test'});
-  window.request = msg => msg.type === 'mcpList' ? {servers: [server]} : save(msg);
+  window.request = msg => msg.type === 'mcpList' ? load() : save(msg);
   new Function('window', 'with (window) { ' + script + ' }')(window);
   await tick();
   return window.document.body;
@@ -56,4 +56,21 @@ test('ошибка сохранения возвращает состояние 
     expect(body.querySelector('[role=alert]').textContent).toContain('Нет связи');
     expect(input.checked).toBe(checked);
   }
+});
+
+test('до загрузки списка и после обрыва нельзя затереть существующие серверы', async () => {
+  let reject;
+  let attempt = 0;
+  const writes = [];
+  const body = await page(msg => writes.push(msg), () => ++attempt === 1
+    ? new Promise((_, fail) => { reject = fail; }) : {servers:[server]});
+  expect(body.textContent).not.toContain('Добавить сервер');
+  reject(Error('Нет связи'));
+  await tick();
+  expect(body.textContent).not.toContain('Добавить сервер');
+  [...body.querySelectorAll('button')].find(b => b.textContent === 'Повторить').click();
+  await tick();
+  expect(body.textContent).toContain(server.name);
+  expect(body.textContent).toContain('Добавить сервер');
+  expect(writes).toEqual([]);
 });
