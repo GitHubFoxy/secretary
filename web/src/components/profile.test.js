@@ -57,13 +57,13 @@ test('ошибка оставляет черновик имени, отмена 
 
 test('из профиля возврат ведёт к выбранной строке', async () => {
   const doc = page();
-  const row = [...doc.querySelectorAll('button')].find(b => b.textContent.includes('Машины'));
+  const row = [...doc.querySelectorAll('button')].find(b => b.textContent.includes('Устройства и подключения'));
   row.click();
   await settle();
   expect(doc.activeElement.getAttribute('aria-label')).toBe('Назад');
   doc.activeElement.click();
   await settle();
-  expect(doc.activeElement.textContent).toContain('Машины');
+  expect(doc.activeElement.textContent).toContain('Устройства и подключения');
 });
 
 for (const initialScreen of ['schedules', 'calls']) {
@@ -91,4 +91,16 @@ test('из управления телефоном возврат ведёт к 
   const direct = page({...props, initialPhone:true});
   direct.querySelector('[aria-label="Назад"]').click();
   expect(action).toBe('chat');
+});
+
+test('из управления телефоном через устройства возврат открывает устройства', async () => {
+  const doc = page({phone:{apk:true},initialMachines:true});
+  await settle();
+  const phone = [...doc.querySelectorAll('button')].find(b => b.textContent.includes('Этот телефон'));
+  phone.click();
+  await settle();
+  expect(doc.querySelector('h1').textContent).toBe('Управление телефоном');
+  doc.querySelector('[aria-label="Назад"]').click();
+  await settle();
+  expect(doc.querySelector('h1').textContent).toBe('Устройства и подключения');
 });
