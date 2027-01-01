@@ -273,7 +273,7 @@ async function check(sheet, width, scenario) {
     await visible('Поручение принято');
     await expand.click();
     await button('Открыть профиль').click();
-    await page.getByText('Secretary Agent', {exact:true}).first().click();
+    await button('Инструкции Secretary').click();
     const draft = page.getByRole('textbox',{name:/Инструкции/});
     await draft.fill('Черновик без сохранения');
     await button('Открыть панель Secretary').click();
@@ -363,6 +363,7 @@ async function check(sheet, width, scenario) {
     await button('Открыть профиль').click();
     const profile = page.getByTitle('Настройки', {exact:true});
     await profile.click();
+    await page.getByRole('button',{name:/^Звонки/}).click();
     await page.getByText(/Идёт звонок/).waitFor();
     const model = button('Модель Native');
     assert(await model.isDisabled());
@@ -377,6 +378,7 @@ async function check(sheet, width, scenario) {
     await exit.click();
     await stopped();
     assert(await model.isEnabled());
+    await button('Назад').click();
     await button('Назад').click();
     await page.evaluate(() => window.deny = true);
     await button('Позвонить').click();

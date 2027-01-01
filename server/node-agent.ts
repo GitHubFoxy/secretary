@@ -1,4 +1,5 @@
 import { permissionAction } from './node-permissions';
+import { maxPhotos } from './attachment-limits.js';
 import { prepareFolder } from './new-folder';
 import { Database } from 'bun:sqlite';
 import { lstatSync, linkSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -131,7 +132,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   }
   const turns = nodeTurns(executors, claim, send);
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, maxImages:maxPhotos, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();

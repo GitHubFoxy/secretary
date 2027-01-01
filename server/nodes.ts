@@ -1,4 +1,5 @@
 import { permissionAction, type Access } from './node-permissions';
+import { legacyNodePhotos, maxPhotos, nodeImageError } from './attachment-limits.js';
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
@@ -16,7 +17,7 @@ type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
   macSession?:string;
   permission?:{id:string; owner:object; clientId:string; cancel:()=>void; finish:(access?:Access)=>void};
-  last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
+  last:number; ready:boolean; maxImages?:number; folders?:Map<string,(ok:boolean)=>void>;
   desktop?:DesktopLink;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
@@ -109,7 +110,7 @@ export class Nodes {
 
   private machines() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    return rows.map(row => ({...row, macSession:this.links.get(row.id)?.macSession, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+    return rows.map(row => ({...row, macSession:this.links.get(row.id)?.macSession, maxImages:this.links.get(row.id)?.maxImages, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
   }
 
   issue(name:string, mode?:unknown) {
@@ -200,10 +201,6 @@ export class Nodes {
     });
   }
 
-  canSendImages(id:string) {
-    return this.links.get(id)?.codexImages===true;
-  }
-
   async prepareFolder(id:string,folder:string,maxNew=4096) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
@@ -269,7 +266,8 @@ export class Nodes {
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
-        link.codexImages=msg.codexImages===true;
+        const limit = Number.isSafeInteger(msg.maxImages) ? Math.max(0, Math.min(maxPhotos, msg.maxImages)) : legacyNodePhotos;
+        link.maxImages = msg.codexImages === true && msg.harnesses.includes('codex') ? limit : 0;
         if (msg.platform==='darwin' && msg.macPermissions===true) link.macSession=crypto.randomUUID();
         link.ready=true;
         this.write(link,{type:'ready'});
@@ -341,7 +339,9 @@ export class Nodes {
       const link=this.links.get(nodeId);
       const node=this.list().find(n=>n.id===nodeId);
       if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      if ((images.length && (!link.codexImages || o.compact)) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
+      const error = nodeImageError(link.maxImages, images.length);
+      if (error) throw new Error(error);
+      if ((images.length && o.compact) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
       const pictures=nodeImages(images,harness);
       const turnId=crypto.randomUUID();

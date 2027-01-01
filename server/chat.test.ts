@@ -1,7 +1,7 @@
 import { reportNotice, workerReport } from './worker-notice.js';
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
+import { validatePage, chatPage, chatMessage, journalStart, reportText, usageLimit } from './chat';
 
 test('события обоих harness превращаются в сообщения чата', () => {
   expect(chatMessage({ type: 'result', result: 'ответ', usage: {} })).toEqual({ kind: 'agent', text: 'ответ' });
@@ -291,6 +291,44 @@ test('ресурсная остановка в чате сохраняет до�
   const ordinary = chatMessage({type:'error',message:'WORKER_RESOURCE_RUN_ENOMEM private'});
   expect(ordinary).not.toHaveProperty('resourceNotice');
   expect(JSON.stringify(ordinary)).not.toContain('private');
+});
+
+test('history validation covers changed content even when the last cursor does not move', () => {
+  const page = {messages:[{kind:'user' as const, text:'а'.repeat(1500), cursor:1}],hasMore:false};
+  const first = validatePage(page, '');
+  if (!('version' in first)) throw Error('missing version');
+  expect(validatePage(page, first.version)).toEqual({version:first.version, unchanged:true});
+  page.messages[0].text += 'б';
+  expect(validatePage(page, first.version)).toMatchObject(page);
+  expect(validatePage(page, undefined)).toEqual(page);
+});
+
+test('only an exact overlapping suffix can replace a full history window', () => {
+  const page = (...ids:number[]) => ({messages:ids.map(cursor => ({cursor,kind:'user' as const,text:'x'.repeat(1100)})),hasMore:true});
+  const first = validatePage(page(1,4,8), '', 9);
+  if (!('version' in first)) throw Error('missing version');
+  const next = page(4,8,11);
+  expect(validatePage(next, first.version, 9)).toMatchObject({base:first.version,keep:2,messages:[next.messages[2]]});
+  expect(validatePage(next, first.version, 10)).toMatchObject(next);
+  expect(validatePage(next, 'missing', 9)).toMatchObject(next);
+  expect(validatePage(page(11,12), first.version, 9)).toMatchObject(page(11,12));
+  next.messages[1].text += '!';
+  expect(validatePage(next, first.version, 9)).toMatchObject(next);
+});
+
+test('oversized history stays outside the cross-thread cache', () => {
+  const page = {messages:[{kind:'user' as const, text:'x'.repeat(1024 * 1024), cursor:9}], hasMore:false};
+  expect(validatePage(page, '', 5)).toBe(page);
+});
+
+test('only the poster travels to chat, without dropping agent frames or unrelated images', () => {
+  const db = new Database(':memory:');
+  const frames = [0,2,4].map(time=>({originalId:'clip',video:{seconds:6,time},type:'image/webp',data:'AA=='}));
+  const photo = {type:'image/jpeg',data:'AA=='};
+  const event = {type:'user',images:[...frames,photo], message:{content:'video'}};
+  expect(chatMessage(event,'',1,db)).toMatchObject({images:[frames[0],photo]});
+  expect(chatMessage(event)).toMatchObject({images:[...frames,photo]});
+  db.close();
 });
 
 test('устаревшая неопределённость сверяется за пределами страницы и только в своём чате', () => {

@@ -7,6 +7,7 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
+import { messageProofs, eventById, latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
@@ -257,7 +258,12 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files, albumId:event.albumId };
   const answer = agentAnswer(event);
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
-  const images: Image[] = event?.images || [];
+  // The chat displays one poster. Keep all frames in storage and agent transcripts.
+  const source: Image[] = event?.images || [];
+  const images = db && Array.isArray(source) ? source.filter(image =>
+    !image.video || !image.originalId || !image.video.time ||
+    !source.some(first => first.originalId === image.originalId && first.video?.time === 0)
+  ) : source;
   const files: FileAttachment[] = event?.files || [];
   const queued = event?.queueId != null && event.mode ? {queueId:event.queueId} : {};
   const clientId = event?.clientMessageId ? { clientMessageId: event.clientMessageId } : {};
@@ -282,14 +288,11 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
     if (event.type === 'delivery_uncertain' && db && sessionId && typeof event.clientMessageId === 'string' && event.clientMessageId) {
       // The matching acceptance may be outside the visible history page.
       const id = event.clientMessageId;
-      const proof = db.query(`SELECT json_extract(json,'$.type') AS kind FROM events WHERE session_id=?
-          AND instr(json,'"clientMessageId"')>0 AND json_valid(json)
-          AND json_extract(json,'$.clientMessageId')=? AND json_extract(json,'$.internalAnswer') IS NOT 1
-          AND (json_extract(json,'$.type')='user' OR
-            (json_extract(json,'$.type')='steer_accepted' AND json_extract(json,'$.queueId')=?))
-          ORDER BY json_extract(json,'$.type')='user' DESC LIMIT 1`).get(sessionId,id,event.queueId ?? null) as {kind:string}|null;
-      if (proof?.kind === 'user') return null;
-      agentReceived = proof?.kind === 'steer_accepted';
+      for (const proof of messageProofs(db,sessionId,id)) {
+        if (proof.internalAnswer) continue;
+        if (proof.type === 'user') return null;
+        if (proof.type === 'steer_accepted' && event.queueId != null && proof.queueId === event.queueId) agentReceived = true;
+      }
       const queueId = receivedQueueId(db,sessionId,id);
       hostReceived = queueId !== undefined && (queueId === null || event.queueId == null || queueId === event.queueId);
     }
@@ -318,13 +321,43 @@ function callState(db: Database, sessionId: number, callId: string) {
   return {callId, durationMs:call.duration_ms, hasTurns:hasCallTurns(db, sessionId, callId), ...(call.interrupted ? {interrupted:true} : {})};
 }
 
+function readSignature(db: Database, sessionId: number) {
+  const live = (db.query<{ id: number }, [number]>('SELECT coalesce(max(rowid), 0) AS id FROM events WHERE session_id = ?').get(sessionId))!.id;
+  if (!hasEventArchive(db)) return String(live);
+  const archive = db.query<{ n: number; m: number; r: number }, [number]>(
+    'SELECT count(*) AS n, coalesce(max(id), 0) AS m, coalesce(sum(raw_size), 0) AS r FROM event_archive_blocks WHERE session_id = ?'
+  ).get(sessionId)!;
+  return live + ':' + archive.n + ':' + archive.m + ':' + archive.r;
+}
+
 // Some errors (notably usage_limit) are published after runningSince is cleared.
 export function journalStart(db: Database, sessionId: number, cursor: number, runningSince?: number) {
   if (runningSince !== undefined && cursor > runningSince) return runningSince;
-  const start = db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid<?
-    AND json_extract(json,'$.type')='status' AND json_extract(json,'$.status')='running'
-    ORDER BY rowid DESC LIMIT 1`).get(sessionId,cursor) as {rowid:number} | null;
-  return start?.rowid;
+  const caches = eventReadCache(db).journal;
+  const signature = readSignature(db, sessionId);
+  let cached = caches.get(sessionId);
+  if (!cached || cached.signature !== signature) {
+    cached = { signature, intervals: [] as { low: number; high: number; start: number | undefined }[] };
+    caches.set(sessionId, cached);
+  }
+  for (const interval of cached.intervals) {
+    if (cursor > interval.low && cursor <= interval.high) return interval.start;
+  }
+  let start: number | undefined;
+  if (hasEventArchive(db)) {
+    for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc', types: ['status'] })) {
+      const event = parseEventRow(row);
+      if (event.type === 'status' && event.status === 'running') { start = row.rowid; break; }
+    }
+  } else {
+    const row = db.query(
+      "SELECT rowid FROM events WHERE session_id = ? AND rowid < ? AND json_valid(json) AND json_extract(json, '$.type') = 'status' AND json_extract(json, '$.status') = 'running' ORDER BY rowid DESC LIMIT 1"
+    ).get(sessionId, cursor) as { rowid: number } | null;
+    start = row?.rowid;
+  }
+  const low = start ?? 0;
+  if (cursor > low) cached.intervals.push({ low, high: cursor, start });
+  return start;
 }
 
 // Share the allow-list between live messages and replay. Leave agent context and journals intact.
@@ -374,41 +407,36 @@ export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string
 }
 
 function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number, clean = false) {
-  const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
-  while (true) {
-    const rows = query.all(sessionId, cursor) as { rowid: number; json: string; time: string }[];
-    for (const row of rows) {
-      cursor = row.rowid;
-      const event = JSON.parse(row.json);
-      if (view === 'context' && event.type === 'context_reset') return;
-      if (personal !== undefined && event.personalChat !== personal) continue;
-      if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
-      if (!clean && view === 'chat' && event.type === 'call_start') {
-        const call = callState(db, sessionId, event.callId);
-        if (call) yield {kind:'call' as const, ...call, cursor};
-        continue;
-      }
-      const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
-      if (clean) {
-        const visible = cleanMessage(db, event, message, cursor);
-        if (visible) yield {...visible, cursor};
-        continue;
-      }
-      if (!message) continue;
-      if (view === 'chat' && isCallTurn(event, message)) continue;
-      if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
-        // Pages run backwards. Reuse the start cursor until we cross it, even
-        // when a restored turn has no visible user message.
-        if (journalSince === undefined || cursor < journalSince) {
-          journalSince = journalStart(db, sessionId, cursor) ?? 0;
-        }
-        if (journalSince) message.journalSince = journalSince;
-      }
-      yield {...message, cursor};
+  for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
+    cursor = row.rowid;
+    const event = parseEventRow(row);
+    if (view === 'context' && event.type === 'context_reset') return;
+    if (personal !== undefined && event.personalChat !== personal) continue;
+    if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
+    if (!clean && view === 'chat' && event.type === 'call_start') {
+      const call = callState(db, sessionId, event.callId);
+      if (call) yield {kind:'call' as const, ...call, cursor};
+      continue;
     }
-    if (rows.length < 200) return;
+    const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
+    if (clean) {
+      const visible = cleanMessage(db, event, message, cursor);
+      if (visible) yield {...visible, cursor};
+      continue;
+    }
+    if (!message) continue;
+    if (view === 'chat' && isCallTurn(event, message)) continue;
+    if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
+      // Pages run backwards. Reuse the start cursor until we cross it, even
+      // when a restored turn has no visible user message.
+      if (journalSince === undefined || cursor < journalSince) {
+        journalSince = journalStart(db, sessionId, cursor) ?? 0;
+      }
+      if (journalSince) message.journalSince = journalSince;
+    }
+    yield {...message, cursor};
   }
 }
 
@@ -440,11 +468,14 @@ export function chatTranscript(db: Database, sessionId: number, after = 0, perso
     if (line.length + 2 > left) {
       if (personal !== undefined) break;
       // Only a truncated handoff needs a separate lookup of the original assignment.
-      const first = db.query(`SELECT rowid, json FROM events WHERE session_id=? AND rowid>max(?,coalesce(
-        (SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1),0))
-        AND json_extract(json,'$.type')='user' AND json_extract(json,'$.summaryPilot') IS NOT 1
-        AND json_extract(json,'$.liveTranscript') IS NOT 1 ORDER BY rowid LIMIT 1`).get(sessionId,after,sessionId) as {rowid:number;json:string}|null;
-      const task = first && chatMessage(JSON.parse(first.json));
+      const reset = latestEvent(db, sessionId, 'context_reset', after);
+      let task: ChatMessage | null = null;
+      for (const row of eventRows(db, sessionId, {afterRowid:reset?.rowid ?? after, types:['user'], excludeSummaryPilot:true})) {
+        const input = parseEventRow(row);
+        if (input.liveTranscript) continue;
+        task = chatMessage(input);
+        break;
+      }
       const origin = task?.kind === 'user' ? 'Пользователь: ' + task.text.slice(0,20000) : '';
       const latest = [line,...lines.reverse()].join('\n\n');
       return header + origin + '\n…\n' + latest.slice(-(transcriptBudget-header.length-footer.length-origin.length-3)) + footer;
@@ -459,14 +490,14 @@ export function chatHistory(db: Database, sessionId: number, limit: number, afte
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown) {
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown, limit = 20) {
   const deliveryUpdates = [];
   if (!before && Array.isArray(refreshUncertain)) {
     for (const cursor of new Set(refreshUncertain.slice(-100))) {
       if (!Number.isSafeInteger(cursor)) continue;
-      const row = db.query('SELECT json FROM events WHERE session_id=? AND rowid=?').get(sessionId,cursor) as {json:string}|null;
-      if (!row) continue;
-      const event = JSON.parse(row.json);
+      const row = eventById(db, cursor);
+      if (!row || row.session_id !== sessionId) continue;
+      const event = parseEventRow(row);
       if (event.type !== 'delivery_uncertain' || !event.clientMessageId) continue;
       const m = chatMessage(event,'',sessionId,db);
       if (m && m.kind !== 'uncertain') continue;
@@ -474,8 +505,8 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
         hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
     }
   }
-  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
-  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-20), hasMore:messages.length > 20};
+  const messages = recentMessages(db, sessionId, limit + 1, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-limit), hasMore:messages.length > limit};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
@@ -485,5 +516,32 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-20), hasMore: messages.length > 20, ...(refreshedCalls.length && {refreshedCalls})};
+  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-limit), hasMore: messages.length > limit, ...(refreshedCalls.length && {refreshedCalls})};
+}
+
+// Keep fingerprints only. Losing this bounded cache just costs one full read.
+// Cursors need not be consecutive: other threads and filtered events share the sequence.
+const windows = new Map<string, {session:number; hashes:string[]}>();
+const digest = (json:string) => new Bun.CryptoHasher('sha256').update(json).digest('hex');
+
+export function validatePage(page: ReturnType<typeof chatPage>, known: unknown, session?: number) {
+  if (typeof known !== 'string') return page;
+  const json = JSON.stringify(page);
+  if (json.length < 1024 || json.length > 1024 * 1024) return page;
+  const version = digest(json);
+  if (known === version) return {unchanged:true, version};
+  if (session !== undefined) {
+    const old = windows.get(known);
+    const hashes = page.messages.map(row => digest(JSON.stringify(row)));
+    if (windows.size >= 128) windows.delete(windows.keys().next().value!);
+    windows.set(version, {session, hashes});
+    if (old?.session === session && hashes.length) {
+      const start = old.hashes.indexOf(hashes[0]);
+      const keep = old.hashes.length - start;
+      if (start >= 0 && keep <= hashes.length && old.hashes.slice(start).every((hash,i) => hash === hashes[i])) {
+        return {...page, base:known, keep, messages:page.messages.slice(keep), version};
+      }
+    }
+  }
+  return {...page, version};
 }

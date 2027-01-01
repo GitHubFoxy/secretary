@@ -1,3 +1,4 @@
+import {eventById,parseEventRow} from './event-archive';
 import type {Database} from 'bun:sqlite';
 import {SECRETARY_ID} from './session-id';
 
@@ -47,10 +48,10 @@ export function replyStates(db:Database,cursors:unknown) {
 // Keep receipt metadata in the owner WebSocket projection, outside model transcripts.
 export function receiptFields(db:Database, cursor:number|undefined, kind:string) {
   if (!cursor || (kind!=='agent' && kind!=='user')) return {};
-  const row=db.query("SELECT time, json_extract(json,'$.savedAt') savedAt, json_extract(json,'$.queueId') q FROM events WHERE rowid=?")
-    .get(cursor) as {time:string;savedAt:number|null;q:number|null}|null;
+  const row = eventById(db,cursor);
   if (!row) return {};
+  const event = parseEventRow(row);
   const timeMs=Date.parse(row.time);
   return kind==='agent' ? {timeMs,seenAt:seenTime(db,cursor)}
-    : {timeMs,savedAt:row.savedAt,acceptedAt:row.q ? timeMs : null};
+    : {timeMs,savedAt:event.savedAt ?? null,acceptedAt:event.queueId ? timeMs : null};
 }

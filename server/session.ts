@@ -1,5 +1,6 @@
 import { resourceFailure } from './resources';
 import { workerReport } from './worker-notice.js';
+import { nodeImageError } from './attachment-limits.js';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -27,7 +28,7 @@ import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
 import { type Creation, messageDigest, prepareReceipt, forgetReceipts, receivedQueueId } from './message-receipts';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
-import { outsideSummaryPilot } from './search';
+import { latestEvent, deleteArchivedEvents, eventRows, parseEventRow } from './event-archive';
 import { editArtifact } from './artifacts';
 import { writeEvent } from './database';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
@@ -93,6 +94,8 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
+// Этот отказ возникает только после проверки повтора, до записи сообщения.
+export class NodeImagesRejected extends Error {}
 type AndroidGrant = ((turn:AbortSignal | undefined) => void) & {frames?:boolean};
 
 export class Session {
@@ -172,7 +175,7 @@ export class Session {
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
-    private canSendImages: () => boolean = () => false,
+    private nodeImageLimit: () => number | undefined = () => undefined,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => {
       // Consent can arrive while a clarification is waiting for its receipt.
@@ -346,9 +349,8 @@ export class Session {
   // A system-only turn resumes the interrupted work, including any replies already committed.
   private interruptedReplies() {
     const sent = new Set<string>();
-    using rows = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
-    for (const row of rows.iterate(this.id)) {
-      const event = JSON.parse(row.json);
+    for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
+      const event = parseEventRow(row);
       if (event.type === 'user' || (event.type === 'status' && event.status !== 'running')) break;
       if (event.type === 'owner_reply' && !event.delegationIntro) sent.add(event.text);
     }
@@ -480,31 +482,39 @@ export class Session {
   get info() { return this.db.query('SELECT * FROM sessions WHERE id = ?').get(this.id) as SessionRow; }
   // Reuse accepted inputs and the same memory boundary as read. No private copy of the chat.
   groupRequirements(after: number) {
-    return this.db.query(`
-      SELECT json_extract(json,'$.queueId') AS queueId, json_extract(json,'$.message.content') AS text
-      FROM events WHERE session_id=? AND rowid>? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=?)
-        AND json_extract(json,'$.type')='user' AND json_extract(json,'$.plainMessage')=1
-        AND json_extract(json,'$.queueId') IS NOT NULL
-      ORDER BY rowid
-    `).all(this.id, after, Number(this.personalChat));
+    const result: { queueId: number; text: unknown }[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'asc', excludeSummaryPilot: true })) {
+      const event = parseEventRow(row);
+      if (this.id !== SECRETARY_ID && event.personalChat !== this.personalChat) continue;
+      if (event.type !== 'user' || !(event.plainMessage === 1 || event.plainMessage === true)) continue;
+      if (event.queueId === null || event.queueId === undefined) continue;
+      result.push({ queueId: event.queueId, text: event.message?.content ?? null });
+    }
+    return result;
   }
 
   get personalChat() { return personalRoute(this.turn?.route); }
 
   eventsForMcp(limit: number, after: number, personal: boolean | number = false) {
-    const rows = this.db.query<{json:string}, [number, number, number, number]>(`
-      SELECT json FROM events
-      WHERE session_id = ? AND rowid > ? AND ${outsideSummaryPilot} AND (session_id=${SECRETARY_ID} OR json_extract(json,'$.personalChat')=?)
-      ORDER BY rowid DESC LIMIT ?
-    `).all(this.id, after, Number(personal), limit);
-    return rows.reverse().map(row => JSON.parse(row.json));
+    const result: unknown[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', excludeSummaryPilot: true })) {
+      const event = parseEventRow(row);
+      if (this.id !== SECRETARY_ID && event?.personalChat !== personal) continue;
+      result.push(event);
+      if (result.length >= limit) break;
+    }
+    return result.reverse();
   }
 
   events(limit?: number, after = 0) {
-    const rows = limit === undefined
-      ? this.db.query('SELECT json FROM events WHERE session_id = ? ORDER BY rowid').all(this.id)
-      : this.db.query('SELECT json FROM events WHERE session_id = ? AND rowid > ? ORDER BY rowid DESC LIMIT ?').all(this.id, after, limit).reverse();
-    return (rows as { json: string }[]).map(row => JSON.parse(row.json));
+    if (limit === undefined) {
+      const result: unknown[] = [];
+      for (const row of eventRows(this.db, this.id, { order: 'asc' })) result.push(parseEventRow(row));
+      return result;
+    }
+    const result: unknown[] = [];
+    for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', limit })) result.push(parseEventRow(row));
+    return result.reverse();
   }
   onEvent(callback: (event: any, cursor?: number) => void) { this.listeners.push(callback); }
 
@@ -579,6 +589,7 @@ export class Session {
       forgetReceipts(this.db, this.id);
       this.db.query('DELETE FROM schedules WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM events WHERE session_id = ?').run(this.id);
+      deleteArchivedEvents(this.db, this.id);
       this.db.query('DELETE FROM html_versions WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM notes WHERE session_id = ?').run(this.id);
       this.db.query('DELETE FROM draft_versions WHERE session_id = ?').run(this.id);
@@ -628,7 +639,7 @@ export class Session {
       throw new Error('На Node можно отправить только изображения');
     }
     const images = this.row.node_id === null ? validateImages(input) : nodeImages(input,this.row.harness);
-    const files = validateFiles(inputFiles);
+    const files = validateFiles(inputFiles, undefined, images);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
     // Hash the request, never whether a turn happened to be running on the first attempt.
@@ -652,8 +663,10 @@ export class Session {
       return;
     }
     this.requireAccess();
-    if (images.length && this.row.node_id !== null && !this.canSendImages())
-      throw Error('Подключите Node с поддержкой изображений и повторите отправку');
+    if (images.length && this.row.node_id !== null) {
+      const error = nodeImageError(this.nodeImageLimit(), images.length);
+      if (error) throw new NodeImagesRejected(error);
+    }
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     // Keep legacy receipt digests stable when default routing changes.
     if (mode === 'auto') mode = this.turn ? 'steer' : 'follow_up';
@@ -945,10 +958,11 @@ export class Session {
         writeEvent(this.db,this.id,{type:'substitute_interrupted',queueId:accepted.substitute_id});
         return;
       }
-      if (this.id===SECRETARY_ID && this.db.query(`WITH active AS (
-        SELECT rowid AS id FROM events WHERE session_id=? AND json_extract(json,'$.type')='status' ORDER BY rowid DESC LIMIT 1
-      ) SELECT 1 FROM active WHERE EXISTS (SELECT 1 FROM owner_reply_outbox WHERE running=active.id)
-        OR EXISTS (SELECT 1 FROM owner_reply_intents WHERE running=active.id)`).get(this.id)) return;
+      if (this.id === SECRETARY_ID) {
+        const status = latestEvent(this.db, this.id, 'status');
+        if (status && this.db.query(`SELECT 1 WHERE EXISTS (SELECT 1 FROM owner_reply_outbox WHERE running=?1)
+          OR EXISTS (SELECT 1 FROM owner_reply_intents WHERE running=?1)`).get(status.rowid)) return;
+      }
       // A tracked turn resumes through the durable check, respecting pause and backoff.
       if (prior && this.db.query('SELECT 1 FROM assignment_watch WHERE step=?').get(prior.id)) return;
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
@@ -962,14 +976,13 @@ export class Session {
 
   private recoveryMode(): Selection {
     if (this.info.status !== 'interrupted') return 'next';
-    using events = this.db.prepare<{ json: string }, [number]>('SELECT json FROM events WHERE session_id = ? ORDER BY rowid DESC');
     // A single legacy failure can be /compact with unrelated work queued.
     let fallback: Selection = 'next';
     let failures = 0;
     let interrupted = false;
     let error = false;
-    for (const row of events.iterate(this.id)) {
-      const event = JSON.parse(row.json);
+    for (const row of eventRows(this.db, this.id, { order: 'desc' })) {
+      const event = parseEventRow(row);
       if (event.type === 'status') {
         if (!interrupted) {
           if (event.status !== 'interrupted') return fallback;
@@ -1005,12 +1018,13 @@ export class Session {
   previewHtml(root:string, args:any, file?:string) {
     const {result,event,cursor} = this.db.transaction(() => {
       // Access follows the creation card, including after an owner restores an older version.
-      const cards = this.id === SECRETARY_ID || args.action === 'create' ? null :
-        new Set(this.db.query<{id:string},[number,number]>(`
-          SELECT json_extract(json,'$.id') AS id FROM events
-          WHERE session_id=? AND json_extract(json,'$.type')='html_document'
-            AND json_extract(json,'$.version')=1 AND json_extract(json,'$.personalChat')=?
-        `).all(this.id,Number(this.personalChat)).map(row=>row.id));
+      const cards = this.id === SECRETARY_ID || args.action === 'create' ? null : new Set<string>();
+      if (cards) {
+        for (const row of eventRows(this.db, this.id, {types:['html_document']})) {
+          const card = parseEventRow(row);
+          if (card.version === 1 && card.personalChat === this.personalChat) cards.add(card.id);
+        }
+      }
       if ((args.action==='checkout' || args.action==='update') && cards && !cards.has(args.id)) throw Error('Документ не найден');
       const result = editArtifact(this.db,this.id,root,args,file);
       if (Array.isArray(result)) return {result:cards ? result.filter(item=>cards.has(item.id)) : result};

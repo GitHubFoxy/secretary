@@ -1,3 +1,5 @@
+import { maxFiles, maxPhotos, fileLimit, photoLimit } from './attachment-limits.js';
+import type { Image } from './images';
 import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -106,9 +108,20 @@ export async function storeFiles(items: {path:string; caption?:string}[], photos
   }
 }
 
-export function validateFiles(value: unknown, root = secretaryFolder): FileAttachment[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 4) throw new Error('Можно прикрепить не более 4 файлов');
+export function validateFiles(value: unknown, root = secretaryFolder, images: Image[] = []): FileAttachment[] {
+  if (value === undefined) value = [];
+  if (!Array.isArray(value) || value.length > maxPhotos) throw new Error(photoLimit);
+  const photos = images.filter(image => !image.video);
+  const originals = new Set(photos.map(image => image.originalId).filter(Boolean));
+  // Кадры одного видео считаются одним вложением, даже без оригинала.
+  const videos = new Set(images.filter(image => image.video).map(image => image.originalId));
+  let others = videos.size;
+  for (const file of value) {
+    if (file?.id && videos.delete(file.id)) continue;
+    if (typeof file?.type === 'string' && file.type.startsWith('image/') && originals.delete(file.id)) continue;
+    others++;
+  }
+  if (others && photos.length + others > maxFiles) throw new Error(fileLimit);
   return value.map(file => {
     if (!file || file.file !== true || typeof file.id !== 'string' || !fileIdPattern.test(file.id) || typeof file.name !== 'string' || safeName(file.name) !== file.name || typeof file.type !== 'string' || file.type.length > 255 || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > maxSize) throw new Error('Некорректное вложение');
     let stat;
@@ -120,7 +133,7 @@ export function validateFiles(value: unknown, root = secretaryFolder): FileAttac
 
 // Картинки и видео открываются в браузере, остальное скачивается: загруженный HTML или SVG
 // не должен исполняться на адресе приложения, где есть вход.
-export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false): Promise<Response | null> {
+export async function fileResponse(id: string, encodedName: string, download = false, root = secretaryFolder, preview = false, range?: string | null): Promise<Response | null> {
   let name: string;
   try { name = decodeURIComponent(encodedName); } catch { return null; }
   if (!fileIdPattern.test(id) || safeName(name) !== name) return null;
@@ -132,5 +145,16 @@ export async function fileResponse(id: string, encodedName: string, download = f
   }
   const inline = !download && /^(image\/(?!svg)|video\/|audio\/)/.test(file.type);
   const disposition = inline ? 'inline' : `attachment; filename*=UTF-8''${encodeURIComponent(name)}`;
-  return new Response(file, { headers: { 'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+  const headers = new Headers({'Content-Type': file.type, 'Content-Disposition': disposition, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges':'bytes'});
+  const match = range?.match(/^bytes=(\d*)-(\d*)$/i);
+  if (!match || (!match[1] && !match[2])) return new Response(file, {headers});
+  const size = file.size;
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) {
+    headers.set('Content-Range', `bytes */${size}`);
+    return new Response(null, {status:416, headers});
+  }
+  headers.set('Content-Range', `bytes ${start}-${end}/${size}`);
+  return new Response(file.slice(start, end + 1), {status:206, headers});
 }

@@ -75,7 +75,7 @@ async function check(browser, mobile, scenario) {
   async function toggle(value) {
     await press(menu);
     const profile = page.getByRole('button', {name:'Профиль', exact:true});
-    const box = page.getByRole('checkbox', {name:/Мессенджер/});
+    const box = page.getByRole('switch', {name:/Мессенджер/});
     await Promise.race([
       press(profile).then(() => box.waitFor()),
       page.waitForEvent('pageerror').then(error => { throw error; }),
@@ -134,7 +134,7 @@ async function check(browser, mobile, scenario) {
   setMode(true);
   await steps.first().waitFor({state:'detached'});
   await press(menu);
-  await press(page.getByRole('navigation').getByRole('button', {name:'Календарь', exact:true}));
+  await press(page.getByRole('navigation').getByRole('link', {name:/Календарь/}));
   await page.getByRole('heading', {name:'Календарь'}).waitFor();
   await steps.nth(1).waitFor();
   assert.deepEqual(errors, []);

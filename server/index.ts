@@ -26,14 +26,16 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
+import { sessionFeed } from './session-feed';
 import { receivedMessage } from './message-receipts';
-import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { validatePage, cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
+import { eventTime } from './event-archive';
 import { VoiceTools } from './voice-tools';
 import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
@@ -41,6 +43,7 @@ import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session-id';
+import { NodeImagesRejected } from './session';
 import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
@@ -77,7 +80,8 @@ let speechOwner: ((message: object) => void) | undefined;
 let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
-const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
+const feed = sessionFeed();
+const publishSessions = () => feed.publish(sessions.list());
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
@@ -103,7 +107,7 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
-    const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
+    const time = cursor === undefined ? '' : eventTime(db, cursor) ?? '';
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (clean && event.type === 'agent_preview') return;
     if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
@@ -235,7 +239,13 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   todo: cmd => todo.run(cmd),
   todoGrant: () => todo.grant(),
-  notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
+  notes: cmd => {
+    const {id} = sessions.get(cmd.id);
+    if (cmd.countOnly === true) return id === SECRETARY_ID
+      ? db.query('SELECT count(*) AS count FROM notes').get()
+      : db.query('SELECT count(*) AS count FROM notes WHERE session_id=?').get(id);
+    return {notes:id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, id)};
+  },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   messageReceipt: (cmd, send) => {
@@ -253,9 +263,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const session = sessions.get(cmd.id);
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean, cmd.refreshUncertain);
+    if (cmd.deltas === 1) feed.enable(send);
+    const before = Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined;
+    const page = chatPage(db, session.id, before, cmd.refreshCalls, clean, cmd.refreshUncertain, !before && cmd.deltas === 1 ? 30 : 20);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list(clean)};
+    return {...validatePage(page, cmd.pageVersion, cmd.deltas === 1 ? session.id : undefined), queue:session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -334,8 +346,16 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (accepted) stopSpeech();
     return {accepted};
   },
-  rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
-  visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
+  rename: (cmd, send) => {
+    sessions.get(cmd.id).setName(cmd.name);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
+  ping: () => ({}),
+  refreshSessions: (_, send) => { feed.full(send, sessions.list()); },
+  visibility: (cmd, send) => {
+    sessions.get(cmd.id).setHidden(cmd.hidden);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
   delete: cmd => { sessions.delete(cmd.id); },
   create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
   settings: cmd => sessions.configure(cmd.id, { harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null }),
@@ -358,7 +378,11 @@ const server = Bun.serve({
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
       const {device, identity, failureProfile}=socket.data;
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      socket.data = (message: object) => {
+        if (socket.readyState !== 1) return;
+        // A dropped frame breaks the revision chain. A new socket starts with a full snapshot.
+        if (socket.send(JSON.stringify(message)) === 0) socket.close(1013, 'resync');
+      };
       connections.set(socket.data as Client,device);
       connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
@@ -367,7 +391,7 @@ const server = Bun.serve({
       const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
       socket.send(JSON.stringify({type:'hello', androidTrustScope, androidTurnRevocation:true, desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
       socket.send(JSON.stringify(unreadCounts(db)));
-      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
+      feed.full(socket.data as Client, sessions.list());
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
     },
     close(socket) {
@@ -375,6 +399,7 @@ const server = Bun.serve({
       const send = socket.data as (message: object) => void;
       sessions.facts.ownerMemory.disconnect(send,connections.get(send)!);
       nodes.cancelPermissions(send);
+      feed.close(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);
@@ -390,7 +415,7 @@ const server = Bun.serve({
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
         socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
+      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(error instanceof NodeImagesRejected && {nodeImagesRejected:true}), ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
     },
   },
 });
@@ -490,7 +515,7 @@ function handleRequest(request: Request, server: any) {
     }
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
     if (stored && request.method === 'GET')
-      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview')).then(response => response ?? new Response('Not found', {status:404}));
+      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview'), request.headers.has('If-Range') ? null : request.headers.get('Range')).then(response => response ?? new Response('Not found', {status:404}));
     if (url.pathname === '/movie-picker/api/history') return moviePickerApi(request);
     if (url.pathname.startsWith('/movie-picker/')) return new Response('Not found', { status: 404 });
     if (url.pathname === '/voice/turn' && request.method === 'POST') {

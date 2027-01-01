@@ -1,3 +1,4 @@
+import { decodePCM, encodePCM } from './pcm-base64.js';
 import { playback, resumeAudio, watchCallAudio } from './speech.js';
 import { VAD, microphoneFrame, initialVoiceActivity } from './voice-vad.js';
 
@@ -6,7 +7,7 @@ export const rate = 24000;
 function encode(samples) {
   const pcm = new DataView(new ArrayBuffer(samples.length * 2));
   samples.forEach((value, i) => pcm.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(value * 32768))), true));
-  return btoa(String.fromCharCode(...new Uint8Array(pcm.buffer)));
+  return encodePCM(new Uint8Array(pcm.buffer));
 }
 
 export function realtimeCall(api, context, update, fail) {
@@ -49,7 +50,7 @@ export function realtimeCall(api, context, update, fail) {
     localId=undefined;
   }
   function play(data,local=false) {
-    const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+    const bytes = decodePCM(data);
     if (!bytes.length) return;
     if (bytes.length % 2) throw new Error('PCM16');
     const pcm = new DataView(bytes.buffer);

@@ -76,7 +76,7 @@
   <article class="mx-auto w-full max-w-[620px] flex-1 overflow-auto px-3.5 py-[18px] text-neutral-300">
     <div>
       <h2 class="font-medium text-neutral-100">Общее правило для модели</h2>
-      <small class="mt-1">Для всех существующих и новых чатов, Specialists и Workers с этой моделью у выбранного провайдера. Правило общее для всех уровней reasoning.</small>
+      <small class="mt-1">Для всех текущих и новых чатов, специалистов и исполнителей с этой моделью у выбранного провайдера. Действует на всех уровнях рассуждения.</small>
     </div>
     {#if !connected}
       <small role="status">Нет связи с Host</small>
@@ -165,11 +165,11 @@
 </main>
 
 <style>
-  main { font-size:14px; line-height:1.5; overflow-wrap:anywhere }
+  main { font-size:.875rem; line-height:1.5; overflow-wrap:anywhere }
   fieldset { min-width:0 }
   article > *, fieldset > * { margin-bottom:14px }
   section { margin-top:18px }
-  small { display:block; font-size:12px; color:#a3a3a3 }
+  small { display:block; font-size:.8125rem; color:#a3a3a3 }
   .box { border:1px solid #262626; border-radius:15px; background:#111 }
   .line { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:13px }
   .line + .line { border-top:1px solid #262626 }

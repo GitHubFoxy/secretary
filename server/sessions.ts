@@ -1,4 +1,5 @@
 import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
+import {latestEvent} from './event-archive';
 import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import { newFolderLimit } from './new-folder';
@@ -34,10 +35,9 @@ type Options = {
   textRoot?:string;
   subscriptions?: Subscriptions;
   nodes?: {
-    canSendImages?(id:string):boolean;
     prepareFolder?(id:string,folder:string,maxNew:number):Promise<void>;
     onRevoke?: (id: string) => void;
-    list(): Array<{ id: string; name: string; online: boolean; platform?: string; harnesses: string[]; home: string }>;
+    list(): Array<{ id: string; name: string; online: boolean; maxImages?: number; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
   };
   turns: Record<string, Turn>;
@@ -318,8 +318,7 @@ export class Sessions {
     let after = this.facts.afterEvent(id);
     const role = this.mcpRole(row);
     if (role === 'lead' || role === 'recall') {
-      const reset = this.db.query(`SELECT rowid FROM events WHERE session_id=? AND rowid>?
-        AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
+      const reset = latestEvent(this.db, id, 'context_reset', after);
       if (reset) after = reset.rowid;
     }
     return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
@@ -585,7 +584,10 @@ export class Sessions {
       }
       return { mcpRoot: this.folder, mcpRole: 'worker', systemPrompt: FILE_OUTPUT };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
-    () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id));
+    () => this.harnesses.includes('codex'), () => {
+      const node = this.requireNode(row.node_id!);
+      return node.online ? node.maxImages : undefined;
+    });
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];

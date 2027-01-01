@@ -1,3 +1,4 @@
+import {eventById,eventRows,parseEventRow} from './event-archive';
 import {recordNotice} from './notification-log';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
@@ -29,8 +30,10 @@ function visible(event:any, mode:'standard'|'legacy'|'tool') {
 }
 
 function readEvent(db:Database,cursor:number) {
-  const row = db.query<{json:string},[number,number]>('SELECT json FROM events WHERE rowid=? AND session_id=?').get(cursor,SECRETARY_ID);
-  return row && JSON.parse(row.json);
+  const row = eventById(db,cursor);
+  if (!row) throw new Error('Ответ для курсора не найден');
+  if (row.session_id !== SECRETARY_ID) throw new Error('Ответ принадлежит другой сессии');
+  return parseEventRow(row);
 }
 
 function legacyThrough(db:Database) {
@@ -49,11 +52,11 @@ function *unread(db:Database,after:number,through:number) {
   const legacy = legacyThrough(db);
   const boundary = legacy ?? migrationBoundary(db);
   // Filter before counting page slots. The watermark still covers hidden rows.
-  using rows = db.prepare<{cursor:number;json:string},[number,number,number]>(`
-    SELECT cursor,json FROM chat_replies r JOIN events e ON e.rowid=r.cursor AND e.session_id=r.session_id
+  using rows = db.prepare<{cursor:number},[number,number,number]>(`
+    SELECT cursor FROM chat_replies r
     WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
-  for (const {cursor,json} of rows.iterate(SECRETARY_ID,after,through)) {
-    const event = JSON.parse(json);
+  for (const {cursor} of rows.iterate(SECRETARY_ID,after,through)) {
+    const event = readEvent(db,cursor);
     const reply = visible(event,policy(cursor,legacy));
     if (reply) yield {cursor,...reply,confirmed:cursor<=boundary && !reply.tool && !!visible(event,'legacy')};
   }
@@ -217,13 +220,13 @@ function registerable(db:Database,{cursor,sessionId,standardTurn}:Reply) {
   const reply = visible(event,strict?'tool':'standard');
   if (!reply?.tool) return !!reply;
   // Do not collapse identical answers to separate requests.
-  return !db.query(`SELECT 1 FROM secretary_replies r JOIN events e ON e.rowid=r.cursor
-    WHERE r.session_id=?1 AND r.cursor<?2 AND r.cursor>coalesce((
-      SELECT max(rowid) FROM events WHERE session_id=?1 AND rowid<?2
-      AND json_extract(json,'$.type') IN ('user','status')
-    ),0) AND json_extract(e.json,'$.type')='owner_reply'
-    AND json_extract(e.json,'$.replySource')='tool' AND trim(json_extract(e.json,'$.text'))=?3 LIMIT 1`)
-    .get(sessionId,cursor,event.text.trim());
+  const registered = db.query('SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?');
+  for (const row of eventRows(db,sessionId,{order:'desc', beforeRowid:cursor, types:['user','status','owner_reply']})) {
+    const earlier = parseEventRow(row);
+    if (earlier.type !== 'owner_reply') break;
+    if (earlier.replySource === 'tool' && earlier.text?.trim() === event.text.trim() && registered.get(sessionId,row.rowid)) return false;
+  }
+  return true;
 }
 
 export function confirmReply(db: Database, reply: Reply) {

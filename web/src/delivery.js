@@ -25,13 +25,17 @@ function waitUpload(ms, signal) {
   });
 }
 
+function checkFrameSize(frames) {
+  if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения после кодирования превышают 29 МБ. Уменьшите размер или количество файлов.');
+}
+
 export function deliveryError(error) {
   return error.disconnected || error.uncertain ? 'Не удалось подтвердить доставку. Проверьте историю перед повторной отправкой.' : error.message;
 }
 
 export function createDelivery({ready = true, lookup, confirmRequest, onRestored, recoveryScope, delays, uploadHost = () => undefined, uploadScope = () => undefined, request, fetch, onChange, revoke, supportsOptimistic = () => false, supportsReceipts = () => false}) {
-  const uploads = new Map();
   const deliveries = new Map(), prepared = new Map(), active = new Set(), uncertain = new Map();
+  const uploads = new Map();
   let preparing = [], resume, waiting;
   // A new socket cannot rely on the previous socket's write order. Keep the
   // original positions until receipt checks settle or the exact writes resume.
@@ -122,7 +126,12 @@ export function createDelivery({ready = true, lookup, confirmRequest, onRestored
       if (!command) {
         while (!live && !ready) await untilReady();
         if (cancelled()) return false;
-        command = {...await prepare(controller.signal), type:'send', id:sessionId, clientMessageId:key};
+        // Local codecs may not support abort. Stop waiting without releasing a send.
+        const aborted = new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), {once:true}));
+        const work = prepare(controller.signal);
+        const result = await (work?.then ? Promise.race([work, aborted]) : work);
+        if (controller.signal.aborted) return false;
+        command = {...result, type:'send', id:sessionId, clientMessageId:key};
         if (reconciled && recoveryScope?.() && supportsReceipts()) command.receiptScope = uploadScope();
       }
       await previous;
@@ -188,7 +197,8 @@ export function createDelivery({ready = true, lookup, confirmRequest, onRestored
           break;
         } catch (error) {
           if (cancelled()) return false;
-          if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
+          if (error.nodeImagesRejected) uncertain.delete(key);
+          else if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
           if (checks.has(key)) throw error;
           if (lookup && !live && (error.disconnected || error.uncertain)) {
             lost = error;
@@ -220,6 +230,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, onRestored
     sent.images = sent.images.map((image, index) => ({...image, processing:false, error:results[index].error}));
     const failed = results.find(result => result.error);
     if (failed) throw new Error(failed.error);
+    if (!sent.remote) checkFrameSize(results.flatMap(result => result.frames));
     let offset = 0;
     const descriptions = results.map(result => {
       const start = offset; offset += result.frames.length;
@@ -292,7 +303,7 @@ export function createDelivery({ready = true, lookup, confirmRequest, onRestored
     const uploaded = sent.remote ? [] : sent.images.map(image => image.uploaded);
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
-    if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
+    checkFrameSize(frames);
     return {...(files.length && scope ? {uploadScope:scope} : {}), ...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
   async function send(sent, androidRegistration) {

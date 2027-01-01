@@ -20,7 +20,7 @@
   const format = n => `${Math.floor((n || 0) / 60)}:${String(Math.floor((n || 0) % 60)).padStart(2, '0')}`;
   const positionsKey = getContext('storageKey')?.('media-positions');
   function save() {
-    if (!positionsKey) return;
+    if (!positionsKey || !media?.readyState) return;
     try {
       const positions = JSON.parse(localStorage.getItem(positionsKey) || '{}');
       delete positions[key];
@@ -79,17 +79,31 @@
       else await (round ? media : player).requestFullscreen();
     } catch { error = 'Полный экран недоступен'; }
   }
-  onMount(() => {
+  function metadata() {
+    if (media.readyState === 0 && media.networkState !== 2) {
+      media.preload = 'metadata';
+      media.load();
+    }
+  }
+  $effect(() => {
+    if (timer === 'off') return;
     const interval = setInterval(tick, 250);
-    const saving = setInterval(() => { if (!media.paused) save(); }, 5000);
+    return () => clearInterval(interval);
+  });
+  $effect(() => {
+    if (!playing) return;
+    const saving = setInterval(save, 5000);
+    return () => clearInterval(saving);
+  });
+  onMount(() => {
     const visibility = () => { tick(); save(); };
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', save);
-    return () => { clearTimeout(hideTimer); save(); clearInterval(interval); clearInterval(saving); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pagehide', save); if (active === media) { active = null; if ('mediaSession' in navigator) { for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) { try { navigator.mediaSession.setActionHandler(action, null); } catch {} } navigator.mediaSession.playbackState = 'none'; } } };
+    return () => { clearTimeout(hideTimer); save(); document.removeEventListener('visibilitychange', visibility); window.removeEventListener('pagehide', save); if (active === media) { active = null; if ('mediaSession' in navigator) { for (const action of ['play', 'pause', 'seekbackward', 'seekforward', 'seekto']) { try { navigator.mediaSession.setActionHandler(action, null); } catch {} } navigator.mediaSession.playbackState = 'none'; } } };
   });
 </script>
 {#snippet movie()}
-  <video bind:this={media} {src} {poster} playsinline preload="metadata" class={round ? "size-[170px] rounded-full object-cover" : "block max-h-[60dvh] object-contain"} onloadedmetadata={restore} ontimeupdate={() => { current = media.currentTime; }} onplay={onPlay} onpause={pause} onended={ended} onerror={() => error = 'Не удалось загрузить файл'}><track kind="captions" /></video>
+  <video bind:this={media} {src} {poster} playsinline preload="none" class={round ? "size-[170px] rounded-full object-cover" : "block max-h-[60dvh] object-contain"} onloadedmetadata={restore} ontimeupdate={() => { current = media.currentTime; }} onplay={onPlay} onpause={pause} onended={ended} onerror={() => error = 'Не удалось загрузить файл'}><track kind="captions" /></video>
 {/snippet}
 
 <div role="group" aria-label={title} bind:this={player} onfullscreenchange={() => { full = document.fullscreenElement === player; reveal(); }}
@@ -102,7 +116,7 @@
       <button type="button" class="absolute inset-0 size-full cursor-pointer" aria-label="Показать управление" onclick={reveal}></button>
     {/if}
   {:else}
-    <audio bind:this={media} {src} preload="metadata" onloadedmetadata={restore} ontimeupdate={() => { current = media.currentTime; }} onplay={onPlay} onpause={pause} onended={ended} onerror={() => error = 'Не удалось загрузить файл'}></audio>
+    <audio bind:this={media} {src} preload="none" onloadedmetadata={restore} ontimeupdate={() => { current = media.currentTime; }} onplay={onPlay} onpause={pause} onended={ended} onerror={() => error = 'Не удалось загрузить файл'}></audio>
   {/if}
   {#snippet settings()}
     <select aria-label="Скорость" bind:value={speed} onchange={() => media.playbackRate = Number(speed)}>
@@ -124,16 +138,20 @@
       </div>
     {/if}
     <div class="transport flex flex-wrap items-center justify-center gap-2">
-      <button type="button" aria-label="Назад на 10 секунд" onclick={() => seek(-10)}>−10</button>
+      <button type="button" disabled={!length} aria-label="Назад на 10 секунд" onclick={() => seek(-10)}>−10</button>
       <button type="button" class="rounded-full bg-white/20" aria-label={playing ? 'Пауза' : 'Воспроизвести'} onclick={() => playing ? media.pause() : play()}><Icon name={playing ? 'pause' : 'play'} class="size-6" /></button>
-      <button type="button" aria-label="Вперёд на 10 секунд" onclick={() => seek(10)}>+10</button>
+      <button type="button" disabled={!length} aria-label="Вперёд на 10 секунд" onclick={() => seek(10)}>+10</button>
       {#if !video || round}<div class="flex items-center gap-2">{@render settings()}</div>{/if}
       {#if round}{@render expand()}{/if}
     </div>
     <div class="flex items-center gap-2 px-1 text-xs tabular-nums">
+      {#if !length}
+        <button class="min-h-11" type="button" onclick={metadata}>Показать длительность</button>
+      {:else}
       <span>{format(current)}</span>
       <input class="h-11 min-w-0 flex-1 cursor-pointer accent-violet-400" type="range" aria-label="Позиция воспроизведения" min="0" max={length || 0} step="0.1" value={current} oninput={e => media.currentTime = Number(e.currentTarget.value)} />
       <span>{format(length)}</span>
+      {/if}
       {#if video && !round}{@render expand()}{/if}
     </div>
     {#if error}<p role="alert" class="bg-black/80 p-1 text-center text-xs text-red-300">{error}</p>{/if}

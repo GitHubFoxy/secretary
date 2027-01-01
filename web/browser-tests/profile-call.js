@@ -58,6 +58,6 @@ if (location.search.startsWith('?call')) {
   mount(VoiceMode, {target:document.body, props:{...props, view:'full', running:true, processing:true, speaking:true}});
 } else {
   mount(Profile, {target:document.body, props:{
-    ...props, callActive:!!location.search, secretary:{harness:'codex', model:'text', status:'running', secretary:true},
+    ...props, initialScreen:'calls', callActive:!!location.search, secretary:{harness:'codex', model:'text', status:'running', secretary:true},
   }});
 }
