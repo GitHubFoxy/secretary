@@ -243,7 +243,7 @@ test('Connect requires a paired owner, binds OAuth return and blocks unpriced ca
   await postSource(handle,complete,'other');
   expect(requests).toEqual([]);
   expect(await (await postSource(handle,complete)).json()).toEqual({status:'authorized'});
-  expect(await (await postSource(handle,{id:'x',op:'check',allowFreeRead:true})).json()).toEqual({status:'cost_blocked'});
+  expect(await (await postSource(handle,{id:'x',op:'check',allowFreeRead:true})).json()).toEqual({status:'cost_blocked',count:0});
   await postSource(handle,{id:'x',op:'revoke'});
   await postSource(handle,complete);
   expect(requests).toEqual(['/2/oauth2/token','/2/oauth2/revoke']);
