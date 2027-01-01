@@ -85,6 +85,7 @@ test('отклонённый answer не меняет адресата квит�
   expect(commands.at(-1)).toMatchObject({type:'realtimeAudio',turnId:'current'});
   await rt.commit('current');
   rt.event({callId:'a',streamId:commands.at(-1).streamId,kind:'answer',turnId:'old'});
+  expect(commands.at(-1)).toMatchObject({type:'realtimeCancel',turnId:'old',playedMs:0});
   await rt.played('current');
   expect(commands.at(-1)).toMatchObject({type:'realtimePlayed',turnId:'current'});
 });

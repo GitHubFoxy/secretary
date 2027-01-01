@@ -22,6 +22,15 @@ export function receivedQueueId(db: Database, session: number, id: string) {
   return saved?.session === session ? saved.queueId : undefined;
 }
 
+// Older history may predate the ID-to-queue mapping. Its presence still
+// rules out sending another copy, even when execution remains unknown.
+export function receivedMessage(db: Database, session: number, id: string) {
+  if (receivedQueueId(db,session,id) !== undefined) return true;
+  return !!db.query(`SELECT 1 FROM events WHERE session_id=? AND instr(json,'"clientMessageId"')>0
+    AND json_valid(json) AND json_extract(json,'$.clientMessageId')=?
+    AND json_extract(json,'$.type') IN ('user','delivery_uncertain','cancelled') LIMIT 1`).get(session,id);
+}
+
 export function forgetReceipts(db: Database, session: number) {
   db.run('DELETE FROM message_receipts WHERE session_id = ?', [session]);
 }

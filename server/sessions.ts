@@ -1,3 +1,4 @@
+import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import {posix, win32} from 'node:path';
 import { Jobs } from './jobs';
@@ -9,6 +10,7 @@ import { saveNote } from './notes';
 import { validNodeFolder } from './node-folder.js';
 import { restoreReplies, replyHello, unreadCounts, unreadReply } from './replies';
 import { CreationReceipts } from './mcp-creation';
+import { returnRoute } from './queue';
 import { ReportOutbox } from './report-outbox';
 import { CallTasks } from './call-tasks';
 import { FactAccess } from './fact-access';
@@ -73,7 +75,13 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
-  setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
+  setExperimentalMode(enabled: unknown) {
+    const changed = this.experimentalMode !== enabled;
+    this.setPreference('experimentalMode', enabled);
+    if (!changed) return;
+    this.countsChanged = true;
+    this.publishReadState();
+  }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
   private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
@@ -120,7 +128,7 @@ export class Sessions {
 
   authorizeMcp(id: number, authorization: string | null) {
     const session = this.all.get(id);
-    const token = session?.inPilot ? session.skillToken : session?.procedureToken ?? session?.replyToken ?? this.tokens.get(id);
+    const token = session?.inPilot ? session.skillToken : session?.frameToken ?? session?.procedureToken ?? session?.replyToken ?? this.tokens.get(id);
     if (!session || session.revoked || !token || authorization !== `Bearer ${token}`) return false;
     const row = session.info;
     return row.id === SECRETARY_ID || isSpecialist(row) || (session.managingGroup && (this.isGroupLead(row) || this.recallWorker(row)));
@@ -169,6 +177,7 @@ export class Sessions {
   }
 
   constructor(readonly db: Database, private options: Options) {
+    prepareWatch(db);
     this.jobs = new Jobs(db, this.all);
     this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);
@@ -240,6 +249,7 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
+    this.get(SECRETARY_ID).ownerReplies.drain();
     this.reports.restore();
     this.jobs.restore();
   }
@@ -263,16 +273,19 @@ export class Sessions {
   }
 
   // The caller authorizes the Owner or Secretary on this Host. Never infer a destination from a name.
-  sendToSpecialist(threadId: number, message: string, { returnVoice, clientMessageId, immediate = false, delegated = false, independentVoice = false, mode, parent }: { parent?:number; returnVoice?:(text:string)=>void; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
+  sendToSpecialist(threadId: number, message: string, { dictation, returnVoice, clientMessageId, immediate, delegated = false, independentVoice = false, mode, parent }: { dictation?: boolean; parent?:number; returnVoice?:(text:string)=>void; delegated?: boolean; independentVoice?: boolean; clientMessageId?: string; immediate?: boolean; mode?: import('./session').DeliveryMode } = {}) {
     if (!Number.isSafeInteger(threadId)) throw new Error('Некорректный threadId');
     const target = this.get(threadId);
     const row = target.info;
     if (!isSpecialist(row) || isInternal(row) || row.hidden) throw new Error('Нужен открытый тред Specialist');
     if (hostDenial(this.harnesses, row)) throw new Error('Агент или модель недоступны на Host');
     target.requireAccess();
+    const legacyMode = delegated && !independentVoice
+      ? immediate === undefined ? 'auto' : immediate ? 'interrupt' : 'follow_up'
+      : undefined;
     delegated = delegated && row.parent_id === null;
     let receipt;
-    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, false, delegated, mode, independentVoice, parent);
+    if (mode === undefined) target.send(message, undefined, immediate, false, undefined, undefined, clientMessageId, undefined, false, dictation ? 'dictation' : false, delegated, legacyMode, independentVoice, parent);
     else receipt = target.sendDelegated(message, mode, clientMessageId, delegated, independentVoice, parent,returnVoice);
     const status = target.queue.list().some(item => !item.delivering) ? 'queued' : target.info.status;
     return { id: target.id, status, ...receipt };
@@ -284,7 +297,20 @@ export class Sessions {
     return session;
   }
 
-  list() { return [...this.all.values()].map(s => { const info = s.info; return { ...info, switchOffer:s.switchOffer, harnessRetry:s.harnessRetry, runningSince:s.runningSince, internal: isInternal(info), secretary: info.id === SECRETARY_ID }; }); }
+  rows(parentId?: number) {
+    const rows = parentId === undefined
+      ? this.db.query('SELECT * FROM sessions ORDER BY id').all()
+      : this.db.query('SELECT * FROM sessions WHERE parent_id=? ORDER BY id').all(parentId);
+    return (rows as SessionRow[]).filter(row => this.all.has(row.id));
+  }
+
+  list(rows = this.rows()) {
+    return rows.map(info => {
+      const session = this.get(info.id);
+      return { ...info, switchOffer:session.switchOffer, harnessRetry:session.harnessRetry,
+        runningSince:session.runningSince, internal:isInternal(info), secretary:info.id === SECRETARY_ID };
+    });
+  }
 
   children(parentId: number) { return [...this.all.values()].filter(s => s.info.parent_id === parentId); }
 
@@ -296,9 +322,9 @@ export class Sessions {
         AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1`).get(id, after) as {rowid:number} | null;
       if (reset) after = reset.rowid;
     }
-    return recall(this.db, id, query, after);
+    return recall(this.db, id, query, after, id===SECRETARY_ID ? undefined : this.get(id).personalChat);
   }
-  chatHistory(id: unknown, limit: number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id)); }
+  chatHistory(id: unknown, limit: number, personal?:boolean | number) { const target = this.get(id); return chatHistory(this.db, target.id, limit, this.facts.afterEvent(target.id), target.id === SECRETARY_ID ? undefined : personal); }
 
   stop(id: unknown) {
     const session = this.get(id);
@@ -514,6 +540,8 @@ export class Sessions {
     }
   }
 
+  private notificationRetry?:ReturnType<typeof setTimeout>;
+
   private publishReplies(cursors: number[]) {
     this.publishReadState();
     // A later cursor must never overtake a failed or still delayed notification.
@@ -525,7 +553,17 @@ export class Sessions {
         if (item) await this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item}, undefined, since);
         this.pendingNotifications.delete(cursor);
       }
-    }).catch(error => console.error('Reply notification failed', error));
+    }).catch(error => {
+      console.error('Reply notification failed',error);
+      if(error instanceof RangeError && error.message.includes('closed database')) return;
+      if(!this.notificationRetry) {
+        this.notificationRetry=setTimeout(()=>{
+          this.notificationRetry=undefined;
+          if(this.pendingNotifications.size) this.publishReplies([]);
+        },1500);
+        this.notificationRetry.unref?.();
+      }
+    });
   }
 
   private attach(row: SessionRow) {
@@ -584,7 +622,7 @@ export class Sessions {
       if (this.callTasks.report(session, source, usageLimitText(resetsAt))) return;
       const info = session.info;
       if (recipient) this.all.get(recipient)?.enqueueReport(reportText(info, usageLimitText(resetsAt)),
-        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined);
+        undefined, false, sourceId ? {kind:'limit_notice',parent:sourceId} : undefined, undefined, returnRoute(route,recipient));
     };
     session.onComplete = (answer, source, reportId,returnVoice) => {
       const discard = () => this.reports.discard(reportId);

@@ -104,3 +104,19 @@ test('до 20 оригиналов только с соответствующи�
     expect(() => validateFiles(files.slice(0,5), root, photos.slice(0,4))).toThrow('4');
   } finally { await rm(root, {recursive:true, force:true}); }
 });
+
+test('повтор POST после потери ответа и гонка дают один целый оригинал', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'upload-'));
+  try {
+    const headers = {'X-Upload-Id':crypto.randomUUID(), 'X-Upload-Size':'3', 'Content-Type':'image/png'};
+    const upload = (body='png', scope='device') => saveFile(new Request('https://test/files?name=a.png', {method:'POST', headers, body}), root, scope);
+    await expect(upload('p')).rejects.toThrow();
+    const [a,b] = await Promise.all([upload(),upload()]);
+    expect(b).toEqual(a);
+    expect(await upload()).toEqual(a);
+    await expect(upload('bad')).rejects.toThrow();
+    expect(await readdir(join(root,'files'))).toEqual([a.id]);
+    expect(await readFile(filePath(a,root),'utf8')).toBe('png');
+    expect((await upload('png','other')).id).not.toBe(a.id);
+  } finally { await rm(root,{recursive:true,force:true}); }
+});

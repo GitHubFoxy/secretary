@@ -16,13 +16,13 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
-  let { oneditor, recordingActive = $bindable(false), remote = false, nodeImageLimit, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, secretary = false, nodeImageLimit, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
   let atMatch = $derived(!remote && /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
   let slashMatch = $derived(!remote && slashToken(value.slice(0, cursor)));
-  let matches = $derived(atMatch ? references : filterCommands(commands, value.slice(0, cursor)));
+  let matches = $derived(atMatch ? references : filterCommands(commands, value.slice(0, cursor), secretary));
   let menuOpen = $derived(!menuClosed && (!!atMatch || !!slashMatch));
   $effect(() => {
     const id = sessionId, query = atMatch?.[1], token = ++referenceToken;
@@ -297,9 +297,15 @@
     const prepare = async () => {
       try {
         if (video) return await prepareVideo(file, interval, hostFetch);
-        const frame = previousPhoto.then(() => removed ? null : prepareImage(file));
-        previousPhoto = frame.then(() => {}, () => {});
-        return {frames:[await frame], file};
+        const photo = previousPhoto.then(async () => {
+          if (removed) return {frames:[], file};
+          // Keep the PNG independent of Android's temporary picker URI across retries.
+          const original = file.type === 'image/png'
+            ? new File([await file.arrayBuffer()], file.name, {type:file.type, lastModified:file.lastModified}) : file;
+          return {frames:[await prepareImage(original)], file:original};
+        });
+        previousPhoto = photo.then(() => {}, () => {});
+        return await photo;
       }
       catch (error) { return {error:error.message}; }
     };
@@ -396,6 +402,9 @@
   let canSubmit = $derived(!disabled && !finishing && (comment
     ? comment.id === sessionId && photos.length > 0 && !photos.some(image => image.error)
     : !failed && !!(value.trim() || images.length)));
+  function preserveFocus(event) {
+    if (document.activeElement === area) event.preventDefault();
+  }
   function submit() {
     if (!canSubmit || recording) return;
     showError();
@@ -436,7 +445,7 @@
   {#if notice}<p role="alert" class="mx-auto max-w-3xl text-sm text-red-400">{notice}</p>{/if}
   {#if menuOpen}
     <div class="absolute bottom-full left-3 right-3 z-20 mx-auto max-h-64 max-w-3xl overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-lg" aria-label="Команды">
-      {#if atMatch ? referenceError : commandError}<p class="p-2 text-sm text-red-400">{atMatch ? referenceError : commandError}</p>
+      {#if atMatch ? referenceError : !matches.length && commandError}<p class="p-2 text-sm text-red-400">{atMatch ? referenceError : commandError}</p>
       {:else if !matches.length}<p class="p-2 text-sm text-neutral-400">{atMatch ? 'Нет результатов' : 'Нет команд'}</p>
       {:else}{#each matches as command, i}
         <button type="button" class:!bg-neutral-700={i === selectedCommand} class="block w-full rounded-lg p-2 text-left text-sm hover:bg-neutral-700" onclick={() => choose(command)}><span class="text-neutral-100">{atMatch ? command.label : `/${command.name}`}</span> <span class="text-neutral-400">{command.description || ''}</span></button>
@@ -474,7 +483,7 @@
     <div class="pointer-events-none absolute -top-[72px] right-0 flex h-16 w-10 flex-col items-center justify-center gap-0.5 rounded-full border border-neutral-700 bg-neutral-900 text-neutral-400" style:transform="translateY({recording.dy / 2}px)"><Icon name="lock" class="size-4" /><Icon name="chevron" class="size-4 rotate-180" /></div>
     <div class="pointer-events-none absolute -right-3 top-1/2 -mt-8 grid size-16 place-items-center rounded-full bg-red-600 text-white shadow-[0_0_0_8px_rgba(220,38,38,0.25)]" style:transform="translate({recording.dx}px, {recording.dy}px)"><Icon name={recording.mode === 'video' ? 'video' : 'microphone'} class="size-6" /></div>
     {:else}
-    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" aria-label="Прикрепить" aria-expanded={attachOpen} title={canAttach ? 'Прикрепить' : 'Изображения на удалённой машине доступны только для Codex'} disabled={disabled || !canAttach} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
+    <button type="button" class="grid size-10 shrink-0 place-items-center rounded-xl bg-neutral-800 text-neutral-400 hover:text-neutral-200 disabled:opacity-40" onpointerdown={preserveFocus} aria-label="Прикрепить" aria-expanded={attachOpen} title={canAttach ? 'Прикрепить' : 'Изображения на удалённой машине доступны только для Codex'} disabled={disabled || !canAttach} onclick={() => (attachOpen = !attachOpen)}><Icon name="paperclip" /></button>
     <label class="sr-only" for="message">Сообщение</label>
     <textarea
       id="message"
@@ -506,7 +515,7 @@
         class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl border border-neutral-700 text-neutral-100 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
         disabled={!canSubmit}
         aria-label="Прервать и отправить"
-        onmousedown={event => { if (document.activeElement?.id === "message") event.preventDefault(); }}
+        onpointerdown={preserveFocus}
         title="Прервать текущий ход и отправить сразу"
         onclick={() => { if (confirm('Прервать текущий ход и отправить сообщение сразу?')) { showError(); track(onsubmit(true)); } }}
       >
@@ -522,7 +531,7 @@
     <button
       class="grid size-10 shrink-0 cursor-pointer place-items-center rounded-xl bg-neutral-100 text-neutral-950 transition-opacity hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
       disabled={!canSubmit}
-      onmousedown={event => { if (document.activeElement?.id === 'message') event.preventDefault(); }}
+      onpointerdown={preserveFocus}
       aria-label={comment ? 'Отправить фото с комментарием' : 'Отправить'}
       title={comment ? 'Отправить фото с комментарием' : running && !images.length ? 'Уточнить текущую задачу, если возможно' : 'Отправить'}
     >

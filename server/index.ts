@@ -1,3 +1,4 @@
+import {reconcileAssignments} from './assignment-watch';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
@@ -7,6 +8,7 @@ import { realpathSync } from 'node:fs';
 import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
 import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
+import { phoneCommand } from './android-command.js';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -24,7 +26,8 @@ import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner'
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { receivedMessage } from './message-receipts';
+import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -101,8 +104,12 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
-    const message = chatMessage(event, time, session.id, db);
-    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (clean && event.type === 'agent_preview') return;
+    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
+    const raw = chatMessage(event, time, session.id, db);
+    const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
+    if (!clean && cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
       message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
     }
     if (event.callId && event.type === 'agent_preview') return;
@@ -135,6 +142,7 @@ const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => 
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount,undefined,sessions);
+const connectionOwners = new WeakMap<Client,string>();
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
@@ -165,6 +173,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
+  ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
   memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
@@ -177,9 +186,10 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
+  androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
-  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
+  androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -222,12 +232,24 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
+  messageReceipt: (cmd, send) => {
+    requireReplyHost(cmd);
+    const identity = connectionOwners.get(send);
+    if (!identity || !auth.active(identity) || auth.uploadScope(identity) !== cmd.uploadScope)
+      throw new Error('Нет доступа к квитанции');
+    const session = sessions.get(cmd.id);
+    session.requireAccess();
+    const id = cmd.clientMessageId;
+    if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Неверный ID сообщения');
+    return {received:receivedMessage(db,session.id,id)};
+  },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
-    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls);
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean, cmd.refreshUncertain);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list()};
+    return {...page,queue: session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -271,6 +293,13 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (cmd.files?.length || cmd.receiptScope) {
+      const identity = connectionOwners.get(send);
+      const scope = identity && auth.active(identity) && auth.uploadScope(identity);
+      if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
+        throw new Error('Доступ к отправке отозван');
+    }
+    if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
@@ -282,7 +311,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send,androidRegistration:cmd.androidRegistration});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -294,7 +323,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
-  interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
+  interrupt: cmd => {
+    const accepted = sessions.get(cmd.id).interrupt(cmd.requestId);
+    if (accepted) stopSpeech();
+    return {accepted};
+  },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
@@ -318,12 +351,13 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const device=socket.data.device;
+      const {device, identity, failureProfile}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
       connections.set(socket.data as Client,device);
+      connectionOwners.set(socket.data as Client,identity);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -358,7 +392,11 @@ serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: cam
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
-setInterval(() => sessions.schedules.tick(), 30_000);
+reconcileAssignments(sessions);
+setInterval(() => {
+  sessions.schedules.tick();
+  reconcileAssignments(sessions);
+}, 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
@@ -422,8 +460,16 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
-    if (url.pathname === '/files' && request.method === 'POST')
-      return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
+    if (url.pathname === '/files' && (request.method === 'POST' || request.method === 'HEAD')) {
+      const identity = auth.identity(request);
+      if (!identity) return new Response(null,{status:401});
+      const scope = auth.uploadScope(identity);
+      if ((request.method === 'HEAD' || request.headers.has('X-Upload-Id')) && (!expectedHost || request.headers.get('X-Upload-Scope') !== scope))
+        return new Response(null,{status:403});
+      if (request.method === 'HEAD') return new Response(null,{status:204, headers:{'Cache-Control':'no-store'}});
+      return saveFile(request, undefined, scope).then(file => auth.active(identity)
+        ? Response.json(file) : new Response(null,{status:401}), () => new Response('Не удалось сохранить файл', {status:400}));
+    }
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
     if (stored && request.method === 'GET')
       return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview')).then(response => response ?? new Response('Not found', {status:404}));
@@ -520,7 +566,11 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request,{data:{device}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') {
+      const identity = auth.identity(request);
+      const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      return server.upgrade(request,{data:{device,identity,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
     if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {

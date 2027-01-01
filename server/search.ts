@@ -33,7 +33,7 @@ export function indexEvent(db: Database, id: number, sessionId: number, event: u
 // Check the source event even for rows already present in the search index.
 export const outsideSummaryPilot = "json_extract(events.json, '$.summaryPilot') IS NOT 1";
 
-export function recall(db: Database, sessionId: number, query: string, after = 0) {
+export function recall(db: Database, sessionId: number, query: string, after = 0, personal?:boolean | number) {
   const words = query.slice(0, 500).match(/[\p{L}\p{N}_]+/gu);
   if (!words) return [];
   return db.query(`
@@ -41,6 +41,7 @@ export function recall(db: Database, sessionId: number, query: string, after = 0
     FROM message_search JOIN events ON events.rowid = message_search.rowid
     WHERE message_search MATCH ? AND message_search.session_id = ? AND message_search.rowid > ?
       AND ${outsideSummaryPilot}
+      AND (? IS NULL OR json_extract(events.json,'$.personalChat')=?)
     ORDER BY rank LIMIT 10
-  `).all(words.map(word => `"${word}"`).join(' AND '), sessionId, after);
+  `).all(words.map(word => `"${word}"`).join(' AND '), sessionId, after, personal == null ? null : Number(personal), Number(personal ?? false));
 }
