@@ -142,7 +142,11 @@ function sourceCard(id, state) {
       try {
         const result = await sourceRequest({id,op});
         if (!button.isConnected) return;
-        if (result.url) return location.assign(result.url);
+        if (result.url) {
+          // Back may restore this exact document without running loadSources again.
+          sourceCard(id,{status:result.status});
+          return location.assign(result.url);
+        }
         sourceCard(id,result);
       } catch {
         if (button.isConnected) sourceCard(id,{status:'unavailable'});
@@ -182,6 +186,7 @@ async function loadSources() {
     } finally { polling = false; }
   };
   const sync = ()=>refresh().catch(()=>{});
+  window.addEventListener('pageshow',event=>{ if (event.persisted) sync(); });
   document.addEventListener('visibilitychange',sync);
   setInterval(sync,2000);
 }
