@@ -1,3 +1,5 @@
+import {homedir} from 'node:os';
+import {existsSync,rmSync} from 'node:fs';
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { connect as connectAgent } from './node-agent';
@@ -234,6 +236,13 @@ test('steer через WebSocket выполняется один раз и по�
   }},String(host.url).replace('http:', 'ws:'),token,'test',()=>true,controller.signal);
   try {
     await online.promise;
+    const folder=homedir()+"/arg-"+crypto.randomUUID();
+    try {
+      await nodes.prepareFolder(id,folder);
+      expect(existsSync(folder)).toBe(true);
+      await nodes.prepareFolder(id,folder);
+      await expect(nodes.prepareFolder(id,folder+"/../blocked")).rejects.toThrow();
+    } finally { rmSync(folder,{recursive:true,force:true}); }
     const changes:(Steer|null)[]=[];
     const turn=start(id,send=>{
       changes.push(send);
@@ -329,4 +338,53 @@ test('Node передаёт снимки ответа только для при
   expect(await promise).toBe(true);
   expect(events).toEqual(['dispatch','accepted','ответ',null]);
   nodes.revoke(a.id);
+});
+
+test('Старая Node не подтверждает создание новой папки',async()=>{
+  const {nodes,connect,add}=fixture();
+  const {id}=await add('Old');
+  const {socket}=connect(id);
+  try {await expect(nodes.prepareFolder(id,'/home/demo/arg')).rejects.toThrow('обновите');}
+  finally {nodes.disconnect(id,socket);}
+});
+
+test('Node Codex: фото только в своём ходе, без копий в событиях и повторного запуска', async()=>{
+  const {nodeTurns}=await import('./node-turns');
+  const {nodes,add,connect}=fixture();
+  const {id}=await add('Mac');
+  const old=connect(id);
+  const image={type:'image/png' as const,data:'iVBORw0KGgo='};
+  const calls:any[]=[],seen=new Set<string>(),events:any[]=[];
+  const opts={folder:'/home/demo',model:'test',reasoning:null,resumeId:null,
+    stop:new AbortController().signal,interrupt:new AbortController().signal,
+    onDispatching(){},onAccepted(){events.push('accepted')},onSessionId(){},onEvent(e:any){events.push(e)}};
+  const run=nodes.turn(id,2,'codex');
+  await expect(run(opts,'x',[image])).rejects.toThrow();
+  nodes.disconnect(id,old.socket);
+  const socket={send(data:string){
+    const frame=JSON.parse(data);
+    if(frame.type==='start'){turns.receive(frame);turns.receive(frame)}
+    return data.length;
+  },close(){}};
+  const turns=nodeTurns({codex:async(o,text,images)=>{
+    calls.push({text,images});
+    o.onAccepted();
+    o.onEvent({method:'item/started',params:{item:{type:'userMessage',images}}});
+    o.onEvent({method:'turn/completed',params:{turn:{status:'completed',items:[{type:'userMessage',images}]}}});
+    return true;
+  }},key=>{if(seen.has(key))return false;seen.add(key);return true},frame=>nodes.receive(id,socket,JSON.stringify(frame)));
+  nodes.connect(id,socket);
+  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true}));
+  try {
+    expect(nodes.canSendImages(id)).toBe(true);
+    for(const bad of [Array(5).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
+      await expect(run(opts,'bad',bad)).rejects.toThrow();
+    expect(await run(opts,'снимки',[image,image])).toBe(true);
+    expect(await nodes.turn(id,3,'codex')(opts,'текст',[])).toBe(true);
+    expect(calls).toEqual([{text:'снимки',images:[image,image]},{text:'текст',images:[]}]);
+    expect(events[0]).toBe('accepted');
+    expect(events[1].params.turn).toEqual({status:'completed',items:[]});
+    expect(JSON.stringify(events)).not.toContain(image.data);
+  } finally {nodes.disconnect(id,socket);await turns.shutdown()}
+  expect(nodes.canSendImages(id)).toBe(false);
 });

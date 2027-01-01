@@ -1,5 +1,6 @@
 function preserveReceipt(previous, message) {
   if (!previous || previous.kind !== message.kind) return message;
+  if (message.kind === 'uncertain' && previous.agentReceived) return previous;
   const field = message.kind === 'user' ? 'acceptedAt' : 'seenAt';
   return previous[field] != null && message[field] == null ? {...message, [field]:previous[field]} : message;
 }
@@ -62,6 +63,10 @@ export function receiveMessage(history, message) {
     next.splice(index, 0, message);
     return next;
   }
+  if (message.kind === 'uncertain' && message.agentReceived) {
+    return history.map(item => item.cursor === message.cursor && item.kind === 'uncertain' &&
+      item.clientMessageId === message.clientMessageId ? message : item);
+  }
   if (message.kind === 'user' && Number.isFinite(message.acceptedAt)) {
     return history.map(item => item.cursor === message.cursor && item.kind === 'user' ? {...item, acceptedAt:message.acceptedAt} : item);
   }
@@ -71,7 +76,9 @@ export function receiveMessage(history, message) {
 
 export function uniqueMessages(history) {
   const ids = new Set();
-  return history.filter(({clientMessageId}) => {
+  const accepted = new Set(history.filter(m => m.kind === 'user').map(m => m.clientMessageId));
+  return history.filter(({clientMessageId,kind}) => {
+    if (clientMessageId && kind === 'uncertain' && accepted.has(clientMessageId)) return false;
     if (!clientMessageId) return true;
     if (ids.has(clientMessageId)) return false;
     ids.add(clientMessageId);

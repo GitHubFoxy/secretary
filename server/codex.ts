@@ -1,3 +1,4 @@
+import { withoutImageEcho } from './images';
 import { createHash } from 'node:crypto';
 import { visiblePreview } from './chat';
 import { prepareMcp } from './external-mcp';
@@ -7,16 +8,29 @@ import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 
-export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model'>): Promise<ThreadStartParams> {
+export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames' | 'assignmentCheck'>): Promise<ThreadStartParams> {
   const agentsFile = Bun.file(`${options.folder}/AGENTS.md`);
-  const preferences = options.secretary && await agentsFile.exists() ? await agentsFile.text() : undefined;
+  const preferences = options.secretary && !options.ephemeralFrames && await agentsFile.exists() ? await agentsFile.text() : undefined;
   const developerInstructions = [options.systemPrompt, preferences].filter(Boolean).join('\n\n') || undefined;
   const start: ThreadStartParams = { model: options.model, cwd: options.folder, approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions };
+  if (options.ephemeralFrames || options.assignmentCheck) {
+    start.ephemeral = true;
+    start.sandbox = 'read-only';
+  }
   return start;
 }
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   const args = ['codex', 'app-server'];
+  if (options.assignmentCheck) {
+    if (options.resumeId || options.mcpRoot || options.mcpUrl) throw Error('Сверке нужен отдельный контекст без MCP');
+    args.push('-c','mcp_servers={}','-c','features.multi_agent=false','-c','features.memories=false','-c','history.persistence="none"');
+  }
+  if (options.ephemeralFrames) {
+    if (options.resumeId) throw Error('Для снимков нужен временный контекст');
+    // The single phone-gated tool is the only one exposed by this one-turn token.
+    args.push('-c','mcp_servers.secretary.tools.android_action.approval_mode="approve"','-c','history.persistence="none"','-c','features.memories=false');
+  }
   if (options.subscriptionAccount) args.push('-c','forced_login_method="chatgpt"', '-c','model_provider="openai"',
     '-c',`model_reasoning_effort=${JSON.stringify(options.reasoning)}`);
   args.push('-c', 'web_search="disabled"');
@@ -38,6 +52,10 @@ export async function codexLaunch(options: import('./harness').TurnOptions) {
   return { args, env };
 }
 
+function imageInput(images: import('./images').Image[]) {
+  return images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }));
+}
+
 export const codexTurn: Turn = async (options, text, images) => {
   if (options.interrupt.aborted || options.stop.aborted) return false;
   const { args, env } = await codexLaunch(options);
@@ -55,7 +73,9 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
   let finished = false;
   let steering = false;
+  let hasImages = images.length > 0;
   const pending = new Set<Promise<unknown>>();
+  const lateReplies = new Set<Promise<unknown>>();
   function disableSteer() {
     if (!steering) return;
     steering = false;
@@ -74,6 +94,10 @@ export const codexTurn: Turn = async (options, text, images) => {
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
+      if (hasImages) {
+        message=withoutImageEcho(message);
+        if (!message) return;
+      }
       if (message.method === 'turn/completed') {
         const { threadId: source, turn } = message.params;
         if (!dispatched || finished || (source != null && source !== threadId)) return;
@@ -121,6 +145,9 @@ export const codexTurn: Turn = async (options, text, images) => {
     const thread = options.resumeId
       ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
+    if ((options.ephemeralFrames || options.assignmentCheck) && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
+        thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
+      throw Error(options.assignmentCheck ? 'Codex не подтвердил режим проверки' : 'Codex не подтвердил временный контекст для снимков');
     if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
     if (options.subscriptionAccount && thread.modelProvider !== 'openai')
       throw Error('Провайдер Codex не подтверждён');
@@ -159,7 +186,7 @@ export const codexTurn: Turn = async (options, text, images) => {
       await options.verifySubscription();
       if (options.interrupt.aborted || options.stop.aborted) return false;
     }
-    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
+    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...imageInput(images)] };
     dispatched = true;
     options.onDispatching();
     await request('turn/start', turn, started => {
@@ -181,14 +208,26 @@ export const codexTurn: Turn = async (options, text, images) => {
     const active = !finished && !options.interrupt.aborted && !options.stop.aborted;
     if (options.onSteer && active && typeof turnId === 'string' && turnId) {
       steering = true;
-      options.onSteer(async (text, onDispatching) => {
+      options.onSteer(async (text, onDispatching, onLateAcceptance, pictures = []) => {
         if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
-        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] };
+        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }, ...imageInput(pictures)] };
         onDispatching();
-        const reply = request('turn/steer', params);
+        hasImages ||= pictures.length > 0;
+        let expired = false;
+        const reply = request('turn/steer', params, response => {
+          if (expired && response?.turnId === turnId) onLateAcceptance?.();
+        });
         let timer!: Timer;
         const timeout = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('delivery_uncertain: turn/steer ACK timeout')), harnessTiming.steerDeadlineMs);
+          timer = setTimeout(() => {
+            expired = true;
+            if (onLateAcceptance) {
+              lateReplies.add(reply);
+              const cleanup = () => lateReplies.delete(reply);
+              void reply.then(cleanup, cleanup);
+            }
+            reject(new Error('delivery_uncertain: turn/steer ACK timeout'));
+          }, harnessTiming.steerDeadlineMs);
         });
         const ack = Promise.race([reply, timeout]);
         pending.add(ack);
@@ -206,17 +245,26 @@ export const codexTurn: Turn = async (options, text, images) => {
           clearTimeout(timer);
           pending.delete(ack);
         }
-      });
+      }, true);
     }
     return await result;
   } catch (error) {
     if ((options.interrupt.aborted || options.stop.aborted) && !dispatched) return false;
+    if (options.ephemeralFrames && dispatched) throw Error('Временный сеанс просмотра меню прерван');
     throw error;
   } finally {
     clearPreview();
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
     await Promise.allSettled(pending);
+    // A busy server can write turn/completed just before the delayed steer reply.
+    if (lateReplies.size && !options.stop.aborted) {
+      let timer!: Timer;
+      await Promise.race([Promise.allSettled(lateReplies), new Promise(resolve => {
+        timer = setTimeout(resolve, 1000);
+      })]);
+      clearTimeout(timer);
+    }
     await harness.close();
     await done;
   }

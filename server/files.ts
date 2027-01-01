@@ -1,6 +1,6 @@
-import { copyFile, mkdir, open, rm } from 'node:fs/promises';
+import { copyFile, mkdir, open, rename, rm } from 'node:fs/promises';
 import { statSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { secretaryFolder } from './config';
 
@@ -18,18 +18,31 @@ export function filePath(file: FileAttachment, root = secretaryFolder) {
   return join(root, 'files', file.id, file.name);
 }
 
-export async function saveFile(request: Request, root = secretaryFolder): Promise<FileAttachment> {
+function uploadId(scope:string, key:string) {
+  if (!fileIdPattern.test(key)) throw new Error('Неверный ключ загрузки');
+  const bytes = createHash('sha256').update(scope + ':' + key).digest();
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
+}
+
+export async function saveFile(request: Request, root = secretaryFolder, scope?:string): Promise<FileAttachment> {
   const url = new URL(request.url);
   const name = safeName(url.searchParams.get('name') || 'file');
-  const id = randomUUID();
+  const key = request.headers.get('X-Upload-Id');
+  const expected = request.headers.get('X-Upload-Size');
+  if (key !== null && (!scope || !expected || !/^\d+$/.test(expected) || Number(expected)>maxSize))
+    throw new Error('Неверные параметры загрузки');
+  const id = key === null ? randomUUID() : uploadId(scope!, key);
   const file: FileAttachment = { file:true, id, name, size:0, type:request.headers.get('content-type') || 'application/octet-stream' };
   const declared = request.headers.get('content-length');
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maxSize)) throw new Error('Файл превышает 100 МБ');
-  const dir = join(root, 'files', id);
+  const dir = join(root, 'files', '.tmp-' + randomUUID());
+  const destination = join(root,'files',id);
   await mkdir(join(root, 'files'), { recursive:true });
   await mkdir(dir);
   try {
-    const output = await open(filePath(file, root), 'wx');
+    const output = await open(join(dir,name), 'wx');
     try {
       if (request.body) for await (const chunk of request.body) {
         file.size += chunk.length;
@@ -37,8 +50,25 @@ export async function saveFile(request: Request, root = secretaryFolder): Promis
         await output.writeFile(chunk);
       }
     } finally { await output.close(); }
+    if ((declared !== null && file.size !== Number(declared)) || (key && file.size !== Number(expected)))
+      throw new Error('Загрузка прервалась');
+    // Publish only a complete directory. Concurrent retries cannot replace a nonempty one.
+    try { await rename(dir, destination); }
+    catch (error) {
+      if (!key || !['ENOTEMPTY','EEXIST','EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      const original = Bun.file(filePath(file,root));
+      if (!await original.exists() || original.size !== file.size ||
+          await checksum(original) !== await checksum(Bun.file(join(dir,name))))
+        throw new Error('Ключ загрузки уже занят другим файлом');
+    }
     return file;
-  } catch (error) { await rm(dir, {recursive:true, force:true}); throw error; }
+  } finally { await rm(dir, {recursive:true, force:true}); }
+}
+
+async function checksum(file:Blob) {
+  const hash = createHash('sha256');
+  for await (const chunk of file.stream()) hash.update(chunk);
+  return hash.digest('hex');
 }
 
 // A file the agent shows the owner is copied, so later edits to the original do not change the chat.

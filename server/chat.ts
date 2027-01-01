@@ -1,3 +1,4 @@
+import { receivedQueueId } from './message-receipts';
 import { cancelledPhotoRetry } from './message-receipt';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
@@ -12,9 +13,9 @@ export type ChatMessage =
   | { kind: 'artifact'; id:string; title:string; version:number }
   | {kind:'visual'; title:string; html:string}
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
-  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
+  | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; hostReceived?:true; agentReceived?:true; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
-  | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
+  | { kind: 'agent'; service?:true; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
@@ -162,6 +163,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   if (/агент завершился без подтверждения|не удалось сжать контекст/i.test(clean)) return clean;
   if (/database is locked|database is busy|sqlite.*locked/.test(lower)) return 'База данных временно занята — попробуйте повторить через пару секунд.';
   if (/^session_worktree_missing/.test(lower)) return 'Рабочая копия Worker отсутствует. Восстановите исходный worktree в той же папке и повторите отправку. Очередь сохранена.';
+  if (lower.includes('workspace routing discovery')) return 'Codex не смог подключиться к рабочей области. Проверьте сеть и вход в Codex на машине специалиста.';
   if (/^session_folder_missing/.test(lower)) return 'Папка сессии отсутствует. Восстановите её по прежнему пути и повторите отправку.';
   if (/^cli_missing/.test(lower)) return 'Программа агента не найдена. Проверьте установку и PATH службы на машине исполнения.';
   if (/posix_spawn|enoent|no such file or directory|executable not found/.test(lower)) return 'Не удалось запустить агента: нет папки Session или программы на Host. Проверьте папку и установку, затем повторите.';
@@ -186,7 +188,7 @@ export function isCallTurn(event: any, message: ChatMessage) {
 
 export function chatMessage(event: any, time = '', sessionId?: number, db?: Database): ChatMessage | null {
   if (event?.internalAnswer) return null;
-  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
+  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text, ...(event.service || event.delegationIntro || event.voice ? {service:true as const} : {}) };
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
   if ((event?.type === 'opencode_result' || event?.type === 'agy_result') && event.stopReason !== 'end_turn') return null;
@@ -274,10 +276,27 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
   if (event?.type === 'error') return event.message ? { kind: 'error', text: friendlyErrorMessage(event.message), ...(event.clientMessageIds && { clientMessageIds: event.clientMessageIds }) } : null;
   if (event?.type === 'cancelled' || event?.type === 'delivery_uncertain') {
     if (!event.text && !images.length && !files.length) return null;
+    let hostReceived = false, agentReceived = false;
+    if (event.type === 'delivery_uncertain' && db && sessionId && typeof event.clientMessageId === 'string' && event.clientMessageId) {
+      // The matching acceptance may be outside the visible history page.
+      const id = event.clientMessageId;
+      const proof = db.query(`SELECT json_extract(json,'$.type') AS kind FROM events WHERE session_id=?
+          AND instr(json,'"clientMessageId"')>0 AND json_valid(json)
+          AND json_extract(json,'$.clientMessageId')=? AND json_extract(json,'$.internalAnswer') IS NOT 1
+          AND (json_extract(json,'$.type')='user' OR
+            (json_extract(json,'$.type')='steer_accepted' AND json_extract(json,'$.queueId')=?))
+          ORDER BY json_extract(json,'$.type')='user' DESC LIMIT 1`).get(sessionId,id,event.queueId ?? null) as {kind:string}|null;
+      if (proof?.kind === 'user') return null;
+      agentReceived = proof?.kind === 'steer_accepted';
+      const queueId = receivedQueueId(db,sessionId,id);
+      hostReceived = queueId !== undefined && (queueId === null || event.queueId == null || queueId === event.queueId);
+    }
     const report = chatReport(event, event.text);
     const retryPhotoId = db && sessionId && !report && cancelledPhotoRetry(db, sessionId, event);
     return {
       kind: event.type === 'cancelled' ? 'cancelled' : 'uncertain',
+      ...(agentReceived && {agentReceived:true as const}),
+      ...(hostReceived && {hostReceived:true as const}),
       ...(retryPhotoId ? {canRetryPhoto:true, retryPhotoId} : {}),
       ...queued, ...clientId, ...(event.byOwner ? {byOwner:true} : {}),
       text: event.text || '', images, ...(files.length ? {files} : {}),
@@ -306,7 +325,48 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
   return start?.rowid;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
+// Share the allow-list between live messages and replay. Leave agent context and journals intact.
+export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
+  if (event.type === 'owner_response_status' && event.failed && event.clientMessageIds?.length)
+    return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+      text:'Не удалось получить ответ'};
+  if (!message || event.callId || event.liveTranscript || event.summaryPilot || event.voice ||
+      event.service || event.delegationIntro) return null;
+  switch (message.kind) {
+    case 'user': case 'cancelled': case 'uncertain':
+      if (message.report || (!message.clientMessageId && (/^\[(по расписанию|report #)/u.test(message.text) ||
+          (event.queueId != null && !event.plainMessage)))) return null;
+      break;
+    case 'agent':
+      if (message.service || message.progress) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'failure' &&
+          event.clientMessageIds?.length) {
+        return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+          text:'Не удалось передать поручение'};
+      }
+      if (event.type === 'agent_files' && message.files?.length)
+        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
+      if (!ownerReplyText(message.text)) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'tool') break;
+      // Before replySource, only registered owner_reply events can represent a tool reply.
+      if (event.type !== 'owner_reply' || event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
+          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
+          .get(cursor, SECRETARY_ID, cursor)) return null;
+      break;
+    case 'error':
+      if (!message.clientMessageIds?.length) return null;
+      break;
+    case 'skill': case 'secret': case 'sudo': break;
+    default: return null;
+  }
+  return {...message, cleanVisible:true as const};
+}
+
+export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string; system?:boolean; callId?:string}>(items:T[]) {
+  return items.filter(item => item.clientMessageId && !item.isolated && !item.system && !item.callId);
+}
+
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number, clean = false) {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
@@ -316,13 +376,19 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       cursor = row.rowid;
       const event = JSON.parse(row.json);
       if (view === 'context' && event.type === 'context_reset') return;
+      if (personal !== undefined && event.personalChat !== personal) continue;
       if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
-      if (view === 'chat' && event.type === 'call_start') {
+      if (!clean && view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);
         if (call) yield {kind:'call' as const, ...call, cursor};
         continue;
       }
       const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
+      if (clean) {
+        const visible = cleanMessage(db, event, message, cursor);
+        if (visible) yield {...visible, cursor};
+        continue;
+      }
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
       if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
@@ -339,9 +405,9 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean | number, clean = false) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before, view)) {
+  for (const message of messagesBefore(db, sessionId, before, view, personal, clean)) {
     if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
@@ -353,18 +419,19 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number, after = 0) {
+export function chatTranscript(db: Database, sessionId: number, after = 0, personal?:boolean | number) {
   const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
   const footer = '</history>\n\n';
   const lines: string[] = [];
   let left = transcriptBudget - header.length - footer.length;
-  for (const message of messagesBefore(db, sessionId)) {
+  for (const message of messagesBefore(db, sessionId, undefined, 'context', personal)) {
     if (message.cursor <= after) break;
     const line = message.kind === 'user' ? `Пользователь: ${message.text}`
       : message.kind === 'agent' ? `Агент: ${message.text}`
       : message.kind === 'report' ? `Отчёт #${message.report.id}: ${message.text}` : null;
     if (!line) continue;
     if (line.length + 2 > left) {
+      if (personal !== undefined) break;
       // Only a truncated handoff needs a separate lookup of the original assignment.
       const first = db.query(`SELECT rowid, json FROM events WHERE session_id=? AND rowid>max(?,coalesce(
         (SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='context_reset' ORDER BY rowid DESC LIMIT 1),0))
@@ -381,12 +448,27 @@ export function chatTranscript(db: Database, sessionId: number, after = 0) {
   return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
-export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
-  return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
+export function chatHistory(db: Database, sessionId: number, limit: number, after = 0, personal?:boolean | number) {
+  return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, limit = 20) {
-  const messages = recentMessages(db, sessionId, limit + 1, 'chat', before);
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown, limit = 20) {
+  const deliveryUpdates = [];
+  if (!before && Array.isArray(refreshUncertain)) {
+    for (const cursor of new Set(refreshUncertain.slice(-100))) {
+      if (!Number.isSafeInteger(cursor)) continue;
+      const row = db.query('SELECT json FROM events WHERE session_id=? AND rowid=?').get(sessionId,cursor) as {json:string}|null;
+      if (!row) continue;
+      const event = JSON.parse(row.json);
+      if (event.type !== 'delivery_uncertain' || !event.clientMessageId) continue;
+      const m = chatMessage(event,'',sessionId,db);
+      if (m && m.kind !== 'uncertain') continue;
+      deliveryUpdates.push({cursor,clientMessageId:event.clientMessageId,superseded:!m,
+        hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
+    }
+  }
+  const messages = recentMessages(db, sessionId, limit + 1, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-limit), hasMore:messages.length > limit};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {
@@ -396,7 +478,7 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
       if (state) refreshedCalls.push(state);
     }
   }
-  return {messages: messages.slice(-limit), hasMore: messages.length > limit, ...(refreshedCalls.length && {refreshedCalls})};
+  return {...(deliveryUpdates.length && {deliveryUpdates}), messages: messages.slice(-limit), hasMore: messages.length > limit, ...(refreshedCalls.length && {refreshedCalls})};
 }
 
 // Keep fingerprints only. Losing this bounded cache just costs one full read.

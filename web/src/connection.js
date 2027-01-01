@@ -2,10 +2,11 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
   let socket, timer, stopped = false, attempts = 0;
   let fastRetryAt = 0, probing, recovering = false;
   // Every command gets one answer with its requestId: `reply` or `error`. Unanswered ones fail when the socket closes.
-  const waiting = new Map();
+  const waiting = new Map(), late = new Map();
   function failWaiting() {
     for (const {reject, timer} of waiting.values()) { if (timer != null) cancel(timer); reject(Object.assign(new Error('нет соединения'), {disconnected:true, dispatched:true})); }
     waiting.clear();
+    late.clear();
   }
   function connect() {
     if (stopped || socket && socket.readyState < 2) return;
@@ -36,6 +37,12 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
           if (pending.timer != null) cancel(pending.timer);
           pending.resolve({type:'reply', requestId:message.committed});
         }
+      }
+      if (late.has(message.requestId) && ['reply','error'].includes(message.type)) {
+        const callback = late.get(message.requestId);
+        late.delete(message.requestId);
+        if (message.type === 'reply') callback();
+        return;
       }
       const answer = (message.type === 'reply' || message.type === 'error') && waiting.get(message.requestId);
       if (!answer) { if (message.type !== 'reply' && !(message.type === 'error' && message.requestId)) onMessage(message); return; }
@@ -86,13 +93,30 @@ export function createConnection({url, canRequest = () => true, onAttempt, onOpe
       }).finally(() => { if (probing === current) probing = undefined; });
     },
     get pending() { return waiting.size > 0; },
-    request(command, timeout = 0) {
+    confirmSend(sessionId,clientMessageId) {
+      for (const [requestId, pending] of waiting) {
+        if (!pending.send || pending.send.id !== sessionId || pending.send.key !== clientMessageId) continue;
+        waiting.delete(requestId);
+        if (pending.timer != null) cancel(pending.timer);
+        pending.resolve({type:'reply',requestId,received:true});
+      }
+    },
+    request(command, timeout = 0, onLateReply) {
       if (!socket || socket.readyState !== 1 || !canRequest()) return Promise.reject(Object.assign(new Error('нет соединения'), {disconnected:true}));
       const requestId = command.requestId ?? crypto.randomUUID();
-      if (waiting.has(requestId)) return Promise.reject(new Error('Запрос с таким id уже выполняется'));
+      if (waiting.has(requestId) || late.has(requestId)) return Promise.reject(new Error('Запрос с таким id уже выполняется'));
       return new Promise((resolve, reject) => {
-        const timer = timeout ? schedule(() => { waiting.delete(requestId); reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true})); }, timeout) : null;
-        waiting.set(requestId, {resolve, reject, timer, session:command.id,
+        const timer = timeout ? schedule(() => {
+          if (!waiting.delete(requestId)) return;
+          if (onLateReply) {
+            if (late.size >= 64) late.delete(late.keys().next().value);
+            late.set(requestId,onLateReply);
+          }
+          reject(Object.assign(new Error('Время ожидания истекло'), {uncertain:true}));
+        }, timeout) : null;
+        const send = command.type==='send' && onLateReply && command.clientMessageId
+          ? {id:command.id,key:command.clientMessageId} : null;
+        waiting.set(requestId, {resolve, reject, timer, send, session:command.id,
           edit:command.type === 'visibility' || command.type === 'rename',
           key:command.type === 'send' && !command.voice ? command.clientMessageId : undefined});
         try { socket.send(JSON.stringify({...command, requestId})); }

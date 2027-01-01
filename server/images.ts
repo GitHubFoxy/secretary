@@ -15,3 +15,35 @@ export function validateImages(value: unknown): Image[] {
     return { type, data: image.data, ...(image.originalId ? {originalId:image.originalId} : {}), ...(image.video ? {video:{seconds:image.video.seconds, time:image.video.time, ...(image.video.note ? {note:true} : {})}} : {}) } as Image;
   });
 }
+
+// Node receives pixels in the authenticated start frame, never Host file references.
+export function nodeImages(input:unknown,harness:string) {
+  if (input === undefined) return [];
+  if (!Array.isArray(input) || input.length>4 || (input.length && harness!=='codex'))
+    throw Error('На Node можно передать до четырёх изображений через Codex');
+  const images=validateImages(input);
+  if (images.some(image=>image.originalId || image.video)) throw Error('Видео и оригиналы файлов на Node не передаются');
+  return images;
+}
+
+// The queue already stores the owner message. Codex may echo its data URLs in events.
+export function withoutImageEcho(event:any) {
+  if (event?.params?.item?.type==='userMessage') return;
+  const turn=event?.params?.turn;
+  if (!Array.isArray(turn?.items)) return event;
+  return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
+}
+
+// Never persist deltas or tool payloads. A JPEG may span arbitrary events.
+export function frameEvent(event:any) {
+  if (event.method === 'turn/completed') {
+    const status = event.params?.turn?.status === 'completed' ? 'completed' : 'failed';
+    return {method:event.method,params:{turn:{status}}};
+  }
+  const item = event.params?.item;
+  if (event.method !== 'item/completed' || item?.type !== 'agentMessage' ||
+      item.phase !== 'final_answer' || typeof item.text !== 'string') return;
+  const text = /\/9j\/|[A-Za-z0-9+/]{64}/.test(item.text)
+    ? 'Ответ скрыт, так как может содержать данные снимка.' : item.text;
+  return {method:event.method,params:{item:{type:'agentMessage',phase:'final_answer',text}}};
+}

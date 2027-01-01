@@ -88,7 +88,8 @@ export function createHistoryLoader({selected, history, target, request, setQueu
       } else if (mode === 'sync' && history().length) {
         const lastCursor = resumeCursor ?? history().at(-1)?.cursor;
         const refreshCalls = history().filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
-        const first = firstPage(await read({refreshCalls:refreshCalls.length ? refreshCalls : undefined}));
+        const uncertain = history().filter(m => m.kind === 'uncertain' && m.clientMessageId && !m.agentReceived).map(m => m.cursor);
+        const first = firstPage(await read({...(uncertain.length ? {refreshUncertain:uncertain.slice(-100)} : {}), refreshCalls:refreshCalls.length ? refreshCalls : undefined}));
         if (!current()) return;
         // При восстановлении позиции сохраняем непрерывную историю до сохранённого курсора.
         const pages = [first.messages];
@@ -102,6 +103,14 @@ export function createHistoryLoader({selected, history, target, request, setQueu
         }
         const serverMessages = pages.reverse().flat();
         const merged = mergeHistory(history(), serverMessages, lastCursor, first.refreshedCalls);
+        if (first.deliveryUpdates?.length) {
+          const updates = new Map(first.deliveryUpdates.map(m => [m.cursor,m]));
+          merged.messages = merged.messages.flatMap(m => {
+            const update = updates.get(m.cursor);
+            if (m.kind !== 'uncertain' || m.agentReceived || !update || update.clientMessageId !== m.clientMessageId) return [m];
+            return update.superseded ? [] : [{...m,...update}];
+          });
+        }
         remember(serverMessages, !merged.overlap || !confirmed);
         resumeCursor = undefined;
         setQueue(batch.queue);

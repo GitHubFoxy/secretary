@@ -32,7 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => { Object.assign(globalThis, original); });
 
-async function connect() {
+async function connect(transcribe=false) {
   const ws = vercelRealtime(model,'synthetic-key');
   const received:any[] = [];
   let opened = false;
@@ -44,7 +44,7 @@ async function connect() {
   wire.readyState = 1;
   wire.onopen!();
   expect(opened).toBe(true);
-  ws.send(JSON.stringify({type:'session.start',session:{model,instructions:'Говори по-русски'}}));
+  ws.send(JSON.stringify(transcribe ? {type:'transcription.start'} : {type:'session.start',session:{model,instructions:'Говори по-русски'}}));
   return {ws,wire,received,send:(event:object) => ws.send(JSON.stringify(event))};
 }
 
@@ -394,4 +394,14 @@ test('Повтор функции после префикса сохраняет
   wire.receive({...prelude,responseId:'5',delta:'Парк Горького.'});
   expect(received.slice(count).map(e=>e.delta)).toEqual(['Парк Победы и ',audio.delta,'Парк Горького.']);
   expect(received.filter(e=>e.type==='session.delegation.created')).toHaveLength(1);
+});
+
+test('Gemini распознаёт речь для Secretary без функции и голосовых обещаний',async()=>{
+  const {wire,ws}=await connect(true);
+  const {config}=wire.sent[0];
+  expect(config.instructions).toContain('Распознай');
+  expect(config.instructions).not.toContain('delegate_to_secretary');
+  expect(config.tools).toBeUndefined();
+  expect(config.inputAudioTranscription).toEqual({});
+  ws.close();
 });

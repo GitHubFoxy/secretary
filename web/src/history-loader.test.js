@@ -278,3 +278,17 @@ test('returning to a Worker validates its own page and evicts old pages', async 
   await visit('d','');
   await visit('b','');
 });
+
+test('сверяет старую неопределённость вне страницы по cursor и ID, сохраняет остальные',async()=>{
+  const uncertain=cursor=>({cursor,clientMessageId:'msg'+cursor,kind:'uncertain'});
+  const {loader,view,requests}=setup([uncertain(1),uncertain(2),uncertain(3),...rows(40)]);
+  const sync=loader.sync();
+  expect(requests[0].query.refreshUncertain).toEqual([1,2,3]);
+  requests[0].resolve({messages:rows(40,41),hasMore:true,deliveryUpdates:[
+    {cursor:1,clientMessageId:'msg1',superseded:true},
+    {cursor:2,clientMessageId:'msg2',agentReceived:true},
+    {cursor:3,clientMessageId:'other',superseded:true},
+  ]});
+  await sync;
+  expect(view.messages).toEqual([{...uncertain(2),agentReceived:true},uncertain(3),...rows(40,41)]);
+});

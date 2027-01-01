@@ -28,6 +28,10 @@ function fixture() {
     expect(new Headers(init.headers).get('authorization')).toBe('Bearer '+key);
     if(init.method==='GET') return Response.json({data:names.map(id=>({id}))});
     const body=JSON.parse(String(init.body));
+    if(body.messages[0].role==='system') {
+      expect(body.messages[0].content).toContain('вызови delegate');
+      expect(body.messages[0].content).not.toContain('clientMessageId');
+    }
     expect(body.model).toBe('alpha');
     expect(body.stream).toBe(true);
     expect(body.tools[0].function.name).toBe('delegate');
@@ -110,6 +114,10 @@ test('Cascade with Secretary routes PAG answers to selected TTS and tool calls o
     text='А откуда ты это знаешь?';
     const follow=await say();
     expect(submitted[1]).toEqual([text,follow]);
+    text='Секретарь, а во сколько?';
+    const when=await say();
+    expect(submitted).toHaveLength(3);
+    expect(submitted[2]).toEqual([text,when]);
     expect(spoken).toEqual(['Готово']);
     expect(f.calls.filter(c=>c.startsWith('POST'))).toHaveLength(2);
     hold=true;
@@ -121,7 +129,7 @@ test('Cascade with Secretary routes PAG answers to selected TTS and tool calls o
     stream.cancel(0,cancelled);
     pending.resolve();
     await Bun.sleep(0);
-    expect(submitted).toHaveLength(2);
+    expect(submitted).toHaveLength(3);
     expect(spoken).toEqual(['Готово']);
   }finally{stream.close();f.cleanup();}
 });

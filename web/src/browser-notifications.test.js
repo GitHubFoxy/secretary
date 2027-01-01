@@ -747,3 +747,112 @@ test('история диагностики уточняет просмотр б
   expect(marks).toEqual([[1,6,15]]);
   expect(commands).toEqual([{type:'notificationDiagnostics',id:1,cursor:6,replyHost:'A'}]);
 });
+
+test('чистая лента: догоняющие и live показывают только явные и подтверждённые старые ответы',async()=>{
+  const c=client();
+  c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  c.disconnect();
+  const good={...live(7),replySource:'tool'};
+  reply=()=>({items:[live(1),{...live(2),replySource:'fallback'},{...live(3),replySource:'tool',service:true},
+    {...live(4),replySource:'tool',delegationIntro:true},{...live(5),replySource:'tool',voice:true},
+    {...live(6),confirmed:true},good],through:7,hasMore:false});
+  c.receive({...hello(7),experimentalMode:true});
+  c.receive(good);
+  c.receive({...live(8),replySource:'tool',text:'[report #4 codex /tmp/demo] отчёт'});
+  c.receive({...live(9),replySource:'tool',sessionId:2});
+  c.receive({...live(10),replySource:'tool',reportId:'fixture'});
+  c.receive({...live(11),replySource:'fallback'});
+  c.receive({...live(12),replySource:'tool'});
+  await tick();
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 6','Ответ 7','Ответ 12']);
+});
+
+test('чистая лента: включение во время ожидания и возврат обычных уведомлений',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.receive(live(1));
+  c.receive({type:'experimentalMode',enabled:true});
+  await tick();
+  expect(shown).toHaveLength(0);
+  c.receive({type:'experimentalMode',enabled:false});
+  c.receive(live(2));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+});
+
+test('чистая лента: страница из одних скрытых событий не останавливает синхронизацию',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  reply=after=>after===0
+    ? {items:[{...live(1),replySource:'fallback'}],through:1,hasMore:true}
+    : {items:[{...live(2),replySource:'tool'}],through:2,hasMore:false};
+  c.receive({...hello(2),experimentalMode:true});
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+  expect(commands).toEqual([{type:'replies',after:0},{type:'replies',after:1}]);
+});
+
+test('выключение чистого режима догоняет скрытый ответ в двух вкладках без дубля инструмента',async()=>{
+  const clients=[client(),client()];
+  const tool={...live(2),replySource:'tool'};
+  for(const c of clients)c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  for(const c of clients)c.receive(tool);
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+  reply=()=>({items:[live(1),tool],through:2,hasMore:false});
+  for(const c of clients)c.receive({type:'experimentalMode',enabled:false});
+  await tick(); await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2','Ответ 1']);
+});
+
+test('после перезапуска обычный режим догоняет пропущенное между страницами чистого режима',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const tool={...live(3),replySource:'tool'};
+  reply=after=>after===0?{items:[],through:2,hasMore:true}:{items:[tool],through:3,hasMore:false};
+  c.receive({...hello(3),experimentalMode:true});
+  await tick();await tick();
+  c.destroy();
+  reply=()=>({items:[live(1),live(2),tool],through:3,hasMore:false});
+  client().receive(hello(3));
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 3','Ответ 1','Ответ 2']);
+});
+
+test('без live в чистом режиме выключение сверяет свежую границу Host',async()=>{
+  const c=createReplyNotifications({native:false,hosted:false,open:()=>{},request:async cmd=>{
+    if(cmd.type==='replyWatermark')return {replyHost:'A',replyCursor:1};
+    if(cmd.type==='replies')return page(1,[1]);
+  }});
+  clients.push(c);
+  c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 1']);
+});
+
+test('после 257 старых ответов возвращается только пропущенное вступление',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const items=Array.from({length:257},(_,i)=>({...live(i+2),confirmed:true}));
+  reply=()=>({items,through:258,hasMore:false});
+  c.receive({...hello(258),experimentalMode:true});
+  await tick();await tick();
+  expect(shown).toHaveLength(257);
+  reply=()=>({items:[live(1),...items],through:258,hasMore:false});
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown).toHaveLength(258);
+  expect(shown.at(-1).body).toBe('Ответ 1');
+});
