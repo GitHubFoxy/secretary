@@ -1,6 +1,7 @@
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
+import { DesktopLink } from './node-desktop-link';
 import { isHarness } from './harnesses';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
 
@@ -13,6 +14,7 @@ type Active = {
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
   last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
+  desktop?:DesktopLink;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
@@ -60,7 +62,7 @@ function remoteSteering(o:TurnOptions, write:(frame:object)=>void) {
 }
 
 export class Nodes {
-  private codes = new Map<string,{name:string,expiresAt:number}>();
+  private codes = new Map<string,{name:string,expiresAt:number,desktop:boolean}>();
   private links = new Map<string,Link>();
 
   onRevoke?: (id:string) => void;
@@ -72,6 +74,24 @@ export class Nodes {
     )`);
     if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
       db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
+    if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='desktop'").get())
+      db.exec('ALTER TABLE nodes ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0');
+    db.exec('CREATE TABLE IF NOT EXISTS desktop_audit(node TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL)');
+  }
+
+  private audit(id:string,event:string){
+    this.db.run('INSERT INTO desktop_audit VALUES(?,?,?)',[id,Date.now(),event]);
+    this.db.run('DELETE FROM desktop_audit WHERE rowid <= (SELECT rowid FROM desktop_audit ORDER BY rowid DESC LIMIT 1 OFFSET 2000)');
+  }
+
+  desktopAudit(id:string){
+    return {events:this.db.query('SELECT at,event FROM desktop_audit WHERE node=? ORDER BY rowid DESC LIMIT 50').all(id)};
+  }
+
+  desktopRequest(id:string,session:unknown,stop=false){
+    const link=this.links.get(id);
+    if(!link?.desktop||Date.now()-link.last>13000)throw Error('Компьютер недоступен');
+    return link.desktop.request(session,stop);
   }
 
   revoked() {
@@ -79,11 +99,18 @@ export class Nodes {
   }
 
   list() {
+    const ids=new Set(this.db.query('SELECT id FROM nodes WHERE desktop=1 AND token_hash IS NOT NULL').values().map(row=>row[0]));
+    return this.machines().map(row=>ids.has(row.id)
+      ? {...row,mode:'desktop',desktop:this.links.get(row.id)?.desktop?.status()} : row);
+  }
+
+  private machines() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
     return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
   }
 
-  issue(name:string) {
+  issue(name:string, mode?:unknown) {
+    if(mode!==undefined && mode!=='desktop')throw Error('Неизвестный режим Node');
     name = typeof name === 'string' ? name.trim() : '';
     if (!clean(name,48) || /[\[\]\/]/.test(name)) throw new Error('Проверьте имя машины');
     const same = (value:string) => value.toLowerCase() === name.toLowerCase();
@@ -91,27 +118,29 @@ export class Nodes {
     for (const [code,item] of this.codes) if (item.expiresAt <= Date.now() || same(item.name)) this.codes.delete(code);
     const code = crypto.randomUUID().replaceAll('-','');
     const expiresAt = Date.now()+600000;
-    this.codes.set(code,{name,expiresAt});
+    this.codes.set(code,{name,expiresAt,desktop:mode==='desktop'});
     return {code,expiresAt};
   }
 
   async pair(req:Request) {
     if (req.method !== 'POST' || req.headers.has('origin') || Number(req.headers.get('content-length') ?? Infinity)>1024)
       return new Response(null,{status:400});
-    const {code} = await req.json().catch(()=>null) ?? {};
+    const {code,mode} = await req.json().catch(()=>null) ?? {};
     const item = this.codes.get(code);
     this.codes.delete(code);
-    if (!item || item.expiresAt <= Date.now()) return new Response(null,{status:403});
+    if (!item || mode!==(item.desktop?'desktop':undefined) || item.expiresAt <= Date.now()) return new Response(null,{status:403});
     const id = crypto.randomUUID(), token = crypto.randomUUID()+crypto.randomUUID();
-    this.db.query('INSERT INTO nodes(id,name,token_hash) VALUES(?,?,?)').run(id,item.name,digest(token));
+    this.db.query('INSERT INTO nodes(id,name,token_hash,desktop) VALUES(?,?,?,?)').run(id,item.name,digest(token),Number(item.desktop));
+    if(item.desktop)this.audit(id,'paired');
     this.changed();
-    return Response.json({id,token},{headers:{'Cache-Control':'no-store'}});
+    return Response.json({id,token,...(item.desktop?{mode:'desktop'}:{})},{headers:{'Cache-Control':'no-store'}});
   }
 
   revoke(id:string) {
     if (typeof id !== 'string') throw new Error('Некорректный id Node');
     const result = this.db.query("UPDATE nodes SET token_hash=NULL,revoked_name=name,name='revoked/'||id WHERE id=? AND token_hash IS NOT NULL").run(id);
     if (!result.changes) return;
+    if(this.db.query('SELECT 1 FROM nodes WHERE id=? AND desktop=1').get(id))this.audit(id,'revoked');
     try {
       this.onRevoke?.(id);
     } finally {
@@ -172,6 +201,7 @@ export class Nodes {
     for (const finish of link.folders?.values() ?? []) finish(false);
     for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
     link.socket.close();
+    link.desktop?.close();
     if (link.ready) this.changed();
   }
 
@@ -188,6 +218,18 @@ export class Nodes {
       if (raw.length>2_000_000) return this.close(link);
       const msg=JSON.parse(String(raw));
       if (!link.ready) {
+        const desktop=this.db.query('SELECT 1 FROM nodes WHERE id=? AND desktop=1 AND token_hash IS NOT NULL').get(id);
+        if(desktop){
+          if(msg.type!=='hello'||msg.capability!=='workspaceProbe'||typeof msg.allowed!=='boolean'||
+             !['linux','win32'].includes(msg.platform))return this.close(link);
+          this.db.run('UPDATE nodes SET platform=? WHERE id=?',[msg.platform,id]);
+          link.desktop=new DesktopLink(msg.allowed,frame=>this.write(link,frame),event=>this.audit(id,event),()=>this.changed());
+          this.audit(id,msg.allowed?'connectedAllowed':'connectedDenied');
+          link.ready=true;
+          this.write(link,{type:'ready',capability:'workspaceProbe'});
+          this.changed();
+          return;
+        }
         if (msg.type!=='hello' || !clean(msg.platform,64) || !clean(msg.home,4096) || !validNodeFolder(msg.home,msg.platform) ||
             !Array.isArray(msg.harnesses) || msg.harnesses.length>4 || !msg.harnesses.every(isHarness)) return this.close(link);
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
@@ -199,6 +241,7 @@ export class Nodes {
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
+      if (link.desktop) return link.desktop.receive(msg);
       if (msg.type==='folderReady') return link.folders?.get(msg.requestId)?.(msg.ok===true);
       const turn=link.active.get(msg.turnId);
       if (!turn) return;
