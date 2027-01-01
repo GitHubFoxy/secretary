@@ -1,6 +1,6 @@
 <script>
   import FailureStatus from './components/FailureStatus.svelte';
-  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
+  import { withAcceptance, retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -108,6 +108,24 @@
 
   let chatOwnerCard;
 
+  function rememberCard(card) {
+    try {
+      if (card?.type === 'ownerMemory' && card.token) sessionStorage.setItem('memory-card:'+historyHost,card.token);
+      else sessionStorage.removeItem('memory-card:'+historyHost);
+    } catch {}
+  }
+  async function restoreCard() {
+    const epoch=connectionEpoch;
+    let token;
+    try { token=sessionStorage.getItem('memory-card:'+historyHost); } catch { return; }
+    if (!token) return;
+    try {
+      const {card}=await connection.request({type:'memoryRestore',token},10000);
+      if (epoch!==connectionEpoch || chatCard || hostChanged) return;
+      if (card?.token===token) chatCard=card;
+      else rememberCard(null);
+    } catch { /* Keep the token for reconnection. */ }
+  }
   function proposeMemory(text) {
     if (!canProposeMemory) return;
     chatCard = null;
@@ -450,7 +468,11 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: async (value, timeout) => {
+    const reply = await connection.request(value, timeout);
+    if (value.type === 'send' && value.id === selected) acknowledgeRequest(value.clientMessageId);
+    return reply;
+  }, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -759,6 +781,14 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   // Older Hosts send the machine list immediately before hello.
   let pendingNodes;
+  let acceptedRequest, lastAccepted, acceptanceTimer;
+  $: if (!clean || !connected) acceptedRequest = null;
+  function acknowledgeRequest(id) {
+    if (!clean || !connected || !id || id === lastAccepted) return;
+    lastAccepted = acceptedRequest = id;
+    clearTimeout(acceptanceTimer);
+    acceptanceTimer = setTimeout(() => { acceptedRequest = null; }, 4000);
+  }
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
@@ -770,6 +800,7 @@
         if (activeCall?.callId === msg.callId) memoryCard = msg;
       } else if (current?.secretary && (!activeCall || msg.type === 'ownerShortcut')) {
         chatCard = msg;
+        rememberCard(msg);
       }
       return;
     }
@@ -852,6 +883,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      restoreCard();
       geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
@@ -922,6 +954,7 @@
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
+      if (clean && m.kind === 'user') acknowledgeRequest(m.clientMessageId);
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -1329,7 +1362,9 @@
     ...voiceMessages.filter(item => item.id === selected && !item.speech),
     ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
   ];
-  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
+  $: messages = waitingForMode ? [] : clean ? withAcceptance(
+    cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
+    acceptedRequest, connected) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1424,6 +1459,7 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
+      clearTimeout(acceptanceTimer);
       showError();
       if (power) {
         power.invalidate();
@@ -1482,7 +1518,7 @@
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
-    request={value => connection.request(value)}
+    request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
     {assistantStatus}
@@ -1643,7 +1679,7 @@
             {#key chatCard}
               <OwnerCard bind:this={chatOwnerCard}
                 onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
-                close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
+                close={() => { rememberCard(null); chatCard = null; }} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />

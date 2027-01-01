@@ -172,6 +172,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
   ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
+  memoryRestore: (cmd,send) => ({card:sessions.facts.ownerMemory.restore(send,connections.get(send)!,cmd.token)}),
   memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
@@ -345,6 +346,7 @@ const server = Bun.serve({
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      sessions.facts.ownerMemory.disconnect(send,connections.get(send)!);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);

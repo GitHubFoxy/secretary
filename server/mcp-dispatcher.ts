@@ -517,12 +517,18 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
   ].filter(([name]) => (camera || name !== 'camera_frame') && (!remote || remoteTools.has(String(name)))).map(([name, description, properties, required, call]) => ({ name, description, inputSchema: { type: 'object', properties, required }, call }));
 }
 
+const memoryProposal = {
+  name:'memory_propose',
+  description:'Предложить только один явно запрошенный владельцем факт без сопутствующего контекста. Запись произойдёт только после подтверждения в карточке. Если неясно, что запомнить, сначала уточни.',
+  inputSchema:{type:'object',properties:{text:{type:'string',maxLength:300}},required:['text'],additionalProperties:false},
+};
+
 function schemas(tools: ReturnType<typeof toolDefinitions>) {
   return tools.map(({name, description, inputSchema}) => ({ name: String(name), description: String(description), inputSchema }));
 }
 
 export function toolsFor(isSecretary: boolean, harnesses: string[], replies = false) {
-  return [...schemas(toolDefinitions(isSecretary, harnesses, replies)), ...jobTools];
+  return [...schemas(toolDefinitions(isSecretary, harnesses, replies)), ...jobTools, ...(isSecretary ? [memoryProposal] : [])];
 }
 
 
@@ -595,11 +601,9 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
         return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);
       }});
     }
-    if (transport !== 'internal' && isSecretary && !sessions.voiceMcp && secretary.memoryOfferRequested) {
+    if (transport !== 'internal' && isSecretary && !sessions.voiceMcp) {
       tools.push({
-        name:'memory_propose',
-        description:'Предложить один факт по прямой просьбе владельца. Запись произойдёт только после подтверждения в карточке. Если неясно, что запомнить, сначала уточни.',
-        inputSchema:{type:'object',properties:{text:{type:'string',maxLength:300}},required:['text'],additionalProperties:false},
+        ...memoryProposal,
         call:async (_:ToolContext,args:Record<string,unknown>)=>{
           transport.reauthorize();
           if (Object.keys(args).length!==1) throw Error('Укажите только текст записи.');
