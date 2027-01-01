@@ -177,7 +177,7 @@
           }} />
         </label>
         <label class="flex items-center justify-between gap-3 rounded-xl border border-neutral-800 bg-neutral-900/50 px-3.5 py-3 text-sm text-neutral-100">
-          <span>Экспериментальный режим
+          <span>Мессенджер
             <span class="mt-1 block text-xs text-neutral-400">Скрывает Thinking в чате Secretary. Новый способ доставки ответов и уведомлений действует со следующего хода.</span>
           </span>
           <input type="checkbox" checked={experimentalMode} disabled={!connected} onclick={event => {
