@@ -2,6 +2,7 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
+import { assignmentDecision } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
@@ -362,7 +363,10 @@ export class MessageQueue {
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         if (item.isolated && !review) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);
         else {
-          if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) attest(this.db,item.text,cursors[i],item.id);
+          if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) {
+            attest(this.db,item.text,cursors[i],item.id);
+            assignmentDecision(this.db,item.text);
+          }
           const type = (events[i] as {type:string}).type;
           this.db.run('UPDATE request_steps SET input=?,turn_id=?,state=? WHERE id=?',
             [cursors[i],turnId ?? null,turnId ? 'accepted' : type==='cancelled' ? 'cancelled' : 'unknown',item.id]);

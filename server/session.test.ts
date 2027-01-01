@@ -4830,11 +4830,11 @@ test('Очередь предыдущей версии сохраняет ожи
   db.close();
 });
 
-import {reconcileAssignments,updateAssignment} from './assignment-watch';
+import {assignmentDecision,reconcileAssignments,updateAssignment} from './assignment-watch';
 
 async function delegatedWatch() {
   const env=setup();
-  const worker=await env.create();
+  const worker=await env.create({harness:"codex"});
   env.db.run("INSERT INTO request_steps(id,session,kind,state,created) VALUES(500,1,'request','silent',0)");
   env.sessions.sendToSpecialist(worker.id,'Проведи выпуск А',{delegated:true,parent:500});
   await tick();
@@ -4846,7 +4846,10 @@ async function delegatedWatch() {
 
 test('Сверка поручения после отката и двух запусков не повторяет команду',async()=>{
   const {db,calls,worker,step,sessions}=await delegatedWatch();
-  const checkpoint=writeEvent(db,worker.id,{type:'result',result:'снимок подготовлен'});
+  const checkpoint=crypto.randomUUID();
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry',checkpoint})).toThrow();
+  db.run("INSERT INTO async_jobs(id,owner,duration,created,state,finished,route,notified) VALUES (?,?,10,?,'completed',?,'{}',1)",[checkpoint,worker.id,Date.now(),Date.now()]);
+  db.run("INSERT INTO job_tests(id,file,code) VALUES (?,'test.ts',0)",[checkpoint]);
   updateAssignment(sessions,worker.id,{phase:'retry',checkpoint});
   calls[0].answer('NO_REPLY');
   await tick();
@@ -4857,6 +4860,9 @@ test('Сверка поручения после отката и двух зап
   await tick();
   expect(restored.calls).toHaveLength(1);
   const call=restored.calls[0];
+  expect(call.options.assignmentCheck).toBe(true);
+  expect(call.options.resumeId).toBeNull();
+  expect(call.options.mcpUrl).toBeUndefined();
   expect(call.text).toContain('№'+step);
   expect(call.text).toContain('точка: '+checkpoint);
   expect(call.text).not.toContain('Проведи выпуск А');
@@ -4867,6 +4873,7 @@ test('Сверка поручения после отката и двух зап
   restored.calls[1].start();
   restored.calls[1].answer('Принято');
   await tick();
+  db.run('UPDATE request_steps SET verified=1 WHERE id=500');
   reconcileAssignments(restored.sessions,now+1000000);
   await tick();
   expect(restored.calls).toHaveLength(2);
@@ -4881,7 +4888,7 @@ for (const phase of ['waiting','paused','blocked','stop','busy']) test('Свер
   for(const ms of [65000,4200000,8400000]) reconcileAssignments(sessions,Date.now()+ms);
   await tick();
   expect(calls).toHaveLength(1);
-  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[['blocked','busy'].includes(phase)?1:0]]);
+  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[phase==='blocked'?1:0]]);
   if(phase==='busy') calls[0].answer('NO_REPLY');
 });
 
@@ -4908,7 +4915,11 @@ test('Сверка поручения не дублирует разовое р�
   await tick();
   reconcileAssignments(restored.sessions,due+600000);
   await tick();
-  expect(restored.calls).toHaveLength(2);
+  expect(restored.calls).toHaveLength(3);
+  expect(restored.calls[2].text).toContain('Проверка поручения');
+  restored.calls[2].start();
+  restored.calls[2].answer('NO_REPLY');
+  await tick();
 });
 
 test('Сверка поручения заменяет штатное возобновление после потери исполнителя',async()=>{
@@ -4924,4 +4935,38 @@ test('Сверка поручения заменяет штатное возоб
   restored.calls[0].start();
   restored.calls[0].answer('NO_REPLY');
   await tick();
+});
+
+test('Сверка поручения ждёт решения и допускает только одно продолжение',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  updateAssignment(sessions,worker.id,{phase:'waiting'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const now=Date.now()+120000;
+  reconcileAssignments(sessions,now);
+  expect(calls).toHaveLength(1);
+  assignmentDecision(db,'Продолжить поручение №'+step);
+  reconcileAssignments(sessions,now);
+  reconcileAssignments(sessions,now+60000);
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения с блокером и расписанием даёт один статус и не повторяет запуск',async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Проверь установленную версию'});
+  await api.execute('assignment_status',{phase:'blocked'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  for(const time of [due,due+60000]){
+    sessions.schedules.tick(time);
+    reconcileAssignments(sessions,time);
+  }
+  expect(calls).toHaveLength(1);
+  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[1]]);
 });

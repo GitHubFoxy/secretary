@@ -1,4 +1,4 @@
-import { updateAssignment } from './assignment-watch';
+import { phases, updateAssignment } from './assignment-watch';
 import { ReportRoute } from './queue';
 import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
@@ -84,10 +84,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       async ({ sessions, callerId, allowed }: ToolContext, args: any) => {
         const target = args.session_id ?? callerId;
         if (!allowed.includes(target)) throw new Error('Нет доступа к Session');
-        const item = sessions.get(callerId).acceptedItem;
-        const resume = target === callerId && args.at && item?.route === ReportRoute.Secretary;
+        const resume = target===callerId && args.at ? sessions.get(callerId).delegatedSource : undefined;
         return sessions.schedules.add(target, args.message, args.cron, args.at, Date.now(),
-          resume ? ReportRoute.Secretary : ReportRoute.Parent, resume ? item.id : undefined);
+          resume ? ReportRoute.Secretary : ReportRoute.Parent, resume);
       },
     ],
     ['schedule_list', 'Показать доступные расписания.', {}, [],
@@ -584,8 +583,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
         (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
       if (!isSecretary) tools.push({
         name:'assignment_status',
-        description:'Сохрани состояние текущего поручения перед завершением хода. checkpoint — номер события проверки в своей сессии. retry — нужна безопасная сверка, waiting — требуется решение, paused — ручная пауза, blocked — продолжить невозможно, review — передай итог на проверку Secretary.',
-        inputSchema:{type:'object',properties:{phase:{type:'string',enum:['retry','waiting','paused','blocked','review']},checkpoint:{type:'integer'}},required:['phase']},
+        description:'Сохрани состояние текущего поручения перед завершением хода. checkpoint — UUID успешного job_start с тестом этого поручения. retry — нужна безопасная сверка, waiting — требуется решение, paused — ручная пауза, blocked — продолжить невозможно, review — передай итог на проверку Secretary.',
+        inputSchema:{type:'object',properties:{phase:{type:'string',enum:phases},checkpoint:{type:'string'}},required:['phase']},
         call:async (_:ToolContext,args:Record<string,unknown>)=>{
           transport.reauthorize();
           return updateAssignment(sessions,callerId,args);
