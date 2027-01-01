@@ -1,9 +1,13 @@
+import { openConnect } from './connect';
 import { Database } from 'bun:sqlite';
 import { randomBytes, randomInt, createHash } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+export const sessionCookie = (token:string) =>
+  `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
 
 export function openAuth(folder: string) {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -23,6 +27,11 @@ export function openAuth(folder: string) {
     })();
     return `${code.slice(0, 4)}-${code.slice(4)}`;
   }
+  function issue() {
+    const token = randomBytes(32).toString('hex');
+    db.run('INSERT INTO devices VALUES (?)', [hash(token)]);
+    return token;
+  }
   function pair(input: string, client: string) {
     const code = input.toUpperCase().replaceAll('-', '').trim();
     return db.transaction(() => {
@@ -34,9 +43,7 @@ export function openAuth(folder: string) {
       if (!/^[A-Z2-9]{8}$/.test(code)) return null;
       const result = db.query('DELETE FROM pairing WHERE code = ? AND expires > ?').run(hash(code), Date.now());
       if (!result.changes) return null;
-      const token = randomBytes(32).toString('hex');
-      db.run('INSERT INTO devices VALUES (?)', [hash(token)]);
-      return token;
+      return issue();
     })();
   }
   function identity(request: Request) {
@@ -49,7 +56,8 @@ export function openAuth(folder: string) {
     const row=db.query('SELECT rowid AS id FROM devices WHERE token = ?').get(hash(token)) as {id:number}|null;
     return row ? 'device-'+row.id : undefined;
   }
-  return {identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
+  const connect = openConnect(db, identity, () => sessionCookie(issue()));
+  return {connect, identity, createCode, pair, pairedDevice, authorized:(request:Request)=>!!pairedDevice(request)};
 }
 
 let defaultAuth: ReturnType<typeof openAuth> | undefined;

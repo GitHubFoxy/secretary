@@ -232,6 +232,9 @@
               <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
                 class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
             </label>
+            {#if Capacitor.isNativePlatform() && location.protocol === 'https:'}
+              {@render row('Secretary Connect', 'Подтверждение входа на другом устройстве', () => location.assign('/connect?login'))}
+            {/if}
             {#if phone}
               {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => (screen = 'phone'))}
             {/if}

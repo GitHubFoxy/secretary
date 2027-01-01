@@ -19,7 +19,7 @@ import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
-import { openAuth } from './auth';
+import { openAuth, sessionCookie } from './auth';
 import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
@@ -384,6 +384,14 @@ function handleRequest(request: Request, server: any) {
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')
       return new Response(Bun.file(`${webDir}/public${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
+    if (url.pathname === '/api/connect') return auth.connect(request, server.requestIP(request)?.address ?? 'unknown');
+    if (request.method === 'GET' && (url.pathname === '/connect' || url.pathname === '/connect.js')) {
+      const script = url.pathname.endsWith('.js');
+      return new Response(Bun.file(`${webDir}/public/connect.${script ? 'js' : 'html'}`), {headers:{
+        'Content-Type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+        'Cache-Control':'no-store',
+      }});
+    }
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.
@@ -391,7 +399,7 @@ function handleRequest(request: Request, server: any) {
       return request.formData().then(form => {
         const token = auth.pair(String(form.get('code') || ''), server.requestIP(request)?.address ?? 'unknown');
         if (!token) return new Response('Неверный или просроченный код.', { status: 401 });
-        const cookie = `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
+        const cookie = sessionCookie(token);
         if (request.headers.get('accept')?.includes('application/json'))
           return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
         return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
