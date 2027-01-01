@@ -5124,3 +5124,28 @@ for (const cancel of [true,false]) test('Сверка поручения при 
     await tick();
   }
 });
+
+test('Сверка поручения при передаче закрывает расписание прежнего исполнителя до отмены',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Старое продолжение'});
+  calls[0].answer('Нужен другой исполнитель');
+  await tick();
+  calls[1].start();
+  sessions.sendToSpecialist(next.id,'Проверь на стенде',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  sessions.schedules.tick(due);
+  expect(calls).toHaveLength(3);
+  calls[2].start();
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[0]]);
+  assignmentDecision(db,'Отменить поручение №'+step);
+  calls[1].answer('NO_REPLY');
+  calls[2].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  restored.sessions.schedules.tick(due+1);
+  reconcileAssignments(restored.sessions,due+600000);
+  expect(restored.calls).toHaveLength(0);
+});

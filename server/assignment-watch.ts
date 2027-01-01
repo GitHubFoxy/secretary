@@ -27,7 +27,7 @@ export function prepareWatch(db:Database) {
         SELECT task,parent,-task,${SECRETARY_ID},due FROM lost_assignments`);
       db.run('DROP TABLE lost_assignments');
     }
-    for (const name of ['accept','resume','stop','forget','finished','hold','schedule','lost']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
+    for (const name of ['accept','resume','stop','forget','finished','hold','schedule','lost','advance','close']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
     db.run(`CREATE TRIGGER watch_accept AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='send' AND NEW.state='accepted' AND OLD.state='queued'
       BEGIN
@@ -44,12 +44,20 @@ export function prepareWatch(db:Database) {
       END`);
     db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
-        UPDATE schedules SET continuation=NEW.id WHERE continuation=NEW.parent AND session_id=NEW.session;
         UPDATE assignment_watch SET step=NEW.id,
           phase=CASE WHEN phase IN ('retry','review') THEN 'open' ELSE phase END,
           due=unixepoch()*1000+${delays[0]}
         WHERE step=NEW.parent AND owner=NEW.session;
       END`);
+    db.run(`CREATE TRIGGER watch_advance AFTER UPDATE OF step ON assignment_watch
+      WHEN OLD.step!=NEW.step BEGIN
+        UPDATE schedules SET continuation=NEW.step WHERE continuation=OLD.step
+          AND NEW.owner=OLD.owner AND EXISTS(SELECT 1 FROM request_steps WHERE id=NEW.step AND kind='resume');
+        DELETE FROM schedules WHERE continuation=OLD.step;
+      END`);
+    db.run(`CREATE TRIGGER watch_close AFTER DELETE ON assignment_watch BEGIN
+      DELETE FROM schedules WHERE continuation=OLD.step;
+    END`);
     db.run(`CREATE TRIGGER watch_stop AFTER UPDATE OF status ON sessions
       WHEN NEW.status='stopped' BEGIN DELETE FROM assignment_watch WHERE owner=NEW.id; END`);
     db.run(`CREATE TRIGGER watch_lost BEFORE DELETE ON sessions BEGIN
@@ -133,7 +141,7 @@ export function canDispatch(db:Database,owner:number,task:number,message:number)
 export function checkEvidence(db:Database,owner:number,step:number,after:number) {
   const row=db.query<{json:string|null;file:string|null},[number,number,number]>(`
     SELECT e.json,t.file FROM assignment_watch w
-    JOIN request_steps original ON original.id=w.task
+    JOIN request_steps original ON original.id=w.step
     LEFT JOIN events e ON e.rowid=original.result AND e.session_id=w.owner AND e.rowid>?
     LEFT JOIN job_tests t ON t.id=w.checkpoint AND t.code=0
     WHERE w.owner=? AND w.task=?`).get(after,owner,step);
