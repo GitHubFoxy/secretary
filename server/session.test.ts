@@ -1917,7 +1917,7 @@ test('служебные события, прерванные ходы и NO_REP
   expect(sessions.chatHistory(1, 50).filter(m => m.kind === 'agent')).toEqual([]);
 });
 
-test('автоматическое продолжение после сбоя помнит доставку, новый вопрос разрешает тот же ответ', async () => {
+test('после подтверждённого ответа рестарт не запускает ход, новый вопрос разрешает тот же ответ', async () => {
   const { sessions, db, calls } = setup();
   sessions.setExperimentalMode(true);
   sessions.get(1).send('вопрос');
@@ -1925,16 +1925,13 @@ test('автоматическое продолжение после сбоя п
   sessions.get(1).replyToUser('Да');
   const restored = setup(db);
   restored.sessions.resumePending();
-  restored.calls[0].start();
-  const main = restored.sessions.get(1);
-  main.replyToUser('Да');
-  restored.calls[0].answer('итог');
-  await tick();
+  expect(restored.calls).toHaveLength(0);
+  const main=restored.sessions.get(1);
   expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
   main.send('ещё вопрос');
-  restored.calls[1].start();
+  restored.calls[0].start();
   main.replyToUser('Да');
-  restored.calls[1].answer('Да');
+  restored.calls[0].answer('Да');
   await tick();
   expect(restored.published.filter(e => e.type === 'secretary_reply')).toEqual([{type:'secretary_reply', replySource:'tool', text:'Да', cursor:expect.any(Number)}]);
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(2);
@@ -2034,10 +2031,11 @@ test('ошибка журнала откатывает ответ MCP, повт�
   main.send('вопрос');
   calls[0].start();
   db.exec("CREATE TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
-  expect(() => main.replyToUser('Ответ')).toThrow('disk');
+  expect(main.replyToUser('Ответ')).toMatchObject({delivered:false});
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toEqual([]);
   db.exec('DROP TRIGGER broken');
-  main.replyToUser('Ответ');
+  expect(main.replyToUser('Ответ').delivered).toBeFalse();
+  await Bun.sleep(650);
   calls[0].answer('NO_REPLY');
   await tick();
   expect(chatPage(db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
@@ -2051,6 +2049,7 @@ test.each(['claude', 'codex'])('смена режима и перезапуск 
     const {db, sessions, calls} = setup(openDatabase(file));
     sessions.setExperimentalMode(true);
     const main = sessions.get(1);
+    await sessions.configure(1,{harness,model:'example'});
     main.send('проверь');
     calls[0].start();
     main.replyToUser('Готово');
@@ -2060,21 +2059,14 @@ test.each(['claude', 'codex'])('смена режима и перезапуск 
 
     const next = setup(openDatabase(file));
     next.sessions.resumePending();
-    next.calls[0].start();
-    expect(next.calls[0].options.experimentalMode).toBe(false);
-    if (harness === 'codex') {
-      next.calls[0].options.onEvent(codexMessage('Готово', 'commentary'));
-      next.calls[0].options.onEvent(codexMessage('Готово', 'final_answer'));
-      next.calls[0].end(true);
-    } else next.calls[0].answer('Готово');
-    await tick();
+    expect(next.calls).toHaveLength(0);
     expect(next.published.filter(e => e.type === 'secretary_reply')).toEqual([]);
     expect(replies(next.db, 0).items).toHaveLength(1);
     expect(chatPage(next.db, 1).messages.filter(m => m.kind === 'agent')).toHaveLength(1);
 
     next.sessions.get(1).send('проверь ещё раз');
-    next.calls[1].start();
-    next.calls[1].answer('Готово');
+    next.calls[0].start();
+    next.calls[0].answer('Готово');
     await tick();
     expect(replies(next.db, 0).items).toHaveLength(2);
     next.db.close();
@@ -4558,7 +4550,7 @@ test('Чистый чат — адресный ответ, вложение и �
   calls[1].start();
   calls[1].answer('внутренний текст');
   await tick();
-  expect(page().at(-1)).toMatchObject({kind:'error',text:'Ответ не отправлен в чат'});
+  expect(page().at(-1)).toMatchObject({kind:'user',text:'Второй вопрос'});
   expect(JSON.stringify(page())).not.toContain('внутренний текст');
   db.close();
 });
@@ -4594,7 +4586,7 @@ test('Чистый чат — изолированное поручение с U
   db.close();
 });
 
-test('Чистый чат — два сбоя после приёма и пустой ответ имеют отдельные статусы', async () => {
+test('Чистый чат — два сбоя после приёма имеют статусы, NO_REPLY остаётся тихим', async () => {
   const {db,sessions,calls,published} = setup();
   sessions.setExperimentalMode(true);
   const main = sessions.get(1);
@@ -4611,9 +4603,9 @@ test('Чистый чат — два сбоя после приёма и пус�
       await tick();
     }
     const statuses=chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='error');
-    expect(statuses.map(m=>m.clientMessageIds)).toEqual(ids.map(id=>[id]));
-    expect(statuses.map(m=>m.text)).toEqual(['Не удалось получить ответ','Не удалось получить ответ','Ответ не отправлен в чат']);
-    expect(published.filter(e=>e.type==='owner_response_status').map(e=>e.clientMessageIds)).toEqual(ids.map(id=>[id]));
+    expect(statuses.map(m=>m.clientMessageIds)).toEqual(ids.slice(0,2).map(id=>[id]));
+    expect(statuses.map(m=>m.text)).toEqual(['Не удалось получить ответ','Не удалось получить ответ']);
+    expect(published.filter(e=>e.type==='owner_response_status').map(e=>e.clientMessageIds)).toEqual(ids.slice(0,2).map(id=>[id]));
     expect(chatPage(db,1).messages.some(m=>m.text==='Не удалось получить ответ')).toBe(false);
   } finally {db.close()}
 });
@@ -4699,7 +4691,7 @@ for (const outcome of ['crash','empty','fallback']) test('Чистый чат �
     ack.resolve('accepted');
     await tick();
     const statuses=chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='error');
-    expect(statuses.map(m=>m.clientMessageIds)).toEqual([ids.slice(0,3)]);
+    expect(statuses.map(m=>m.clientMessageIds)).toEqual(outcome==='crash' ? [ids.slice(0,3)] : []);
     expect(received).toHaveLength(2);
     if(calls[1]){calls[1].start();main.replyToUser('Ответ');calls[1].answer('итог');await tick()}
   } finally {db.close()}
@@ -4737,4 +4729,103 @@ for (const stage of ['waiting','dispatched','accepted'] as const) test('Чист
   expect(JSON.stringify(s.events())).not.toContain('поздний ответ A');
   expect(JSON.stringify(s.events())).toContain('ответ B');
   expect(pending(db)).toBe(0);
+});
+
+test('Чистый чат — делегирование с NO_REPLY и старые служебные статусы не становятся ошибками',async()=>{
+  const {db,sessions,calls,published}=setup();
+  sessions.setExperimentalMode(true);
+  const main=sessions.get(1),id=crypto.randomUUID();
+  main.send('Проверь',[],false,false,undefined,[],id,undefined,false,true);
+  calls[0].start();
+  main.beginDelegation();
+  main.delegationRecorder()!(2,'dispatching',9778);
+  calls[0].answer('NO_REPLY');
+  await tick();
+  expect(published.some(e=>e.type==='owner_response_status')).toBeFalse();
+  writeEvent(db,1,{type:'owner_response_status',clientMessageIds:[id],failed:false});
+  writeEvent(db,1,{type:'owner_reply',replySource:'fallback',text:'внутренний итог',clientMessageIds:[id]});
+  expect(chatPage(db,1,undefined,undefined,true).messages.map(m=>m.text)).toEqual(['Проверь']);
+  db.close();
+});
+
+for (const restart of [false,true]) test('Явный ответ восстанавливается без запуска команды, рестарт '+restart,async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'owner-retry-')),file=join(dir,'db');
+  const first=setup(openDatabase(file));
+  let {db,sessions,calls}=first;
+  try {
+    sessions.setExperimentalMode(true);
+    const main=sessions.get(1);
+    main.send('Выполни один раз');
+    calls[0].start();
+    db.exec("CREATE TRIGGER broken BEFORE INSERT ON secretary_replies BEGIN SELECT RAISE(FAIL,'disk'); END");
+    const result=main.replyToUser('Готово');
+    expect(result.delivered).toBeFalse();
+    expect(replies(db,0).items).toHaveLength(0);
+    db.exec('DROP TRIGGER broken');
+    if(restart) {
+      db.close();
+      ({db,sessions,calls}=setup(openDatabase(file)));
+      sessions.resumePending();
+      const retry=db.query('SELECT deadline FROM owner_reply_retry').get() as {deadline:number}|null;
+      if(retry && Date.now()<retry.deadline) expect(replies(db,0).items).toHaveLength(0);
+      await Bun.sleep(650);
+      expect(calls).toHaveLength(0);
+    } else {
+      await Bun.sleep(650);
+      expect(calls).toHaveLength(1);
+      expect(replies(db,0).items).toHaveLength(1);
+      // The response to the first MCP call was lost; replay only its explicit text.
+      expect(main.replyToUser('Готово')).toEqual({delivered:true});
+      calls[0].answer('NO_REPLY');
+      await tick();
+    }
+    const items=replies(db,0).items;
+    expect(items.map(i=>i.text)).toEqual(['Готово']);
+    expect(db.query('SELECT id,cursor,text FROM owner_reply_outbox').all()).toEqual([{id:result.replyId,cursor:items[0].cursor,text:null}]);
+    expect(chatPage(db,1,undefined,undefined,true).messages.filter(m=>m.kind==='agent').map(m=>m.text)).toEqual(['Готово']);
+  } finally {db.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('Сбой первой записи, второй ответ и поздний ACK уточнения не ускоряют повтор и не перезапускают команду',async()=>{
+  const {db,sessions,calls}=setup();
+  sessions.setExperimentalMode(true);
+  const main=sessions.get(1);
+  const send=(text:string)=>main.send(text,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  send('Задача');
+  calls[0].start();
+  const ack=Promise.withResolvers<'accepted'>();
+  calls[0].options.onSteer!(async(_,dispatch)=>{dispatch();return ack.promise});
+  send('Уточнение');
+  await tick();
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON owner_reply_outbox BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(main.replyToUser('Готово').delivered).toBeFalse();
+  db.exec('DROP TRIGGER broken');
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON owner_reply_intents BEGIN SELECT RAISE(FAIL,'disk'); END");
+  expect(main.replyToUser('Подробности').delivered).toBeFalse();
+  expect(main.replyToUser('Готово').delivered).toBeFalse();
+  db.exec('DROP TRIGGER broken');
+  expect(replies(db,0).items).toHaveLength(0);
+  await Bun.sleep(650);
+  expect(replies(db,0).items.map(m=>m.text)).toEqual(['Готово','Подробности']);
+  ack.resolve('accepted');
+  await tick();
+  expect(history(main)).toEqual(['user Задача','user Уточнение']);
+  const next=setup(db);
+  next.sessions.resumePending();
+  await tick();
+  expect(next.calls).toHaveLength(0);
+  expect(replies(db,0).items).toHaveLength(2);
+  db.close();
+});
+
+test('Очередь предыдущей версии сохраняет ожидающие ответы при добавлении порядка',async()=>{
+  const db=openDatabase(':memory:');
+  db.exec(`CREATE TABLE owner_reply_outbox(id TEXT PRIMARY KEY, running INTEGER, text TEXT, cursor INTEGER UNIQUE);
+    CREATE TABLE owner_reply_intents(id TEXT PRIMARY KEY, running INTEGER, text TEXT NOT NULL);
+    INSERT INTO owner_reply_outbox VALUES('a',1,'Первый',NULL),('b',1,'Второй',NULL);
+    INSERT INTO owner_reply_intents VALUES('c',1,'Третий');`);
+  setup(db);
+  await tick();
+  expect(replies(db,0).items.map(m=>m.text)).toEqual(['Первый','Второй','Третий']);
+  db.close();
 });

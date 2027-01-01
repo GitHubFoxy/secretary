@@ -1,3 +1,4 @@
+import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
@@ -91,7 +92,7 @@ type ActiveTurn = {
   userInterrupt?: { requestId?: string; keepInput?: boolean };
   todoKey?: string;
   context?: TurnContext;
-  replies?: { token: string; sent: Set<string>; pending?: string };
+  replies?: { token: string; sent: Set<string>; pending?: string; queued?:boolean };
   reportId?: string;
   evidence?: number;
   ownerEvidence?: {cursor:number; text:string};
@@ -368,6 +369,15 @@ export class Session {
   get frameToken() { return this.turn?.frameToken; }
   get replyToken() { return this.turn?.replies?.token; }
 
+  private outbox?:OwnerReplyOutbox;
+  get ownerReplies() {
+    if(this.id!==SECRETARY_ID) throw Error('Только для Secretary');
+    return this.outbox ??= new OwnerReplyOutbox(this.db,({event,cursor,batch})=>{
+      this.publish(event,cursor);
+      this.onReplies?.(batch);
+    });
+  }
+
   replyToUser(input: unknown, extraFields = false) {
     const turn = this.turn;
     if (this.id !== SECRETARY_ID || !turn?.replies || turn.delivery !== 'accepted' ||
@@ -376,6 +386,14 @@ export class Session {
     if (extraFields) throw new Error('Допустимо только поле text');
     if (!text) throw new Error('Нужен содержательный ответ');
     if (repeatedIntro(turn, text) || turn.replies.sent.has(text)) return { delivered: true };
+    if (!turn.voice) {
+      const result=this.ownerReplies.send(turn.items[0].id,text,this.runningSince);
+      if(result.cursor!=null) {
+        turn.ownerEvidence={cursor:result.cursor,text};
+        turn.replies.sent.add(text);
+      } else turn.replies.queued=true;
+      return result.delivered ? {delivered:true} : result;
+    }
     turn.replies.pending = text;
     this.commitOwnerReply(turn, text, 'tool');
     return { delivered: true };
@@ -892,6 +910,10 @@ export class Session {
         writeEvent(this.db,this.id,{type:'substitute_interrupted',queueId:accepted.substitute_id});
         return;
       }
+      if (this.id===SECRETARY_ID && this.db.query(`WITH active AS (
+        SELECT rowid AS id FROM events WHERE session_id=? AND json_extract(json,'$.type')='status' ORDER BY rowid DESC LIMIT 1
+      ) SELECT 1 FROM active WHERE EXISTS (SELECT 1 FROM owner_reply_outbox WHERE running=active.id)
+        OR EXISTS (SELECT 1 FROM owner_reply_intents WHERE running=active.id)`).get(this.id)) return;
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();
@@ -1388,7 +1410,7 @@ export class Session {
         if (replies && (completed || codexFinal) && turn.delivery === 'accepted' &&
             !turn.interrupt.signal.aborted && !turn.stop.signal.aborted) {
           if (replies.pending) this.replyToUser(replies.pending);
-          else if (!replies.sent.size && turn.answer && !repeatedIntro(turn, turn.answer)) {
+          else if (!replies.queued && !replies.sent.size && turn.answer && !repeatedIntro(turn, turn.answer)) {
             // The final can race a dispatched clarification's acknowledgement.
             await turn.inbox.close();
             if (!turn.interrupt.signal.aborted && !turn.stop.signal.aborted && !replies.sent.size)
@@ -1460,7 +1482,7 @@ export class Session {
         !turn.userInterrupt && !turn.stop.signal.aborted && !turn.interrupt.signal.aborted) {
       const failed = !completed || turn.terminalFailure || awaitingCodexEnd || turn.limit;
       const ids = turn.inbox.ownerMessageIds;
-      if (ids.length && !turn.replies.sent.size && (failed || !turn.ownerFiles))
+      if (ids.length && failed && !turn.replies.queued && !turn.replies.sent.size)
         this.emit({type:'owner_response_status', clientMessageIds:ids, failed:!!failed});
     }
     try {
