@@ -1,6 +1,10 @@
 import { resourceFailure } from './resources';
 import { workerReport } from './worker-notice.js';
 import { nodeImageError } from './attachment-limits.js';
+import type { VoiceActions } from './voice-knowledge';
+import { DeviceActions } from './device-actions';
+import { fastEnabled } from './fast-setting';
+import { knowledgeHint, knowledgeReply } from './knowledge';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -95,6 +99,10 @@ type ActiveTurn = {
 
 // Этот отказ возникает только после проверки повтора, до записи сообщения.
 export class NodeImagesRejected extends Error {}
+// A voice note with a typed caption is a compound request. Keep it intact.
+function knowledgeInput(text:string) {
+  return /^\[Голосовое [0-9]+:[0-5][0-9]\] ([^\r\n]+)$/u.exec(text)?.[1] ?? text;
+}
 type AndroidGrant = ((turn:AbortSignal | undefined) => void) & {frames?:boolean};
 
 export class Session {
@@ -148,6 +156,9 @@ export class Session {
   readonly queue: MessageQueue;
   private example?: import('./text-learning').Example;
   private controls = new WeakMap<Message,string>();
+  private ordinaryStreams = new WeakSet<object>();
+  private knowledgeClients = new WeakMap<object,string>();
+  clearKnowledgeContext() { this.knowledgeClients = new WeakMap(); }
   private suggestionPeers = new WeakMap<Message, import('./owner-memory').Peer>();
   private memoryOffers = new WeakMap<Message, import('./owner-memory').Peer>();
   private direct = new WeakMap<Message, AndroidGrant | undefined>();
@@ -175,6 +186,8 @@ export class Session {
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
     private nodeImageLimit: () => number | undefined = () => undefined,
+    private readonly devices?:DeviceActions,
+    private readonly deviceAccess:(peer:object)=>boolean=()=>true,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => {
       // Consent can arrive while a clarification is waiting for its receipt.
@@ -484,6 +497,7 @@ export class Session {
     const result: { queueId: number; text: unknown }[] = [];
     for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'asc', excludeSummaryPilot: true })) {
       const event = parseEventRow(row);
+      if (event.knowledge != null) continue;
       if (this.id !== SECRETARY_ID && event.personalChat !== this.personalChat) continue;
       if (event.type !== 'user' || !(event.plainMessage === 1 || event.plainMessage === true)) continue;
       if (event.queueId === null || event.queueId === undefined) continue;
@@ -498,6 +512,7 @@ export class Session {
     const result: unknown[] = [];
     for (const row of eventRows(this.db, this.id, { afterRowid: after, order: 'desc', excludeSummaryPilot: true })) {
       const event = parseEventRow(row);
+      if (event.knowledge != null) continue;
       if (this.id !== SECRETARY_ID && event?.personalChat !== personal) continue;
       result.push(event);
       if (result.length >= limit) break;
@@ -621,6 +636,104 @@ export class Session {
     return { queueId, delivery } as const;
   }
 
+  private knowledgeClient(peer?:object) {
+    if (!peer) return crypto.randomUUID();
+    let client = this.knowledgeClients.get(peer);
+    if (!client) this.knowledgeClients.set(peer,client=crypto.randomUUID());
+    return client;
+  }
+
+
+  private actionLifetime=new AbortController();
+  cancelDevices(peer?:object) {
+    if(!peer) {
+      this.actionLifetime.abort();
+      this.actionLifetime=new AbortController();
+    }
+    this.devices?.cancel(peer);
+  }
+
+  // Reserve the existing delivery ID before any asynchronous work. A lost
+  // acknowledgement must never recreate an action, even after a restart.
+  private deviceAction(peer:import('./owner-memory').Peer,text:string,id:string,
+    receipt:Extract<ReturnType<typeof prepareReceipt>,{replay:false}>,callId?:string,voice?:VoiceActions,draftId?:string) {
+    if (!this.devices || this.id!==SECRETARY_ID || this.row.node_id!==null || !fastEnabled(this.db)) return false;
+    if(memoryRequest(text)) return false;
+    const request=this.devices.parse(callId ? text : knowledgeInput(text),peer,callId,voice?.interrupted);
+    if (!request) return false;
+    const input={type:'user',knowledge:true,clientMessageId:id,callId,message:{role:'user',content:text}};
+    const {cursor,cleared}=this.db.transaction(()=>{
+      receipt.commit(null);
+      this.db.run('CREATE TABLE IF NOT EXISTS pending_device_actions(id TEXT PRIMARY KEY,call_id TEXT)');
+      this.db.run('INSERT INTO pending_device_actions VALUES (?,?)',[id,callId??null]);
+      const cleared=draftId ? acceptDraft(this.db,this.id,draftId) : undefined;
+      return {cursor:writeEvent(this.db,this.id,input),cleared};
+    })();
+    this.facts.ownerMemory.rememberInput(peer,'');
+    const lifetime=this.actionLifetime.signal;
+    const authorized=()=>!lifetime.aborted && this.deviceAccess(peer) && !this.deleted && !this.revoked && !this.cancelled() && fastEnabled(this.db) &&
+      (!voice || (!voice.signal.aborted && voice.active()));
+    voice?.pending?.();
+    const result=this.devices.execute(request,peer,authorized,voice?.signal,callId);
+    if(cleared) this.publish({type:'draftChanged',...cleared});
+    this.publish(input,cursor);
+    void result.then(text=>{
+      const event={type:'owner_reply',text,knowledge:true,callId,actionId:id};
+      const {cursor,batch}=this.db.transaction(()=>{
+        const cursor=writeEvent(this.db,this.id,event);
+        this.db.run('DELETE FROM pending_device_actions WHERE id=?',[id]);
+        const batch=callId ? undefined : flushReplies(this.db,{cursor,sessionId:this.id,seen:false});
+        return {cursor,batch};
+      })();
+      this.publish(event,cursor);
+      if(batch) this.onReplies?.(batch);
+      if(voice && authorized()) voice.reply(text,lifetime);
+      else voice?.end?.();
+    }).catch(()=>{
+      voice?.end?.();
+      console.error('Не удалось сохранить результат управления устройствами');
+    });
+    return true;
+  }
+
+  callKnowledge(stream:{peer:import('./owner-memory').Peer},callId:string,clientMessageId:string,text:string,actions?:VoiceActions) {
+    this.requireAccess();
+    if (this.deleted || this.id!==SECRETARY_ID) return '';
+    if (!text.trim()) {
+      this.knowledgeClients.delete(stream);
+      this.facts.ownerMemory.rememberInput(stream.peer,'');
+      return '';
+    }
+    const receipt = prepareReceipt(this.db,this.id,clientMessageId,messageDigest(text,[],[],false,true,callId));
+    if (receipt.replay) return '';
+    if (actions && this.deviceAction(stream.peer,text,clientMessageId,receipt,callId,actions)) {
+      this.knowledgeClients.delete(stream);
+      return '';
+    }
+    const saved = this.db.transaction(()=>{
+      const answer = this.row.node_id===null && !this.turn && !this.queue.length &&
+        knowledgeReply(this.db,text,Date.now(),this.knowledgeClient(stream),callId,this.ordinaryStreams.has(stream));
+      if (!answer) {
+        // Cascade can answer directly without Session.send or a new chat event.
+        // Leave an explicit memory command for the authorized preview in send.
+        if (!memoryRequest(text)) this.facts.ownerMemory.rememberInput(stream.peer,'');
+        this.ordinaryStreams.add(stream);
+        return null;
+      }
+      receipt.commit(null);
+      const events = [
+        {type:'user',callId,clientMessageId,knowledge:true,message:{role:'user',content:text}},
+        {type:'owner_reply',callId,...answer},
+      ].map(event=>({event,cursor:writeEvent(this.db,this.id,event)}));
+      return {events,text:answer.text};
+    })();
+    if (!saved) return saved;
+    this.ordinaryStreams.delete(stream);
+    this.facts.ownerMemory.rememberInput(stream.peer,'');
+    for (const {event,cursor} of saved.events) this.publish(event,cursor);
+    return saved.text;
+  }
+
   sendDelegated(text: string, mode: DeliveryMode, identity?: string | Creation, delegated = false, independentVoice = false, parent?:Assignment,returnVoice?:(text:string)=>void) {
     this.requireAccess();
     const creation = typeof identity === 'object' ? identity : undefined;
@@ -703,30 +816,57 @@ export class Session {
     let cleared: ReturnType<typeof acceptDraft>;
     if (this.id === SECRETARY_ID && !resetContext && !control && !correction && (ownerInput || dictation) && typeof clientMessageId === 'string' && digest && !images.length && !files.length) {
       const target=speechTarget as import('./queue').SpeechTarget | undefined;
+      if(direct && (!mode || chatSteer) && typeof ownerInput==='object') {
+        const legacy:VoiceActions|undefined=voice && callId && target?.signal && !target.localReply ? {
+          signal:target.signal,active:()=>!target.signal!.aborted,
+          reply:(text,lifetime)=>{
+            const signal=AbortSignal.any([target.signal!,lifetime!]);
+            const output=Object.assign((message:object)=>target(message),{owner:direct,signal});
+            this.publish({type:'speech_start',speechTarget:output,localOnly:true});
+            this.publish({type:'speech_event',event:{type:'owner_reply',text,callId}});
+            this.publish({type:'speech_end',interrupted:false});
+          }
+        } : undefined;
+        if((!voice && !callId || legacy) &&
+          this.deviceAction(direct,text,clientMessageId,receipt!,callId,legacy,ownerInput.draftId)) return;
+      }
       const shortcut=direct && ownerShortcut(text);
       if (shortcut) this.facts.ownerMemory.rememberInput(direct!, '');
       const card=shortcut ? {message:'Показываю кнопку «'+shortcut.label+'».'} : direct && this.facts.ownerMemory.preview(direct,text,callId,message=>{
         this.emit({type:'owner_reply',service:true,text:message,callId});
         target?.localReply?.(message);
       },target?.signal);
+      const legacyCall = !!callId && voice && !!target?.signal && !target.localReply && !target.signal.aborted;
+      let batch: ReturnType<typeof flushReplies> | undefined;
       const events = this.db.transaction(() => {
-        const answer = card?.message ?? geoRequest(this.db, clientMessageId, text);
+        const local = card?.message ?? geoRequest(this.db, clientMessageId, text);
+        const fast = !local && !this.turn && !this.queue.length && ((!voice && !callId) || legacyCall) && !parent &&
+          !delegated && !immediate && !independentVoice && !mode && this.row.node_id === null
+          ? knowledgeReply(this.db,knowledgeInput(text),Date.now(),this.knowledgeClient(peer),callId) : undefined;
+        const answer = local ?? fast?.text;
         if (!answer) return;
         receipt!.commit(null);
         if (typeof ownerInput === 'object' && ownerInput.draftId) cleared = acceptDraft(this.db, this.id, ownerInput.draftId);
-        return [
-          { type:'user', message:{role:'user',content:card && !shortcut ? 'Личная память' : text}, clientMessageId, callId },
-          ...(!card ? [{ type:'owner_reply', service:true, text:answer, callId }] : []),
+        const saved = [
+          { type:'user', ...(fast && {knowledge:true}), message:{role:'user',content:card && !shortcut ? 'Личная память' : text}, clientMessageId, callId },
+          ...(!card ? [{ type:'owner_reply', text:answer, callId, ...(fast ? {knowledge:fast.knowledge} : {service:true}) }] : []),
         ].map(event => ({event,cursor:writeEvent(this.db, this.id, event)}));
+        if (fast && !callId) batch = flushReplies(this.db,{cursor:saved[1].cursor,sessionId:this.id,seen:false});
+        return saved;
       })();
       if (events) {
         if (ownerInput && !voice && !callId) this.revokeAndroidAccess();
         if (cleared) this.publish({type:'draftChanged', ...cleared});
         for (const {event,cursor} of events) this.publish(event,cursor);
+        if (batch) this.onReplies?.(batch);
         if(shortcut) direct!({type:'ownerShortcut',callId,...shortcut});
         else if(card) direct!({type:'ownerMemory',callId,...card});
         else if(peer) this.facts.ownerMemory.rememberInput(peer,'');
-        if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
+        if (legacyCall && events[1]?.event.knowledge) {
+          this.publish({type:'speech_start',speechTarget:target,localOnly:true});
+          this.publish({type:'speech_event',event:events[1].event});
+          this.publish({type:'speech_end',interrupted:false});
+        } else if (voice) target?.localReply?.(card?.message ?? events[1].event.text);
         return;
       }
     }
@@ -911,6 +1051,7 @@ export class Session {
       }
     })();
     for (const session of tree) {
+      session.cancelDevices();
       session.cancelRetry(false);
       session.stopped = true;
     }
@@ -1271,6 +1412,8 @@ export class Session {
       if(localReply) context.systemPrompt=items[0].callReport ? CALL_RESULT_PROMPT : CONVERSATION_PROMPT;
       if (!review && this.id===SECRETARY_ID && item?.ownerInput && !turn.voice && !pilot && !compact) {
         try {
+          const hint = knowledgeHint(this.db,knowledgeInput(item.text));
+          if (hint) context.systemPrompt = (context.systemPrompt ?? '')+'\n'+hint;
           const {steps,repeatedFailures} = weekly(this.db,this.facts.afterEvent(this.id));
           if (repeatedFailures.length || steps.some(s=>['promise_without_send','stalled','missing_return','send_rejected'].includes(s.gap ?? '')))
             context.systemPrompt += '\nОбнаружены повторные сбои или пробелы в поручениях. При сверке вызови commitments. Проверь повторяемость перед skill_propose. Ничего не перезапускай.';

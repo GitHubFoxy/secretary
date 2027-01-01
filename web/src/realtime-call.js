@@ -12,14 +12,23 @@ function encode(samples) {
 
 export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
-  let turnId, finished;
+  let turnId, finished, receivedAudio;
+  const seenTurns = new Set();
+  // Local synthesis may span several packets and pauses, independently of done.
+  const closedLocal = new Set();
+  const openLocal = new Set();
+  const deferred = [];
+  let localPlaying = false, localTurn;
   let cascade = false, repeatRequested = false;
   let gemini = false, live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
   const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
   const output = playback(context, () => {
     echoUntil = context.currentTime + 0.2;
+    localPlaying = false;
+    if (closedLocal.has(localTurn)) localTurn = undefined;
     confirm();
+    flushLocal();
     state();
   });
 
@@ -29,25 +38,43 @@ export function realtimeCall(api, context, update, fail) {
     api.played(turnId);
   }
 
+  let phase = '';
   function state() {
-    update({phase:output.playing ? 'Озвучиваю' : pending ? 'Готовлю ответ' : ''});
+    const next = output.playing ? 'Озвучиваю' : pending || localTurn ? 'Готовлю ответ' : '';
+    if (next === phase) return;
+    phase = next;
+    update({phase});
+  }
+
+  function interruptLocal() {
+    for (const id of openLocal) closedLocal.add(id);
+    openLocal.clear();
+    deferred.length = 0;
   }
 
   function cancel() {
-    if (!pending && !output.playing) return;
-    pending = finished = false;
+    interruptLocal();
+    if (turnId) closedLocal.add(turnId);
+    if (!pending && !output.playing && !localTurn) return;
+    const cancelLocal = !!localTurn && !!turnId;
+    localTurn = undefined;
+    pending = finished = first = false;
     const heard = output.heard;
     output.stop();
     state();
     echoUntil = context.currentTime + 0.2;
-    api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
+    if (cancelLocal || !localPlaying) api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
+    localPlaying = false;
   }
 
-  let localId, discarded;
-  const deferred=[];
-  function interruptLocal() {
-    discarded=localId;
-    localId=undefined;
+  function flushLocal() {
+    if (!deferred.length || pending || input.streaming || (output.playing && !localPlaying)) return;
+    try {
+      for (const audio of deferred) play(audio, true);
+    } catch {
+      fail('Не удалось воспроизвести ответ');
+    }
+    deferred.length = 0;
   }
   function play(data,local=false) {
     const bytes = decodePCM(data);
@@ -57,33 +84,66 @@ export function realtimeCall(api, context, update, fail) {
     const buffer = context.createBuffer(1, bytes.length / 2, rate);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
+    const onset = first || (live && !local) ? channel.findIndex(x => Math.abs(x) > 0.008) : -1;
     if (live && !local) {
       // Continuous PCM also contains silence. Don't animate the face during pauses.
-      if (channel.some(x => Math.abs(x) > 0.008)) quiet = 0;
+      if (onset >= 0) quiet = 0;
       else quiet += buffer.duration;
       if (quiet >= 0.2 || context.currentTime - lastPacket >= 0.3) interrupted = false;
       lastPacket = context.currentTime;
       if (interrupted || quiet >= 0.2) return;
     }
-    const now = context.currentTime;
-    const start = output.add(buffer);
-    if (first) {
-      first = false;
-      if (start === undefined) { state(); return; }
-      const sound = performance.now() + 1000 * (start - now + (context.baseLatency || 0) + (context.outputLatency || 0));
+    const measure = first && onset >= 0;
+    if (measure) first = false;
+    // A focus change may reschedule a block before its first audible sample.
+    output.add(buffer, !measure ? undefined : (start, offset) => {
+      if (offset > onset / rate) return;
+      const sound = performance.now() + 1000 * (start + onset / rate - offset - context.currentTime + (context.baseLatency || 0) + (context.outputLatency || 0));
       update({latency:[Math.round(sound - ended), Math.round(sound - committed)]});
-    }
+    });
+    localPlaying = local;
+    if (!local) receivedAudio = true;
     state();
   }
 
-  function event({kind, audio, message, turnId:id, utterances}) {
+  function event({kind, audio, message, turnId:id, parentTurnId, utterances}) {
     if (closed) return;
-    if(kind==='ready' && utterances) live=gemini=false;
-    if(kind==='secretaryAudio'){
-      if(!id || id===discarded) return;
-      if(input.streaming || pending) { deferred.push({kind,audio,turnId:id});return; }
-      localId=id;
-      try {play(audio,true);} catch {fail('Не удалось воспроизвести ответ');}
+    if (kind === 'ready' && utterances) live = gemini = false;
+    if (parentTurnId && (parentTurnId !== turnId || closedLocal.has(parentTurnId))) return;
+    if (kind === 'deviceAborted') {
+      if (id && id === localTurn) {
+        interruptLocal();
+        closedLocal.add(id);
+        localTurn = undefined;
+        localPlaying = first = false;
+        output.stop();
+        state();
+      }
+      return;
+    }
+    if (kind === 'devicePending' || kind === 'secretaryStart') {
+      if (id && id === turnId && !closedLocal.has(id)) {
+        localTurn = id;
+        state();
+      }
+      return;
+    }
+    if (kind === 'secretaryEnd') {
+      if (!id) return;
+      openLocal.delete(id);
+      closedLocal.add(id);
+      if (id === localTurn && (parentTurnId || (!output.playing && !deferred.length))) {
+        localTurn = undefined;
+        state();
+      }
+      return;
+    }
+    if (kind === 'secretaryAudio') {
+      if (!id || closedLocal.has(id) || (localTurn && id !== localTurn)) return;
+      if (parentTurnId) localTurn = id;
+      openLocal.add(id);
+      deferred.push(audio);
+      flushLocal();
       return;
     }
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
@@ -101,9 +161,11 @@ export function realtimeCall(api, context, update, fail) {
       return;
     }
     if (!live && kind === 'answer') {
-      if (!id || pending || input.streaming || output.playing) return false;
+      if (!id || seenTurns.has(id) || closedLocal.has(id) || openLocal.has(id)) return false;
+      seenTurns.add(id);
+      if (pending || input.streaming || output.playing) return false;
       pending = true;
-      finished = first = false;
+      receivedAudio = finished = first = false;
       turnId = id;
       state();
       return true;
@@ -115,10 +177,10 @@ export function realtimeCall(api, context, update, fail) {
     }
     if (kind === 'done') {
       pending = false;
-      finished = id === turnId && !first;
+      finished = id === turnId && receivedAudio;
       confirm();
+      flushLocal();
       state();
-      for(const frame of deferred.splice(0))event(frame);
     }
   }
 
@@ -133,7 +195,6 @@ export function realtimeCall(api, context, update, fail) {
     speaking:() => output.playing || context.currentTime < echoUntil,
     pause:output.pause,
     begin() {
-      interruptLocal();
       cancel();
       if (repeatRequested) {
         repeatRequested = false;
@@ -143,6 +204,8 @@ export function realtimeCall(api, context, update, fail) {
     },
     commit(lastVoice, inputId) {
       pending = first = true;
+      receivedAudio = false;
+      seenTurns.add(inputId);
       output.stop();
       ended = lastVoice;
       committed = performance.now();
@@ -207,7 +270,7 @@ export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, be
       }
       return;
     }
-    if (!vad.silence) lastVoice = performance.now();
+    if (!vad.silence && !vad.weakGap) lastVoice = performance.now();
     if (!streaming) {
       preroll.push(samples);
       if (preroll.length > VAD.preroll / VAD.window) preroll.shift();
@@ -220,7 +283,7 @@ export function voiceInput(api, {cascade, overflow, onLevel, speaking, pause, be
     } else api.audio(encode(samples), inputId);
     // Include preroll and pauses, leaving two seconds for transport before ASR expires.
     captured++;
-    if (vad.silence < VAD.silence) {
+    if (!vad.end) {
       if (cascade?.()) {
         if (captured * VAD.window < 58000) return;
         discarding = true;

@@ -13,6 +13,7 @@ export function playback(context, changed) {
     };
     item.start = Math.max(next, context.currentTime);
     source.start(item.start, item.offset);
+    item.onStart?.(item.start, item.offset);
     next = item.start + item.buffer.duration - item.offset;
   }
   function stopNode(item) {
@@ -39,8 +40,8 @@ export function playback(context, changed) {
   return {
     get playing() { return queue.size > 0; },
     get heard() { return duration - (paused ? next : Math.max(0, next - context.currentTime)); },
-    add(buffer) {
-      const item = {buffer, offset:0};
+    add(buffer, onStart) {
+      const item = {buffer, offset:0, onStart};
       queue.add(item);
       duration += buffer.duration;
       if (paused) next += buffer.duration;

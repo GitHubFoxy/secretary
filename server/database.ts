@@ -79,6 +79,29 @@ export function openDatabase(path: string) {
   db.run('CREATE TABLE IF NOT EXISTS switch_decisions(uuid TEXT PRIMARY KEY COLLATE NOCASE, intent TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS subscription_wait(scope TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS switch_pending(session INTEGER PRIMARY KEY, queue_id INTEGER UNIQUE NOT NULL, data TEXT NOT NULL)');
+  db.run(`CREATE TABLE IF NOT EXISTS knowledge_grants (
+    specialist INTEGER NOT NULL, key TEXT NOT NULL, zone TEXT NOT NULL, questions TEXT,
+    revision INTEGER NOT NULL DEFAULT 0, publication TEXT, PRIMARY KEY(specialist,key)
+  )`);
+  addColumn('knowledge_grants','labels TEXT');
+  db.run('CREATE TABLE IF NOT EXISTS knowledge_epoch (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO knowledge_epoch VALUES (1,0)');
+  for (const action of ['INSERT','UPDATE OF questions','DELETE']) {
+    db.run(`CREATE TRIGGER IF NOT EXISTS knowledge_version_${action.split(' ')[0]} AFTER ${action} ON knowledge_grants
+      BEGIN UPDATE knowledge_epoch SET version=version+1; END`);
+  }
+  db.run(`CREATE TRIGGER IF NOT EXISTS clear_knowledge_labels AFTER UPDATE OF questions ON knowledge_grants
+    WHEN NEW.questions IS NULL BEGIN
+      UPDATE knowledge_grants SET labels=NULL WHERE specialist=NEW.specialist AND key=NEW.key;
+    END`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS drop_knowledge AFTER DELETE ON sessions BEGIN
+    DELETE FROM knowledge_grants WHERE specialist=OLD.id;
+  END`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS revoke_knowledge AFTER UPDATE OF folder,parent_id,node_id,hidden,orphaned_worker ON sessions
+    WHEN NEW.hidden OR NEW.orphaned_worker OR OLD.folder IS NOT NEW.folder OR
+         OLD.parent_id IS NOT NEW.parent_id OR OLD.node_id IS NOT NEW.node_id
+    BEGIN UPDATE knowledge_grants SET questions=NULL,publication=NULL,revision=revision+1
+      WHERE specialist=OLD.id AND questions IS NOT NULL; END`);
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');

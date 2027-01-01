@@ -42,6 +42,7 @@ jobs:
         with:
           bun-version: 1.3.5
       - run: bun tests/machines/report-ping.ts
+      - run: swiftc scripts/fast-helium.swift -o "$RUNNER_TEMP/fast-helium"
       # Share one macOS allocation across all PR checks, even if a previous test failed.
       - name: Check hidden pairing input and terminal restoration
         if: ${{ !cancelled() }}

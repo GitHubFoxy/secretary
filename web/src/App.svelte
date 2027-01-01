@@ -362,6 +362,8 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
+  let knowledgeHost;
+  let fastMode = false;
   let experimentalMode = false, feedKnown = false;
   $: clean = !!current?.secretary && experimentalMode;
   $: waitingForMode = !feedKnown && (!current || current.secretary);
@@ -559,6 +561,7 @@
       connectionEpoch++;
       desktopNode = false;
       desktops = [];
+      knowledgeHost = undefined;
       chatCard = null;
       memoryDraft = null;
       memoryCard = null;
@@ -887,6 +890,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
+    if (msg.type === 'fastMode') { fastMode = msg.enabled === true; return; }
     if (msg.type === 'experimentalMode') { replies.receive(msg); setFeedMode(msg.enabled === true); return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
@@ -915,6 +919,8 @@
       idempotentChat = msg.idempotentChat === 1;
       uploadScope = msg.uploadScope;
       hostChanged = false;
+      knowledgeHost = msg.knowledgeAccess === true && typeof msg.replyHost === 'string' ? msg.replyHost : undefined;
+      fastMode = msg.fastMode === true;
       const restored = failureDismissals(msg.replyHost, msg.failureProfile);
       if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
       setFeedMode(msg.experimentalMode === true, true);
@@ -1662,6 +1668,7 @@
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
+    {knowledgeHost}
     request={(value, timeout) => connection.request(value, timeout)}
     {videoInterval}
     {voiceStatus}
@@ -1670,6 +1677,8 @@
     {ownerName}
     {intermediateReports}
     onreportschange={enabled => command({type:'setIntermediateReports', enabled})}
+    {fastMode}
+    onfastchange={enabled => command({type:'setFastMode', enabled})}
     {experimentalMode}
     onexperimentalchange={enabled => command({type:'setExperimentalMode', enabled})}
     secretary={sessions.find(s => s.secretary)}

@@ -1,5 +1,7 @@
 import { AndroidActions } from './android';
 import { chatPage } from './chat';
+import * as knowledge from './knowledge';
+import { dispatcherFor, toolsFor } from './mcp-dispatcher';
 import { afterAll, expect, test } from 'bun:test';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -66,6 +68,65 @@ function setup(root = '/nonexistent', previewBase?: string, onAppsChanged?: () =
 
 const servers: ReturnType<typeof serveMcp>[] = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
+
+test('knowledge_publish через HTTP MCP передаёт Host исходные аргументы и идентификатор Specialist из токена', async () => {
+  const {server, sessions, db, rpc, callTool} = setup();
+  servers.push(server);
+  const specialist = await sessions.create({folder:'/project', parentId:1, harness:'claude', model:'opus', reasoning:null});
+  const tools = (await rpc(specialist.id, 'tools/list')).body.result.tools;
+  const published = tools.find((tool:any) => tool.name === 'knowledge_publish');
+  expect(published).toEqual(toolsFor(false,sessions.harnesses).find(tool=>tool.name==='knowledge_publish'));
+  const schema = published.inputSchema;
+  expect(schema.required).toEqual(['key','expected','entries','validUntil']);
+  expect(schema.properties.entries.items.required).toEqual(['day','answer','source']);
+  const question = 'Какая завтра встреча?';
+  const day = new Date(Date.now()+86400000).toISOString().slice(0,10);
+  const args = {key:'schedule', expected:0, validUntil:new Date(Date.now()+60000).toISOString(),
+    entries:[{day,answer:'Встреча в 15 часов.',source:'Календарь'}]};
+  const publish = () => callTool(specialist.id,'knowledge_publish',args);
+  expect((await publish()).isError).toBe(true);
+  knowledge.grantKnowledge(db,specialist.id,args.key,'UTC',[question]);
+  expect(await publish()).toEqual({isError:false,data:{revision:1}});
+  sessions.setFastMode(true);
+  sessions.get(1).send(question,[],false,false,undefined,[],crypto.randomUUID(),undefined,false,true);
+  expect(chatPage(db,1).messages.at(-1)?.text).toContain('Встреча в 15 часов.');
+  knowledge.revokeKnowledge(db,specialist.id,args.key);
+  expect((await publish()).isError).toBe(true);
+});
+
+test('knowledge_publish скрыт и недоступен вне видимого локального Specialist', async () => {
+  const {server, sessions, rpc, callTool} = setup('/host',undefined,undefined,undefined,
+    [{id:'remote',name:'Node',online:true,platform:'linux',harnesses:['claude']}]);
+  servers.push(server);
+  const settings = {harness:'claude',model:'opus',reasoning:null};
+  const spec = await sessions.create({...settings,folder:'/project'});
+  const internal = await sessions.create({...settings,folder:'/host/.secretary/private'});
+  const call = await sessions.create({...settings,folder:'/host/call-test',parentId:1});
+  const remote = await sessions.create({...settings,folder:'/remote',nodeId:'remote'});
+  const name = 'knowledge_publish';
+  const names = async (id:number) => (await rpc(id,'tools/list')).body.result.tools.map((t:any)=>t.name);
+  expect(await names(spec.id)).toContain(name);
+  sessions.setHidden(spec.id,true);
+  for (const id of [1,spec.id,internal.id,call.id,remote.id]) {
+    expect(await names(id)).not.toContain(name);
+    expect((await callTool(id,name)).data).toContain('Неизвестный инструмент');
+  }
+  sessions.setHidden(spec.id,false);
+  const local = dispatcherFor(sessions,spec.id,{},'internal');
+  expect(local.schemas().map(t=>t.name)).not.toContain(name);
+  await expect(local.execute(name,{})).rejects.toThrow('Неизвестный инструмент');
+});
+
+test('knowledge_publish повторно проверяет видимость и полномочия после tools/list', async () => {
+  const {server,sessions} = setup();
+  servers.push(server);
+  const spec = await sessions.create({folder:'/project',harness:'claude',model:'opus',reasoning:null});
+  const dispatcher = dispatcherFor(sessions,spec.id,{}, {reauthorize(){throw Error('Токен отозван');}});
+  expect(dispatcher.schemas().map(t=>t.name)).toContain('knowledge_publish');
+  await expect(dispatcher.execute('knowledge_publish',{})).rejects.toThrow('Токен отозван');
+  sessions.setHidden(spec.id,true);
+  await expect(dispatcher.execute('knowledge_publish',{})).rejects.toThrow('Неизвестный инструмент');
+});
 
 test('android_action доступен только Secretary и без подключённого устройства ничего не запускает', async () => {
   const env = setup();
@@ -2241,6 +2302,8 @@ test('Worker Groups: две фичи, уточнение, независимое
   expect((await send(a,review)).id).toBe(child);
   expect((await rpc(child,'tools/list')).body.result.tools.map((t:any)=>t.name)).toEqual(['recall']);
   expect((await callTool(a,'read',{id:child,raw:true})).isError).toBe(true);
+  for (const id of [a,child])
+    expect((await callTool(id,'knowledge_publish')).data).toContain('Неизвестный инструмент');
   expect((await callTool(a,'note_list')).isError).toBe(true);
   const other = (await send(b,task('Тесты','Проверь очередь'))).id;
   calls[3].start();

@@ -1,5 +1,6 @@
 import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
 import {latestEvent} from './event-archive';
+import { DeviceActions, recoverDevices } from './device-actions';
 import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import { newFolderLimit } from './new-folder';
@@ -30,7 +31,11 @@ import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './sessi
 import { Session } from './session';
 import { hostDenial, allowedModels } from './model-policy';
 
+type OwnerPreference = 'experimentalMode' | 'intermediateReports' | 'fastMode';
+
 type Options = {
+  devices?:DeviceActions;
+  deviceAccess?:(peer:object)=>boolean;
   prepareLocalFolder?(folder:string,maxNew:number):void;
   textRoot?:string;
   subscriptions?: Subscriptions;
@@ -44,7 +49,7 @@ type Options = {
   checkModel: (harness: string, model: string, reasoning: string) => Promise<void>;
   onEvent: (session: Session, event: any, cursor?: number, queuedAt?: number) => void;
   onChange: () => void;
-  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: 'experimentalMode' | 'intermediateReports'; enabled: boolean }) => void;
+  publish?: (event: { type: 'notesChanged'; sessionId: number } | ReturnType<typeof unreadCounts> | { type: 'replySeen'; cursor: number; sessionId: number } | { type: OwnerPreference; enabled: boolean }) => void;
   mcpUrl?: string;
 };
 
@@ -73,6 +78,11 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
+  setFastMode(enabled: unknown) {
+    this.setPreference('fastMode', enabled);
+    if (!enabled) this.get(SECRETARY_ID).clearKnowledgeContext();
+    if (!enabled) this.get(SECRETARY_ID).cancelDevices();
+  }
   setExperimentalMode(enabled: unknown) {
     const changed = this.experimentalMode !== enabled;
     this.setPreference('experimentalMode', enabled);
@@ -82,7 +92,7 @@ export class Sessions {
   }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
-  private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
+  private setPreference(type: OwnerPreference, enabled: unknown) {
     if (typeof enabled !== 'boolean') throw new Error('enabled должен быть boolean');
     this.db.query('INSERT OR REPLACE INTO owner_settings (name, enabled) VALUES (?, ?)').run(type, Number(enabled));
     this.options.publish?.({ type, enabled });
@@ -218,6 +228,7 @@ export class Sessions {
       this.db.run("UPDATE sessions SET status = 'stopped' WHERE id IN (SELECT session_id FROM stopping_sessions)");
       this.db.run('DELETE FROM stopping_sessions');
       recoverVoice(this.db);
+      recoverDevices(this.db);
     })();
     const rows = this.db.query('SELECT * FROM sessions ORDER BY id').all() as SessionRow[];
     if (!rows.length) {
@@ -587,7 +598,9 @@ export class Sessions {
     () => this.harnesses.includes('codex'), () => {
       const node = this.requireNode(row.node_id!);
       return node.online ? node.maxImages : undefined;
-    });
+    },
+    row.id!==SECRETARY_ID ? undefined : process.env.SECRETARY_FAST_VIRTUAL==='1' ? new DeviceActions() : this.options.devices,
+    this.options.deviceAccess);
     this.all.set(session.id, session);
     session.onReplies = registered => {
       const cursors = [];

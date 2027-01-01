@@ -1,3 +1,6 @@
+import {ProtocolDevices,realGrantFile} from './protocol-devices';
+import {DeviceActions} from './device-actions';
+import { knowledgeAccess } from './knowledge';
 import {reconcileAssignments} from './assignment-watch';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
@@ -32,6 +35,7 @@ import { validatePage, cleanMessage, chatPage, chatMessage, journalStart, hasCal
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
+import { fastEnabled } from './fast-setting';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
@@ -70,7 +74,7 @@ const db = openDatabase(databasePath);
 const publish = (message: object) => {
   const event=message as {type?:string; cursor:number; sessionId:number};
   const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
-  return server.publish('events', JSON.stringify(payload));
+  for (const send of pairedPeers.keys()) send(payload);
 };
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
@@ -90,7 +94,15 @@ const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
   if (connectedId) sessions.resumePending(connectedId);
 });
+const pairedPeers=new Map<Client,string>();
+function paired(peer:object) {
+  const identity=pairedPeers.get(peer as Client);
+  return !!identity && auth.active(identity);
+}
 const sessions = new Sessions(db, {
+  devices:process.env.SECRETARY_FAST_REAL==='1'
+    ? new DeviceActions(new ProtocolDevices(realGrantFile(homedir(),process.env),nodes)) : undefined,
+  deviceAccess:paired,
   prepareLocalFolder: prepareFolder,
   textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
@@ -104,7 +116,15 @@ const sessions = new Sessions(db, {
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
-    if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
+    if (event.type === 'speech_start') {
+      stopSpeech();
+      speechTarget = event.speechTarget;
+      speechOwner = event.speechTarget.owner ?? event.speechTarget;
+      speechEventSeen = false;
+      speech.start(event.localOnly===true, event.speechTarget.signal);
+      speechTarget?.({type:'speech_start'});
+      return;
+    }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : eventTime(db, cursor) ?? '';
@@ -146,18 +166,24 @@ const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => 
 const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
 }),display,callId),voiceAccount,undefined,sessions);
-const connectionOwners = new WeakMap<Client,string>();
 const connections=new WeakMap<Client,string>();
 function requireReplyHost(cmd:any) {
   if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
 }
 // A tab can turn its own ordinary draft into a private command by adding a suffix.
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
+function ownerKnowledge(cmd:any) {
+  requireReplyHost(cmd);
+  return db.transaction(()=>knowledgeAccess(sessions,cmd))();
+}
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   macPermissions: (cmd,send) => nodes.macPermissions(cmd.nodeId, cmd.session, cmd.action, send, cmd.requestId),
   cancelMacPermissions: (cmd,send) => {
     if (typeof cmd.target==='string') nodes.cancelPermissions(send,cmd.target);
   },
+  knowledgeList: ownerKnowledge,
+  knowledgeGrant: ownerKnowledge,
+  knowledgeRevoke: ownerKnowledge,
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
@@ -192,6 +218,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
   switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
+  setFastMode: cmd => sessions.setFastMode(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
@@ -250,7 +277,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   messageReceipt: (cmd, send) => {
     requireReplyHost(cmd);
-    const identity = connectionOwners.get(send);
+    const identity = pairedPeers.get(send);
     if (!identity || !auth.active(identity) || auth.uploadScope(identity) !== cmd.uploadScope)
       throw new Error('Нет доступа к квитанции');
     const session = sessions.get(cmd.id);
@@ -312,7 +339,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
     if (cmd.files?.length || cmd.receiptScope) {
-      const identity = connectionOwners.get(send);
+      const identity = pairedPeers.get(send);
       const scope = identity && auth.active(identity) && auth.uploadScope(identity);
       if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
         throw new Error('Доступ к отправке отозван');
@@ -380,19 +407,19 @@ const server = Bun.serve({
       const {device, identity, failureProfile}=socket.data;
       socket.data = (message: object) => {
         if (socket.readyState !== 1) return;
+        if (!paired(socket.data as Client)) return socket.close(1008);
         // A dropped frame breaks the revision chain. A new socket starts with a full snapshot.
         if (socket.send(JSON.stringify(message)) === 0) socket.close(1013, 'resync');
       };
       connections.set(socket.data as Client,device);
-      connectionOwners.set(socket.data as Client,identity);
-      socket.subscribe('events');
-      socket.send(JSON.stringify(nodesEvent()));
+      pairedPeers.set(socket.data as Client,identity);
+      (socket.data as Client)(nodesEvent());
       const hello = replyHello(db);
       const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
-      socket.send(JSON.stringify({type:'hello', androidTrustScope, androidTurnRevocation:true, desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello}));
-      socket.send(JSON.stringify(unreadCounts(db)));
+      (socket.data as Client)({type:'hello', androidTrustScope, androidTurnRevocation:true, desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello});
+      (socket.data as Client)(unreadCounts(db));
       feed.full(socket.data as Client, sessions.list());
-      socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
+      (socket.data as Client)({ type:'approvals', approvals:pendingApprovals() });
     },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
@@ -400,22 +427,28 @@ const server = Bun.serve({
       sessions.facts.ownerMemory.disconnect(send,connections.get(send)!);
       nodes.cancelPermissions(send);
       feed.close(send);
+      pairedPeers.delete(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);
       realtime.close(send);
       calls.close(send);
+      sessions.get(SECRETARY_ID).cancelDevices(send);
     },
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
+      if (!paired(socket.data as Client)) {
+        socket.close(1008);
+        return;
+      }
       let cmd: any;
       try {
         cmd = JSON.parse(String(message));
         const command = commands[cmd.type];
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
-        socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(error instanceof NodeImagesRejected && {nodeImagesRejected:true}), ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
+        (socket.data as Client)({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) });
+      } catch (error) { (socket.data as Client)({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(error instanceof NodeImagesRejected && {nodeImagesRejected:true}), ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) }); }
     },
   },
 });

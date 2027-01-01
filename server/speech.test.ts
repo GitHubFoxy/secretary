@@ -69,3 +69,31 @@ test('запоздалый фрагмент синтеза не попадает
   late();
   expect(sent).toEqual([]);
 });
+
+test('Завершение звонка останавливает локальный синтез и очередь, не затрагивая следующий звонок',async()=>{
+  const spoken:string[]=[];
+  const old=new AbortController();
+  const next=new AbortController();
+  const started=Promise.withResolvers<AbortSignal>();
+  const gate=Promise.withResolvers<void>();
+  const speech=new Speech(()=>{},async(text,signal,_,choice)=>{
+    expect(choice.engine).toBe('piper');
+    spoken.push(text);
+    started.resolve(signal);
+    await gate.promise;
+  });
+  speech.start(true,old.signal);
+  speech.event({type:'owner_reply',text:'Начало. Хвост.'});
+  speech.end(false);
+  const signal=await started.promise;
+  old.abort();
+  expect(signal.aborted).toBe(true);
+  gate.resolve();
+  await Bun.sleep(0);
+  speech.start(true,old.signal);
+  speech.event({type:'owner_reply',text:'Поздно.'});
+  speech.start(true,next.signal);
+  speech.event({type:'owner_reply',text:'Новый звонок.'});
+  await Bun.sleep(0);
+  expect(spoken).toEqual(['Начало.','Новый звонок.']);
+});

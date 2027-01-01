@@ -121,8 +121,8 @@
     {/if}
     {#if !connected}<p>Нет подключения</p>
     {:else}
-      {#if catalog.directReady && !direct.length}<p>{catalog.directError ? 'Не удалось загрузить модели Native.' : 'Native — нет доступной модели с голосом.'}</p>{/if}
-      {#if catalog.cascadeReady && !canCascade}
+      {#if catalog.directReady && !direct.length && !(compact && cascade && available)}<p>{catalog.directError ? 'Не удалось загрузить модели Native.' : 'Native — нет доступной модели с голосом.'}</p>{/if}
+      {#if catalog.cascadeReady && !canCascade && !(compact && !cascade && available)}
         <p>{catalog.cascadeError ? 'Не удалось загрузить каталог Cascade.' : 'Для Cascade не хватает компонентов — ' + missingParts + '.'}</p>
       {/if}
     {/if}
