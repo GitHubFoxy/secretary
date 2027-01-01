@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {afterEach,expect,spyOn,test} from 'bun:test';
 import {openDatabase} from './database';
 import {VoiceCalls} from './calls';
+import {localInput,localModel} from './call-conversation';
 import {Realtime} from './realtime';
 import {grantDataset,publishKnowledge} from './knowledge';
 import type {Providers} from './cascade';
@@ -16,7 +17,8 @@ const flush=()=>Bun.sleep(0);
 const cleanup:Array<()=>void>=[];
 afterEach(()=>{while(cleanup.length) cleanup.pop()!();});
 
-async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:AbortSignal)=>Buffer.alloc(2400)){
+type Route='chat-realtime'|'chat-live'|'chat-local'|'native'|'cascade'|'pag';
+async function start(route:Route,read=async(_signal:AbortSignal)=>Buffer.alloc(2400)){
   const db=openDatabase(':memory:');
   const voice=new VoiceCalls(db,()=>{});
   const events:any[]=[],sent:any[]=[],spoken:string[]=[],heavy:any[]=[],prompts:any[]=[],tts:string[]=[];
@@ -49,13 +51,14 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
   });
   const llm=route==='pag'?'voice-pag/sample':'dialogue';
   let transcript:Promise<string>=Promise.resolve(question);
+  const openAsr:Providers['openAsr']=id=>{
+    expect(id).toBe(route==='chat-local'?localModel:'mic');
+    const final=transcript;
+    return {ready:Promise.resolve(),audio(){},stop(){},finish:()=>final};
+  };
   const cloud:Providers={
     catalog:()=>({asr:[{id:'mic',name:'mic'}],llm:[{id:llm,name:llm}],tts:[{id:'out',name:'out',voices:['marin']}]}),
-    openAsr(id){
-      expect(id).toBe('mic');
-      const final=transcript;
-      return {ready:Promise.resolve(),audio(){},stop(){},finish:()=>final};
-    },
+    openAsr,
     async generateCloud(id,messages,_,delta){
       prompts.push({id,messages});
       delta('Общий ответ');
@@ -63,7 +66,11 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     },
     async speakCloud(ttsId,voice,text,_,emit){tts.push([ttsId,voice,text].join('/'));emit('AAA=');},
   };
-  const native=route==='live'?'gpt-live-1':'gpt-realtime';
+  if(route==='chat-local'){
+    const asr=spyOn(localInput,'openAsr').mockImplementation(openAsr);
+    cleanup.push(()=>asr.mockRestore());
+  }
+  const native=route==='chat-live'?'gpt-live-1':'gpt-realtime';
   const rt=new Realtime(voice,e=>events.push(e),{
     SECRETARY_REALTIME_MODEL:native,SECRETARY_REALTIME_KEY:'test',
     SECRETARY_REALTIME_ENDPOINT:'wss://gateway.invalid/v1/realtime',
@@ -75,14 +82,19 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     spoken.push(text);
     return read(signal);
   },sessions);
-  const model=route==='native'||route==='live'?native:{mode:'cascade' as const,asr:'mic',tts:'out',llm};
-  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:route==='live'?'default':'marin'};
+  const chat=route.startsWith('chat-');
+  const model=route==='chat-local' ? localModel
+    : chat ? 'secretary-chat/'+native
+    : route==='native' ? native
+    : {mode:'cascade' as const,asr:'mic',tts:'out',llm};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:chat?'default':'marin'};
   voice.start(cmd,owner);
   const close=()=>{rt.close(owner);voice.close(owner);};
   cleanup.push(()=>{close();db.close();});
   const receive=(type:string,data={},ws=sockets.at(-1))=>ws.onmessage({data:JSON.stringify({type,...data})});
+  if(typeof model==='string') expect((await rt.models(cmd)).models.find(m=>m.id===model)?.voices).toContain(cmd.voice);
   const ready=rt.start(cmd,owner);
-  if(route==='native'){sockets[0].onopen();receive('session.updated');}
+  if(route==='native'||route==='chat-realtime'){sockets[0].onopen();receive('session.updated');}
   await ready;
   const stream=rt.stream(cmd,owner);
   function begin(text:string|Promise<string>=question,target=stream) {
@@ -96,7 +108,7 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
     const id=begin(text);
     stream.commit(id);
     stream.commit(id);
-    if(route==='native'){
+    if(route==='native'||route==='chat-realtime'){
       receive('input_audio_buffer.committed',{item_id:id});
       receive('conversation.item.input_audio_transcription.delta',{item_id:id,delta:'Черновик'});
       complete(id,text);complete(id,text);
@@ -107,7 +119,7 @@ async function start(route:'native'|'cascade'|'pag'|'live',read=async(_signal:Ab
   return {actions,events,sent,spoken,heavy,prompts,tts,finals,sockets,stream,say,begin,complete,receive,close,rt,day,cmd,voice,sessions,owner,llm};
 }
 
-for(const route of ['native','cascade','pag'] as const){
+for(const route of ['chat-realtime','chat-local'] as const){
   test(route+' проверяет финал один раз, читает локально и не передаёт ответ в следующий ход',async()=>{
     const f=await start(route);
     const id=await f.say();
@@ -125,19 +137,11 @@ for(const route of ['native','cascade','pag'] as const){
     expect(f.spoken.join(' ')).toMatch(/Прогулка.*Маяк/s);
     expect([f.heavy,f.prompts,f.tts]).toEqual([[],[],[]]);
     const next=await f.say('Почему небо голубое?');
-    if(route==='native'){
-      expect(f.heavy).toHaveLength(1);
-      expect(f.heavy[0][6]).toBe(next);
-      expect(f.sent.some(e=>e.type==='response.create')).toBe(false);
-    }else{
-      expect(f.prompts.map(p=>p.id)).toEqual([f.llm]);
-      expect(f.tts).toEqual(['out/marin/Общий ответ']);
-      f.stream.played(next);
-      const delegated=await f.say('Уточнение');
-      expect(f.heavy).toHaveLength(1);
-      expect(f.heavy[0][6]).toBe(delegated);
-      expect(f.finals.map(x=>x[1])).toEqual([id,next,delegated]);
-    }
+    expect(f.heavy).toHaveLength(1);
+    expect(f.heavy[0][6]).toBe(next);
+    expect(f.sent.some(e=>e.type==='response.create')).toBe(false);
+    expect([f.prompts,f.tts]).toEqual([[],[]]);
+    expect(f.finals.map(x=>x[1])).toEqual([id,next]);
     expect([...call.finalized]).toEqual(f.finals.map(x=>x[1]));
     expect(JSON.stringify([f.sent,f.prompts,f.tts,f.events])).not.toMatch(/Маяк|Прогулка|тренировка/);
   });
@@ -181,8 +185,8 @@ for(const route of ['native','cascade','pag'] as const){
   });
 }
 
-test('Native не присваивает позднее подтверждение отменённой реплики соседней',async()=>{
-  const f=await start('native');
+test('Голосовой чат через Realtime не присваивает позднее подтверждение отменённой реплики соседней',async()=>{
+  const f=await start('chat-realtime');
   const old=f.begin();
   f.stream.commit(old);
   f.stream.cancel(0,old);
@@ -195,8 +199,8 @@ test('Native не присваивает позднее подтверждени
   expect(f.heavy).toHaveLength(0);
 });
 
-test('Cascade игнорирует запоздалый результат ASR после перебивания',async()=>{
-  const f=await start('cascade');
+test('Локальный голосовой чат игнорирует запоздалый результат ASR после перебивания',async()=>{
+  const f=await start('chat-local');
   const late=Promise.withResolvers<string>();
   const old=f.begin(late.promise);
   f.stream.commit(old);
@@ -208,8 +212,8 @@ test('Cascade игнорирует запоздалый результат ASR �
   expect(f.prompts).toHaveLength(0);
 });
 
-test('Live передаёт PCM до commit один раз, отбрасывает отменённый сокет и ждёт финала',async()=>{
-  const f=await start('live');
+test('Голосовой чат через Live передаёт PCM до commit один раз, отбрасывает отменённый сокет и ждёт финала',async()=>{
+  const f=await start('chat-live');
   const open=()=>{f.sockets.at(-1).onopen();f.receive('session.started');};
   const delta=(delta:string,ws?:any)=>f.receive('session.input_transcript.delta',{delta},ws);
   const old=f.begin();
@@ -237,7 +241,7 @@ test('Live передаёт PCM до commit один раз, отбрасыва�
 test('Отмена между частями Piper не блокирует следующий ответ и не выпускает хвост',async()=>{
   const tail=Promise.withResolvers<Buffer>();
   let count=0;
-  const f=await start('native',async()=>++count===2 ? tail.promise : Buffer.alloc(2400));
+  const f=await start('chat-realtime',async()=>++count===2 ? tail.promise : Buffer.alloc(2400));
   const first=await f.say('Длинный');
   expect(count).toBe(2);
   f.stream.cancel(0,first);
@@ -248,9 +252,9 @@ test('Отмена между частями Piper не блокирует сл�
   expect(f.events.filter(e=>e.kind==='secretaryAudio').map(e=>e.turnId)).toEqual([first,next]);
 });
 
-test('Обрыв Native во время синтеза гасит звук и закрывает приём расшифровок',async()=>{
+test('Обрыв Realtime во время синтеза гасит звук и закрывает приём расшифровок',async()=>{
   const pending=Promise.withResolvers<Buffer>();
-  const f=await start('native',()=>pending.promise);
+  const f=await start('chat-realtime',()=>pending.promise);
   const id=await f.say();
   f.sockets[0].onclose();
   f.complete(id);
@@ -262,13 +266,13 @@ test('Обрыв Native во время синтеза гасит звук и з
 });
 
 test('Сбой Piper не отправляет сохранённый ответ в облако и не запускает агента',async()=>{
-  const f=await start('pag',async()=>Buffer.alloc(0));
+  const f=await start('chat-local',async()=>Buffer.alloc(0));
   await f.say();
   expect(f.events.filter(e=>e.kind==='task').map(e=>e.message)).toEqual(['Не удалось озвучить ответ. Он сохранён в истории.']);
   expect([f.heavy,f.tts,f.prompts]).toEqual([[],[],[]]);
 });
 
-for(const route of ['native','cascade','live'] as const) test(route+' отмена до commit исключает повтор входа',async()=>{
+for(const route of ['chat-realtime','chat-local','chat-live'] as const) test(route+' отмена до commit исключает повтор входа',async()=>{
   const f=await start(route);
   const id=f.begin();
   f.stream.cancel(0,id);
@@ -280,7 +284,7 @@ for(const route of ['native','cascade','live'] as const) test(route+' отмен
 });
 
 test('После завершения звонка опоздавший финал не уходит ни в Fast, ни в облако',async()=>{
-  const f=await start('cascade');
+  const f=await start('chat-local');
   const late=Promise.withResolvers<string>();
   const id=f.begin(late.promise);
   f.stream.commit(id);
@@ -292,7 +296,7 @@ test('После завершения звонка опоздавший фина
 });
 
 test('Закрытие потока при действующем звонке исключает поздний ASR и перенос контекста',async()=>{
-  const f=await start('cascade');
+  const f=await start('chat-local');
   await f.say();
   const late=Promise.withResolvers<string>();
   const id=f.begin(late.promise);
@@ -316,8 +320,8 @@ test('Закрытие потока при действующем звонке �
   expect(f.heavy.length+f.prompts.length).toBe(1);
 });
 
-test('Native отбрасывает финал без регистрации turnId, включая обычный маршрут',async()=>{
-  const f=await start('native');
+test('Голосовой чат через Realtime отбрасывает финал без регистрации turnId, включая обычный маршрут',async()=>{
+  const f=await start('chat-realtime');
   const call=f.voice.requireActive(f.cmd,f.owner);
   const id=f.begin();
   f.stream.commit(id);
@@ -330,7 +334,7 @@ test('Native отбрасывает финал без регистрации tur
 });
 
 test('Перебитый обычный ответ не начинает озвучку в следующем быстром ходе',async()=>{
-  const f=await start('native');
+  const f=await start('chat-realtime');
   await f.say('Как дела?');
   const late=f.heavy[0][4].localReply;
   const id=f.begin();
@@ -343,7 +347,7 @@ test('Перебитый обычный ответ не начинает озв�
   expect(f.events.filter(e=>e.kind==='secretaryAudio').map(e=>e.turnId)).toEqual([id]);
 });
 
-for(const route of ['native','cascade','pag'] as const) test(route+' пустой финал обрывает контекст без дублирования',async()=>{
+for(const route of ['chat-realtime','chat-local'] as const) test(route+' пустой финал обрывает контекст без дублирования',async()=>{
   const f=await start(route);
   await f.say();
   await f.say('');
@@ -354,11 +358,11 @@ for(const route of ['native','cascade','pag'] as const) test(route+' пусто�
   expect(f.events.filter(e=>e.kind==='secretaryStart')).toHaveLength(1);
 });
 
-for(const route of ['native','live','cascade','pag'] as const){
+for(const route of ['chat-realtime','chat-live','chat-local'] as const){
   test(route+' виртуальное действие отвечает один раз после финала по исходному turnId',async()=>{
     const f=await start(route);
     const id=await f.say('Действие');
-    if(route==='live'){
+    if(route==='chat-live'){
       f.sockets[0].onopen();
       f.receive('session.started');
       f.receive('session.input_transcript.delta',{delta:'Дей'});
@@ -386,7 +390,7 @@ for(const route of ['native','live','cascade','pag'] as const){
 }
 
 for(const mode of ['cancel','audio','stop','end','disconnect']) test('Поздний результат действия подавлен после '+mode,async()=>{
-  const f=await start(mode==='disconnect'?'native':'cascade');
+  const f=await start(mode==='disconnect'?'chat-realtime':'chat-local');
   const id=await f.say('Действие');
   const [action]=f.actions;
   expect(action.active()).toBe(true);
@@ -407,7 +411,7 @@ for(const mode of ['cancel','audio','stop','end','disconnect']) test('Поздн
 test('Отмена старого действия не закрывает новое, отмена во время Piper гасит хвост',async()=>{
   const pending=Promise.withResolvers<Buffer>();
   let reading:AbortSignal|undefined;
-  const f=await start('pag',async signal=>{reading=signal;return pending.promise;});
+  const f=await start('chat-local',async signal=>{reading=signal;return pending.promise;});
   const old=await f.say('Действие');
   const id=await f.say('Действие');
   const [a,b]=f.actions;
@@ -426,7 +430,7 @@ test('Отмена старого действия не закрывает но�
 });
 
 test('Прерванное действие отделяет контекст следующего вопроса от старой публикации',async()=>{
-  const f=await start('native');
+  const f=await start('chat-realtime');
   await f.say();
   await f.say('Действие');
   const next=await f.say('Откуда ты это знаешь?');
@@ -439,7 +443,7 @@ test('Прерванное действие отделяет контекст с
 test('Отзыв после начала синтеза виртуального ответа останавливает Piper до первого PCM',async()=>{
   const pcm=Promise.withResolvers<Buffer>();
   let reading:AbortSignal|undefined;
-  const f=await start('native',async signal=>{reading=signal;return pcm.promise;});
+  const f=await start('chat-realtime',async signal=>{reading=signal;return pcm.promise;});
   const id=await f.say('Действие');
   const access=new AbortController();
   f.actions[0].reply('Имитация.',access.signal);
@@ -452,3 +456,54 @@ test('Отзыв после начала синтеза виртуального
   expect(f.events.some(e=>e.kind==='deviceAborted' && e.turnId===id)).toBeTrue();
   expect(f.events.some(e=>e.kind==='secretaryAudio')).toBeFalse();
 });
+
+test('Fast не перехватывает аудио и выбранный голос Native',async()=>{
+  const f=await start('native');
+  const id=await f.say('Действие');
+  expect(f.sent[0].session.audio.output.voice).toBe('marin');
+  expect(f.sent.filter(e=>e.type==='input_audio_buffer.append')).toEqual([{type:'input_audio_buffer.append',audio:pcm}]);
+  expect(f.sent.filter(e=>e.type==='response.create')).toHaveLength(1);
+  const response={id:'native-answer',status:'completed'};
+  f.receive('response.created',{response});
+  f.receive('response.output_audio.delta',{response_id:response.id,item_id:'voice',delta:pcm});
+  f.receive('response.output_audio_transcript.done',{response_id:response.id,item_id:'voice',transcript:'Ответ модели'});
+  f.receive('response.done',{response});
+  expect(f.events.filter(e=>e.kind==='audio').map(e=>[e.turnId,e.audio])).toEqual([[id,pcm]]);
+  expect([f.finals,f.actions,f.heavy,f.spoken]).toEqual([[],[],[],[]]);
+});
+
+for(const route of ['cascade','pag'] as const){
+  test(route+' при включённом Fast использует выбранные LLM и TTS, делегирует только после согласия',async()=>{
+    const f=await start(route);
+    const first=await f.say('Действие');
+    expect(f.prompts.map(p=>p.id)).toEqual([f.llm]);
+    expect(f.tts).toEqual(['out/marin/Общий ответ']);
+    f.stream.played(first);
+    const id=await f.say('Уточнение');
+    const offer=f.events.find(e=>e.kind==='proposal');
+    expect(offer).toMatchObject({action:'handoff',text:'Уточнение'});
+    expect(f.heavy).toHaveLength(0);
+    const accept={action:'handoff' as const,token:offer.token,task:0,text:''};
+    await f.stream.decision(accept);
+    await expect(f.stream.decision(accept)).rejects.toThrow();
+    expect(f.heavy).toHaveLength(1);
+    expect(f.heavy[0][6]).toBe(id);
+    expect(f.tts).toEqual(['out/marin/Общий ответ']);
+    expect([f.finals,f.actions,f.spoken]).toEqual([[],[],[]]);
+  });
+
+  for(const stop of ['audio','cancel','close']) test(route+' не передаёт опоздавший ASR в Fast или LLM после '+stop,async()=>{
+    const f=await start(route);
+    const late=Promise.withResolvers<string>();
+    const id=f.begin(late.promise);
+    f.stream.commit(id);
+    await flush();
+    if(stop==='audio') f.begin();
+    else if(stop==='cancel') f.stream.cancel(0,id);
+    else f.close();
+    late.resolve('Действие');
+    await flush();
+    expect([f.finals,f.actions,f.spoken,f.heavy,f.prompts,f.tts]).toEqual([[],[],[],[],[],[]]);
+    expect(f.events.some(e=>e.kind==='proposal')).toBeFalse();
+  });
+}
