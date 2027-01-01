@@ -97,3 +97,25 @@ export function deliveryRows(accepted, queue, local) {
   }
   return [...rows.values()];
 }
+
+// An ACK can replace a local row while another chat is open. Keep the order
+// until the last local send settles, without moving unrelated history rows.
+export function createSendOrder() {
+  const sessions = new Map();
+  return (session, rows, local, loaded) => {
+    if (!local.length) {
+      if (loaded) sessions.delete(session);
+      return rows;
+    }
+    const order = sessions.get(session) ?? new Map();
+    for (const item of local) {
+      if (item.localOrder != null) order.set(item.key, item.localOrder);
+    }
+    sessions.set(session, order);
+    if (order.size < 2) return rows;
+    const sends = rows.filter(row => order.has(row.key));
+    sends.sort((a, b) => order.get(a.key) - order.get(b.key));
+    let index = 0;
+    return rows.map(row => order.has(row.key) ? sends[index++] : row);
+  };
+}
