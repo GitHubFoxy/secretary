@@ -103,20 +103,26 @@ for (const scenario of ['Secretary','Specialist','delegated']) {
       owner(2);
       writeFileSync(join(folder,'release'),'');
       await until(()=>s.deliveryStatus(gate)==='accepted');
-      if (delegated) expect(wire()).toHaveLength(2);
+      if (delegated) {
+        await until(()=>s.queue.length===4);
+        expect(keys.map(key=>s.clientReceipt(key).delivery)).toEqual(Array(4).fill('queued'));
+        expect(wire().slice(2).map(row=>row.method)).toEqual(['turn/steer','turn/steer','turn/steer']);
+      }
       else await until(()=>s.clientReceipt(keys[3]).delivery==='accepted');
       if (main) await until(()=>s.queue.length===0);
       writeFileSync(join(folder,'finish'),'');
       await until(()=>s.info.status==='idle' && !s.queue.length && sessions.get(1).info.status==='idle',20000);
       const inputs = wire();
+      const owners=['O1','O2','O3','O4'];
+      const updates=['M1','M2','R1','R2','R3','R4','R5','R6','R7'];
       expect(inputs.flatMap(row=>row.input[0].text.split('\n\n'))).toEqual([
-        'LONG','gate','O1','O2','O3','O4','M1','M2','R1','R2','R3','R4','R5','R6','R7',
+        'LONG','gate',...(delegated ? [...updates,...owners] : [...owners,...updates]),
       ]);
       const picture = inputs.find(row=>row.input[0].text==='O2');
       expect(picture.input[1]).toEqual({type:'image',url:'data:image/png;base64,iVBORw0KGgo='});
       expect(picture.method).toBe(delegated ? 'turn/start' : 'turn/steer');
       expect(reports.map(text=>text.split('] ').at(-1))).toEqual(main ? [] :
-        [...(delegated ? ['ANSWER LONG'] : []),'ANSWER M1','ANSWER M2']);
+        delegated ? ['ANSWER LONG'] : ['ANSWER M1','ANSWER M2']);
       expect(s.events().filter(e=>e.type==='user' && keys.includes(e.clientMessageId))).toHaveLength(4);
     } finally {
       writeFileSync(join(folder,'release'),'');
