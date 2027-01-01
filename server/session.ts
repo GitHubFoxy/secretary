@@ -1193,7 +1193,11 @@ export class Session {
   runningSince?: number;
 
   private setStatus(status: Status, launchFailed = false, afterCommit?: (() => void)[]) {
-    if (this.info.status === status) return;
+    if (this.info.status === status) {
+      // An urgent handoff can replace a turn without an intermediate idle status.
+      if (status === 'running') this.publish({type:'turn_changed'});
+      return;
+    }
     const event = {
       type: 'status', status,
       ...(status === 'interrupted' && { launchFailed }),
@@ -1364,9 +1368,7 @@ export class Session {
     turn.interrupt.signal.addEventListener('abort', close);
     turn.stop.signal.addEventListener('abort', close);
     this.queue.begin(items);
-    // An urgent handoff can replace a turn without an intermediate idle status.
-    if (this.info.status === 'running') this.publish({type:'turn_changed'});
-    else this.setStatus('running');
+    this.setStatus('running');
     const callId = items[0]?.callId;
     const speechTarget = this.id === SECRETARY_ID ? items.findLast(item => item.voice && item.speechTarget)?.speechTarget : undefined;
     const localReply=this.id===SECRETARY_ID && items.length===1 ? items[0].speechTarget?.localReply : undefined;

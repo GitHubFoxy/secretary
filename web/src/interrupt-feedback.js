@@ -1,7 +1,8 @@
 export function createInterruptFeedback({onChange, schedule = setTimeout, cancel = clearTimeout, now = () => performance.now()}) {
   const entries = new Map();
-  // A held click sequence can span a result and a new running session snapshot.
+  // Each tap extends the burst, including taps after the next turn becomes visible.
   const lastPress = new Map();
+  const burstMs = 650;
   function update(id, entry) { entries.set(id, entry); onChange(id, entry); }
   function clearTimers(entry) { if (entry?.delay != null) cancel(entry.delay); if (entry?.timeout != null) cancel(entry.timeout); }
   function find(id, requestId) { const entry = entries.get(id); return entry?.requestId === requestId ? entry : null; }
@@ -10,7 +11,7 @@ export function createInterruptFeedback({onChange, schedule = setTimeout, cancel
       const time = now();
       const last = lastPress.get(id);
       lastPress.set(id, time);
-      if (entries.get(id)?.pending || (last !== undefined && time - last < 650)) return false;
+      if (entries.get(id)?.pending || (last !== undefined && time - last < burstMs)) return false;
       clearTimers(entries.get(id));
       const entry = {requestId, pending:true, message:'Запрос на остановку отправлен…'};
       entry.delay = schedule(() => { if (find(id, requestId)?.pending) update(id, {...entries.get(id), message:'Остановка занимает больше времени…'}); }, 3000);
