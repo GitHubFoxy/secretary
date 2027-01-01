@@ -21,10 +21,16 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 }
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
-  const args = ['codex', 'app-server'];
+  // Делегирование проходит через MCP Secretary с учётом прав роли.
+  const args = [
+    'codex', 'app-server',
+    '-c', 'agents.enabled=false',
+    '-c', 'features.multi_agent_v2=false',
+    '-c', 'features.multi_agent=false', // Совместимость с CLI до agents.enabled.
+  ];
   if (options.assignmentCheck) {
     if (options.resumeId || options.mcpRoot || options.mcpUrl) throw Error('Сверке нужен отдельный контекст без MCP');
-    args.push('-c','mcp_servers={}','-c','features.multi_agent=false','-c','features.memories=false','-c','history.persistence="none"');
+    args.push('-c','mcp_servers={}','-c','features.memories=false','-c','history.persistence="none"');
   }
   if (options.ephemeralFrames) {
     if (options.resumeId) throw Error('Для снимков нужен временный контекст');

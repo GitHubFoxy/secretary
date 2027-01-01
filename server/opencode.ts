@@ -218,7 +218,12 @@ export async function opencodeLaunch(options: Pick<TurnOptions, 'subscriptionAcc
     if (!instructions.includes(file)) instructions = [...instructions, file];
   }
   // Нативный веб-поиск отключён: ищут только через наш MCP (Parallel). Последнее правило побеждает.
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...base, permissions: [{ action: '*', resource: '*', effect: 'allow' }, { action: 'websearch', resource: '*', effect: 'deny' }], ...(instructions.length ? { instructions } : {}) });
+  const permissions = [
+    { action: '*', resource: '*', effect: 'allow' },
+    { action: 'websearch', resource: '*', effect: 'deny' },
+    { action: 'subagent', resource: '*', effect: 'deny' },
+  ];
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...base, permissions, ...(instructions.length ? { instructions } : {}) });
   return { args, env, prepared };
 }
 
@@ -270,7 +275,12 @@ export const agyTurn: Turn = (options, text, images) => acpTurn({
     if (!versionAtLeast(info?.version, [1, 5, 31]))
       throw new Error(`AGY ${info?.version ?? 'неизвестной версии'} сохраняет секреты MCP: обновите AGY до версии 1.5.31 или новее`);
   },
-  sessionMeta: options => options.systemPrompt ? { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } } : {},
+  // У agy acp нет флага запрета отдельных инструментов. Это инструкция, не блокировка.
+  sessionMeta: options => {
+    const rule = 'Не запускай нативных субагентов. Делегируй только через MCP Secretary (send), если он доступен. Иначе выполняй задачу самостоятельно.';
+    const append = [options.systemPrompt, rule].filter(Boolean).join('\n\n');
+    return { _meta: { antigravity: { systemPrompt: { append } } } };
+  },
   reasoningConfigId: 'thought_level',
   resultType: 'agy_result',
   onMessage: (message, harness) => {
