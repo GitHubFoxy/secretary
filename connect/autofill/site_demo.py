@@ -24,7 +24,7 @@ font:inherit;margin:6px 0 16px;border:1px solid #ccd7e5;border-radius:10px}
 aside{position:fixed;left:16px;bottom:16px;padding:12px;background:white}
 aside::after{content:"Ожидание"}
 form:has(#account:autofill):has(#pass:autofill) aside::after{content:"Автозаполнение";color:green}
-button{color:white;background:#2256be;display:none}
+button{position:fixed;bottom:24px;left:40%;width:20%;color:white;background:#2256be;display:none}
 form:has(#account:autofill):has(#pass:autofill) button{display:block}
 form:has(#account:autofill):has(#pass:autofill) small{display:none}
 """

@@ -3,7 +3,7 @@ set -euo pipefail
 # Только внутри check-browser.sh с отдельным X-сервером.
 [[ $PWD == /site && $HOME == /tmp && ! -e /tmp/test && ! -e /sys/class/net ]]
 /usr/lib/chromium/chromium --disable-gpu --disable-dev-shm-usage \
-  --no-first-run --no-default-browser-check --disable-background-networking --disable-sync \
+  --force-device-scale-factor=1 --force-color-profile=srgb --no-first-run --no-default-browser-check --disable-background-networking --disable-sync \
   --password-store=basic --user-data-dir=/tmp/test --window-size=1200,850 --window-position=0,0 \
   about:blank >/dev/null 2>/tmp/chromium-startup &
 browser=$!
@@ -13,17 +13,24 @@ if ! win=$(timeout 15 xdotool search --sync --onlyvisible --limit 1 --class chro
   echo 'Не удалось запустить Chromium в песочнице' >&2
   exit 1
 fi
-echo 'Chromium запущен со штатной песочницей внутри Bubblewrap'
+echo 'Окно Chromium открыто внутри Bubblewrap'
 xdotool windowfocus "$win"
 navigate(){
   xdotool key ctrl+l
   xdotool type --delay 35 "$1"
   xdotool key Return
+  wait_title "$2"
+}
+wait_title(){
   for i in {1..60}; do
-    if [[ $(xdotool getwindowfocus getwindowname) == "$2 - Chromium" ]]; then return; fi
+    title=$(xdotool getwindowname "$win")
+    if [[ $title == "$1 - Chromium" ]]; then return; fi
     sleep .25
   done
-  echo 'Не удалось подтвердить страницу' >&2
+  echo "Не подтверждён заголовок $1" >&2
+  if [[ $title =~ ^Connect\ ([0-9]{3})\ -\ Chromium$ ]]; then
+    echo "Последний статус: ${BASH_REMATCH[1]}" >&2
+  fi
   exit 1
 }
 sleep 2
@@ -57,17 +64,35 @@ until [[ -f /tmp/ready ]]; do
 done
 sleep 1
 xdotool mousemove 806 724 click 1
-sleep 1
+sleep 2
 navigate http://other.localhost:8765/ 'Connect 403'
 echo 'other.localhost:8765 — 403'
+python3 -B /site/renderer.py
+button_ready(){
+  # Один пиксель слева от текста кнопки, за пределами полей формы.
+  local indicator
+  indicator=$(python3 -B /site/button.py) || exit 1
+  [[ $indicator == ready ]]
+}
 for expected in 201 401; do
   navigate http://login.localhost:8765/ 'Connect 200'
   sleep 1
-  # На сайте только жест и переход к кнопке.
+  # Жест открывает автозаполнение. Кнопка видна только при :autofill обоих полей.
   xdotool mousemove 280 450 click 1
   sleep 1
-  xdotool key Tab Escape Tab Escape Tab Return
-  sleep 2
-  [[ $(xdotool getwindowfocus getwindowname) == "Connect $expected - Chromium" ]]
+  # При отложенном заполнении Chromium предлагает единственную тестовую запись.
+  if ! button_ready; then
+    xdotool key Tab
+    sleep .5
+    xdotool key Down
+    sleep .5
+    xdotool key Return
+    sleep 1
+  fi
+  xdotool key Escape
+  button_ready || { echo 'Не появилась кнопка автозаполнения' >&2; exit 1; }
+  xdotool mousemove 600 790 click 1
+  wait_title "Connect $expected"
   echo "login.localhost:8765 — 200 → $expected"
 done
+python3 -B /site/renderer.py
