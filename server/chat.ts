@@ -15,7 +15,7 @@ export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; hostReceived?:true; agentReceived?:true; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
-  | { kind: 'agent'; service?:true; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
+  | { kind: 'agent'; albumId?:string; service?:true; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
@@ -254,7 +254,7 @@ export function chatMessage(event: any, time = '', sessionId?: number, db?: Data
     const preview = id == null ? { url, expires_at } : { id, name, url, pinned, expires_at };
     return { kind: 'agent', text: '', preview };
   }
-  if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files };
+  if (event?.type === 'agent_files') return { kind: 'agent', text: event.text, files: event.files, albumId:event.albumId };
   const answer = agentAnswer(event);
   if (answer !== null) return visibleAnswer(answer) ? { kind: 'agent', text: answer } : null;
   const images: Image[] = event?.images || [];
@@ -347,7 +347,8 @@ export function cleanMessage(db: Database, event: any, message: ChatMessage | nu
           text:'Не удалось передать поручение'};
       }
       if (event.type === 'agent_files' && message.files?.length)
-        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
+        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const,
+          files:message.files.map(file=>file.caption ? {...file,caption:ownerReplyText(file.caption)} : file)};
       if (!ownerReplyText(message.text)) return null;
       if (event.type === 'owner_reply' && event.replySource === 'tool') break;
       // Before replySource, only registered owner_reply events can represent a tool reply.

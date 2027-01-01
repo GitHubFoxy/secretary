@@ -11,7 +11,8 @@ import type { Skills } from './skills';
 import { readFileSync } from 'node:fs';
 import { hostPath, secretaryFolder, previewUrl } from './config';
 import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, updateApp } from './preview';
-import { storeFile } from './files';
+import { storeFiles } from './files';
+import { maxPhotos } from './attachment-limits.js';
 import { modelDetails } from './models';
 import { deliveryGuide, specialistModel, specialistDelivery } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID } from './session-id';
@@ -423,15 +424,44 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       {
         path: { type: 'string', minLength: 1, description: 'Путь к файлу на Host: абсолютный или от твоей папки' },
         caption: { type: 'string', description: 'Подпись к файлу' },
+        albumId: { type:'string', minLength:1, maxLength:128, description:'Общий ключ только для связанных фото подряд в этом ходе. Предпочитай send_album.' },
       },
       ['path'],
       async ({ sessions, callerId, root }: ToolContext, args: any) => {
         if (typeof args.path !== 'string' || !args.path.trim()) throw new Error('Укажите path');
         const caller = sessions.get(callerId);
         const personal = caller.personalChat;
-        const file = await storeFile(hostPath(args.path.trim(), caller.info.folder), root);
-        caller.showFiles([file], typeof args.caption === 'string' ? args.caption.trim() : '', personal);
+        const albumId = args.albumId === undefined ? undefined : caller.albumId(args.albumId);
+        const [file] = await storeFiles([{path:hostPath(args.path.trim(), caller.info.folder)}], !!albumId, root);
+        caller.showFiles([file], typeof args.caption === 'string' ? args.caption.trim() : '', personal, albumId);
         return { name: file.name, size: file.size };
+      },
+    ],
+    [
+      'send_album',
+      'Показать владельцу связанные фото или скриншоты одним сообщением в указанном порядке.',
+      {
+        photos:{type:'array', minItems:1, maxItems:maxPhotos, items:{
+          type:'object', required:['path'], additionalProperties:false,
+          properties:{path:{type:'string',minLength:1},caption:{type:'string'}},
+        }},
+        caption:{type:'string',description:'Общая подпись альбома'},
+      },
+      ['photos'],
+      async ({sessions,callerId,root}:ToolContext,args:any) => {
+        if (!Array.isArray(args.photos) || !args.photos.length || args.photos.length>maxPhotos)
+          throw Error(`Укажите от 1 до ${maxPhotos} фотографий`);
+        if (args.caption!==undefined && typeof args.caption!=='string') throw Error('Проверьте подпись альбома');
+        const caller = sessions.get(callerId);
+        const personal = caller.personalChat;
+        const items = args.photos.map((photo:any) => {
+          if (typeof photo?.path!=='string' || !photo.path.trim() ||
+              (photo.caption!==undefined && typeof photo.caption!=='string')) throw Error('Проверьте путь и подпись фото');
+          return {path:hostPath(photo.path.trim(),caller.info.folder),caption:photo.caption?.trim()};
+        });
+        const files = await storeFiles(items,true,root);
+        caller.showFiles(files,args.caption?.trim() ?? '',personal);
+        return {count:files.length};
       },
     ],
     ['preview_html', 'Приватный HTML этого чата. create: title и path к автономному HTML до 3 МБ. list: документы. checkout: id → копия и version. update: id, path, baseVersion. В просмотре скрипты и внешние ресурсы отключены.', {
