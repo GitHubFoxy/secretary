@@ -4829,3 +4829,376 @@ test('Очередь предыдущей версии сохраняет ожи
   expect(replies(db,0).items.map(m=>m.text)).toEqual(['Первый','Второй','Третий']);
   db.close();
 });
+
+import {assignmentDecision,reconcileAssignments,updateAssignment} from './assignment-watch';
+
+async function delegatedWatch() {
+  const env=setup();
+  const worker=await env.create({harness:"codex"});
+  env.db.run("INSERT INTO request_steps(id,session,kind,state,created) VALUES(500,1,'request','silent',0)");
+  env.sessions.sendToSpecialist(worker.id,'Проведи выпуск А',{delegated:true,parent:500});
+  await tick();
+  env.calls[0].start();
+  const step=worker.acceptedItem!.id;
+  expect(env.db.query('SELECT task FROM assignment_watch').values()).toEqual([[step]]);
+  return {...env,worker,step};
+}
+
+test('Сверка поручения после отката и двух запусков не повторяет команду',async()=>{
+  const {db,calls,worker,step,sessions}=await delegatedWatch();
+  const checkpoint=crypto.randomUUID();
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry',checkpoint})).toThrow();
+  db.run("INSERT INTO async_jobs(id,owner,duration,created,state,finished,route,notified) VALUES (?,?,10,?,'completed',?,?,1)",[checkpoint,worker.id,Date.now(),Date.now(),JSON.stringify({assignmentStep:step+1})]);
+  db.run("INSERT INTO job_tests(id,file,code) VALUES (?,'test.ts',0)",[checkpoint]);
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry',checkpoint})).toThrow();
+  db.run('UPDATE async_jobs SET route=? WHERE id=?',[JSON.stringify({assignmentStep:step}),checkpoint]);
+  updateAssignment(sessions,worker.id,{phase:'retry',checkpoint});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  const now=Date.now()+65000;
+  reconcileAssignments(restored.sessions,now);
+  reconcileAssignments(restored.sessions,now);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.options.assignmentCheck).toBe(true);
+  expect(call.options.resumeId).toBeNull();
+  expect(call.options.mcpUrl).toBeUndefined();
+  expect(call.text).toContain('№'+step);
+  expect(call.text).toContain('точка: '+checkpoint);
+  expect(call.text).not.toContain('Проведи выпуск А');
+  call.start();
+  call.answer('Проверено на копии');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Проверено на копии');
+  restored.calls[1].start();
+  restored.calls[1].answer('Принято');
+  await tick();
+  db.run('UPDATE request_steps SET verified=1 WHERE id=500');
+  reconcileAssignments(restored.sessions,now+1000000);
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+});
+
+for (const phase of ['waiting','paused','blocked','stop','busy']) test('Сверка поручения учитывает '+phase,async()=>{
+  const {db,calls,worker,sessions}=await delegatedWatch();
+  if (phase==='stop') worker.stop();
+  else if (phase!=='busy') updateAssignment(sessions,worker.id,{phase});
+  if (phase!=='busy') calls[0].answer('NO_REPLY');
+  await tick();
+  for(const ms of [65000,4200000,8400000]) reconcileAssignments(sessions,Date.now()+ms);
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[phase==='blocked'?1:0]]);
+  if(phase==='busy') calls[0].answer('NO_REPLY');
+});
+
+test('Сверка поручения не дублирует разовое расписание, после рестарта итог возвращается Secretary',async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Проверь установленную версию'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  reconcileAssignments(restored.sessions,due-1);
+  expect(restored.calls).toHaveLength(0);
+  restored.sessions.schedules.tick(due);
+  restored.sessions.schedules.tick(due+1);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  restored.calls[0].start();
+  restored.calls[0].answer('Версия проверена');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Версия проверена');
+  restored.calls[1].start();
+  restored.calls[1].answer('Принято');
+  await tick();
+  reconcileAssignments(restored.sessions,due+600000);
+  await tick();
+  expect(restored.calls).toHaveLength(3);
+  expect(restored.calls[2].text).toContain('Проверка поручения');
+  restored.calls[2].start();
+  restored.calls[2].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения заменяет штатное возобновление после потери исполнителя',async()=>{
+  const {db}=await delegatedWatch();
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  reconcileAssignments(restored.sessions,Date.now()+65000);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.calls[0].text).toContain('Не повторяй');
+  restored.calls[0].start();
+  restored.calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения ждёт решения и допускает только одно продолжение',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  updateAssignment(sessions,worker.id,{phase:'waiting'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const now=Date.now()+120000;
+  reconcileAssignments(sessions,now);
+  expect(calls).toHaveLength(1);
+  assignmentDecision(db,'Продолжить поручение №'+step);
+  reconcileAssignments(sessions,now);
+  reconcileAssignments(sessions,now+60000);
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения с блокером и расписанием даёт один статус и не повторяет запуск',async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Проверь установленную версию'});
+  await api.execute('assignment_status',{phase:'blocked'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  for(const time of [due,due+60000]){
+    sessions.schedules.tick(time);
+    reconcileAssignments(sessions,time);
+  }
+  expect(calls).toHaveLength(1);
+  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[1]]);
+});
+
+test('Сверка поручения не снимает паузу Owner и не оставляет запуск для старого Host',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  await api.execute('schedule_add',{at:new Date(Date.now()+120000).toISOString(),message:'Проверить версию'});
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry'})).toThrow();
+  expect(db.query('SELECT count(*) FROM schedules WHERE next_run IS NOT NULL').values()).toEqual([[0]]);
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+180000);
+  expect(calls).toHaveLength(1);
+});
+
+test('Сверка поручения при паузе после постановки не запускает обычный ход и не переживает откат как команда',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  expect(calls[1].options.assignmentCheck).toBe(true);
+  expect(db.query("SELECT json_extract(images,'$.isolated') FROM pending_messages WHERE session_id=?").values(worker.id)).toEqual([[1]]);
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(()=>calls[1].start()).toThrow('Продолжение приостановлено');
+  calls[1].end(false);
+  await tick();
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+});
+
+test('Сверка поручения переносит оставшиеся расписания за новым шагом и уважает отмену',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  for (const n of [1,2]) await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка '+n});
+  sessions.schedules.tick(due);
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[2]]);
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due);
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  assignmentDecision(db,'Отменить поручение №'+step);
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[0]]);
+  calls[1].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due+1);
+  reconcileAssignments(sessions,due+600000);
+  await tick();
+  expect(calls).toHaveLength(2);
+});
+
+test('Сверка поручения сохраняет паузу между dispatch и ACK и не создаёт активное воспроизведение',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка версии'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due);
+  await tick();
+  calls[1].options.onDispatching();
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  calls[1].options.onAccepted();
+  expect(db.query('SELECT phase,step FROM assignment_watch').values()).toEqual([['paused',worker.acceptedItem!.id]]);
+  expect(db.query('SELECT session_id FROM active_turns').values()).toEqual([]);
+  await expect(api.execute('schedule_add',{at:new Date(due+1000).toISOString(),message:'Позже'})).rejects.toThrow();
+  calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения возвращает ответственность Secretary после удаления исполнителя',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.delete(worker.id);
+  const restored=setup(db);
+  for (let n=1;n<=2;n++) reconcileAssignments(restored.sessions,Date.now()+70000*n);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.calls[0].options.secretary).toBe(true);
+  expect(restored.calls[0].text).toContain('№'+step);
+  expect(restored.calls[0].text).not.toContain('Проведи выпуск А');
+  restored.calls[0].start();
+  restored.calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(restored.sessions,Date.now()+350000);
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+  expect(restored.calls[1].options.secretary).toBe(true);
+  restored.calls[1].start();
+  restored.calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения передаёт следующий шаг исполнителю без второго цикла контроля',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  calls[1].answer('На диске остался предыдущий SHA');
+  await tick();
+  expect(calls[2].text).toContain('Продолжи работу с проверенной точки');
+  calls[2].start();
+  sessions.sendToSpecialist(worker.id,'Исправь проверку на копии',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  calls[3].start();
+  expect(db.query('SELECT task,step,attempts FROM assignment_watch').values()).toEqual([[step,worker.acceptedItem!.id,1]]);
+  calls[2].answer('NO_REPLY');
+  calls[3].answer('NO_REPLY');
+  await tick();
+});
+
+for (const cancel of [true,false]) test('Сверка поручения при передаче другому Specialist, отмена '+cancel,async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  calls[1].answer('Версия требует проверки');
+  await tick();
+  calls[2].start();
+  sessions.sendToSpecialist(next.id,'Проверь на стенде',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  if (cancel) {
+    assignmentDecision(db,'Отменить поручение №'+step);
+    expect(()=>calls[3].start()).toThrow('Продолжение приостановлено');
+    calls[3].end(false);
+  } else {
+    calls[3].start();
+    expect(db.query('SELECT task,owner,step,attempts FROM assignment_watch').values()).toEqual([[step,next.id,next.acceptedItem!.id,1]]);
+    calls[3].answer('NO_REPLY');
+  }
+  calls[2].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+800000);
+  await tick();
+  expect(calls.length).toBe(cancel?4:5);
+  if (!cancel) {
+    expect(calls[4].text).toContain('№'+step);
+    calls[4].start();
+    calls[4].answer('NO_REPLY');
+    await tick();
+  }
+});
+
+test('Сверка поручения при передаче закрывает расписание прежнего исполнителя до отмены',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Старое продолжение'});
+  calls[0].answer('Нужен другой исполнитель');
+  await tick();
+  calls[1].start();
+  sessions.sendToSpecialist(next.id,'Проверь на стенде',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  sessions.schedules.tick(due);
+  expect(calls).toHaveLength(3);
+  calls[2].start();
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[0]]);
+  assignmentDecision(db,'Отменить поручение №'+step);
+  calls[1].answer('NO_REPLY');
+  calls[2].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  restored.sessions.schedules.tick(due+1);
+  reconcileAssignments(restored.sessions,due+600000);
+  expect(restored.calls).toHaveLength(0);
+});
+
+test('Сверка поручения не передаёт работу, когда продолжение уже отправлено и ожидает ACK',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const next=await create({harness:'codex'});
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка на месте'});
+  calls[0].answer('Промежуточный отчёт');
+  await tick();
+  calls[1].start();
+  sessions.schedules.tick(due);
+  await tick();
+  calls[2].options.onDispatching();
+  const send=()=>sessions.sendToSpecialist(next.id,'Параллельное действие',{delegated:true,parent:sessions.get(1).requestSource});
+  expect(send).toThrow('уже есть продолжение');
+  calls[2].options.onAccepted();
+  expect(send).toThrow('уже есть продолжение');
+  expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,worker.id]]);
+  expect(calls).toHaveLength(3);
+  calls[1].answer('NO_REPLY');
+  calls[2].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения при передаче А → Б → В отклоняет старый отчёт Б даже после удаления А и Б',async()=>{
+  const {db,sessions,worker,calls,step,create}=await delegatedWatch();
+  const b=await create({harness:'codex'});
+  const c=await create({harness:'codex'});
+  calls[0].answer('Этап А');
+  await tick();
+  calls[1].start();
+  const send=(id:number,parent:number)=>sessions.sendToSpecialist(id,'Следующий этап',{delegated:true,parent});
+  send(b.id,sessions.get(1).requestSource!);
+  await tick();
+  calls[2].start();
+  calls[1].answer('NO_REPLY');
+  await tick();
+  calls[2].answer('Этап Б');
+  await tick();
+  calls[3].start();
+  const old=sessions.get(1).requestSource!;
+  send(c.id,old);
+  await tick();
+  calls[4].start();
+  sessions.delete(worker.id);
+  expect(()=>send(b.id,old)).toThrow('уже есть продолжение');
+  sessions.delete(b.id);
+  expect(()=>send(c.id,old)).toThrow('уже есть продолжение');
+  expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,c.id]]);
+  calls[3].answer('NO_REPLY');
+  calls[4].answer('NO_REPLY');
+  await tick();
+});
