@@ -261,6 +261,10 @@ export class MessageQueue {
     const saved = this.db.transaction(() => {
       if (origin?.kind==='resume' || origin?.kind==='send')
         assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
+      if (origin?.kind==='report' && this.sessionId===SECRETARY_ID)
+        assignmentTask=this.db.query<{task:number},[string]>(`
+          SELECT w.task FROM request_steps source JOIN assignment_watch w ON w.step=source.id
+          WHERE source.report=?`).get(origin.report)?.task;
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
         images, files, jobUntil, receivedAt, assignmentTask, isolated:assignmentTask ? true : isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
         privateRoute: route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor ? route : undefined,
@@ -322,7 +326,7 @@ export class MessageQueue {
     if (first?.jobUntil) {
       return available.filter(item => item.jobUntil && item.route === first.route);
     }
-    if (!first?.urgent || first.images.length || first.isolated || first.callReport) {
+    if (!first?.urgent || first.assignmentTask || first.images.length || first.isolated || first.callReport) {
       // A clarification received during launch belongs after the still-unaccepted task.
       if (first?.mode === 'steer') {
         const delegated = first.plainMessage && !fromOwner(first);
@@ -335,7 +339,7 @@ export class MessageQueue {
     }
     // A single answer goes to TTS for the whole batch. Keep text (including reports) separate.
     const boundary = available.findIndex(item =>
-      item.route !== first.route || item.images.length || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
+      item.assignmentTask || item.route !== first.route || item.images.length || item.isolated || item.callReport || !item.urgent || item.voice !== first.voice || item.callId !== first.callId);
     return available.slice(0, boundary < 0 ? available.length : boundary);
   }
 
