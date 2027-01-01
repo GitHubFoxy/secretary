@@ -2,7 +2,7 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
-import { assignmentDecision, canDispatch, continuationTask } from './assignment-watch';
+import { assignmentDecision, canDispatch, continuationTask, steerParent } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
@@ -260,6 +260,8 @@ export class MessageQueue {
     // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
     let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
+      if (origin?.kind==='send' && mode==='steer')
+        origin={kind:'send',parent:steerParent(this.db,origin.parent,this.sessionId)};
       if (origin?.kind==='resume' || origin?.kind==='send')
         assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
       if (origin?.kind==='report' && this.sessionId===SECRETARY_ID)
@@ -346,18 +348,19 @@ export class MessageQueue {
 
   // Explicit follow-ups wait for a new turn. They do not occupy the live channel.
   // The live channel may carry evidence for its own request, never a new assignment.
-  canSteer(item: Message, turn?: number, source = turn) {
+  // A new Owner input changes the source for future delegations, but earlier roots still belong to this turn.
+  canSteer(item: Message, turn?: number) {
     if (!item.assignmentTask) return true;
-    if (this.sessionId !== SECRETARY_ID || !turn || !source || item.mode !== 'steer' ||
+    if (this.sessionId !== SECRETARY_ID || !turn || item.mode !== 'steer' ||
         item.plainMessage || item.system || item.callReport || item.isolated || item.voice || item.callId) return false;
     return canDispatch(this.db, this.sessionId, item.assignmentTask, item.id) &&
       !!this.db.query(`SELECT 1 FROM assignment_watch w
         JOIN request_steps root ON root.id=w.root AND root.session=? AND root.turn_id=?
         JOIN request_steps child ON child.id=w.step AND child.session=w.owner
         JOIN request_steps receipt ON receipt.parent=child.id AND receipt.session=root.session
-        WHERE w.task=? AND w.root=? AND root.state='accepted' AND root.kind='request'
+        WHERE w.task=? AND root.state='accepted' AND root.kind='request'
           AND receipt.id=? AND receipt.kind='report' AND receipt.state='queued'`)
-        .get(this.sessionId, turn, item.assignmentTask, source, item.id);
+        .get(this.sessionId, turn, item.assignmentTask, item.id);
   }
 
   peekWaiting(waiting: ReadonlySet<Message>, route: ReportRoute) {
