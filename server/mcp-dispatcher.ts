@@ -672,8 +672,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       }
       if (!isSecretary) tools.push({
         name:'assignment_status',
-        description:'Сохрани состояние текущего поручения перед завершением хода. checkpoint — UUID успешного job_start с тестом этого поручения. retry — нужна безопасная сверка, waiting — требуется решение, paused — ручная пауза, blocked — продолжить невозможно, review — передай итог на проверку Secretary.',
-        inputSchema:{type:'object',properties:{phase:{type:'string',enum:phases},checkpoint:{type:'string'}},required:['phase']},
+        description:'Сохрани состояние текущего поручения перед завершением хода. checkpoint — UUID успешного job_start с тестом этого поручения. update — завершишь ход ради обновления Host, укажи revision (полный Git SHA или SHA-256 архива). Передай полученный ticket внешнему установщику для подтверждения после проверки, заверши ход NO_REPLY. Не назначай расписание. retry — нужна безопасная сверка, waiting — требуется решение, paused — ручная пауза, blocked — продолжить невозможно, review — передай итог на проверку Secretary.',
+        inputSchema:{type:'object',properties:{phase:{type:'string',enum:phases},revision:{type:'string'},checkpoint:{type:'string'}},required:['phase']},
         call:async (_:ToolContext,args:Record<string,unknown>)=>{
           transport.reauthorize();
           return updateAssignment(sessions,callerId,args);

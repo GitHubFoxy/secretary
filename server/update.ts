@@ -1,5 +1,6 @@
+import { recordUpdate, revokeUpdateReceipts } from './update-receipt';
 import { Database } from 'bun:sqlite';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { writeFileSync, existsSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,10 +31,19 @@ try {
   const checksum = (await Bun.file(join(staging, 'secretary.tar.gz.sha256')).text()).trim().split(/\s+/)[0];
   const hash = new Bun.CryptoHasher('sha256').update(await Bun.file(join(staging, 'secretary.tar.gz')).arrayBuffer()).digest('hex');
   if (!/^[a-f0-9]{64}$/.test(checksum) || checksum !== hash) throw new Error('Контрольная сумма релиза не совпадает');
+  const ticket = process.argv[2];
+  if (ticket) {
+    const db=new Database(join(folder,'secretary.sqlite'),{readonly:true});
+    try {
+      if (!db.query('SELECT 1 FROM release_wait WHERE ticket=? AND revision=? AND verified=0').get(ticket,hash))
+        throw Error('Загруженный выпуск не соответствует ожиданию');
+    } finally { db.close(); }
+  }
   mkdirSync(release, { recursive: true });
   run('tar', '-xzf', join(staging, 'secretary.tar.gz'), '-C', release);
   for (const file of ['server/index.ts', 'web/dist/index.html', 'secretary', 'server/update.ts'])
     if (!existsSync(join(release, file))) throw new Error(`В релизе нет ${file}`);
+  writeFileSync(join(release,'.release-sha256'),hash,{flag:'wx'});
   run('systemctl', '--user', 'stop', 'secretary.service');
   stopped = true;
   mkdirSync(backup);
@@ -45,6 +55,12 @@ try {
   switched = true;
   run('systemctl', '--user', 'start', 'secretary.service');
   run('curl', '--retry', '10', '--retry-delay', '1', '--retry-connrefused', '--fail', '--silent', '--show-error', 'http://127.0.0.1:3000/');
+  if (ticket) {
+    const health = await fetch('http://127.0.0.1:3000/health',{signal:AbortSignal.timeout(5000)});
+    const status = await health.json();
+    if (!health.ok || status.ok!==true || status.app!=='secretary') throw Error('Служба не прошла проверку');
+  }
+  if (ticket) recordUpdate(ticket,hash);
   committed = true;
   rmSync(join(folder, 'backup'), { recursive: true, force: true });
   renameSync(backup, join(folder, 'backup'));
@@ -59,11 +75,10 @@ try {
     try {
       if (switched) {
         run('systemctl', '--user', 'stop', 'secretary.service');
+        preserveBackup = true;
+        revokeUpdateReceipts();
         switchTo(previous);
-        for (const file of readdirSync(backup)) {
-          for (const suffix of ['', '-wal', '-shm']) rmSync(join(folder, file + suffix), { force: true });
-          copyFileSync(join(backup, file), join(folder, file));
-        }
+        console.log('Резерв сохранён:', backup);
       }
       run('systemctl', '--user', 'start', 'secretary.service');
       console.error('Предыдущая версия восстановлена.');

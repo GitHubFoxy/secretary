@@ -1,3 +1,4 @@
+import {hostSources} from './social/sources.js';
 import {ProtocolDevices,realGrantFile} from './protocol-devices';
 import {DeviceActions} from './device-actions';
 import { knowledgeAccess } from './knowledge';
@@ -471,6 +472,7 @@ setInterval(() => {
 
 console.log(`Secretary: ${server.url}`);
 
+const socialSources = hostSources(process.env);
 const onboardingAssets = new Set(['/login.js', '/login-page.js', '/onboarding.js']);
 const onboardingCsp = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; img-src 'self' data:; frame-ancestors 'none'";
 
@@ -523,6 +525,7 @@ function handleRequest(request: Request, server: any) {
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
+    if (url.pathname === '/api/connect/sources') return socialSources(request,auth.identity(request));
     if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));

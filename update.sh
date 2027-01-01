@@ -8,4 +8,4 @@ count=$("$bun" -e 'const {Database}=require("bun:sqlite"); const db=new Database
 printf 'Работающих Sessions: %s. Обновление прервёт их. Продолжить? [y/N] ' "$count"
 read -r answer
 case "$answer" in y|Y|yes|YES) ;; *) echo 'Обновление отменено.'; exit 0;; esac
-exec systemd-run --user --wait --pipe --collect flock -n "$folder/update.lock" "$bun" "$folder/current/server/update.ts"
+exec systemd-run --user --wait --pipe --collect flock -n "$folder/update.lock" "$bun" "$folder/current/server/update.ts" "${SECRETARY_UPDATE_TICKET:-}"

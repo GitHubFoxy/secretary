@@ -27,7 +27,7 @@ test('Откат после завершения хода, рестарт и с�
     prepareWatch(db);
     const queue=new MessageQueue(db,2,()=>{});
     const sessions={db,schedules:{cancelled:()=>false},get:()=>({
-      enqueueCheck(text:string,parent:number,commit:(id:number)=>void){
+      enqueueAssignment(mode:'check'|'continue',text:string,parent:number,commit:(id:number)=>void){
         queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},system:true,route:ReportRoute.Secretary,commit});
       }
     })} as unknown as Sessions;

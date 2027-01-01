@@ -16,7 +16,24 @@ jobs:
           bun-version: 1.3.5
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: bun test ./scripts/verify.test.ts
+      - name: Checkout the incompatible Host for code-only rollback coverage
+        uses: actions/checkout@v4
+        with:
+          ref: 101ac6c85abd6e22b635d23de24a064a44ada10f
+          path: legacy-101ac6c8
+          persist-credentials: false
       - run: bun run test:server
+      - name: Connect social (synthetic fixtures)
+        run: bun test ./connect/social/social.test.js
+      - name: Connect cards in Chromium (synthetic providers)
+        run: |
+          npm install --prefix "$RUNNER_TEMP/social" --ignore-scripts --no-audit --no-fund playwright-core@1.55.1
+          PLAYWRIGHT="$RUNNER_TEMP/social/node_modules/playwright-core/index.mjs" CHROME="$(command -v google-chrome)" node connect/social/sources-check.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connect-sources
+          path: connect-*.png
+          if-no-files-found: error
       - run: bun test tests/android-control/agent.test.ts
       - run: bun tests/machines/report-ping.ts
   web:

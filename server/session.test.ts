@@ -6240,6 +6240,201 @@ test('сжатие Specialist при нехватке памяти показы�
   expect(calls).toHaveLength(2);
 });
 
+import {verifyUpdate} from './update-receipt';
+const revision='a'.repeat(40);
+
+test('Окно обновления: без verified тишина, после потери сигнала один обычный ход и отчёт',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision}) as {ticket:string};
+  expect(()=>verifyUpdate(db,ticket,revision)).toThrow();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  expect(db.query('SELECT * FROM active_turns').values()).toHaveLength(0);
+  const restored=setup(db);
+  db.run('UPDATE release_wait SET restarted=1');
+  const now=Date.now()+3600000;
+  reconcileAssignments(restored.sessions,now);
+  expect(restored.calls).toHaveLength(0);
+  expect(()=>verifyUpdate(db,crypto.randomUUID(),revision)).toThrow();
+  verifyUpdate(db,ticket,revision);
+  verifyUpdate(db,ticket,revision);
+  db.run("CREATE TRIGGER unavailable BEFORE INSERT ON pending_messages BEGIN SELECT RAISE(ABORT,'disk'); END");
+  reconcileAssignments(restored.sessions,now);
+  db.run('DROP TRIGGER unavailable');
+  expect(db.query('SELECT verified FROM release_wait').values()).toEqual([[1]]);
+  reconcileAssignments(restored.sessions,now+61000);
+  reconcileAssignments(restored.sessions,now+61000);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.options.assignmentCheck).toBe(false);
+  expect(call.text).toContain('№'+step);
+  expect(call.text).not.toContain('Проведи выпуск А');
+  call.start();
+  call.answer('Проверил следующую задачу');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Проверил следующую задачу');
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
+  restored.calls[1].start();
+  restored.calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+for (const action of ['Приостановить','Отменить','stop']) test('После verified действует '+action,async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  db.run('UPDATE release_wait SET restarted=1');
+  verifyUpdate(db,ticket,revision);
+  if (action==='stop') worker.stop();
+  else assignmentDecision(db,action+' поручение №'+step);
+  reconcileAssignments(setup(db).sessions,Date.now()+3600000);
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
+  expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
+});
+
+test('Потерянный ответ assignment_status возвращает тот же ticket только до паузы',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const request=()=>updateAssignment(sessions,worker.id,{phase:'update',revision});
+  const first=request();
+  expect(request()).toEqual(first);
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'update',revision:'b'.repeat(40)})).toThrow();
+  expect(db.query('SELECT count(*) FROM release_wait').values()).toEqual([[1]]);
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(request).toThrow();
+  calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+test('Рестарт до NO_REPLY: только после verified выполняется одна изолированная сверка',async()=>{
+  const {db,sessions,worker,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision}) as {ticket:string};
+  const restored=setup(db);
+  expect(db.query('SELECT state FROM request_steps WHERE id=?').values(step)).toEqual([['unknown']]);
+  db.run('UPDATE release_wait SET restarted=1');
+  restored.sessions.resumePending();
+  reconcileAssignments(restored.sessions,Date.now()+3600000);
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  verifyUpdate(db,ticket,revision);
+  reconcileAssignments(restored.sessions);
+  reconcileAssignments(restored.sessions);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const check=restored.calls[0];
+  expect(check.options.assignmentCheck).toBe(true);
+  expect(check.options.mcpUrl).toBeUndefined();
+  expect(check.text).not.toContain('Проведи выпуск А');
+  check.start();
+  check.answer('NO_REPLY');
+  await tick();
+});
+
+import {runningRevision} from './update-receipt';
+
+async function queuedUpdate() {
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const sha=runningRevision();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  verifyUpdate(db,ticket,sha);
+  const target=restored.sessions.get(worker.id);
+  spyOn(target,'enqueueAssignment').mockImplementation((_mode,text,parent,commit)=>{
+    target.queue.add(text,[],false,false,undefined,[],{origin:{kind:'resume',parent},route:ReportRoute.Secretary,commit});
+  });
+  reconcileAssignments(restored.sessions);
+  return {db,target,sha,ticket};
+}
+
+test('Истёкший повтор после обновления не запускается ни по ID, ни после рестарта',async()=>{
+  const {db,target}=await queuedUpdate();
+  const queue=target.queue;
+  const [item]=queue.peek();
+  expect(item).toBeDefined();
+  queue.recordFailure([item],new Error('ETIMEDOUT'));
+  expect(queue.select('retry').items).toEqual([item]);
+  db.run("UPDATE pending_messages SET images=json_set(images,'$.expiresAt',1,'$.retryAt',1) WHERE id=?",[item.id]);
+  expect(queue.select('retry').items).toEqual([]);
+  expect(queue.select('next',item.id).items).toEqual([]);
+  const counters=()=>db.query("SELECT launch_failures,json_extract(images,'$.updateFailures') FROM pending_messages WHERE id=?").values(item.id);
+  expect(counters()).toEqual([[-3,-3]]);
+  const back=setup(Database.deserialize(db.serialize()));
+  back.sessions.resumePending();
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(0);
+  expect(back.sessions.get(target.id).queue.select('resume').items).toEqual([]);
+  expect(queue.promote(item.id,[],true)).toBe(item);
+  expect(counters()).toEqual([[-3,0]]);
+  expect(queue.select('next').items).toEqual([item]);
+});
+
+test('Откат после постановки: A → B → A сохраняет ID и требует новой проверки',async()=>{
+  const {db,sha,ticket}=await queuedUpdate();
+  const queued=db.query("SELECT id FROM request_steps WHERE kind='resume'").values();
+  expect(queued).toHaveLength(1);
+  expect(db.query('SELECT revision FROM release_wait').values()).toEqual([[sha]]);
+  db.run('UPDATE release_wait SET revision=?',[revision]);
+  const wrong=setup(db);
+  wrong.sessions.resumePending();
+  reconcileAssignments(wrong.sessions,Date.now()+3600000);
+  await tick();
+  expect(wrong.calls).toHaveLength(0);
+  expect(db.query('SELECT id FROM pending_messages').values()).toEqual(queued);
+  db.run('UPDATE release_wait SET revision=?',[sha]);
+  const back=setup(db);
+  back.sessions.resumePending();
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(0);
+  expect(db.query('SELECT restarted,verified FROM release_wait').values()).toEqual([[1,0]]);
+  verifyUpdate(db,ticket,sha);
+  reconcileAssignments(back.sessions);
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(1);
+  back.calls[0].start();
+  expect(db.query('SELECT * FROM release_wait').values()).toHaveLength(0);
+  expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toEqual(queued);
+  back.calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+for (const rollback of [true,false]) test('До постановки: '+(rollback?'A → B → A требует новой проверки':'A → A сохраняет квитанцию'),async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const sha=runningRevision();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update',revision:sha}) as {ticket:string};
+  calls[0].answer('NO_REPLY');
+  await tick();
+  setup(db);
+  verifyUpdate(db,ticket,sha);
+  if (rollback) {
+    db.run('UPDATE release_wait SET revision=?',[revision]);
+    const other=setup(db);
+    reconcileAssignments(other.sessions);
+    expect(other.calls).toHaveLength(0);
+    expect(()=>verifyUpdate(db,ticket,sha)).toThrow();
+    db.run('UPDATE release_wait SET revision=?',[sha]);
+  }
+  const back=setup(db);
+  reconcileAssignments(back.sessions);
+  await tick();
+  if (rollback) {
+    expect(back.calls).toHaveLength(0);
+    expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
+    verifyUpdate(db,ticket,sha);
+  }
+  reconcileAssignments(back.sessions);
+  await tick();
+  expect(back.calls).toHaveLength(1);
+  back.calls[0].start();
+  back.calls[0].answer('NO_REPLY');
+  await tick();
+});
+
 test('Стоп: 19 запоздалых кликов по первому ходу не отменяют очередь при запуске следующих',async()=>{
   const {sessions,calls,db}=setup();
   const s=sessions.get(1);
