@@ -1389,7 +1389,7 @@
     await decisions.send(id, offer, decision);
   }
 
-  let profileStart = 'main';
+  let profileStart = 'main', scheduleChat = null;
   function openShortcut({destination,callId}) {
     if (!connected || hostChanged || profileOpen || settingsOpen || notesOpen || notesBusy ||
         machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen)
@@ -1406,7 +1406,14 @@
     if (destination === 'chat' && !voiceMode) openSettings();
     if (destination === 'schedules' || (destination === 'calls' && !voiceMode)) openProfile(false, null, destination);
   }
-  function openProfile(machines = false, agentId = null, start = 'main') { profileStart = start; profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  function openProfile(machines = false, agentId = null, start = 'main', chat = null) {
+    scheduleChat = chat;
+    profileStart = start;
+    profileAgent = agentId;
+    profileMachines = machines;
+    drawerOpen = false;
+    profileOpen = true;
+  }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -1691,7 +1698,7 @@
   {#await import('./components/ProfileScreen.svelte')}
     <p role="status" class="p-4 text-sm text-neutral-400">Открываем профиль…</p>
   {:then profile}
-  <svelte:component this={profile.default} {desktopNode} {desktops} initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
+  <svelte:component this={profile.default} {desktopNode} {desktops} initialScreen={profileStart} {scheduleChat} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
@@ -1731,6 +1738,7 @@
     <TopBar unread={unreadTotal} secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
+      onschedules={current ? () => openProfile(false, null, 'schedules', current) : undefined}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
       {ready}
       status={current?.status}

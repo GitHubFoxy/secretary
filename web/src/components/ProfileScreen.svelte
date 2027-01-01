@@ -24,7 +24,7 @@
     connected = false,
     initialPhone = false, phone, onphone,
     realtime,
-    initialScreen = 'main', callActive = false,
+    initialScreen = 'main', scheduleChat = null, callActive = false,
     showProgress, onchangeprogress,
     videoInterval = '1',
     voiceStatus = '',
@@ -195,7 +195,7 @@
     <Nodes {desktopNode} {desktops} {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
       openPhone={() => { phoneFromNodes = true; screen = 'phone'; }} {request} onback={back} />
   {:else if screen === 'schedules'}
-    <SchedulesScreen {request} {sessions} onback={back} />
+    <SchedulesScreen {request} {sessions} {scheduleChat} onback={back} />
   {:else if screen === 'agent-view'}
     <AgentView onback={back} />
   {:else if screen === 'mcp'}

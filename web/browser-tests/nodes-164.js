@@ -26,6 +26,10 @@ async function mockHost(page, extra = [], machine = laptop, messages = []) {
       const cmd = JSON.parse(data);
       commands.push(cmd);
       const reply = {type:'reply', requestId:cmd.requestId};
+      if (cmd.type === 'schedules') {
+        reply.timeZone = 'UTC';
+        reply.schedules = sessions.map(({id}) => ({id, session_id:id, text:'Задача ' + id, cron:null}));
+      }
       if (cmd.type === 'draft') reply.text = '';
       if (cmd.type === 'read') Object.assign(reply, {messages, queue:[]});
       if (cmd.type === 'create') {
@@ -172,6 +176,28 @@ test('Машина и конец пути делят одну строку ря�
   }
 });
 
+test('часы в главном чате и на Node открывают расписания с возвратом в чат', async t => {
+  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage({serviceWorkers:'block', viewport:{width:320,height:640}});
+  page.setDefaultTimeout(4000);
+  const parent = {id:2, parent_id:1, name:'Сборка', node_id:laptop.id, harness:'codex', folder:'/work', status:'idle'};
+  await mockHost(page, [parent, {...parent,id:3,parent_id:2,name:'Проверка'}]);
+  for (const [id, owner] of [[1,1],[2,2],[3,2]]) {
+    await page.goto('https://host.test/?session=' + id);
+    const heading = page.getByRole('heading',{name:['Secretary','Сборка','Проверка'][id-1],exact:true});
+    await heading.waitFor();
+    const clock = page.getByRole('button',{name:'Расписания',exact:true});
+    await clock.click();
+    await page.getByText('Задача ' + owner,{exact:true}).waitFor();
+    assert.equal(await page.locator('summary').count(), 1);
+    assert.equal(await page.getByRole('combobox',{name:'Сессия'}).count(), 0);
+    await page.getByRole('button',{name:'Назад',exact:true}).click();
+    await clock.waitFor();
+    await heading.waitFor();
+  }
+});
+
 test('Машина в шапке открывает полный путь без дополнительной строки', async t => {
   const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
   t.after(() => browser.close());
@@ -221,7 +247,8 @@ test('Машина в шапке открывает полный путь без
         assert.equal(await button.getAttribute('aria-haspopup'), 'dialog');
         assert.equal(await header.getByRole('button',{name:'Мои дела'}).count(), 1);
         assert.equal(await header.locator('button[aria-haspopup="dialog"]').count(), 2);
-        assert(work.x + work.width <= (await button.boundingBox()).x);
+        const clock = header.getByRole('button',{name:'Расписания',exact:true});
+        assert(work.x + work.width <= (await clock.boundingBox()).x);
         assert((await header.boundingBox()).height <= 60);
         await shot(n === 1 ? 'running' : 'running-' + n);
       }
