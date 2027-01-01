@@ -68,6 +68,11 @@ for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
         const result = new Promise<Capture>((resolve, reject) => { receive = resolve; fail = reject; });
         session.send('задача');
         const value = await result;
+        if (harness === 'codex') {
+          expect(value.config).toContain('-c agents.enabled=false');
+          expect(value.config).toContain('-c features.multi_agent=false');
+          expect(value.config).toContain('-c features.multi_agent_v2=false');
+        }
         await Bun.sleep(0);
         return value;
       };
