@@ -2,7 +2,7 @@ import {
   chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync,
   openSync, realpathSync, rmSync, statSync, unlinkSync,
 } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
 export const SQLITE_SIDECARS = ['-wal', '-shm', '-journal'] as const;
 
@@ -48,6 +48,11 @@ export function canonicalRegularSource(path: string) {
 export function canonicalDestination(source: string, destination: string) {
   const sourceReal = realpathSync(source);
   const resolved = resolve(destination);
+  for (const suffix of SQLITE_SIDECARS) {
+    const sidecar = sourceReal + suffix;
+    if (resolved === sidecar || resolved.startsWith(sidecar + sep))
+      throw new Error('Назначение занимает служебный путь источника ' + suffix);
+  }
   const parent = dirname(resolved);
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const parentReal = realpathSync(parent);

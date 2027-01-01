@@ -108,3 +108,22 @@ test('compact отказывает при sidecar назначения, алиа
     expect(statSync(join(dir, 'ok.sqlite')).mode & 0o777).toBe(0o600);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const suffix of ['-wal','-shm','-journal']) test('compact не занимает служебный путь источника ' + suffix, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'compact-source-'));
+  try {
+    const source = join(dir, 'source.sqlite');
+    const db = openDatabase(source);
+    try {
+      writeEvent(db,1,{type:'result',result:'Проверка'});
+      db.run('PRAGMA journal_mode=DELETE');
+    } finally { db.close(); }
+    const sidecar = source + suffix;
+    expect(existsSync(sidecar)).toBe(false);
+    expect(() => compactDatabase(source, sidecar)).toThrow(/служебный путь/);
+    expect(existsSync(sidecar)).toBe(false);
+    writeFileSync(sidecar,'original');
+    expect(() => compactDatabase(source, sidecar, {overwrite:true})).toThrow(/служебный путь/);
+    expect(readFileSync(sidecar, 'utf8')).toBe('original');
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});

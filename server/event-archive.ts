@@ -831,7 +831,7 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
     ? [...new Set(requested)]
     : (db.query('SELECT DISTINCT session_id AS id FROM events ORDER BY session_id').all() as { id: number }[]).map(row => row.id);
   verifyEventArchive(db);
-  ensureArchiveSchema(db, blockBytes, zstdLevel);
+  db.transaction(() => ensureArchiveSchema(db, blockBytes, zstdLevel))();
   const summary: ArchiveEventsSummary = { sessions: 0, events: 0, bytes: 0, blocks: 0, compressedBytes: 0 };
   const searchReady = tableExists(db, 'message_search') && tableExists(db, 'search_projection');
   const searchVersion = searchReady
@@ -904,6 +904,7 @@ export function archiveEvents(db: Database, options: ArchiveEventsOptions = {}):
         const restored = Buffer.from(Bun.zstdDecompressSync(compressed));
         if (restored.length !== raw.length || !restored.equals(raw))
           throw new Error('Ошибка проверки сжатого блока событий');
+        validateBlockJson(parseBlock(restored));
         const inserted = insertBlock.run(sessionId, first, last, pending.length, raw.length, hash(raw), hash(compressed), compressed, new Date().toISOString());
         const blockId = Number(inserted.lastInsertRowid);
         for (const item of pending)

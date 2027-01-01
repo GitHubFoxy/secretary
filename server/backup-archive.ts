@@ -307,11 +307,12 @@ export function restoreBackupArchive(archive: string, destination: string, optio
   const { parentReal, destPath } = canonicalDestination(archive, destination);
   if (!options.overwrite && existsSync(destPath)) throw new Error('Файл назначения уже существует');
   assertNoDestinationSidecars(destPath);
-  let tempDir: string | null = createPrivateTempDir(parentReal, '.backup-restore-');
-  const tempPath = tempDir + '/restore.sqlite';
   const input = openSync(archive, 'r');
+  let tempDir: string | null = null;
   try {
     const layout = layoutFromFd(input);
+    tempDir = createPrivateTempDir(parentReal, '.backup-restore-');
+    const tempPath = tempDir + '/restore.sqlite';
     const output = openSync(tempPath, 'wx', 0o600);
     try {
       const digest = createHash('sha256');

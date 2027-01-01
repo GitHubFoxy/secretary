@@ -727,3 +727,46 @@ test('архив сохраняет границу забывания при с�
     expect(preferences(db)).toEqual([]);
   } finally { db.close(); }
 });
+
+test('сбой создания схемы не мешает открытию Host и повторному архивированию', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'archive-schema-'));
+  const path = join(dir, 'test.sqlite');
+  try {
+    let db = openDatabase(path);
+    let before;
+    try {
+      writeEvent(db, 1, {type:'result', result:'Тест схемы'});
+      before = snapshot(db);
+      db.run('CREATE INDEX event_archive_index ON events(session_id)');
+      expect(() => archiveEvents(db)).toThrow();
+      db.run('DROP INDEX event_archive_index');
+    } finally { db.close(); }
+    db = openDatabase(path);
+    try {
+      expect(hasEventArchive(db)).toBe(false);
+      expect(snapshot(db)).toEqual(before);
+      expect(archiveEvents(db).events).toBe(1);
+      expect(restoreArchivedEvents(db).events).toBe(1);
+      expect(snapshot(db)).toEqual(before);
+    } finally { db.close(); }
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+for (const [invalid, rowid, json] of [
+  ['UTF-8', 2, "CAST(X'7B2278223A22FF227D' AS TEXT)"],
+  ['rowid=0', 0, "'{}'"],
+] as const) test('невосстановимый блок сохраняет исходные события при ошибке ' + invalid, () => {
+  const db = openDatabase(':memory:');
+  try {
+    writeEvent(db, 1, {type:'result', result:'A'.repeat(1200)});
+    db.run(`INSERT INTO events(rowid,session_id,time,json) VALUES(?,1,'2026-01-01',${json})`, [rowid]);
+    const before = snapshot(db);
+    expect(() => archiveEvents(db,{blockBytes:1024})).toThrow();
+    expect(snapshot(db)).toEqual(before);
+    expect(verifyEventArchive(db).events).toBe(0);
+    db.run('DELETE FROM events WHERE rowid=?', [rowid]);
+    expect(archiveEvents(db).events).toBe(1);
+    expect(restoreArchivedEvents(db).events).toBe(1);
+    expect(snapshot(db)).toEqual(before.filter((row:any) => row.rowid !== rowid));
+  } finally { db.close(); }
+});

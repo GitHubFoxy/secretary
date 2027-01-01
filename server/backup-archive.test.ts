@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { readdirSync, copyFileSync, existsSync, linkSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -206,4 +206,14 @@ test('compressBackup отказывает для симлинка и hardlink и
     expect(existsSync(join(dir, 'hard.zst'))).toBe(false);
     expect(() => compressBackup(source, join(dir, 'hard.zst'))).toThrow();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test.skipIf(process.getuid?.() === 0)('отказ открытия архива не оставляет временный каталог', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'restore-open-'));
+  try {
+    const archive = join(dir, 'unreadable.zst');
+    writeFileSync(archive, 'test', {mode:0});
+    expect(() => restoreBackupArchive(archive,join(dir, 'out.sqlite'))).toThrow(/EACCES/);
+    expect(readdirSync(dir)).toEqual(['unreadable.zst']);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
 });
