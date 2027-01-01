@@ -285,7 +285,20 @@
     width: fit-content;
     max-width: 100%;
     padding: 10px 15px;
-    border-radius: 17px 17px 17px 4px;
+    position: relative;
+    border-radius: 17px;
     background-color: #1b1b1b;
+
+    &::after {
+      content: '';
+      position: absolute;
+      bottom: 0;
+      left: -6px;
+      width: 22px;
+      height: 18px;
+      background: inherit;
+      clip-path: path('M6 0 C6 10 5 14 0 18 Q9 18 15 13 L22 0 Z');
+      pointer-events: none;
+    }
   }
 </style>
