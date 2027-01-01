@@ -29,7 +29,7 @@
     voiceStatus = '',
     assistantStatus = '',
     secretary = null, agent,
-    sessions = [], nodes, nodesReady, revoked, initialMachines = false, initialAgent = null, onthread,
+    sessions = [], nodes, desktopNode, desktops, nodesReady, revoked, initialMachines = false, initialAgent = null, onthread,
     ownerName = '', routeHost,
     dirty = $bindable(false),
     onback,
@@ -120,7 +120,7 @@
 {:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
-  <Nodes {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
+  <Nodes {desktopNode} {desktops} {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
     openPhone={() => { phoneFromNodes = true; screen = 'phone'; }} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
 {:else if screen === 'calls'}
   <div class="h-full overflow-y-auto p-4 text-neutral-100">

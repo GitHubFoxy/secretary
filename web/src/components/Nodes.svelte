@@ -1,16 +1,22 @@
 <script>
   import MachineSetupHint from './MachineSetupHint.svelte';
+  import DesktopNode from './DesktopNode.svelte';
   import Icon from './Icon.svelte';
   import { machineLabel, pairingOrigin } from '../nodes.js';
 
-  let { nodes, revoked = [], phone, openPhone, request, onback, connected, onthread } = $props();
+  let { nodes, desktopNode = false, desktops = [], revoked = [], phone, openPhone, request, onback, connected, onthread } = $props();
   const origin = pairingOrigin(location.origin);
+  let desktop = $state(false);
   let name = $state(''), busy = $state(false), error = $state(''), pairing = $state(null);
 
   $effect(() => {
+    if (!connected || !desktopNode) desktop = false;
+    if (!connected || (pairing?.desktop && !desktopNode)) pairing = null;
+  });
+
+  $effect(() => {
     if (!pairing) return;
-    if (!connected) { pairing = null; return; }
-    if (nodes.some(node => node.name === name.trim())) {
+    if ((pairing.desktop ? desktops : nodes).some(node => node.name === name.trim())) {
       pairing = null;
       name = '';
       return;
@@ -26,7 +32,11 @@
     error = '';
     try {
       if (node) await request({type:'revokeNode', nodeId:node.id});
-      else pairing = await request({type:'pairNode', name:name.trim()});
+      else {
+        const mode = desktop;
+        const result = await request({type:mode ? 'pairDesktopNode' : 'pairNode', name:name.trim()},15000);
+        if (connected && (!mode || desktopNode)) pairing = {...result, desktop:mode};
+      }
     } catch (e) { error = e.message; }
     finally { busy = false; }
   }
@@ -50,6 +60,13 @@
     </div>
     {#if !connected}
       <p role="status" class="text-amber-300">Ждём список устройств от Host. Статус подключений неизвестен.</p>
+    {/if}
+    {#if connected && desktopNode}
+      {#each desktops as device (device.id)}
+        {#key device.online && device.desktop?.capability === 'workspaceProbe' && device.desktop.session}
+          <DesktopNode node={device} {origin} {request} />
+        {/key}
+      {/each}
     {/if}
     {#each nodes as node (node.id)}
       <div class="flex flex-wrap items-center gap-3 rounded-xl border border-neutral-800 bg-neutral-900/60 p-4">
@@ -78,25 +95,48 @@
       <p>Откройте Secretary по защищённому адресу Host (https://). Затем в списке сессий нажмите «Подключить машину».</p>
     {:else if connected && pairing}
       <div class="flex flex-col gap-3 rounded-xl bg-neutral-900 p-4">
-        <p>На машине «{name.trim()}» с Bun откройте копию репозитория и выполните</p>
-        <code class="select-all break-all">bun server/node-agent.ts pair {origin}</code>
-        <details>
-          <summary class="cursor-pointer">Подключаете эту машину заново?</summary>
-          <p>Остановите старый агент. Чтобы заменить его привязку, вместо команды выше выполните</p>
-          <code class="select-all break-all">bun server/node-agent.ts pair {origin} --replace</code>
-          <p>Старые треды останутся только для чтения. После подключения создайте новый тред.</p>
-        </details>
-        <p>Вставьте одноразовый код в скрытый запрос до {new Date(pairing.expiresAt).toLocaleTimeString()}. Не добавляйте код в команду или URL.</p>
+        {#if pairing.desktop}
+          <h3 class="font-medium">Desktop · {name.trim()}</h3>
+          <p>Из проверенной копии Secretary установите агент один раз. Нужен Bun, права администратора не нужны.</p>
+          <code class="select-all break-words text-xs text-emerald-200">bun server/node-desktop.ts install</code>
+          <p>В Linux или PowerShell</p>
+          <code class="select-all [overflow-wrap:anywhere] text-xs text-emerald-200">bun "$HOME/.secretary-connect/desktop.ts" pair {origin}</code>
+        {:else}
+          <p>На машине «{name.trim()}» с Bun откройте копию репозитория и выполните</p>
+          <code class="select-all break-all">bun server/node-agent.ts pair {origin}</code>
+          <details>
+            <summary class="cursor-pointer">Подключаете эту машину заново?</summary>
+            <p>Остановите старый агент. Чтобы заменить его привязку, вместо команды выше выполните</p>
+            <code class="select-all break-all">bun server/node-agent.ts pair {origin} --replace</code>
+            <p>Старые треды останутся только для чтения. После подключения создайте новый тред.</p>
+          </details>
+        {/if}
+        <p>Вставьте одноразовый код в скрытый запрос до {new Date(pairing.expiresAt).toLocaleTimeString('ru-RU')}. Не добавляйте код в команду или URL.</p>
         <strong class="select-all break-all font-mono text-lg">{pairing.code}</strong>
         <p>Затем запустите агент</p>
-        <code class="select-all break-all">bun server/node-agent.ts run</code>
+        {#if pairing.desktop}
+          <code class="select-all [overflow-wrap:anywhere] text-xs text-emerald-200">bun "$HOME/.secretary-connect/desktop.ts" run</code>
+          <p>Проверка запрещена до локального разрешения.</p>
+        {:else}
+          <code class="select-all break-all">bun server/node-agent.ts run</code>
+        {/if}
         <button class="btn-ghost" onclick={() => { pairing = null; name = ''; }}>Скрыть код</button>
       </div>
     {:else}
       <form class="flex flex-col gap-3" onsubmit={e => { e.preventDefault(); manage(); }}>
-        <p class="text-xs text-neutral-400">После сопряжения агент сможет выполнять задания в выбранной папке. Остановить агент можно на компьютере, отозвать доступ — здесь.</p>
-        <label>Название машины<input class="field mt-2 w-full" required disabled={busy} bind:value={name} /></label>
-        <button class="btn" disabled={!connected || busy || !name.trim()}>Подключить машину</button>
+        {#if desktopNode}
+          <div class="grid grid-cols-2 gap-1 rounded-xl bg-neutral-900 p-1" role="group" aria-label="Режим подключения">
+            <button type="button" class="min-h-11 rounded-lg aria-pressed:bg-neutral-700" aria-pressed={!desktop} disabled={busy} onclick={() => { desktop = false; error = ''; }}>Обычная Node</button>
+            <button type="button" class="min-h-11 rounded-lg aria-pressed:bg-neutral-700" aria-pressed={desktop} disabled={busy} onclick={() => { desktop = true; error = ''; }}>Desktop</button>
+          </div>
+        {/if}
+        {#if desktop}
+          <p class="text-xs text-neutral-300">Windows и Linux · Только проверка временного файла с разрешения на компьютере. Без доступа к экрану, рабочим файлам и агентам чата.</p>
+        {:else}
+          <p class="text-xs text-neutral-400">После сопряжения агент сможет выполнять задания в выбранной папке. Остановить агент можно на компьютере, отозвать доступ — здесь.</p>
+        {/if}
+        <label>Название машины<input class="field mt-2 w-full" required maxlength="48" disabled={busy} bind:value={name} /></label>
+        <button class="btn" disabled={!connected || busy || !name.trim()}>{desktop ? 'Получить код Desktop' : 'Подключить машину'}</button>
       </form>
     {/if}
     {#if error}<p role="alert" class="text-red-400">{error}</p>{/if}
