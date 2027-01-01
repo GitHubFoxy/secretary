@@ -45,7 +45,7 @@ test('agy: ход отдаёт ответ, принимает сообщение
   const t = run('привет', { resumeId: 'agy-old' });
   expect(await t.result).toBe(true);
   expect(t.log.filter(entry => !entry.startsWith('session'))).toEqual(['dispatching', 'accepted', 'ANSWER привет']);
-  expect(t.calls()[0]).toMatchObject({ setup: 'resume', sessionId: 'agy-old', mcpServers: [] });
+  expect(t.calls()[0]).toMatchObject({ setup: 'resume', sessionId: 'agy-old', mcpServers: [], matcher: '^invoke_subagent$' });
   expect(t.calls().filter(call => call.text)[0]).toMatchObject({ text: 'привет', session: 'agy-old', model: 'gemini-4-neon-high' });
 });
 
@@ -53,7 +53,7 @@ test('agy: системный промпт и MCP уходят в session/new и
   const t = run('привет', { systemPrompt: 'ПРАВИЛА', mcpUrl: 'http://127.0.0.1/mcp' });
   expect(await t.result).toBe(true);
   expect(t.calls()[0].systemPrompt).toContain('Не запускай нативных субагентов');
-  expect(t.calls()[0]).toMatchObject({ setup: 'new', systemPrompt: expect.stringContaining('ПРАВИЛА'), mcpServers: [{ name: 'secretary', type: 'http', url: 'http://127.0.0.1/mcp' }] });
+  expect(t.calls()[0]).toMatchObject({ setup: 'new', matcher: '^invoke_subagent$', systemPrompt: expect.stringContaining('ПРАВИЛА'), mcpServers: [{ name: 'secretary', type: 'http', url: 'http://127.0.0.1/mcp' }] });
 
   const old = run('привет', { mcpUrl: 'http://127.0.0.1/mcp', version: '1.5.30' });
   await expect(old.result).rejects.toThrow('обновите AGY до версии 1.5.31');

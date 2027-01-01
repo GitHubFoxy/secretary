@@ -1,6 +1,8 @@
 // A fake `agy` for integration and adapter tests: `agy models` prints the catalog,
 // `agy acp` speaks Agent Client Protocol JSON-RPC over lines and logs setup/prompts to calls.log.
-import { appendFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const args = process.argv.slice(2);
@@ -60,7 +62,11 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'session/new' || method === 'session/resume') {
     const sessionId = method === 'session/resume' ? params.sessionId : 'agy-session';
+    const dir = args.indexOf('--gemini-dir');
+    const config = dir < 0 ? null : join(homedir(), args[dir + 1], 'config/hooks.json');
+    const matcher = config && JSON.parse(readFileSync(config, 'utf8'))['secretary-delegation']?.PreToolUse[0].matcher;
     appendFileSync('calls.log', JSON.stringify({
+      matcher,
       setup: method === 'session/resume' ? 'resume' : 'new', sessionId,
       mcpServers: params.mcpServers, systemPrompt: params._meta?.antigravity?.systemPrompt?.append ?? null,
     }) + '\n');
