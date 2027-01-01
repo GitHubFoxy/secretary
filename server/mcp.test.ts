@@ -902,6 +902,39 @@ async function phone(playback?: Promise<void>, cameraFrame?: (owner:(message:obj
 const startTask = {action:'start', message:'узнай прогноз'};
 const flush = () => Bun.sleep(0);
 
+for (const live of [true,false]) test('MCP: причина блокировки возвращается один раз без возобновления поручения, steer='+live, async()=>{
+  const {sessions,calls,db,callTool,server}=setup();
+  servers.push(server);
+  const main=sessions.get(1);
+  main.send('Проверь доступ',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{steer:true});
+  calls[0].start();
+  const root=main.requestSource;
+  const specialist=(await callTool(1,'send',{name:'Проект',folder:'/tmp',message:'Проверка',
+    mode:'follow_up',clientMessageId:crypto.randomUUID()})).data.id;
+  calls[1].start();
+  const step=sessions.get(specialist).requestSource;
+  expect(db.query('SELECT owner,root FROM assignment_watch WHERE step=?').values(step)).toEqual([[specialist,root]]);
+  const received:string[]=[];
+  if (live) calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();received.push(text);return 'accepted'});
+  else {calls[0].answer('NO_REPLY');await flush()}
+  const reason='Нет доступа, нужно подтверждение';
+  calls[1].answer(reason);await flush();
+  if (!live) {
+    calls[2].start();
+    received.push(calls[2].text);
+    await callTool(1,'send',{id:specialist,message:'Запрещённое продолжение',mode:'follow_up',clientMessageId:crypto.randomUUID()});
+    await flush();
+  }
+  expect(received).toHaveLength(1);
+  expect(received[0]).toContain(reason);
+  expect(db.query("SELECT session,parent,state FROM request_steps WHERE kind='report'").values()).toEqual([[1,step,'accepted']]);
+  calls[live?0:2].answer('NO_REPLY');await flush();
+  expect(calls).toHaveLength(live?2:3);
+  expect(db.query('SELECT phase,step FROM assignment_watch').values()).toEqual([['blocked',step]]);
+  expect(db.query('SELECT count(*) FROM pending_messages').values()).toEqual([[0]]);
+});
+
+
 test('call_task доступен только принятой реплике, повтор не создаёт второго Specialist, отчёт тихий до вопроса владельца', async () => {
   await using p = await phone();
   expect((await p.task(startTask)).isError).toBe(true);
