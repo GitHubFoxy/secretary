@@ -57,7 +57,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
   const machine = platform === 'win32' ? {...laptop, platform, home:'D:\\Users\\Demo'} : laptop;
   const project = platform === 'win32' ? 'D:\\Users\\Demo\\My Project' : '/home/dev/project';
   test(`#164 Chromium ${platform} ${mobile ? 'mobile' : 'desktop'}`, async t => {
-    const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
+    const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium', args:['--disable-background-networking']});
     t.after(() => browser.close());
     const page = await browser.newPage({
       serviceWorkers:'block', isMobile:mobile, hasTouch:mobile,
@@ -147,7 +147,7 @@ for (const mobile of [false, true]) for (const platform of ['linux','win32']) {
 }
 
 test('Машина и конец пути делят одну строку рядом с кнопками', async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
   t.after(() => browser.close());
   for (const width of [320, 390, 1280]) {
     const mobile = width < 600;
@@ -177,20 +177,27 @@ test('Машина и конец пути делят одну строку ря�
 });
 
 test('часы в главном чате и на Node открывают расписания с возвратом в чат', async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
   t.after(() => browser.close());
   const page = await browser.newPage({serviceWorkers:'block', viewport:{width:320,height:640}});
   page.setDefaultTimeout(4000);
   const parent = {id:2, parent_id:1, name:'Сборка', node_id:laptop.id, harness:'codex', folder:'/work', status:'idle'};
   await mockHost(page, [parent, {...parent,id:3,parent_id:2,name:'Проверка'}]);
-  for (const [id, owner] of [[1,1],[2,2],[3,2]]) {
+  for (const width of [320,1280]) for (const [id, owner] of [[1,1],[2,2],[3,2]]) {
+    await page.setViewportSize({width,height:720});
+    const shot = async state => {
+      if (process.env.HEADER_SHOTS) await page.screenshot({path:join(process.env.HEADER_SHOTS, width+'-'+id+'-'+state+'.png')});
+    };
     await page.goto('https://host.test/?session=' + id);
     const heading = page.getByRole('heading',{name:['Secretary','Сборка','Проверка'][id-1],exact:true});
     await heading.waitFor();
     const clock = page.getByRole('button',{name:'Расписания',exact:true});
+    await shot('chat');
     await clock.click();
     await page.getByText('Задача ' + owner,{exact:true}).waitFor();
     assert.equal(await page.locator('summary').count(), 1);
+    assert(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+    await shot('schedules');
     assert.equal(await page.getByRole('combobox',{name:'Сессия'}).count(), 0);
     await page.getByRole('button',{name:'Назад',exact:true}).click();
     await clock.waitFor();
@@ -199,7 +206,7 @@ test('часы в главном чате и на Node открывают рас
 });
 
 test('Машина в шапке открывает полный путь без дополнительной строки', async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium'});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium'});
   t.after(() => browser.close());
   for (const width of [320,390,1280]) {
     const mobile = width < 600;
@@ -265,7 +272,7 @@ test('Машина в шапке открывает полный путь без
 });
 
 for (const width of [320,390,1280]) test('Worker Groups: дерево без кнопки остановки '+width, {timeout:15000}, async t => {
-  const browser = await chromium.launch({executablePath:'/usr/bin/chromium', args:['--disable-background-networking']});
+  const browser = await chromium.launch({executablePath:process.env.CHROME || '/usr/bin/chromium', args:['--disable-background-networking']});
   t.after(() => browser.close());
   const page = await browser.newPage({serviceWorkers:'block', hasTouch:width<600, isMobile:width<600, viewport:{width,height:820}});
   page.setDefaultTimeout(4000);
