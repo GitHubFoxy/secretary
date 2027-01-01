@@ -136,6 +136,13 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
     AND json_extract(j.route,'$.assignmentStep')=w.step AND j.created>=r.created AND j.finished IS NOT NULL AND t.code=0`).get(checkpoint,owner,step)))
     throw Error('Нужен успешный тест текущего поручения');
   return db.transaction(()=>{
+    if (phase==='update') {
+      // The MCP response may have been lost after the hold committed.
+      const existing=db.query(`SELECT w.task,w.checkpoint,u.ticket FROM assignment_watch w
+        JOIN update_wait u ON u.step=w.step
+        WHERE w.step=? AND w.owner=? AND w.phase='waiting'`).get(step,owner);
+      if (existing) return {...existing,phase};
+    }
     const ticket=phase==='update' ? crypto.randomUUID() : undefined;
     // Older Hosts must also treat this as a hold, never an ordinary retry.
     const row=db.query(`UPDATE assignment_watch SET phase=?,checkpoint=coalesce(?,checkpoint)
@@ -193,7 +200,7 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
     LEFT JOIN request_steps r ON r.id=w.step JOIN sessions s ON s.id=w.owner
     JOIN request_steps parent ON parent.id=w.root
     WHERE ((w.phase IN ('open','retry','blocked','review') AND w.due<=?)
-      OR (w.phase='waiting' AND u.ticket IS NOT NULL AND r.state IN ('silent','reported')
+      OR (w.phase='waiting' AND u.ticket IS NOT NULL AND r.state IN ('silent','reported','unknown')
         AND (w.failures=0 OR w.due<=?))) AND NOT w.notified
     AND NOT EXISTS (SELECT 1 FROM request_steps receipt WHERE receipt.parent=w.step
       AND receipt.kind='report' AND (receipt.state IN ('queued','accepted') OR EXISTS(
@@ -216,8 +223,9 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         OR EXISTS(SELECT 1 FROM schedules WHERE continuation=? AND cron IS NULL AND next_run IS NOT NULL)
         OR EXISTS(SELECT 1 FROM async_jobs WHERE owner IN tree AND (state='waiting' OR notified=0))`).get(w.owner,w.owner,w.step)) continue;
       if(['cancelled','queued'].includes(w.state)) continue;
+      const interrupted=w.state==='unknown';
       const why = w.failures>=delays.length ? 'Не удалось сохранить сверку в очереди'
-        : !w.ticket && w.owner!==SECRETARY_ID && w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку'
+        : (!w.ticket || interrupted) && w.owner!==SECRETARY_ID && w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку'
         : w.state==='limit' ? 'Исполнитель достиг лимита'
         : w.phase==='blocked' ? 'Исполнитель сообщил о препятствии'
         : !w.ticket && w.attempts>=delays.length ? 'Проверки не подтвердили результат' : null;
@@ -229,8 +237,10 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
       }
       if (w.ticket) {
         dispatching=true;
-        const text=`Обновление проверено установщиком. Продолжи поручение №${w.task} с последней проверенной точки (${w.checkpoint ?? 'см. историю'}). Сначала сверь результат. Не повторяй установку, команды и отправки.`;
-        session.enqueueAssignment('continue',text,w.step,()=>{
+        const text=interrupted
+          ? `Ход поручения №${w.task} прерван до фиксации ответа. Обновление проверено установщиком. Только сверь локальные свидетельства и сообщи Secretary следующий безопасный шаг. Не повторяй установку, команды и отправки.`
+          : `Обновление проверено установщиком. Продолжи поручение №${w.task} с последней проверенной точки (${w.checkpoint ?? 'см. историю'}). Сначала сверь результат. Не повторяй установку, команды и отправки.`;
+        session.enqueueAssignment(interrupted ? 'check' : 'continue',text,w.step,()=>{
           const claim=db.query(`UPDATE assignment_watch SET phase='open',failures=0,attempts=0,due=?
             WHERE task=? AND step=? AND owner=? AND phase='waiting'
             AND EXISTS (SELECT 1 FROM update_wait WHERE step=? AND ticket=? AND verified=1)`)

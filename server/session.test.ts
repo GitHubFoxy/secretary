@@ -6191,3 +6191,39 @@ for (const action of ['Приостановить','Отменить','stop']) t
   expect(db.query('SELECT * FROM update_wait').values()).toHaveLength(0);
   expect(db.query("SELECT id FROM request_steps WHERE kind='resume'").values()).toHaveLength(0);
 });
+
+test('Потерянный ответ assignment_status возвращает тот же ticket только до паузы',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const request=()=>updateAssignment(sessions,worker.id,{phase:'update'});
+  const first=request();
+  expect(request()).toEqual(first);
+  expect(db.query('SELECT count(*) FROM update_wait').values()).toEqual([[1]]);
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(request).toThrow();
+  calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+test('Рестарт до NO_REPLY: только после verified выполняется одна изолированная сверка',async()=>{
+  const {db,sessions,worker,step}=await delegatedWatch();
+  const {ticket}=updateAssignment(sessions,worker.id,{phase:'update'}) as {ticket:string};
+  const restored=setup(db);
+  expect(db.query('SELECT state FROM request_steps WHERE id=?').values(step)).toEqual([['unknown']]);
+  db.run('UPDATE update_wait SET restarted=1');
+  restored.sessions.resumePending();
+  reconcileAssignments(restored.sessions,Date.now()+3600000);
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  verifyUpdate(db,[ticket]);
+  reconcileAssignments(restored.sessions);
+  reconcileAssignments(restored.sessions);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const check=restored.calls[0];
+  expect(check.options.assignmentCheck).toBe(true);
+  expect(check.options.mcpUrl).toBeUndefined();
+  expect(check.text).not.toContain('Проведи выпуск А');
+  check.start();
+  check.answer('NO_REPLY');
+  await tick();
+});
