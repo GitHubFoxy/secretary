@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test';
 import {phoneCommand} from '../../server/android-command.js';
-import {phoneRequest, phoneRoute, phoneLaunch} from './phone-request.js';
+import {offerMenu, phoneRequest, phoneRoute, phoneLaunch} from './phone-request.js';
 
 const request = 'Покажи цены Rostic’s на телефоне';
 const phone = {eligible:true, host:true, ready:true, apps:['ru.kfc.kfc_delivery']};
@@ -48,4 +48,31 @@ test('запуск привязан к показанной просьбе, бе
   expect(phoneLaunch({...grant,busy:true},request)).toBeUndefined();
   expect(phoneLaunch({...grant,apps:['com.test']},request)).toBeUndefined();
   expect(phoneLaunch({...grant,allApps:true,apps:[]},request)).toContain(request);
+});
+
+test('явная просьба посмотреть меню Rostic’s на Android предлагает выбор без выдачи доступа', () => {
+  const device = {...phone, apk:true, ready:false};
+  for (const text of ['Посмотри цены в Rostic’s', 'Сравни купоны Ростикс', 'Открой меню Rostics']) {
+    expect(offerMenu(text,device)).toBe(true);
+    expect(phoneRoute(text,device)).toBeUndefined();
+    expect(offerMenu(text,{...device,eligible:false})).toBe(false);
+    expect(offerMenu(text,{...device,apk:false})).toBe(false);
+    expect(offerMenu(text,device,true)).toBe(false);
+  }
+  for (const text of ['Не открывай меню Ростикс', 'Поищи цены Rostics в интернете', 'Сравни цены Rostics на сайте', '«Посмотри цены в Ростикс»'])
+    expect(offerMenu(text,device)).toBe(false);
+});
+
+test('доверенный телефон не открывает форму запуска при каждой прямой просьбе', () => {
+  const trusted = {...phone,ready:false,active:true,trusted:true};
+  expect(phoneRoute(request,trusted)).toBeUndefined();
+  expect(phoneRoute(request,trusted,true)).toBe('blocked');
+  expect(phoneRoute(request,{...trusted,trusted:false})).toBe('profile');
+});
+
+test('клиент направляет прямую прокрутку в доверенный канал даже с ПК', () => {
+  const desktop = {eligible:true, host:true, trustHost:true};
+  expect(phoneRoute('Прокрути на телефоне меню',desktop)).toBe('profile');
+  expect(phoneRoute('Прокрути на телефоне меню',{...desktop,trusted:true})).toBeUndefined();
+  expect(phoneRoute('Прокрути на телефоне меню',desktop,true)).toBe('blocked');
 });

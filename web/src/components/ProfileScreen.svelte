@@ -29,7 +29,7 @@
     voiceStatus = '',
     assistantStatus = '',
     secretary = null, agent,
-    sessions = [], nodes, initialMachines = false, initialAgent = null, onthread,
+    sessions = [], nodes, desktopNode, desktops, nodesReady, revoked, initialMachines = false, initialAgent = null, onthread,
     ownerName = '', routeHost,
     dirty = $bindable(false),
     onback,
@@ -63,6 +63,7 @@
     event.target.checked = browserNotifications;
   }
   let screen = $state('main');
+  let phoneFromNodes = $state(false);
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
   screen = initialScreen;
   if (initialMachines) screen = 'nodes';
@@ -115,11 +116,12 @@
     <SwitchSettings pair={currentAgent} {request} {connected} onback={() => initialAgent != null ? onback() : (screen = 'main')} />
   {/key}
 {:else if initialPhone || screen === 'phone'}
-  <PhoneControl {phone} {connected} {onphone} onback={() => initialPhone ? onphone('chat') : (screen = 'main')} />
+  <PhoneControl {phone} {connected} {onphone} onback={() => initialPhone ? onphone('chat') : (screen = phoneFromNodes ? 'nodes' : 'main')} />
 {:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
-  <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
+  <Nodes {desktopNode} {desktops} {onthread} {nodes} {revoked} {phone} connected={connected && nodesReady}
+    openPhone={() => { phoneFromNodes = true; screen = 'phone'; }} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
 {:else if screen === 'calls'}
   <div class="h-full overflow-y-auto p-4 text-neutral-100">
     <button class="mb-3 min-h-11" onclick={onback}>← Назад</button>
@@ -194,7 +196,7 @@
           {@render row('Secretary Agent', 'Инструкции: как общается и что помнит', () => (screen = 'secretary'))}
           {@render row('Skills', 'Навыки текущего агента и версии Secretary', () => (screen = 'skills'))}
           {@render row('Импорт Hermes', 'Изолированный архив на Host', () => (screen = 'hermes'))}
-          {@render row('Машины', 'Подключение и отзыв доступа', () => (screen = 'nodes'))}
+          {@render row('Устройства и подключения', 'Компьютеры, разрешения и отзыв доступа', () => (screen = 'nodes'))}
           {@render row('MCP-серверы', 'Внешние инструменты агентов', () => (screen = 'mcp'))}
           {@render row('Память', 'Факты и договорённости', () => (screen = 'memory'))}
           {@render row('Specialists', 'Инструкции для всех Specialists', () => (screen = 'specialist'))}
@@ -232,8 +234,11 @@
               <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
                 class="h-6 w-11 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-600 p-1 checked:bg-teal-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-300 before:block before:size-4 before:rounded-full before:bg-white checked:before:translate-x-5" />
             </label>
+            {#if Capacitor.isNativePlatform() && location.protocol === 'https:'}
+              {@render row('Secretary Connect', 'Подтверждение входа на другом устройстве', () => location.assign('/connect?login'))}
+            {/if}
             {#if phone}
-              {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => (screen = 'phone'))}
+              {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => { phoneFromNodes = false; screen = 'phone'; })}
             {/if}
             {#if Capacitor.isNativePlatform()}
             {#if Capacitor.isPluginAvailable('ApkUpdate')}

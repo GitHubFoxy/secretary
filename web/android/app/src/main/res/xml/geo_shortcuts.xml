@@ -1,4 +1,7 @@
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="revoke-control" android:shortcutShortLabel="@string/revoke_label">
+        <intent android:action="ru.scrtrbot.app.REVOKE_CONTROL" android:targetPackage="ru.scrtrbot.app" android:targetClass="ru.scrtrbot.app.RevokeControlActivity" />
+    </shortcut>
     <shortcut android:shortcutId="geo" android:shortcutShortLabel="@string/geo_label">
         <intent android:action="ru.scrtrbot.app.GEO" android:targetPackage="ru.scrtrbot.app" android:targetClass="ru.scrtrbot.app.MainActivity" />
     </shortcut>

@@ -20,7 +20,7 @@ for (const mobile of [false, true]) {
     page.on('pageerror', e => errors.push(e.stack));
     const machine = {id:'n1', name:'Laptop', home:'/home/dev', harnesses:['codex'], online:false, platform:'linux'};
     const sessions = [{id:1, secretary:true, harness:'claude', folder:'/host', model:'opus', node_id:null, status:'idle'}];
-    let emit;
+    let emit, disconnect;
     await page.route('**/*', route => {
       const {pathname} = new URL(route.request().url());
       if (pathname === '/' || pathname.startsWith('/assets/')) return route.fulfill({path:join(dist, pathname === '/' ? 'index.html' : pathname)});
@@ -29,6 +29,7 @@ for (const mobile of [false, true]) {
       return route.fulfill({json});
     });
     await page.routeWebSocket('**/ws', ws => {
+      disconnect = () => ws.close();
       emit = event => ws.send(JSON.stringify(event));
       ws.onMessage(data => {
         const cmd = JSON.parse(data);
@@ -65,7 +66,7 @@ for (const mobile of [false, true]) {
     await page.getByText('Машина недоступна. Выберите другую машину.').waitFor();
     assert(await button('Создать тред').isDisabled());
     emit({type:'nodes', nodes:[{...machine, harnesses:[]}]});
-    await page.getByText('Нет доступных агентов').waitFor();
+    await page.getByText('Чтобы получить список агентов').waitFor();
     assert(await button('Создать тред').isDisabled());
     emit({type:'nodes', nodes:[machine]});
     assert(await button('Claude Code').isDisabled());
@@ -79,7 +80,11 @@ for (const mobile of [false, true]) {
     assert.equal(create.nodeId, machine.id);
     assert.equal(create.folder, '/home/dev/project');
     assert.equal(create.harness, 'codex');
-    assert(await button('Прикрепить').isDisabled());
+    // Remote Codex can prepare images offline. Only dispatch requires a live Node.
+    await activate(button('Прикрепить'));
+    await page.getByText('Фото', {exact:true}).waitFor();
+    assert.equal(await page.getByText('Файл', {exact:true}).count(), 0);
+    await page.keyboard.press('Escape');
     await page.locator('textarea').fill('offline test');
     if (mobile) await button(/^Отправить$/).tap();
     else await page.locator('textarea').press('Enter');
@@ -110,7 +115,11 @@ for (const mobile of [false, true]) {
     await activate(button('Список сессий'));
     await page.getByRole('link', {name:/Remote.*Laptop/}).waitFor();
     await activate(page.getByTitle('Настройки', {exact:true}));
-    await activate(button('Машины'));
+    await activate(button('Устройства и подключения'));
+    await page.getByText('Linux · codex').waitFor();
+    assert.equal(await button(/Этот телефон/).count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.NODE_SHOTS) await page.screenshot({path:process.env.NODE_SHOTS+'/devices-'+mobile+'.png'});
     await page.getByLabel('Название машины').fill('Desk');
     await activate(button('Подключить машину'));
     await page.getByText('test-secret').waitFor();
@@ -124,6 +133,13 @@ for (const mobile of [false, true]) {
     await activate(button('Отозвать'));
     await page.waitForFunction(() => !document.querySelector('button:disabled'));
     assert.equal(commands.find(c => c.type === 'revokeNode').nodeId, machine.id);
+    emit({type:'nodes',nodes:[],revoked:[{id:machine.id,name:machine.name}]});
+    await activate(page.getByText('Отозванные подключения · 1'));
+    await page.getByText('Laptop · Доступ отозван').waitFor();
+    assert.equal(await button('Отозвать').count(),0);
+    await page.getByText('test-secret').waitFor();
+    await disconnect();
+    await page.getByText('test-secret').waitFor({state:'hidden'});
     assert.deepEqual(errors, []);
   });
 }

@@ -3,8 +3,8 @@
   import { withAcceptance, retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
-  import {phoneLaunch, phoneRoute} from './phone-request.js';
-  import {phoneCommand} from '../../server/android-command.js';
+  import {offerMenu, phoneLaunch, phoneRoute} from './phone-request.js';
+  import {phoneCommand, trustedRequest} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
@@ -288,6 +288,7 @@
   if (resumed) cached = resumed;
   let historyLoading = false, historyLoaded = false, historyHasMore = false, historyLoadingOlder = false, historyVersion = 0;
   // Тихий автоповтор без кнопки: при ошибке read повторяем с растущей паузой, спиннер сверху остаётся видимым.
+  let desktopNode = false, desktops = [];
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
@@ -553,11 +554,15 @@
     onClose: () => {
       cancelPowerLaunch();
       connectionEpoch++;
+      desktopNode = false;
+      desktops = [];
       chatCard = null;
       memoryDraft = null;
       memoryCard = null;
       pendingNodes = undefined;
       frameHost = phoneHost = phoneAllHost = false;
+      trustScope = undefined;
+      remotePhone = false;
       android.reset();
       geo.connect(null);
       clearTimeout(attemptTimer);
@@ -570,12 +575,32 @@
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
   let phoneState = {active:false, pending:false, apps:[], ready:false};
+  let trustScope, trustApk = false, remotePhone = false, checkingPhone = false;
   let menuScan = false, frameApk = false, frameHost = false;
   const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
-  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
+  function restorePhone() {
+    if (connected && !hostChanged && !overlay && trustApk && trustScope) android.restore(trustScope);
+  }
+  async function checkRemotePhone() {
+    const epoch = connectionEpoch;
+    const result = await connection.request({type:'androidTrustedStatus'},3000).catch(() => null);
+    if (epoch === connectionEpoch) remotePhone = result?.remote === true;
+    return epoch === connectionEpoch && remotePhone ? result.registration : undefined;
+  }
   const android = androidActions(androidPlugin,
     connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
-  $: phone = {...phoneState, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+  androidPlugin?.controlInfo().then(info => {
+    trustApk = info?.trusted === true && info.turnRevocation === true;
+    android.localTrust(info?.remembered);
+    phoneAllApk = info?.allApps === true;
+    menuScan = info?.menuScan === true;
+    frameApk = info?.screenshot === true;
+    restorePhone();
+  }).catch(() => {});
+  $: phone = {...phoneState, trustHost:!!trustScope, trustAvailable:trustApk && !!trustScope && !overlay, remotePhone, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+    main:!!current?.secretary, calling:voiceMode, scope:hostChanged ? null : historyHost, chat:selected,
+    canSwitch:connected && sessionsReceived && !hostChanged && !voiceMode && !recordingActive &&
+      !switching && !shareBusy && !current?.secretary && !!secretarySession,
     request:current?.secretary ? message.trim() : '',
     busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
     eligible:!!current?.secretary && !voiceMode && !readOnly};
@@ -585,6 +610,15 @@
     openProfile();
   }
   function onphone(mode, text) {
+    if (mode === 'restore') return restorePhone();
+    if (mode === 'remote') return checkRemotePhone();
+    if (mode === 'off') return android.configure('off');
+    if (mode === 'main') {
+      if (!profileOpen || !phone.canSwitch || phone.active || phone.pending) return;
+      openSecretary();
+      openPhone();
+      return;
+    }
     if (mode === 'launch') {
       if (!profileOpen || !connected || !current?.secretary || readOnly || voiceMode) return;
       const request = phoneLaunch(phone, text);
@@ -605,9 +639,10 @@
     if (mode === 'frames' && (!phone.frames || phone.active)) return;
     if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
     if (mode === 'chat') { profileOpen = false; return; }
-    if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
+    if (phone.eligible && connected && !hostChanged && phoneHost && !phone.pending) {
+      if (text?.remember && !phone.trustAvailable) return;
       androidStatus = '';
-      android.configure(mode);
+      android.configure(mode, text?.remember ? {...text,scope:trustScope} : undefined);
     }
   }
   let readSync = false, unread = {};
@@ -824,6 +859,7 @@
       }
       return;
     }
+    if (msg.type === 'android_turn_end') return android.endTurn(msg.registration,msg.trustTurn);
     if (msg.type === 'android_revoke') return android.revokedByHost(msg.registration);
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
@@ -856,6 +892,7 @@
       frameHost = msg.androidScreenshot === true;
       phoneHost = msg.androidControl === 3;
       phoneAllHost = msg.androidAllApps === true;
+      desktopNode = msg.desktopNode === 1;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
@@ -913,6 +950,8 @@
       restoreReset(msg.replyHost);
       connected = true;
       restoreCard();
+      trustScope = phoneHost && msg.androidTurnRevocation === true && /^[a-f0-9]{64}$/.test(msg.androidTrustScope) ? msg.androidTrustScope : undefined;
+      restorePhone();
       geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
@@ -965,7 +1004,8 @@
       if (!voiceMode && !overlay) showError(speechError);
     }
     if (msg.type === 'nodes') {
-      nodes = msg.nodes;
+      nodes = msg.nodes.filter(node => node.mode !== 'desktop');
+      desktops = msg.nodes.filter(node => node.mode === 'desktop');
       revoked = msg.revoked ?? [];
       nodesReady = true;
     }
@@ -1023,14 +1063,26 @@
       openPhone();
       return;
     }
+    let phoneGrant;
     const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
       current.status === 'running' || !!queue.length);
     if (route) {
       if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
-      if (route === 'profile') { openPhone(); return; }
-      onphone(route);
-      message = ''; scheduleDraft(''); drafts.save(selected);
-      return;
+      if (route === 'profile' && !phone.apk && trustScope && trustedRequest(text)) {
+        if (checkingPhone) return;
+        const id = selected, epoch = connectionEpoch;
+        checkingPhone = true;
+        phoneGrant = await checkRemotePhone();
+        checkingPhone = false;
+        if (id !== selected || epoch !== connectionEpoch || message.trim() !== text || images.length ||
+            !phone.eligible || phone.busy || !connected || profileOpen || hostChanged) return;
+        if (!phoneGrant) { openPhone(); return; }
+      } else {
+        if (route === 'profile') { openPhone(); return; }
+        onphone(route);
+        message = ''; scheduleDraft(''); drafts.save(selected);
+        return;
+      }
     }
     if (attachments.length && !canAttach) {
       showError('Изображения на удалённой машине доступны только для Codex');
@@ -1065,7 +1117,9 @@
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
-    await delivery.send(sent);
+    if (phone.trusted && phone.eligible && !phone.busy && !immediate && !attachments.length && trustedRequest(text))
+      phoneGrant = android.trustedRegistration();
+    await delivery.send(sent, phoneGrant);
   }
   function restorePreparing(id) {
     if (message.trim() || images.length) return;
@@ -1469,6 +1523,7 @@
       if (document.hidden) return cancelPowerLaunch();
       connection.connect();
       delivery.wake();
+      restorePhone();
       power?.check();
       updates.check();
     };
@@ -1550,7 +1605,7 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen {desktopNode} {desktops} initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} {nodesReady} {revoked} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
     initialPhone={profilePhone} {phone} {onphone}
@@ -1629,7 +1684,7 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
-      {#if current?.secretary && !voiceMode}
+      {#if (current?.secretary || androidPlugin) && !voiceMode}
         <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openPhone(); }}>Управление телефоном →</button>
       {/if}
       {#if voiceMode && current?.secretary}
@@ -1663,7 +1718,13 @@
       </div>
     </Modal>
 
-    {#if androidStatus}
+    {#if phone.trusted || phone.remembered}
+      <div class="flex items-center justify-between bg-neutral-900 px-3 text-sm">
+        <button class="min-h-11 text-teal-300" onclick={openPhone}>{phone.trusted ? phone.remote ? 'Телефон · доступ с ПК' : 'Телефон подключён' : 'Телефон · связь приостановлена'}</button>
+        <button class="min-h-11 px-3 text-red-300" onclick={() => onphone('off')}>Стоп</button>
+      </div>
+    {/if}
+    {#if androidStatus && androidStatus !== 'Телефон подключён'}
       <button class="px-4 py-2 text-sm" onclick={() => androidStatus = ''}>{androidStatus} ×</button>
     {/if}
     {#if sessionUnavailable || error}
@@ -1725,6 +1786,9 @@
                 onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
                 close={() => { rememberCard(null); chatCard = null; }} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
             {/key}
+          {/if}
+          {#if connected && phone.host && offerMenu(message.trim(), phone, phone.busy || recordingActive)}
+            <button class="min-h-11 w-full rounded-xl bg-teal-400/10 px-3 text-sm text-teal-200" onclick={openPhone}>Открыть Rostic’s на телефоне после подтверждения →</button>
           {/if}
           <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}

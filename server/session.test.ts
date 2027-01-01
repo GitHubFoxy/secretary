@@ -5924,6 +5924,70 @@ test('Старый отчёт без контроля поручения сох�
   await tick();
 });
 
+test('Android trust: только новый прямой текст с ключом, steer свободного чата и потеря связи',async()=>{
+  const {sessions,calls,db} = setup();
+  const main = sessions.get(1);
+  const android = main.androidActions = new AndroidActions();
+  const phone = () => {};
+  const pc = () => {};
+  const scope = android.connect(phone,'host','phone');
+  android.connect(pc,'host','desktop');
+  const state = {protocol:4,allApps:true,installed:[],trusted:true,turnRevocation:true,remote:true,scope};
+  const {registration} = android.state(phone,state)!;
+  const mcp = dispatcherFor(sessions,1,{android},{reauthorize() {}});
+  const info = () => mcp.execute('android_action',{action:'capabilities'});
+  const request = 'Открой на телефоне каталог';
+  function send(peer:typeof pc, key?:string, text=request, id=crypto.randomUUID(), images:unknown[]=[]) {
+    main.send(text,images,false,false,undefined,[],id,undefined,false,{peer,androidRegistration:key,steer:true});
+  }
+  async function check(available:boolean) {
+    const call = calls.at(-1)!;
+    call.start();
+    expect(await info()).toMatchObject({available});
+    call.answer('done');
+    await tick();
+  }
+  const id = crypto.randomUUID();
+  send(phone,registration,request,id);
+  expect(android.run({action:'capabilities'},undefined,main)).toMatchObject({available:false});
+  await check(true);
+  send(phone,registration,request,id);
+  expect(calls).toHaveLength(1);
+  send(phone);
+  await check(false);
+  send(phone,registration,'Цитата «Открой на телефоне каталог»');
+  await check(false);
+  send(pc,registration);
+  await check(false);
+  const old = android.trustedStatus(pc).registration;
+  android.remove(pc);
+  const reconnect = () => {};
+  android.connect(reconnect,'host','desktop');
+  send(reconnect,old);
+  await check(false);
+  const current = android.trustedStatus(reconnect).registration;
+  send(reconnect,current);
+  await check(true);
+  send(reconnect,current);
+  await check(false);
+  send(phone,registration,request,crypto.randomUUID(),[{type:'image/jpeg',data:'/9j/'}]);
+  await check(false);
+  send(phone,registration);
+  const active = calls.at(-1)!;
+  active.start();
+  expect(await info()).toMatchObject({available:true});
+  send(phone,registration);
+  expect(await info()).toMatchObject({available:false});
+  active.answer('done');
+  await tick();
+  await check(false);
+  send(phone,registration);
+  android.state(phone,{installed:null});
+  android.state(phone,state);
+  await check(false);
+  db.close();
+});
+
 test('сжатие Specialist при нехватке памяти показывает понятную причину без повтора', async () => {
   const {calls,create,db} = setup();
   const s = await create();
