@@ -42,25 +42,7 @@ export function prepareSearch(db: Database) {
       if (archived)
         db.run("INSERT INTO event_archive_meta(name, value) VALUES ('search_projection', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value", [String(projectionVersion)]);
     } else {
-      let progress = hadProgress ? (row.scanned_through ?? 0) : maxLive;
-      if (!hadProgress) db.run('UPDATE search_projection SET scanned_through = ?', [maxLive]);
-      if (progress < maxLive) {
-        // Direct SQL inserts can bypass writeEvent, so only newer candidate message events
-        // absent from FTS are repaired. Bounded batches avoid keeping a statement open while
-        // the FTS table is updated.
-        const candidates = db.query(`SELECT rowid, session_id, json, time FROM events
-          WHERE rowid > ? AND rowid <= ? AND ${candidatePredicate}
-            AND NOT EXISTS (SELECT 1 FROM message_search WHERE rowid = events.rowid)
-          ORDER BY rowid LIMIT 64`);
-        let cursor = progress;
-        while (cursor < maxLive) {
-          const batch = candidates.all(cursor, maxLive) as { rowid: number; session_id: number; json: string; time: string }[];
-          if (!batch.length) break;
-          cursor = batch[batch.length - 1].rowid;
-          for (const event of batch) indexEvent(db, event.rowid, event.session_id, JSON.parse(event.json), event.time);
-          if (batch.length < 64) break;
-        }
-      }
+      indexMissingCandidateEvents(db);
       db.run('UPDATE search_projection SET scanned_through = CASE WHEN scanned_through < ? THEN ? ELSE scanned_through END', [maxLive, maxLive]);
     }
     db.run(`CREATE TRIGGER IF NOT EXISTS events_search_delete AFTER DELETE ON events BEGIN
@@ -71,23 +53,16 @@ export function prepareSearch(db: Database) {
 
 export function indexMissingCandidateEvents(db: Database, sessionId?: number) {
   if (!tableExists(db, 'message_search') || !tableExists(db, 'search_projection')) return 0;
-  let sql = `SELECT rowid, session_id, json, time FROM events
-    WHERE rowid > ? ${sessionId !== undefined ? 'AND session_id = ?' : ''}
-      AND ${candidatePredicate}
-      AND NOT EXISTS (SELECT 1 FROM message_search WHERE rowid = events.rowid)
-    ORDER BY rowid LIMIT 64`;
-  let cursor = 0;
+  // Read one raw event at a time and finish each FTS lookup before writing to the index.
+  const existing = db.query('SELECT 1 FROM message_search WHERE rowid = ?');
+  using rows = db.prepare<{ rowid: number; session_id: number; json: string; time: string }, number[]>(
+    `SELECT rowid, session_id, json, time FROM events
+     WHERE ${sessionId !== undefined ? 'session_id = ? AND' : ''} ${candidatePredicate}`);
   let changed = 0;
-  while (true) {
-    const batch = (sessionId !== undefined ? db.query(sql).all(cursor, sessionId) : db.query(sql).all(cursor)) as
-      { rowid: number; session_id: number; json: string; time: string }[];
-    if (!batch.length) break;
-    cursor = batch[batch.length - 1].rowid;
-    for (const row of batch) {
-      indexEvent(db, row.rowid, row.session_id, JSON.parse(row.json), row.time);
-      changed++;
-    }
-    if (batch.length < 64) break;
+  for (const row of rows.iterate(...(sessionId !== undefined ? [sessionId] : []))) {
+    if (existing.get(row.rowid)) continue;
+    indexEvent(db, row.rowid, row.session_id, JSON.parse(row.json), row.time);
+    changed++;
   }
   return changed;
 }
