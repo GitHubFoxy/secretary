@@ -1,3 +1,4 @@
+import {agentAnswer} from './chat';
 import type {Database} from 'bun:sqlite';
 import type {Sessions} from './sessions';
 import {SECRETARY_ID} from './session-id';
@@ -12,36 +13,54 @@ export function prepareWatch(db:Database) {
     task INTEGER PRIMARY KEY, step INTEGER UNIQUE NOT NULL, owner INTEGER NOT NULL,
     phase TEXT NOT NULL DEFAULT 'open', checkpoint TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     failures INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS watch_accept AFTER UPDATE OF state ON request_steps
-    WHEN NEW.kind='send' AND NEW.state='accepted' AND OLD.state='queued'
-    BEGIN INSERT OR IGNORE INTO assignment_watch(task,step,owner,due)
-      SELECT NEW.id,NEW.id,NEW.session,unixepoch()*1000+${delays[0]}
-      FROM request_steps p WHERE p.id=NEW.parent AND p.session=${SECRETARY_ID}
-      AND NEW.session!=${SECRETARY_ID}; END`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS watch_resume AFTER UPDATE OF state ON request_steps
-    WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
-      UPDATE assignment_watch SET step=NEW.id,phase='open',due=unixepoch()*1000+${delays[0]}
-      WHERE step=NEW.parent AND owner=NEW.session AND phase IN ('open','retry','review');
-    END`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS watch_stop AFTER UPDATE OF status ON sessions
-    WHEN NEW.status='stopped' BEGIN DELETE FROM assignment_watch WHERE owner=NEW.id; END`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS watch_forget AFTER DELETE ON request_steps
-    BEGIN DELETE FROM assignment_watch WHERE task=OLD.id OR step=OLD.id; END`);
-  db.run(`CREATE TRIGGER IF NOT EXISTS watch_finished AFTER UPDATE OF state ON request_steps
-    WHEN NEW.state NOT IN ('accepted','queued') BEGIN
-      UPDATE assignment_watch SET due=unixepoch()*1000+CASE attempts ${backoff} ELSE ${delays.at(-1)} END,
-        phase=CASE WHEN NEW.state='cancelled' THEN 'cancelled'
-          WHEN phase='open' AND NEW.state='blocked' THEN 'blocked'
-          WHEN phase='open' AND NEW.state='reported' THEN 'review'
-          ELSE phase END
-        WHERE step=NEW.id; END`);
+  db.transaction(()=>{
+    if (!db.query("SELECT 1 FROM pragma_table_info('assignment_watch') WHERE name='failures'").get()) {
+      db.run('ALTER TABLE assignment_watch ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
+      db.run('UPDATE assignment_watch SET checkpoint=NULL');
+    }
+    for (const name of ['accept','resume','stop','forget','finished','hold','schedule']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
+    db.run(`CREATE TRIGGER watch_accept AFTER UPDATE OF state ON request_steps
+      WHEN NEW.kind='send' AND NEW.state='accepted' AND OLD.state='queued'
+      BEGIN INSERT OR IGNORE INTO assignment_watch(task,step,owner,due)
+        SELECT NEW.id,NEW.id,NEW.session,unixepoch()*1000+${delays[0]}
+        FROM request_steps p WHERE p.id=NEW.parent AND p.session=${SECRETARY_ID}
+        AND NEW.session!=${SECRETARY_ID}; END`);
+    db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
+      WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
+        UPDATE assignment_watch SET step=NEW.id,phase='open',due=unixepoch()*1000+${delays[0]}
+        WHERE step=NEW.parent AND owner=NEW.session AND phase IN ('open','retry','review');
+      END`);
+    db.run(`CREATE TRIGGER watch_stop AFTER UPDATE OF status ON sessions
+      WHEN NEW.status='stopped' BEGIN DELETE FROM assignment_watch WHERE owner=NEW.id; END`);
+    db.run(`CREATE TRIGGER watch_forget AFTER DELETE ON request_steps
+      BEGIN DELETE FROM assignment_watch WHERE task=OLD.id OR step=OLD.id; END`);
+    db.run(`CREATE TRIGGER watch_finished AFTER UPDATE OF state ON request_steps
+      WHEN NEW.state NOT IN ('accepted','queued') BEGIN
+        UPDATE assignment_watch SET due=unixepoch()*1000+CASE attempts ${backoff} ELSE ${delays.at(-1)} END,
+          phase=CASE WHEN NEW.state='cancelled' THEN 'cancelled'
+            WHEN phase='open' AND NEW.state='blocked' THEN 'blocked'
+            WHEN phase='open' AND NEW.state='reported' THEN 'review'
+            ELSE phase END
+          WHERE step=NEW.id; END`);
+    // Older Hosts know nothing about pauses. Never leave an executable continuation on rollback.
+    db.run(`CREATE TRIGGER watch_hold AFTER UPDATE OF phase ON assignment_watch
+      WHEN NEW.phase IN ('paused','waiting','blocked','cancelled') BEGIN
+        DELETE FROM schedules WHERE continuation=NEW.step;
+      END`);
+    db.run(`CREATE TRIGGER watch_schedule BEFORE INSERT ON schedules
+      WHEN EXISTS(SELECT 1 FROM assignment_watch WHERE step=NEW.continuation
+        AND phase IN ('paused','waiting','blocked','cancelled'))
+      BEGIN SELECT RAISE(ABORT,'Продолжение приостановлено'); END`);
+    db.run(`DELETE FROM schedules WHERE continuation IN
+      (SELECT step FROM assignment_watch WHERE phase IN ('paused','waiting','blocked','cancelled'))`);
+  })();
 }
 
 // Only a directly accepted Owner input can override a pause.
 export function assignmentDecision(db:Database,text:string) {
-  const match=/^(Пауза|Продолжить|Отменить) поручение №([1-9]\d{0,14})[.!]?$/iu.exec(text.trim());
+  const match=/^(Приостановить|Продолжить|Отменить) поручение №([1-9]\d{0,14})[.!]?$/iu.exec(text.trim());
   if (!match) return;
-  const phase=match[1].toLowerCase()==='продолжить' ? 'retry' : match[1].toLowerCase()==='пауза' ? 'paused' : 'cancelled';
+  const phase=match[1].toLowerCase()==='продолжить' ? 'retry' : match[1].toLowerCase()==='приостановить' ? 'paused' : 'cancelled';
   db.run(`UPDATE assignment_watch SET phase=?,due=?,attempts=0,failures=0,notified=0
     WHERE task=? AND phase!='cancelled' AND (?!='retry' OR phase IN ('waiting','paused','blocked'))`,
     [phase,Date.now()+delays[0],Number(match[2]),phase]);
@@ -56,16 +75,29 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
   if (checkpoint!==undefined && (typeof checkpoint!=='string' || !db.query(`
     SELECT 1 FROM job_tests t JOIN async_jobs j ON j.id=t.id JOIN assignment_watch w ON w.owner=j.owner
     JOIN request_steps r ON r.id=w.task WHERE j.id=? AND j.owner=? AND w.step=?
-    AND j.created>=r.created AND j.finished IS NOT NULL AND t.code=0`).get(checkpoint,owner,step)))
+    AND json_extract(j.route,'$.assignmentStep')=w.step AND j.created>=r.created AND j.finished IS NOT NULL AND t.code=0`).get(checkpoint,owner,step)))
     throw Error('Нужен успешный тест текущего поручения');
   const row=db.query(`UPDATE assignment_watch SET phase=?,checkpoint=coalesce(?,checkpoint)
-    WHERE step=? AND owner=? AND phase NOT IN ('cancelled','done') AND notified=0
+    WHERE step=? AND owner=? AND phase IN ('open','retry','review') AND notified=0
     RETURNING task,phase,checkpoint`).get(phase,(checkpoint as string) ?? null,step,owner);
   if (!row) throw Error('Поручение недоступно');
   return row;
 }
 
 type Watch={task:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
+
+// Resolve evidence at dispatch, after the forgetting boundary. Never persist a copy in the queue.
+export function checkEvidence(db:Database,owner:number,step:number,after:number) {
+  const row=db.query<{json:string|null;file:string|null},[number,number,number]>(`
+    SELECT e.json,t.file FROM assignment_watch w
+    JOIN request_steps original ON original.id=w.task
+    LEFT JOIN events e ON e.rowid=original.result AND e.session_id=w.owner AND e.rowid>?
+    LEFT JOIN job_tests t ON t.id=w.checkpoint AND t.code=0
+    WHERE w.owner=? AND w.step=? AND w.attempts>0`).get(after,owner,step);
+  if (!row) return;
+  const report=row.json && agentAnswer(JSON.parse(row.json));
+  return JSON.stringify({test:row.file,report:report?.slice(-2500)});
+}
 
 export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
   const db=sessions.db;
@@ -93,9 +125,12 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
         OR EXISTS(SELECT 1 FROM schedules WHERE continuation=? AND cron IS NULL AND next_run IS NOT NULL)
         OR EXISTS(SELECT 1 FROM async_jobs WHERE owner IN tree AND (state='waiting' OR notified=0))`).get(w.owner,w.owner,w.step)) continue;
       if(['cancelled','queued'].includes(w.state)) continue;
-      if(w.failures>=delays.length || w.harness!=='codex' || w.state==='limit' || w.attempts>=delays.length || w.phase==='blocked') {
-        const why=w.failures>=delays.length ? 'Не удалось сохранить сверку в очереди' : w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку' : w.state==='limit' ? 'Исполнитель достиг лимита' : w.phase==='blocked'
-          ? 'Исполнитель сообщил о препятствии' : 'Проверки не подтвердили результат';
+      const why = w.failures>=delays.length ? 'Не удалось сохранить сверку в очереди'
+        : w.harness!=='codex' ? 'Исполнитель не поддерживает изолированную сверку'
+        : w.state==='limit' ? 'Исполнитель достиг лимита'
+        : w.phase==='blocked' ? 'Исполнитель сообщил о препятствии'
+        : w.attempts>=delays.length ? 'Проверки не подтвердили результат' : null;
+      if (why) {
         sessions.get(SECRETARY_ID).ownerReplies.send(-w.task,
           `Поручение №${w.task}. ${why}. Автоповторы остановлены. Подробности в чате №${w.owner}.`);
         db.run("UPDATE assignment_watch SET notified=1,phase='blocked' WHERE task=?",[w.task]);

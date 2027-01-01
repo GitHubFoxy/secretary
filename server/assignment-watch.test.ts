@@ -13,6 +13,9 @@ test('Откат после завершения хода, рестарт и с�
   let db=openDatabase(path);
   try {
     prepareWatch(db);
+    db.run('ALTER TABLE assignment_watch DROP COLUMN failures');
+    prepareWatch(db);
+    expect(db.query("SELECT name FROM pragma_table_info('assignment_watch') WHERE name='failures'").values()).toEqual([['failures']]);
     db.run("INSERT INTO sessions(id,harness,model,folder,status) VALUES(2,'codex','model','/tmp','idle')");
     db.run('CREATE TABLE async_jobs(owner INTEGER,state TEXT,notified INTEGER)');
     db.run("INSERT INTO request_steps(id,session,kind,created) VALUES(100,1,'request',0)");

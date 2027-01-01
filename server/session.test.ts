@@ -4848,8 +4848,10 @@ test('Сверка поручения после отката и двух зап
   const {db,calls,worker,step,sessions}=await delegatedWatch();
   const checkpoint=crypto.randomUUID();
   expect(()=>updateAssignment(sessions,worker.id,{phase:'retry',checkpoint})).toThrow();
-  db.run("INSERT INTO async_jobs(id,owner,duration,created,state,finished,route,notified) VALUES (?,?,10,?,'completed',?,'{}',1)",[checkpoint,worker.id,Date.now(),Date.now()]);
+  db.run("INSERT INTO async_jobs(id,owner,duration,created,state,finished,route,notified) VALUES (?,?,10,?,'completed',?,?,1)",[checkpoint,worker.id,Date.now(),Date.now(),JSON.stringify({assignmentStep:step+1})]);
   db.run("INSERT INTO job_tests(id,file,code) VALUES (?,'test.ts',0)",[checkpoint]);
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry',checkpoint})).toThrow();
+  db.run('UPDATE async_jobs SET route=? WHERE id=?',[JSON.stringify({assignmentStep:step}),checkpoint]);
   updateAssignment(sessions,worker.id,{phase:'retry',checkpoint});
   calls[0].answer('NO_REPLY');
   await tick();
@@ -4969,4 +4971,17 @@ test('Сверка поручения с блокером и расписани�
   }
   expect(calls).toHaveLength(1);
   expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[1]]);
+});
+
+test('Сверка поручения не снимает паузу Owner и не оставляет запуск для старого Host',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  await api.execute('schedule_add',{at:new Date(Date.now()+120000).toISOString(),message:'Проверить версию'});
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(()=>updateAssignment(sessions,worker.id,{phase:'retry'})).toThrow();
+  expect(db.query('SELECT count(*) FROM schedules WHERE next_run IS NOT NULL').values()).toEqual([[0]]);
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+180000);
+  expect(calls).toHaveLength(1);
 });
