@@ -30,11 +30,14 @@ export function prepareWatch(db:Database) {
       db.run('DROP TABLE lost_assignments');
     }
     // Older queues tracked the report parent but lacked the dispatch and rollback guards.
+    // A retired or deleted parent fails canDispatch, preserving a cancellation receipt.
     db.run(`UPDATE pending_messages AS m
-      SET images=json_set(m.images,'$.assignmentTask',w.task,'$.isolated',json('true'))
-      FROM request_steps r JOIN assignment_watch w ON w.step=r.parent
+      SET images=json_set(m.images,'$.assignmentTask',coalesce(w.task,r.parent),'$.isolated',json('true'))
+      FROM request_steps r LEFT JOIN assignment_watch w ON w.step=r.parent
       WHERE m.session_id=${SECRETARY_ID} AND r.id=m.id AND r.session=m.session_id
-        AND r.kind='report' AND json_extract(m.images,'$.assignmentTask') IS NULL`);
+        AND r.kind='report' AND r.parent IS NOT NULL AND json_extract(m.images,'$.assignmentTask') IS NULL
+        AND (w.task IS NOT NULL OR EXISTS (SELECT 1 FROM assignment_retired WHERE step=r.parent)
+          OR NOT EXISTS (SELECT 1 FROM request_steps WHERE id=r.parent))`);
     for (const name of ['accept','resume','stop','forget','finished','hold','schedule','lost','advance','close']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
     db.run(`CREATE TRIGGER watch_accept AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='send' AND NEW.state='accepted' AND OLD.state='queued'
