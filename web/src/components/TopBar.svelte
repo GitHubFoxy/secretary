@@ -26,7 +26,7 @@
           <span class="grid">
             {#if secretary && experimentalMode}
               {#each messengerLabels as label}
-                <span aria-hidden="true" class="invisible col-start-1 row-start-1">{label}</span>
+                <span aria-hidden="true" class="reserve invisible col-start-1 row-start-1" data-label={label}></span>
               {/each}
             {/if}
             <span class="col-start-1 row-start-1" class:pulse={indicator.pulse}>{indicator.label}</span>
@@ -69,6 +69,7 @@
 </header>
 
 <style>
+  .reserve::before { content: attr(data-label); }
   @media (prefers-reduced-motion: no-preference) {
     .pulse { animation: working 1.8s ease-in-out infinite; }
   }
