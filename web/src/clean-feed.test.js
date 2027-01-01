@@ -209,6 +209,7 @@ test('Ок только для принятой просьбы до ответа
   const local = {kind:'user',key:'a',acknowledged:true};
   const user = row('user',{clientMessageId:'a'});
   const show = (rows,id='a',connected=true) => withAcceptance(rows,id,connected).map(m=>m.text);
+  expect(show(feed([], [local]), null)).not.toContain('Ок');
   expect(show(feed([], [local]))).toEqual([undefined,'Ок']);
   expect(show(feed([user,user],[local]))).toEqual(['Тест','Ок']);
   expect(show(feed([user,row('agent',{cursor:2,text:'Готово'})]))).toEqual(['Тест','Готово']);

@@ -34,6 +34,8 @@
       id = nextId;
     } catch (e) {
       if (current !== generation) return;
+      data = null;
+      id = nextId;
       if (e.disconnected && !connected) {
         recover = nextId;
         error = 'Нет связи. Память загрузится после подключения.';

@@ -450,7 +450,11 @@
   setContext('storageKey', key => storageKey(key, routeHost));
   const apps = createApps(hostFetch);
   setContext('apps', apps);
-  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: (value, timeout) => connection.request(value, timeout), fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
+  const delivery = createDelivery({ready:false, supportsOptimistic: () => optimisticMessages, supportsReceipts: () => messageReceipts, request: async (value, timeout) => {
+    const reply = await connection.request(value, timeout);
+    if (value.type === 'send' && value.id === selected) acknowledgeRequest(value.clientMessageId);
+    return reply;
+  }, fetch: hostFetch, onChange: items => { preparing = items; }, revoke: url => URL.revokeObjectURL(url)});
   const interruptFeedback = createInterruptFeedback({onChange: (id, state) => { interruptStates = {...interruptStates, [id]:state}; }});
   let lastInteraction = performance.now();
   function updateBlocked() {
@@ -759,8 +763,14 @@
   const camera = createCamera({request: value => connection.request(value), connected: () => connected});
   // Older Hosts send the machine list immediately before hello.
   let pendingNodes;
-  let acceptedRequest;
-  $: if (!clean || !connected || current?.status === 'idle') acceptedRequest = null;
+  let acceptedRequest, lastAccepted, acceptanceTimer;
+  $: if (!clean || !connected) acceptedRequest = null;
+  function acknowledgeRequest(id) {
+    if (!clean || !connected || !id || id === lastAccepted) return;
+    lastAccepted = acceptedRequest = id;
+    clearTimeout(acceptanceTimer);
+    acceptanceTimer = setTimeout(() => { acceptedRequest = null; }, 4000);
+  }
   function handleMessage(msg) {
     if (!cacheChat && !connected && msg.type !== 'hello') {
       if (msg.type === 'nodes') pendingNodes = msg;
@@ -924,7 +934,7 @@
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
-      if (clean && m.kind === 'user') acceptedRequest = m.clientMessageId;
+      if (clean && m.kind === 'user') acknowledgeRequest(m.clientMessageId);
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -1334,7 +1344,7 @@
   ];
   $: messages = waitingForMode ? [] : clean ? withAcceptance(
     cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded),
-    runningHere ? acceptedRequest : null, connected) : [
+    acceptedRequest, connected) : [
     ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
@@ -1429,6 +1439,7 @@
     document.addEventListener('focusout', update);
     update();
     return () => {
+      clearTimeout(acceptanceTimer);
       showError();
       if (power) {
         power.invalidate();
