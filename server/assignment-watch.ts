@@ -153,7 +153,11 @@ export function continuationTask(db:Database,kind:'send'|'resume',parent:number)
 export function canDispatch(db:Database,owner:number,task:number,message:number) {
   return !!db.query(`SELECT 1 FROM assignment_watch w JOIN request_steps p ON p.id=w.root
     JOIN request_steps m ON m.id=? AND m.session=?
-    WHERE w.task=? AND w.phase IN ('open','retry','review')
+    WHERE w.task=? AND (w.phase IN ('open','retry','review') OR
+        (w.phase='blocked' AND m.kind='report' AND m.parent=w.step
+          AND m.session=${SECRETARY_ID} AND p.session=m.session AND EXISTS(
+            SELECT 1 FROM request_steps child WHERE child.id=w.step AND child.session=w.owner
+            AND child.report IS NOT NULL)))
     AND (m.id=w.step OR m.parent=w.step OR (m.kind='send' AND EXISTS(
       SELECT 1 FROM request_steps receipt WHERE receipt.id=m.parent AND receipt.parent=w.step AND receipt.kind='report')))
     AND p.replaced IS NULL AND p.verified IS NULL AND p.state!='cancelled'`).get(message,owner,task);

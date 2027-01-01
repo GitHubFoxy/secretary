@@ -2,7 +2,7 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
-import { assignmentDecision, continuationTask } from './assignment-watch';
+import { assignmentDecision, canDispatch, continuationTask } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
@@ -345,6 +345,21 @@ export class MessageQueue {
   }
 
   // Explicit follow-ups wait for a new turn. They do not occupy the live channel.
+  // The live channel may carry evidence for its own request, never a new assignment.
+  canSteer(item: Message, turn?: number, source = turn) {
+    if (!item.assignmentTask) return true;
+    if (this.sessionId !== SECRETARY_ID || !turn || !source || item.mode !== 'steer' ||
+        item.plainMessage || item.system || item.callReport || item.isolated || item.voice || item.callId) return false;
+    return canDispatch(this.db, this.sessionId, item.assignmentTask, item.id) &&
+      !!this.db.query(`SELECT 1 FROM assignment_watch w
+        JOIN request_steps root ON root.id=w.root AND root.session=? AND root.turn_id=?
+        JOIN request_steps child ON child.id=w.step AND child.session=w.owner
+        JOIN request_steps receipt ON receipt.parent=child.id AND receipt.session=root.session
+        WHERE w.task=? AND w.root=? AND root.state='accepted' AND root.kind='request'
+          AND receipt.id=? AND receipt.kind='report' AND receipt.state='queued'`)
+        .get(this.sessionId, turn, item.assignmentTask, source, item.id);
+  }
+
   peekWaiting(waiting: ReadonlySet<Message>, route: ReportRoute) {
     for (const item of this.available) {
       if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
@@ -357,13 +372,13 @@ export class MessageQueue {
 
   // Keep individual receipts even when one steer carries several background reports.
   steerBatch(first: Message, waiting: ReadonlySet<Message>) {
-    if (first.plainMessage || first.callReport) return [first];
+    if (first.assignmentTask || first.plainMessage || first.callReport) return [first];
     const batch = [first];
     let length = first.text.length;
     for (const item of this.available) {
       if (item.id <= first.id || !waiting.has(item)) continue;
       length += item.text.length + 2;
-      if (item.plainMessage || item.callReport || item.route !== first.route || length > 32000) break;
+      if (item.assignmentTask || item.plainMessage || item.callReport || item.route !== first.route || length > 32000) break;
       batch.push(item);
     }
     return batch;
