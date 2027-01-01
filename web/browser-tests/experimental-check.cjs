@@ -75,7 +75,7 @@ async function check(browser, mobile, scenario) {
   async function toggle(value) {
     await press(menu);
     const profile = page.getByRole('button', {name:'Профиль', exact:true});
-    const box = page.getByRole('switch', {name:/Экспериментальный режим/});
+    const box = page.getByRole('switch', {name:/Мессенджер/});
     await Promise.race([
       press(profile).then(() => box.waitFor()),
       page.waitForEvent('pageerror').then(error => { throw error; }),
@@ -111,6 +111,8 @@ async function check(browser, mobile, scenario) {
       if (scenario === 'переключатель профиля') await toggle(value);
       else setMode(value);
       await checkChat(value, running);
+      const label = value && running ? 'Работаю…' : 'На связи';
+      await page.locator('header [role=status]').getByText(label, {exact:true}).waitFor();
     }
   }
   sessions('idle');

@@ -277,7 +277,7 @@
               }} />
             </label>
             <label class="row">
-              <span>Экспериментальный режим
+              <span>Мессенджер
                 <small>Скрывает рассуждения Secretary на всех устройствах. Со следующего хода меняет доставку ответов и уведомлений.</small>
               </span>
               <input type="checkbox" role="switch" checked={experimentalMode} disabled={!connected} onclick={event => {
