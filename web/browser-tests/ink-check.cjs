@@ -121,6 +121,15 @@ async function check(browser, mobile) {
   const text = page.getByRole('textbox', {name:'Надпись'});
   await button('Текст')[mobile ? 'tap' : 'click']();
   await text.fill('Горы\nна закате');
+  if (mobile) {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({width:360, height:312});
+    await button('Завершить ввод').waitFor();
+    await page.waitForFunction(() => document.querySelector('dialog canvas').clientHeight > 150);
+    await button('Завершить ввод').tap();
+    await button('Добавить надпись').waitFor();
+    await page.setViewportSize(viewport);
+  }
   const first = await pixels();
   assert.notEqual(first, original);
   await button('Добавить надпись').click();

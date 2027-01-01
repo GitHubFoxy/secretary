@@ -316,6 +316,10 @@
           <div class="row">
             <textarea rows="2" bind:this={input} aria-label="Надпись" placeholder="Введите текст" value={selected.text}
               oninput={e => updateText({ text: e.target.value }, input)} onblur={() => group = null}></textarea>
+            <button type="button" class="finish-text" aria-label="Завершить ввод"
+              onpointerdown={e => e.preventDefault()} onclick={() => input.blur()}>
+              <svg viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>
+            </button>
             <button type="button" aria-label="Добавить надпись" title="Добавить надпись" onclick={() => newText()}>Т+</button>
             <button type="button" aria-label="Удалить надпись" title="Удалить надпись" disabled={!box}
               onclick={() => { change(selected, null); newText(); redraw(); }}>
@@ -399,4 +403,12 @@
   input { flex: 1; min-width: 56px; accent-color: white; }
   i { width: 24px; height: 24px; border-radius: 50%; border: 1px solid #ffffff55; }
   [aria-pressed=true] i { outline: 2px solid white; outline-offset: 2px; }
+  .finish-text { display: none; }
+  @media (max-height: 480px) {
+    footer:has(textarea:focus) {
+      padding-bottom: 6px;
+      .row:not(:first-child), .row button:not(.finish-text), fieldset:not(.text-tools) { display: none; }
+      .finish-text { display: grid; }
+    }
+  }
 </style>
