@@ -2,7 +2,7 @@
   import MachineSetupHint from './MachineSetupHint.svelte';
   import DesktopNode from './DesktopNode.svelte';
   import Icon from './Icon.svelte';
-  import { machineLabel, pairingOrigin } from '../nodes.js';
+  import { changeNode, machineLabel, pairingOrigin } from '../nodes.js';
 
   let { nodes, desktopNode = false, desktops = [], revoked = [], phone, openPhone, request, onback, connected, onthread } = $props();
   const origin = pairingOrigin(location.origin);
@@ -31,12 +31,9 @@
     busy = true;
     error = '';
     try {
-      if (node) await request({type:'revokeNode', nodeId:node.id});
-      else {
-        const mode = desktop;
-        const result = await request({type:mode ? 'pairDesktopNode' : 'pairNode', name:name.trim()},15000);
-        if (connected && (!mode || desktopNode)) pairing = {...result, desktop:mode};
-      }
+      const mode = desktop;
+      const result = await changeNode(request, node, name, mode);
+      if (!node && connected && (!mode || desktopNode)) pairing = {...result, desktop:mode};
     } catch (e) { error = e.message; }
     finally { busy = false; }
   }
