@@ -391,9 +391,13 @@ test('NO_REPLY у Specialist не отправляет отчёт родител
   calls[0].start(); calls[0].answer('NO_REPLY'); await tick();
   expect(calls).toHaveLength(1);
 
+  const workerPrompt = child.context.systemPrompt;
+  expect(child.context.systemPrompt).toContain('Никогда не отправляй владельцу CSV');
+  expect(child.context.systemPrompt).not.toContain('preview_html');
+  expect(child.context.mcpUrl).toBeUndefined();
   child.send('задача');
   expect(calls[1].options.mcpUrl).toContain('/mcp/' + child.id);
-  expect(calls[1].options.systemPrompt).toBeUndefined();
+  expect(calls[1].options.systemPrompt).toBe(workerPrompt);
   calls[1].start();
 
   sessions.stop(specialist.id);

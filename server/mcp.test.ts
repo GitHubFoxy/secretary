@@ -257,7 +257,9 @@ test('новый Specialist берёт модель из настройки вл
 
   const worker = await env.callTool(created.data.id, 'send', { name: 'Фича', message: 'сделай' });
   expect(env.sessions.get(worker.data.id).info).toMatchObject({ harness: 'codex', model: 'gpt', reasoning: 'high' });
-  expect(env.calls[1].options.systemPrompt).toBeUndefined();
+  expect(env.calls[1].options.systemPrompt).toContain('ingest');
+  expect(env.calls[1].options.systemPrompt).not.toContain('Не пушить без «да».');
+  expect(env.calls[1].options.systemPrompt).not.toContain('Ты — Specialist');
 
   setSpecialistModel(root, null);
   const second = await env.callTool(1, 'send', { name: 'Другой', folder: '/tmp/q', message: 'начни' });
@@ -2221,6 +2223,8 @@ test('Worker Groups: две фичи, уточнение, независимое
   };
   const request = {...task('Шапка','Только яркость'), group:true};
   const a = (await send(specialist, request)).id;
+  expect(calls[0].options.systemPrompt).toContain('ответственный за одну фичу');
+  expect(calls[0].options.systemPrompt).toContain('Никогда не отправляй владельцу CSV');
   calls[0].start();
   const b = (await send(specialist, {...task('Очередь','Без дублей'), group:true})).id;
   calls[1].start();
