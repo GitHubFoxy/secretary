@@ -24,7 +24,7 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   // Делегирование проходит через MCP Secretary с учётом прав роли.
   const args = [
-    'codex', 'app-server',
+    process.platform==='win32' ? Bun.which('codex',{PATH:process.env.PATH}) ?? 'codex' : 'codex', 'app-server',
     '-c', 'agents.enabled=false',
     '-c', 'features.multi_agent_v2=false',
     '-c', 'features.multi_agent=false', // Совместимость с CLI до agents.enabled.

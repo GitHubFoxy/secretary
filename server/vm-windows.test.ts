@@ -81,3 +81,12 @@ test('WSL: неудачная загрузка не блокирует повт�
     expect(commands.at(-1)).toEqual(['--terminate', imported[1]]);
   } finally { rmSync(root,{recursive:true,force:true}); }
 });
+
+test('Windows Node распознаёт встроенный Codex только при наличии CLI', async()=>{
+  const { desktopCodexDir }=await import('./node-windows');
+  const app='C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.12.0.0_x64__2p2nqsd0c76g0';
+  expect(desktopCodexDir(app+'\r\n',path=>String(path)===join(app,'app','resources','codex.exe'))).toBe(join(app,'app','resources'));
+  expect(desktopCodexDir(app,()=>false)).toBeUndefined();
+  expect(desktopCodexDir(app+';C:\\other',()=>true)).toBeUndefined();
+  expect(desktopCodexDir(app.replace('2p2nqsd0c76g0','other'),()=>true)).toBeUndefined();
+});

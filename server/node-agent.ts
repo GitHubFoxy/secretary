@@ -155,6 +155,8 @@ async function run(db: Database) {
   const url = host.replace(/^http/, 'ws') + '/node';
   const instance = crypto.randomUUID();
   const controller = new AbortController();
+  if (process.platform==='win32' && selectHarnesses().includes('codex'))
+    await (await import('./node-windows')).discoverDesktopCodex();
   const vm = supportedVM(process.platform,process.arch) ? new BackgroundVM(process.platform==='win32'
     ? (await import('./vm-windows')).windowsProvider : (await import('./vm-provider')).limaProvider) : undefined;
   // A killed agent can leave its private hypervisor running without an idle timer.
@@ -169,7 +171,7 @@ async function run(db: Database) {
     const { signal } = controller;
     let backoff = 1000;
     while (!signal.aborted) {
-      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
+      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name, {PATH:process.env.PATH})).map(name => [name, adapters[name]]));
       if (await connect(executors, url, token, instance, claim, signal, vm)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
