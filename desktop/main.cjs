@@ -5,6 +5,7 @@ const { join, delimiter, dirname } = require('node:path');
 const { homedir } = require('node:os');
 const { createInterface } = require('node:readline');
 
+require('electron').nativeTheme.themeSource = 'dark';
 const root = join(process.resourcesPath, 'runtime');
 const config = join(homedir(), '.secretary', 'node.json');
 const mac = process.platform === 'darwin';
@@ -13,7 +14,7 @@ const firstRun = join(app.getPath('userData'), 'access-intro');
 let accessWindow;
 function accessSetup() {
   if (accessWindow) return accessWindow.focus();
-  accessWindow = new BrowserWindow({width:540,height:580,
+  accessWindow = new BrowserWindow({backgroundColor:'#0a0a0a',width:540,height:580,
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true}});
   accessWindow.on('closed',()=>{ accessWindow = undefined; });
   accessWindow.loadFile('access.html').then(()=>writeFileSync(firstRun, 'seen'));
@@ -120,7 +121,7 @@ function start() {
 
 function pairWindow() {
   if (window) return window.focus();
-  window = new BrowserWindow({width:440,height:525,autoHideMenuBar:true,
+  window = new BrowserWindow({backgroundColor:'#0a0a0a',width:440,height:525,autoHideMenuBar:true,
     webPreferences:{preload:join(__dirname,'preload.cjs'),sandbox:true,contextIsolation:true}});
   window.on('closed',()=>{ window = undefined; });
   window.loadFile('pair.html');

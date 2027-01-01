@@ -1,13 +1,8 @@
 <!doctype html>
 <html lang="ru"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
 <title>Настройка Секретаря</title>
-<style>
-body{font:14px/1.45 system-ui;margin:28px;color:CanvasText;background:Canvas;color-scheme:light dark}
-h1{font-size:23px;margin:0}p{margin:8px 0 16px}section{display:flex;align-items:center;gap:14px;border-top:1px solid #8885;padding:14px 0}
-div{flex:1}small{display:block;font-size:13px;opacity:.8}button{font:inherit;border:1px solid #8886;border-radius:8px;padding:7px 12px;cursor:pointer}
-footer{display:flex;justify-content:space-between}#done{background:#087791;color:white;border:0}
-</style>
+<link rel="stylesheet" href="desktop.css">
 <h1>Доступ на этом Mac</h1>
 <p>Для фоновой Linux-машины эти разрешения не нужны. Включите только то, что хотите доверить агентам на самом Mac.</p>
 <section><div><b>Полный доступ к диску</b><small>Включает личные файлы и данные других приложений. Нажмите «+» и выберите Secretary в «Программах».</small></div><button data-pane="disk">Открыть</button></section>

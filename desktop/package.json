@@ -10,7 +10,7 @@
   "devDependencies": { "electron": "45.8.3", "electron-builder": "26.18.0" },
   "build": {
     "appId": "ru.scrtrbot.secretary.node",
-    "files": ["main.cjs", "preload.cjs", "pair.html", "pair.js", "access.html", "access.js"],
+    "files": ["desktop.css", "main.cjs", "preload.cjs", "pair.html", "pair.js", "access.html", "access.js"],
     "extraResources": [{"from":"runtime","to":"runtime"}],
     "icon": "runtime/icon.png",
     "mac": {"identity":"-","hardenedRuntime":false,"target":"dmg","artifactName":"Secretary.dmg","extendInfo":{"LSUIElement":true}},
