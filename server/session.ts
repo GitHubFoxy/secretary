@@ -863,6 +863,8 @@ export class Session {
     this.db.transaction(() => {
       for (const session of tree) {
         session.clearCheckpoint();
+        this.db.run('DELETE FROM schedules WHERE session_id=? AND continuation IS NOT NULL',[session.id]);
+        this.db.run('DELETE FROM assignment_watch WHERE owner=?',[session.id]);
         this.jobs.cancel(session.id);
         // A pending limit continuation must not resurrect a cancelled feature.
         if (session.row.group_lead || this.db.query('SELECT 1 FROM sessions WHERE id=? AND group_lead=1').get(session.row.parent_id))
@@ -890,10 +892,10 @@ export class Session {
   }
 
   // Advancing the schedule and persisting its message must be one transaction.
-  enqueueScheduled(text: string, commit?: (id:number) => void, route = ReportRoute.Parent) {
+  enqueueScheduled(text: string, commit?: (id:number) => void, route = ReportRoute.Parent, parent?:number) {
     if (this.deleted) throw new Error('Сессия удалена');
     this.requireAccess();
-    this.queue.add(text, [], false, false, undefined, [], { commit, route });
+    this.queue.add(text, [], false, false, undefined, [], { commit, route, origin:parent ? {kind:"resume",parent} : undefined });
     this.stopped = false;
     this.startOrInterrupt(false);
   }
@@ -921,6 +923,8 @@ export class Session {
         SELECT rowid AS id FROM events WHERE session_id=? AND json_extract(json,'$.type')='status' ORDER BY rowid DESC LIMIT 1
       ) SELECT 1 FROM active WHERE EXISTS (SELECT 1 FROM owner_reply_outbox WHERE running=active.id)
         OR EXISTS (SELECT 1 FROM owner_reply_intents WHERE running=active.id)`).get(this.id)) return;
+      // A tracked turn resumes through the durable check, respecting pause and backoff.
+      if (prior && this.db.query('SELECT 1 FROM assignment_watch WHERE step=?').get(prior.id)) return;
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();

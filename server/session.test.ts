@@ -4829,3 +4829,99 @@ test('Очередь предыдущей версии сохраняет ожи
   expect(replies(db,0).items.map(m=>m.text)).toEqual(['Первый','Второй','Третий']);
   db.close();
 });
+
+import {reconcileAssignments,updateAssignment} from './assignment-watch';
+
+async function delegatedWatch() {
+  const env=setup();
+  const worker=await env.create();
+  env.db.run("INSERT INTO request_steps(id,session,kind,state,created) VALUES(500,1,'request','silent',0)");
+  env.sessions.sendToSpecialist(worker.id,'Проведи выпуск А',{delegated:true,parent:500});
+  await tick();
+  env.calls[0].start();
+  const step=worker.acceptedItem!.id;
+  expect(env.db.query('SELECT task FROM assignment_watch').values()).toEqual([[step]]);
+  return {...env,worker,step};
+}
+
+test('Сверка поручения после отката и двух запусков не повторяет команду',async()=>{
+  const {db,calls,worker,step,sessions}=await delegatedWatch();
+  const checkpoint=writeEvent(db,worker.id,{type:'result',result:'снимок подготовлен'});
+  updateAssignment(sessions,worker.id,{phase:'retry',checkpoint});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  const now=Date.now()+65000;
+  reconcileAssignments(restored.sessions,now);
+  reconcileAssignments(restored.sessions,now);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.text).toContain('№'+step);
+  expect(call.text).toContain('точка: '+checkpoint);
+  expect(call.text).not.toContain('Проведи выпуск А');
+  call.start();
+  call.answer('Проверено на копии');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Проверено на копии');
+  restored.calls[1].start();
+  restored.calls[1].answer('Принято');
+  await tick();
+  reconcileAssignments(restored.sessions,now+1000000);
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+});
+
+for (const phase of ['waiting','paused','blocked','stop','busy']) test('Сверка поручения учитывает '+phase,async()=>{
+  const {db,calls,worker,sessions}=await delegatedWatch();
+  if (phase==='stop') worker.stop();
+  else if (phase!=='busy') updateAssignment(sessions,worker.id,{phase});
+  if (phase!=='busy') calls[0].answer('NO_REPLY');
+  await tick();
+  for(const ms of [65000,4200000,8400000]) reconcileAssignments(sessions,Date.now()+ms);
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(db.query('SELECT count(*) FROM owner_reply_outbox').values()).toEqual([[['blocked','busy'].includes(phase)?1:0]]);
+  if(phase==='busy') calls[0].answer('NO_REPLY');
+});
+
+test('Сверка поручения не дублирует разовое расписание, после рестарта итог возвращается Secretary',async()=>{
+  const {db,sessions,worker,calls}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Проверь установленную версию'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const restored=setup(db);
+  reconcileAssignments(restored.sessions,due-1);
+  expect(restored.calls).toHaveLength(0);
+  restored.sessions.schedules.tick(due);
+  restored.sessions.schedules.tick(due+1);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  restored.calls[0].start();
+  restored.calls[0].answer('Версия проверена');
+  await tick();
+  expect(restored.calls[1]?.text).toContain('Версия проверена');
+  restored.calls[1].start();
+  restored.calls[1].answer('Принято');
+  await tick();
+  reconcileAssignments(restored.sessions,due+600000);
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+});
+
+test('Сверка поручения заменяет штатное возобновление после потери исполнителя',async()=>{
+  const {db}=await delegatedWatch();
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  reconcileAssignments(restored.sessions,Date.now()+65000);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.calls[0].text).toContain('Не повторяй');
+  restored.calls[0].start();
+  restored.calls[0].answer('NO_REPLY');
+  await tick();
+});
