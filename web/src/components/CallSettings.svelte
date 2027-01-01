@@ -36,7 +36,7 @@
 </script>
 
 {#if callActive}
-  <p role="status" class="text-sm text-neutral-100">{#if !nativeOnly}Модель и голос можно выбрать на экране звонка. В Native ответы озвучивает Host. {/if}Подключение можно изменить после звонка.</p>
+  <p role="status" class="text-sm text-neutral-100">{#if !nativeOnly}Модель и голос можно выбрать на экране звонка. {/if}Подключение можно изменить после звонка.</p>
 {/if}
 <div class="grid min-w-0 grid-cols-1 items-start gap-2 md:grid-cols-2 md:gap-4">
   <div class="min-w-0">

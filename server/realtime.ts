@@ -1,3 +1,6 @@
+import {CallHandoff} from './call-handoff';
+import {memoryRequest} from './owner-memory';
+import {ownerShortcut} from './owner-shortcuts';
 import {LiveTurns} from './live-turns';
 import {conversation,localInput,localModel,type Submit} from './call-conversation';
 import type {Sessions} from './sessions';
@@ -183,7 +186,10 @@ export class Realtime {
       if (!route.live || this.tasks)
         models.push({id:vercelId(route.model),name:route.model,provider:'vercel',voices:route.live ? ['default'] : voices});
     }
-    if(this.sessions && this.reader) models.push(localInput.catalog().tts[0]);
+    if(this.sessions && this.reader) {
+      const chat=models.map(item=>({...item,id:'secretary-chat/'+item.id,voices:['default']}));
+      models.push(localInput.catalog().tts[0],...chat);
+    }
     return {models};
   }
 
@@ -192,25 +198,36 @@ export class Realtime {
     if (typeof cmd.streamId !== 'string' || !uuid.test(cmd.streamId))
       throw new Error('Некорректный streamId');
     if (this.active) throw new Error('Realtime уже занят');
+    const chatInput=typeof cmd.model==='string' && cmd.model.startsWith('secretary-chat/');
+    const local=cmd.model===localModel;
+    const chatMode=local || chatInput;
+    if(chatMode && (!this.sessions || !this.reader || cmd.voice!=='default')) throw Error('Голосовой чат с Secretary недоступен');
+    if(chatInput) cmd={...cmd,model:(cmd.model as string).slice('secretary-chat/'.length)};
     let stream: Stream | Cascade | LiveTurns;
     const tools = this.tools?.(send, (value,notice)=>{
       if (stream && this.active === stream)
         send({type:'realtime',kind:'toolResult',callId:cmd.callId,streamId:cmd.streamId,value,notice});
     },cmd.callId);
     let link:ReturnType<typeof conversation>|undefined;
-    const release=()=>{link?.close();this.active=undefined;};
+    let handoff:CallHandoff|undefined;
+    const release=()=>{handoff?.close();link?.close();this.active=undefined;};
     const submit:Submit|undefined=this.sessions ? (text,id)=>{
       if(this.active!==stream) return;
-      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined);
+      link??=conversation(this.calls,this.sessions!,cmd,send,this.reader ?? undefined,handoff && (text=>handoff!.result(text)));
       link.submit(text,id);
     } : undefined;
-    const local=cmd.model===localModel && !!submit && !!this.reader;
+    const delegate=(destination:string)=>{
+      if(!submit || chatMode) return;
+      return handoff=new CallHandoff(event=>send({type:'realtime',callId:cmd.callId,streamId:cmd.streamId,...event}),
+        submit,text=>{if(stream instanceof Stream || stream instanceof Cascade) stream.report(text);},destination);
+    };
     const pipeline=local ? {mode:'cascade' as const,asr:localModel,llm:localModel,tts:localModel} : cmd.model;
     if (typeof pipeline === 'object' && pipeline?.mode === 'cascade') {
       const providers=local ? localInput : this.cloud;
       if (!providers || !this.tasks) throw new Error('Голосовой звонок недоступен');
       stream = new Cascade(providers,pipeline,cmd.voice,send,cmd.callId,cmd.streamId,this.emit,
-        release,this.tasks,call.turnIds,this.chat,tools,submit);
+        release,this.tasks,call.turnIds,this.chat,tools,local ? submit : undefined,
+        delegate(providers.catalog().tts.find(t=>t.id===pipeline.tts)?.name ?? pipeline.tts));
       this.active = stream;
       send({type:'realtime',kind:'ready',callId:cmd.callId,streamId:cmd.streamId});
       return;
@@ -223,8 +240,9 @@ export class Realtime {
         route.id.startsWith('voice-livekit/') ? 'wss://agent-gateway.livekit.cloud' : 'wss://api.openai.com'),
       key:auth.key, model:route.id, live:false,
     } : vercel ?? this.config;
+    if(chatInput && config && !config.live) cmd={...cmd,voice:voices[0]};
     if (!config || (!vercel && cmd.model !== config.model) || (config.live ? !this.tasks || cmd.voice !== 'default' : !voices.includes(cmd.voice))) throw new Error('Модель или голос недоступны');
-    if(config.live && submit){
+    if(config.live && chatMode && submit){
       stream=new LiveTurns(send,cmd.callId,cmd.streamId,call.turnIds,config.model,
         ()=>this.connect(config.url,config.key),submit,release);
       this.active=stream;
@@ -234,7 +252,8 @@ export class Realtime {
     stream = new Stream(() => this.connect(config.url, config.key), send, cmd.callId, cmd.streamId,
       this.emit, release, call.turnIds, config.live ? {model:config.model,tasks:this.tasks!,chat:this.chat,tools,shutdown:this.shutdown} : undefined,
       route?.id.startsWith('voice-livekit/') ? {model:route.name,voice:cmd.voice} : undefined,
-      !config.live && this.tasks ? {reader:this.reader ?? undefined,native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined,submit);
+      !config.live && this.tasks ? {reader:this.sessions ? undefined : this.reader ?? undefined,native:!!route || vercelV4(config.url) || config.url.origin==='wss://api.openai.com',tasks:this.tasks,chat:this.chat,tools} : undefined,chatMode ? submit : undefined,
+      config.live ? undefined : delegate(route?.name ?? config.model),vercelV4(config.url));
     this.active = stream;
     return stream.start(cmd.voice);
   }
@@ -257,7 +276,7 @@ export class Realtime {
   }
 }
 
-type Turn = { turnId?:string; played?:boolean; completed?:boolean;
+type Turn = { report?:boolean; turnId?:string; played?:boolean; completed?:boolean;
   playback?:{expected:string;frames:string[];transcript?:string;invalid?:boolean}; request?:string; toolId?:string; inputId?:string; user?:string; assistant?:string; responseId?:string; itemId?:string;
   outputBytes:number; cancelled:boolean; done:boolean};
 
@@ -288,7 +307,7 @@ class Stream {
 
   constructor(private connect: () => WebSocket, readonly send: Send, readonly callId: string, readonly streamId: string,
     private emit: Send, private release: () => void, private turnIds:Set<string>, private live?:{model:string;tasks:LiveTasks;chat?:LiveChat;tools?:VoiceTools;shutdown:LiveShutdown},
-    private expected?:{model:string;voice:string}, private dispatch?:Dispatch, private submit?:Submit) {
+    private expected?:{model:string;voice:string}, private dispatch?:Dispatch, private submit?:Submit, private handoff?:CallHandoff, private v4=false) {
     if (live) this.bridge = new LiveBridge(live.tasks,e=>this.write(e),
       e=>{
         if ('kind' in e && e.kind === 'proposal' && this.started) this.activity(false);
@@ -318,6 +337,12 @@ class Stream {
       turn.done=turn.completed=true;
       this.event('done',{turnId:turn.turnId});
       return;
+    }
+    if(this.handoff) {
+      if(text && !declined(text) && (assignment.test(text.replace(salutation,'')) || memoryRequest(text) ||
+          ownerShortcut(text) || this.dispatch.tools?.suggest(text) || /(?:у меня|напомни|запомни|вспомни)/iu.test(text)))
+        turn.request=text;
+      return this.requestResponse();
     }
     const resolved=this.request.resolve(text);
     if (resolved.question) {
@@ -401,6 +426,7 @@ class Stream {
   }
 
   async decision(cmd: Decision) {
+    if(this.ready && this.handoff) return this.handoff.decide(cmd);
     if(this.ready && this.review) return this.review.decide(cmd);
     if (!this.bridge || !this.ready) throw new Error('Запрос уже закрыт');
     return this.bridge.decide(cmd);
@@ -597,17 +623,35 @@ class Stream {
     if (!this.closed) this.event('thinking', {turnId});
   }
 
+  private reports:string[]=[];
+  report(text:string) {
+    this.reports.push(text);
+    this.nextReport();
+  }
+
+  private nextReport() {
+    if(this.closed || this.buffered || this.responding || !this.reports.length ||
+        (this.current && (!this.current.done || awaitingPlayback(this.current)))) return;
+    const turnId=crypto.randomUUID();
+    this.current={turnId,report:true,user:'',outputBytes:0,done:false,cancelled:false};
+    this.turns.push(this.current);
+    this.event('answer',{turnId});
+    this.receipt=JSON.stringify({read_verbatim:this.reports.shift()});
+    this.requestResponse();
+  }
+
   private requestResponse() {
     // Commit PCM immediately, but GA allows only one active response.
     if (this.responding || !this.current || this.current.done || this.closed) return;
     if (this.waitingInput || this.review || this.current.cancelled) return;
     this.responding = this.current;
-    if (this.current.request && !this.current.toolId && this.dispatch?.native) {
+    const required=!!this.current.request;
+    if ((required && (this.dispatch?.native || this.handoff) || this.handoff && !this.v4 && this.current.user) && !this.current.toolId && !this.receipt) {
       this.write({type:'response.create',response:{
         tools:[{type:'function',name:'delegate_to_secretary',
-          description:'Передай поручение Secretary для проверки и запуска. Сам не выполняй.',
+          description:'Для памяти, личных данных, поиска, действий и поручений вызови Secretary без аргументов. Сам не выполняй.',
           parameters:{type:'object',properties:{},additionalProperties:false}}],
-        tool_choice:'required',output_modalities:['text'],
+        tool_choice:required?'required':'auto',output_modalities:required?['text']:['audio'],
       }});
       return;
     }
@@ -654,6 +698,7 @@ class Stream {
     if (!turnId || !turn?.done || turn.turnId !== turnId || turn.cancelled || turn.played || this.closed) return;
     turn.played = true;
     this.flush();
+    this.nextReport();
   }
 
   cancel(playedMs: number, turnId?: string) {
@@ -688,7 +733,7 @@ class Stream {
       const turn = this.turns[0];
       if (!final && turn.user === undefined) return;
       if (turn.user === undefined) turn.user = missingTranscript;
-      if (turn.user) {
+      if (turn.user && (!this.handoff || turn.done || final)) {
         this.emit({type:'user', callId:this.callId, liveTranscript:true, message:{content:turn.user}});
         turn.user = '';
       }
@@ -700,7 +745,7 @@ class Stream {
         if (!turn.turnId) result = '[Воспроизведение не подтверждено]';
         else if (!turn.played || !turn.completed) result = '[Ответ воспроизведён не полностью]';
       }
-      if (result) this.emit({type:'result', callId:this.callId, liveTranscript:true, result});
+      if (result && !turn.report) this.emit({type:'result', callId:this.callId, liveTranscript:true, result});
       this.turns.shift();
     }
   }
@@ -759,6 +804,7 @@ class Stream {
       if (input && input.user === undefined) {
         const text=e.type.endsWith('.completed') && typeof e.transcript==='string' ? e.transcript.trim() : '';
         input.user = text || missingTranscript;
+        if(this.handoff && text) input.user=text;
         this.classify(input,text);
         this.flush();
         if (!text) this.event('task', {message:'Не удалось распознать речь. Поручение не отправлено.'});
@@ -776,7 +822,9 @@ class Stream {
       return;
     }
     if (!turn.responseId || (e.response_id ?? e.response?.id) !== turn.responseId) return;
-    if (turn.request && !turn.toolId && this.dispatch?.native && !turn.cancelled) {
+    const toolOutput=this.handoff && e.type==='response.done' && Array.isArray(e.response.output) &&
+      e.response.output.some((item:any)=>item?.type==='function_call');
+    if ((turn.request && (this.dispatch?.native || this.handoff) || toolOutput) && !turn.toolId && !turn.cancelled) {
       // Only a completed, unambiguous tool request can open the owner's dialog.
       if (e.type !== 'response.done') return;
       const output=e.response.output;
@@ -791,7 +839,18 @@ class Stream {
       turn.toolId=call.call_id;
       this.responding=undefined;
       turn.responseId=undefined;
-      this.offer(turn,turn.request);
+      if(this.handoff) {
+        const text=turn.request ?? turn.user;
+        const valid=text && text!==missingTranscript && !declined(text) && !turn.outputBytes && turn.turnId;
+        this.write({type:'conversation.item.create',item:{type:'function_call_output',call_id:call.call_id,
+          output:valid?'Запрошено подтверждение владельца. Не повторяй.':'Не выполнено. Не повторяй.'}});
+        if(valid && !this.closed) { this.handoff.request(text!,turn.turnId!); turn.user=''; }
+        turn.done=true;
+        this.event('done',{turnId:turn.turnId});
+        this.flush();
+        return;
+      }
+      this.offer(turn,turn.request!);
       return;
     }
     if (e.type === 'response.output_audio.delta') {
@@ -846,6 +905,7 @@ class Stream {
       if (e.response.status === 'failed') return this.close(serviceError(e.response.status_details?.error, 'Не удалось получить ответ Realtime'));
       this.event('done', {turnId:turn.turnId});
       this.requestResponse();
+      this.nextReport();
     }
   }
 }

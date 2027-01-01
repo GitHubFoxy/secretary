@@ -43,7 +43,7 @@ function* spokenParts(answer:string) {
 
 // Keep the return address in memory only. Normal chat history survives disconnection.
 export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;callId:string;streamId:string},
-  send:Send,reader?:Reader) {
+  send:Send,reader?:Reader,externalReply?:(text:string)=>void) {
   const active=calls.requireActive(cmd,send);
   const control=new AbortController();
   const close=()=>control.abort();
@@ -54,6 +54,7 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
   let tail=Promise.resolve();
   function reply(text:string) {
     if(control.signal.aborted || !text.trim()) return;
+    if(externalReply) return externalReply(text);
     tail=tail.then(async()=>{
       if(control.signal.aborted) return;
       if(!reader) throw Error();

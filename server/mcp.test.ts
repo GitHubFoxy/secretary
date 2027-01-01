@@ -2379,7 +2379,7 @@ test('Voice Call → Secretary → MCP send → отчёт → тот же зв�
   expect(spoken).toEqual([final]);
 });
 
-for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
+for(const route of ['Chat','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCAL_AUDIO==='1'?['Local']:[])]) test('Voice ingress '+route+' → Secretary',async()=>{
   const offline=route==='Local';
   const {db,sessions,calls}=setup();
   const voice=new VoiceCalls(db,()=>{}),output:any[]=[],spoken:string[]=[];
@@ -2388,8 +2388,8 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   let transcript=phrase;
   const prompts:any[]=[], audio:any[]=[];
   const pipeline={mode:'cascade' as const,asr:'mic',tts:'out',llm:route==='PAG'?'voice-pag/sample':'llm'};
-  const model=offline?'secretary-local':route==='Native'?'gpt-realtime':pipeline;
-  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline?'default':'marin'};
+  const model=offline?'secretary-local':route==='Chat'?'secretary-chat/gpt-realtime':pipeline;
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:offline || route==='Chat'?'default':'marin'};
   voice.start(cmd,owner);
   const sent:any[]=[];
   const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
@@ -2408,7 +2408,7 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
   try{
     const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
     const ready=rt.start(cmd,owner);
-    if(route==='Native'){
+    if(route==='Chat'){
       ws.onopen();
       expect(sent[0].session.instructions).toContain('Распознай');
       expect(sent[0].session.instructions).not.toContain('delegate');
@@ -2433,20 +2433,40 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
     const pcm=offline?await (await import('./speech')).piperReport(phrase,AbortSignal.timeout(8000)):Buffer.alloc(9600);
     for(let i=0;i<pcm.length;i+=4800)stream.audio(pcm.subarray(i,i+4800).toString('base64'),id);
     stream.commit(id);stream.commit(id);
-    if(route==='Native'){
+    if(route==='Chat'){
       receive('input_audio_buffer.committed',{item_id:id});
       for(let i=0;i<2;i++)receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:phrase});
+    }
+    const approve=async(action:string)=>{
+      await flush();
+      const offer=output.findLast(e=>e.kind==='proposal');
+      expect(offer.action).toBe(action);
+      const cmd={action,token:offer.token,task:0,text:''};
+      await stream.decision(cmd);
+      await expect(stream.decision(cmd)).rejects.toThrow();
+    };
+    if(typeof model==='object') {
+      expect(calls).toHaveLength(0);
+      await approve('handoff');
     }
     const limit=Date.now()+8000;
     while(!calls.length && Date.now()<limit) await Bun.sleep(20);
     expect(calls.length).toBe(1);
     expect(calls[0].text).toContain(phrase.slice(0,-1));
     calls[0].start();
-    const answer=crypto.randomUUID();
+    const answer="Тренировка в семь.";
     calls[0].answer(answer);
     await flush();
-    expect(spoken).toEqual([answer]);
-    expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    if(typeof model==='object') {
+      expect(spoken).toEqual([]);
+      expect(audio).toHaveLength(1);
+      await approve('speak');
+      expect(audio.pop()).toEqual({tts:'out',voice:'marin',text:answer});
+      stream.played(output.findLast(e=>e.kind==='answer').turnId);
+    } else {
+      expect(spoken).toEqual([answer]);
+      expect(output.some(e=>e.kind==='secretaryAudio')).toBe(true);
+    }
     expect(JSON.stringify(sent)).not.toContain(answer);
     expect(sent.some(e=>e.type==='response.create')).toBe(false);
     if(typeof model==='object'){
@@ -2467,19 +2487,22 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
         transcript=line;
         const turn=crypto.randomUUID();
         stream.audio('AAA=',turn);stream.commit(turn);stream.commit(turn);
+        await approve('handoff');
+        await approve('speak');
+        stream.played(output.findLast(e=>e.kind==='answer').turnId);
         await flush();
       }
       expect(db.query('SELECT text FROM geo_rules').all()).toEqual([{text:'Купить хлеб'}]);
-      expect(spoken.slice(1)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
+      expect(audio.slice(2).map(a=>a.text)).toMatchObject([expect.stringContaining('Что напомнить'),expect.stringContaining('Купить хлеб')]);
       expect(prompts).toHaveLength(2);
-      expect(audio).toHaveLength(2);
+      expect(audio).toHaveLength(4);
     }
-    if(!offline) {
+    if(route==='Chat') {
       const turn=crypto.randomUUID();
       transcript='Сразу обновляй, запомни это';
       stream.audio(Buffer.alloc(9600).toString('base64'),turn);
       stream.commit(turn);stream.commit(turn);
-      if(route==='Native'){
+      if(route==='Chat'){
         receive('input_audio_buffer.committed',{item_id:turn});
         receive('conversation.item.input_audio_transcription.completed',{item_id:turn,transcript});
       }
@@ -2497,7 +2520,7 @@ for(const route of ['Native','Cascade','PAG',...(process.env.SECRETARY_TEST_LOCA
       transcript='Открой заметки';
       stream.audio(Buffer.alloc(9600).toString('base64'),open);
       stream.commit(open);stream.commit(open);
-      if(route==='Native'){
+      if(route==='Chat'){
         receive('input_audio_buffer.committed',{item_id:open});
         receive('conversation.item.input_audio_transcription.completed',{item_id:open,transcript});
       }
@@ -3118,4 +3141,85 @@ test('Чистый чат — шесть отдельных файлов и од
       expect(await readFile(join(root,'files',file.id,file.name),'utf8')).toBe('образец '+i);
     expect(read()).toEqual(page);
   } finally {await rm(root,{recursive:true,force:true})}
+});
+
+test('LiveKit Native с Sessions: аудио, один вызов, согласие, фоновый ответ и перебивание',async()=>{
+  const {db,sessions,calls}=setup();
+  const voice=new VoiceCalls(db,()=>{}),events:any[]=[],sent:any[]=[],history:any[]=[];
+  const owner=(e:any)=>events.push(e);
+  const model='voice-livekit/'+crypto.randomUUID()+'/openai/gpt-realtime-2.1';
+  const account={options:()=>[{id:model,name:'openai/gpt-realtime-2.1'}],resolve:()=>({model:'openai/gpt-realtime-2.1',key:'test'})};
+  const cmd={id:1,callId:crypto.randomUUID(),streamId:crypto.randomUUID(),model,voice:'cedar'};
+  voice.start(cmd,owner);
+  const ws:any={readyState:1,bufferedAmount:0,close(){},send(s:string){sent.push(JSON.parse(s));}};
+  const rt=new Realtime(voice,e=>history.push(e),{},url=>{
+    expect(url.hostname).toBe('agent-gateway.livekit.cloud');
+    return ws;
+  },{list:()=>[]} as any,undefined,undefined,undefined,account as any,async()=>{throw Error('Piper');},sessions);
+  const receive=(type:string,extra={})=>ws.onmessage({data:JSON.stringify({type,...extra})});
+  const pcm=Buffer.alloc(9600).toString('base64');
+  try {
+    const ready=rt.start(cmd,owner);
+    ws.onopen();
+    expect(sent[0].session.audio.output.voice).toBe('cedar');
+    expect(sent[0].session.instructions).not.toContain('Распознай');
+    receive('session.updated',{session:{audio:{output:{voice:'cedar'}}}});
+    await ready;
+    const stream=rt.stream(cmd,owner);
+    function ask(text:string) {
+      const id=crypto.randomUUID();
+      stream.audio(pcm,id);
+      expect(sent.at(-1)).toEqual({type:'input_audio_buffer.append',audio:pcm});
+      stream.commit(id);
+      receive('input_audio_buffer.committed',{item_id:id});
+      receive('conversation.item.input_audio_transcription.completed',{item_id:id,transcript:text});
+      expect(sent.at(-1).response.tools[0].name).toBe('delegate_to_secretary');
+      receive('response.created',{response:{id}});
+      return id;
+    }
+    function answer(id:string,text:string) {
+      receive('response.output_audio.delta',{response_id:id,item_id:id,delta:'AAA='});
+      receive('response.output_audio_transcript.done',{response_id:id,item_id:id,transcript:text});
+      receive('response.done',{response:{id,status:'completed'}});
+    }
+    const first=ask('Привет');
+    answer(first,'Здравствуйте');
+    stream.played(first);
+    expect(history.map(e=>e.result ?? e.message.content)).toEqual(['Привет','Здравствуйте']);
+    const id=ask('Поручи проверить расписание');
+    const tool={response:{id,status:'completed',output:[{type:'function_call',name:'delegate_to_secretary',arguments:'{}',call_id:'abc'}]}};
+    receive('response.done',tool);
+    receive('response.done',tool);
+    expect(sent.at(-1).item.call_id).toBe('abc');
+    expect(calls).toHaveLength(0);
+    const accept=async(action:string)=>{
+      const offer=events.findLast(e=>e.kind==='proposal');
+      expect(offer.action).toBe(action);
+      const decision={action,token:offer.token,text:'',task:0};
+      await stream.decision(decision);
+      await expect(stream.decision(decision)).rejects.toThrow();
+    };
+    await accept('handoff');
+    await flush();
+    expect(calls).toHaveLength(1);
+    calls[0].start();
+    const next=ask('Как дела?');
+    const result='Встреча в среду';
+    calls[0].answer(result);
+    await flush();
+    expect(JSON.stringify(sent)).not.toContain(result);
+    await accept('speak');
+    expect(JSON.stringify(sent)).not.toContain(result);
+    answer(next,'Хорошо');
+    stream.played(next);
+    expect(sent.at(-1).response.instructions).toContain(result);
+    const report=events.findLast(e=>e.kind==='answer').turnId;
+    receive('response.created',{response:{id:'report'}});
+    answer('report',result);
+    expect(events.some(e=>e.kind==='audio' && e.turnId===report)).toBe(true);
+    stream.cancel(0,report);
+    expect(sent.at(-1).type).toBe('conversation.item.truncate');
+    expect(events.some(e=>e.kind==='secretaryAudio')).toBe(false);
+    expect(calls).toHaveLength(1);
+  } finally {rt.close(owner);voice.close(owner);}
 });

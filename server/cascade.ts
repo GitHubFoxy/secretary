@@ -1,3 +1,4 @@
+import type {CallHandoff} from './call-handoff';
 import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
 import {localModel,type Submit} from './call-conversation';
@@ -81,7 +82,7 @@ function personalReference(text:string,delegated:boolean) {
   return /(?:^|[^\p{L}])(?:у меня|мо(?:й|я|ё|е|и|его|ему|ей|ю|их|им|ими|ём|ем))(?=$|[^\p{L}])/iu.test(text) ||
     (delegated && /^(?:(?:а|и)[,\s]+)?(?:откуда|источник|уточни|повтори|поясни|поправка|почему так|во сколько|когда именно|где именно|а что дальше|что дальше|это точно|а если|если так)(?=$|[^\p{L}])/iu.test(text));
 }
-type Response = {id:string; control:AbortController; timer:ReturnType<typeof setTimeout>; user?:string; text?:string};
+type Response = {report?:boolean;id:string; control:AbortController; timer:ReturnType<typeof setTimeout>; user?:string; text?:string};
 
 export class Cascade {
   private request = new VoiceRequest();
@@ -100,7 +101,7 @@ export class Cascade {
 
   constructor(private providers:Providers, private model:Pipeline, private voice:string,
     readonly send:Send, readonly callId:string, readonly streamId:string, private emit:Send,
-    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, private chat?:LiveChat, private tools?:VoiceTools, private submit?:Submit) {
+    private release:()=>void, tasks:LiveTasks, private ids:Set<string>, private chat?:LiveChat, private tools?:VoiceTools, private submit?:Submit, private handoff?:CallHandoff) {
     const catalog = providers.catalog();
     validateVoice(catalog,model.tts,voice);
     if (!catalog.asr.some(a=>a.id===model.asr) || !catalog.llm.some(m=>m.id===model.llm))
@@ -117,6 +118,7 @@ export class Cascade {
   private deciding = false;
 
   async decision(cmd:Decision) {
+    if(this.handoff) return this.handoff.decide(cmd);
     if (this.deciding) throw new Error('Подтверждение уже обрабатывается');
     this.deciding = true;
     try { await this.bridge.decide(cmd); }
@@ -219,7 +221,7 @@ export class Cascade {
     if (!user) return this.done(r);
     if (user.length > 4000) throw new Error();
     const record = () => this.emit({type:'user',callId:this.callId,turnId:r.id,liveTranscript:true,message:{content:user}});
-    if (!this.submit) {
+    if (!this.submit && !this.handoff) {
       record();
       const resolved=this.request.resolve(user);
       if (resolved.question) {
@@ -235,11 +237,11 @@ export class Cascade {
     if (/^(стоп|stop|замолчи)[.!?,…\s]*$/iu.test(user)) return this.done(r);
     const suggested = this.tools?.suggest(user)?.name;
     const command = user.replace(salutation,'');
-    const direct = this.submit
+    const direct = this.submit || this.handoff
       ? this.model.asr===localModel || memoryRequest(user) || !!ownerShortcut(user) || this.chat?.awaitingReminder() || sensitive(command) || !!suggested || this.bridge.isDictation(user)
         || /(?:^|\s)напомни(?:те)?(?=[ ,.!?]|$)/iu.test(command) || assignment.test(command) || personalReference(command,this.delegated)
       : suggested === 'android_action' || suggested === 'delivery' || suggested === 'send';
-    const instructions = this.submit ? conversationPrompt +
+    const instructions = this.submit || this.handoff ? conversationPrompt +
       (this.delegated ? ' Предыдущий ответ тебе неизвестен. Если вопрос продолжает ту тему, вызови delegate. На новый независимый общий вопрос ответь сам.' : '') : prompt;
     // A delegate tool call can arrive after text. Only speak a completed ordinary answer.
     let text = '';
@@ -248,20 +250,35 @@ export class Cascade {
       delta=>{ text += delta; if (text.length > 4000) throw new Error(); });
     if (this.response !== r) return;
     if (action === 'delegate') {
-      if (this.submit) {
+      if (this.submit || this.handoff) {
         this.recent=[];
         this.delegated=true;
-        this.submit(user,r.id);
+        if(this.handoff) this.handoff.request(user,r.id);
+        else this.submit!(user,r.id);
         return this.done(r);
       }
       this.done(r);
       return this.bridge.offerRequest(r.id,user);
     }
     this.delegated=false;
-    if (this.submit) record();
+    if (this.submit || this.handoff) record();
     r.user=user;
     if (!this.submit) this.request.remember(user);
     await this.speak(r,text.trim());
+  }
+
+  private reports:string[]=[];
+  report(text:string) {
+    this.reports.push(text);
+    this.nextReport();
+  }
+
+  private nextReport() {
+    if(this.closed || this.input || this.response || !this.reports.length) return;
+    const r=this.begin(crypto.randomUUID());
+    r.report=true;
+    this.event({kind:'answer',turnId:r.id});
+    this.speak(r,this.reports.shift()!).catch(()=>{if(this.response===r) this.fail();});
   }
 
   private reply(content:string,recorded?:string) {
@@ -303,12 +320,15 @@ export class Cascade {
     clearTimeout(r.timer);
     if (!r.text) this.response = undefined;
     this.event({kind:'done',turnId:r.id});
+    this.nextReport();
   }
 
   played(id:string) {
     const r = this.response;
     if (!r?.text || id !== r.id) return;
     this.response = undefined;
+    this.nextReport();
+    if(r.report) return;
     this.emit({type:'result',callId:this.callId,turnId:id,liveTranscript:true,result:r.text});
     if (r.user && !sensitive(r.user) && !sensitive(r.text))
       this.recent = [...this.recent.slice(-4),{role:'user',content:r.user.slice(-800)},{role:'assistant',content:r.text.slice(-800)}];

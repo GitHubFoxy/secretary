@@ -1,5 +1,5 @@
 <script>
-  import { nativeOnly, supportsRoute, callLabel } from '../call-route.js';
+  import { isChat, nativeOnly, supportsRoute, callLabel } from '../call-route.js';
   import { ordered, hasRateLimit } from './call-order.js';
   import CallPicker from './CallPicker.svelte';
   import VoicePreview from './VoicePreview.svelte';
@@ -7,10 +7,13 @@
   let {connected, locked, realtime, catalog, route, onchoose, compact = false} = $props();
   const {id:model, voice, other} = $derived(route);
   const cascade = $derived(model.mode === 'cascade');
-  const {direct, cascade:cloud} = $derived(catalog);
+  const {direct:all, cascade:cloud} = $derived(catalog);
+  const chat = $derived(isChat(model));
+  const inputs = $derived(all.filter(m => isChat(m.id)));
+  const direct = $derived(all.filter(m => !isChat(m.id)));
   const ready = $derived(cascade ? catalog.cascadeReady : catalog.directReady);
   const available = $derived(supportsRoute(catalog, model, voice));
-  const models = $derived(cascade ? cloud.llm : direct);
+  const models = $derived(cascade ? cloud.llm : chat ? inputs : direct);
   const current = $derived(cascade ? model.llm : model);
   const engine = $derived((cascade ? cloud.tts : direct).find(m => m.id === (cascade ? model.tts : model)));
   const disabled = $derived(!connected || locked || nativeOnly);
@@ -20,7 +23,7 @@
     !cloud.llm.length && 'языковая модель (LLM)',
     !cloud.tts.length && 'озвучка с голосом (TTS)',
   ].filter(Boolean).join(', '));
-  const modelLabel = $derived(cascade ? (compact ? 'Модель Cascade' : 'Модель (LLM)') : 'Модель Native');
+  const modelLabel = $derived(cascade ? (compact ? 'Модель Cascade' : 'Модель (LLM)') : chat ? 'Распознавание' : 'Модель Native');
   const voices = item => ordered('voice', item.voices.map(id => ({id})));
 
   const missing = $derived(connected && other && (cascade ? catalog.directReady : catalog.cascadeReady)
@@ -31,10 +34,10 @@
     if (compact) {
       const label = (options, value) => callLabel(options.find(item => item.id === value));
       const details = typeof id === 'string'
-        ? ['Native · ' + label(direct, id)]
+        ? [(isChat(id) ? 'Голосовой чат с Secretary · ' : 'Native · ') + label(all, id)]
         : ['ASR · ' + label(cloud.asr, id.asr), 'LLM · ' + label(cloud.llm, id.llm), 'TTS · ' + label(cloud.tts, id.tts)];
       if (id?.llm?.startsWith('voice-pag/')) details.push('PAG на Host сохраняет запросы и ответы.');
-      if (!confirm([...details, 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
+      if (!confirm([...details, isChat(id) ? 'Озвучка · Piper на Host' : 'Голос · ' + nextVoice, '', 'Использовать в звонке? Возможна оплата по тарифу провайдера.'].join('\n'))) return;
     }
     const previous = model && typeof id !== typeof model ? {id:model, voice} : other;
     onchoose({id, voice:nextVoice, other:previous});
@@ -52,7 +55,7 @@
   function select(kind, id) {
     if (disabled) return;
     if (kind === 'direct') {
-      const item = direct.find(m => m.id === id);
+      const item = all.find(m => m.id === id);
       choose(id, item.voices.includes(voice) ? voice : item.voices[0]);
     } else if (kind === 'voice') {
       choose(model, id);
@@ -90,10 +93,12 @@
 <div class="grid min-w-0 grid-cols-1 gap-1 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!!model && !cascade && available} disabled={disabled || !direct.length || (!cascade && !!model) || (cascade && missing)}
+      <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || (!cascade && !chat && !!model) || (cascade && missing)}
         onclick={() => enableMode(false)}>Native</button>
       <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) || (compact && !cascade && missing)}
         onclick={() => enableMode(true)}>Cascade</button>
+      <button class="col-span-2" aria-pressed={!!chat && available} disabled={disabled || !inputs.length || (chat && available)}
+        onclick={() => select('direct',inputs[0].id)}>Голосовой чат с Secretary</button>
     </div>
     {#if missing && (compact || (cascade ? direct.length : canCascade))}
       <p>Сохранённые настройки {cascade ? 'Native' : 'Cascade'} недоступны. {compact ? 'Текущий режим сохранён. Другой вариант можно выбрать после звонка.' : cascade ? 'Выберите замену вручную.' : 'При выборе режима будут использованы первые доступные варианты.'}</p>
@@ -110,16 +115,18 @@
     {/if}
   {/if}
   {#if !model}
-    {#if connected && !locked && (direct.length || canCascade)}
+    {#if connected && !locked && (all.length || canCascade)}
       <p>{compact ? 'Выберите режим, чтобы включить микрофон.' : 'Выберите режим для следующего звонка.'}</p>
     {:else if connected && !catalog.directReady}
       <p>Загружаю модели…</p>
     {/if}
   {:else if ready}
     {#if cascade}
-      <p>В разговоре работают выбранные LLM и TTS. Ответы Secretary озвучивает Host локально.</p>
+      <p>ASR распознаёт речь, LLM отвечает, выбранный TTS озвучивает разговор и одобренные ответы Secretary.</p>
+    {:else if chat}
+      <p>{model === 'secretary-local' ? 'Речь распознаёт Host.' : 'Аудио получает выбранный сервис распознавания.'} Отвечает основной чат Secretary. Озвучивает Piper на Host.</p>
     {:else}
-      <p>{model === 'secretary-local' ? 'Host распознаёт речь локально.' : 'Native используется для распознавания. Выбранный голос не озвучивает ответы.'} Отвечает Secretary, озвучивает Host.</p>
+      <p>Модель получает аудио и отвечает своим голосом. Для поручений и передачи ответов Secretary требуется согласие.</p>
     {/if}
     {#if compact && !available && cascade}
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
@@ -130,6 +137,9 @@
       {@render selector('Распознавание (ASR)', 'asr', cloud.asr, model.asr)}
     {/if}
     {@render selector(modelLabel, cascade ? 'llm' : 'direct', models, current)}
+    {#if compact && !cascade && engine}
+      {@render selector('Голос', 'voice', voices(engine), voice)}
+    {/if}
     {#if !compact}
       {#if cascade}
         {#if hasRateLimit(current)}<p>У этой модели ограничена частота запросов.</p>{/if}
@@ -139,8 +149,8 @@
         {@render selector('Голос', 'voice', voices(engine), voice)}
       {/if}
       {#if !available}
-        <p role="alert">Сохранённый выбор недоступен.{connected && !locked && (direct.length || canCascade) ? ' Выберите доступный режим.' : ''}</p>
-      {:else if !disabled}
+        <p role="alert">Сохранённый выбор недоступен.{connected && !locked && (all.length || canCascade) ? ' Выберите доступный режим.' : ''}</p>
+      {:else if !disabled && cascade}
         {#key JSON.stringify([model, voice])}
           <VoicePreview {realtime} tts={model.tts} {voice} />
         {/key}

@@ -69,7 +69,12 @@ export function supportsRoute({direct, cascade}, id, voice) {
 export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host', vercel:'Vercel', pag:'PAG'};
 const accountPrefix = /^voice-(livekit|groq|openai)\/[a-f0-9-]{36}\//i;
 
+export function isChat(id) {
+  return id === 'secretary-local' || id?.startsWith?.('secretary-chat/');
+}
+
 export function billingSource(id) {
+  if (isChat(id)) id = id.replace(/^secretary-chat\//, '');
   if (id?.startsWith?.('voice-pag/')) return 'pag';
   if (vercelNames.has(id)) return 'vercel';
   return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';
