@@ -5831,3 +5831,133 @@ test('Сверка поручения при передаче через steer �
   expect(steered).toEqual([]);
   expect(calls).toHaveLength(4);
 });
+
+for (const cancel of [true,false]) test('Сверка поручения А приходит во время запроса Б отдельным ходом, отмена '+cancel, async()=>{
+  const {db,sessions,calls,worker,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  const secretary=sessions.get(1);
+  secretary.send('Запрос Б',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  calls[2].start();
+  const sourceB=secretary.requestSource;
+  const steered:string[]=[];
+  calls[2].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted'});
+  calls[1].answer('Проверка А');
+  await tick();
+  expect(steered).toEqual([]);
+  expect(secretary.requestSource).toBe(sourceB);
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  calls[2].answer('NO_REPLY');
+  await tick();
+  if (!cancel) {
+    expect(calls[3].text).toContain('Проверка А');
+    calls[3].start();
+    expect(calls[3].options.onSteer).toBeUndefined();
+    const parent=secretary.requestSource;
+    expect(db.query('SELECT p.parent=w.step FROM request_steps p JOIN assignment_watch w ON w.task=? WHERE p.id=? AND p.kind=\'report\'').values(step,parent!)).toEqual([[1]]);
+    sessions.sendToSpecialist(worker.id,'Продолжи А',{delegated:true,parent});
+    await tick();
+    calls[4].start();
+    expect(db.query('SELECT task,step FROM assignment_watch').values()).toEqual([[step,worker.acceptedItem!.id]]);
+    calls[4].answer('NO_REPLY');
+    calls[3].answer('NO_REPLY');
+    await tick();
+  }
+  expect(calls).toHaveLength(cancel ? 3 : 5);
+});
+
+async function legacyReport() {
+  const env=await delegatedWatch();
+  const {db,sessions,calls,step}=env;
+  calls[0].answer('NO_REPLY');
+  await tick();
+  const report=crypto.randomUUID();
+  db.run('UPDATE request_steps SET report=? WHERE id=?',[report,step]);
+  const item=sessions.get(1).queue.add('Отчёт А',[],false,false,undefined,[],{origin:{kind:'report',report},mode:'steer'});
+  db.run("UPDATE pending_messages SET images=json_remove(images,'$.assignmentTask','$.isolated') WHERE id=?",[item.id]);
+  return {...env,item};
+}
+
+for (const cancel of [true,false]) test('Старый отчёт привязывается к поручению до восстановления очереди, отмена '+cancel, async()=>{
+  const {db,step,item}=await legacyReport();
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  const restored=setup(db);
+  const saved=db.query("SELECT json_extract(images,'$.assignmentTask'),json_extract(images,'$.isolated') FROM pending_messages WHERE id=?").values(item.id);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(cancel ? 0 : 1);
+  if (!cancel) {
+    const call=restored.calls[0];
+    expect(call.options.onSteer).toBeUndefined();
+    call.start();
+    expect(restored.sessions.get(1).requestSource).toBe(item.id);
+    call.answer('NO_REPLY');
+    await tick();
+  }
+  expect(saved).toEqual([[step,1]]);
+  expect(pending(db)).toBe(0);
+});
+
+test('Старый отчёт при старте откладывает только своё просроченное продолжение',async()=>{
+  const {db,sessions,step,worker,create}=await legacyReport();
+  const other=await create();
+  const due=Date.now()-1000;
+  const at=new Date(due).toISOString();
+  sessions.schedules.add(worker.id,'Продолжение А',undefined,at,due-1,ReportRoute.Secretary,step);
+  sessions.schedules.add(other.id,'Независимое Б',undefined,at,due-1);
+
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  restored.sessions.schedules.tick();
+  await tick();
+  expect(restored.calls).toHaveLength(2);
+  expect(restored.sessions.schedules.list([worker.id,other.id])).toMatchObject([{text:'Продолжение А',next_run:due}]);
+  for (const text of ['Независимое Б','Отчёт А']) {
+    const call=restored.calls.find(c=>c.text.includes(text))!;
+    call.start();
+    call.answer('NO_REPLY');
+    await tick();
+  }
+  restored.sessions.schedules.tick();
+  restored.sessions.schedules.tick();
+  await tick();
+  expect(restored.calls).toHaveLength(3);
+  expect(restored.calls[2].text).toContain('Продолжение А');
+  restored.calls[2].start();
+  restored.calls[2].answer('NO_REPLY');
+  await tick();
+  expect(restored.sessions.schedules.list([worker.id,other.id])).toHaveLength(0);
+});
+
+for (const removed of [false,true]) test('Старый отчёт после Stop не запускается и сохраняет квитанцию, удаление '+removed,async()=>{
+  const {db,sessions,worker,item}=await legacyReport();
+  worker.stop();
+  if (removed) sessions.delete(worker.id);
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+  expect(db.query(`SELECT r.state,json_extract(e.json,'$.type') FROM request_steps r
+    JOIN events e ON e.rowid=r.input WHERE r.id=?`).values(item.id)).toEqual([['cancelled','cancelled']]);
+  expect(pending(db)).toBe(0);
+});
+
+test('Старый отчёт без контроля поручения сохраняет штатную доставку',async()=>{
+  const {db,step}=await legacyReport();
+  db.run('DELETE FROM assignment_watch WHERE task=?',[step]);
+  db.run('DELETE FROM assignment_retired WHERE step=?',[step]);
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  const call=restored.calls[0];
+  expect(call.text).toContain('Отчёт А');
+  expect(call.options.onSteer).toBeFunction();
+  call.start();
+  call.answer('NO_REPLY');
+  await tick();
+});

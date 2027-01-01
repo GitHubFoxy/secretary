@@ -1328,7 +1328,7 @@ export class Session {
         ...(compact ? { compact: true } : {}),
         interrupt: turn.interrupt.signal, stop: turn.stop.signal,
         // Background input must never trigger or change a spoken answer.
-        onSteer: assignmentCheck || frames || localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : (channel, supportsImages) => {
+        onSteer: item?.assignmentTask || frames || localReply || item?.speechTarget?.localReply || review || substitute || compact || turn.applied || speechTarget || callId ? undefined : (channel, supportsImages) => {
           if (this.turn === turn && !turn.userInterrupt && turn.delivery === 'accepted') turn.inbox.bind(channel, supportsImages);
         },
         onUnrestrictedCodex: () => { turn.unrestrictedCodex = true; },
