@@ -251,7 +251,12 @@
 
   async function loadOlder() {
     if (!connected || !historyHasMore || historyLoading || historyLoadingOlder || loading) return;
+    await onloadOlder();
+  }
+
+  export async function beforePrepend() {
     const list = scroller;
+    if (!list?.isConnected) return;
     const items = list.querySelectorAll('[data-message]');
     const atBottom = pinned && !sendAnchor;
     loading = true;
@@ -259,7 +264,6 @@
     const offset = anchor?.offsetTop;
     const height = list.scrollHeight;
     try {
-      await onloadOlder();
       await tick();
       if (scroller !== list || !list.isConnected) return;
       if (atBottom && pinned && !sendAnchor) list.scrollTop = list.scrollHeight;

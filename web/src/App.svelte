@@ -733,6 +733,8 @@
       if (experimentalMode && sessions.some(s => s.id === selected && s.secretary))
         messages = messages.filter(isCleanMessage);
       messages = messages.map(m => receipts.apply(selected, m));
+      // Страница может прийти уже в другой экземпляр списка после возврата из меню.
+      if (historyLoadingOlder) messageList?.beforePrepend();
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
         return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
