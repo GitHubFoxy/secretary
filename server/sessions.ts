@@ -318,7 +318,7 @@ export class Sessions {
     return rows.map(info => {
       const session = this.get(info.id);
       return { ...info, switchOffer:session.switchOffer, harnessRetry:session.harnessRetry,
-        runningSince:session.runningSince, internal:isInternal(info), secretary:info.id === SECRETARY_ID };
+        runningSince:session.runningSince, interruptTarget:session.interruptTarget, internal:isInternal(info), secretary:info.id === SECRETARY_ID };
     });
   }
 
@@ -622,7 +622,7 @@ export class Sessions {
     };
     session.onEvent((event, cursor) => {
       this.options.onEvent(session, event, cursor);
-      if (event.type === 'status') this.options.onChange();
+      if (event.type === 'status' || event.type === 'turn_changed') this.options.onChange();
     });
     session.onUsageLimit = ({ resetsAt, route, sourceId }, source, recipient) => {
       if (this.schedules.cancelled(session.id)) return;
