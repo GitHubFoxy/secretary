@@ -12,6 +12,7 @@ export type Steer = (text: string, onDispatching: () => void, onLateAcceptance?:
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
   ephemeralFrames?: boolean;
+  assignmentCheck?: boolean;
   allowCodexSkills?: boolean;
   subscriptionAccount?: string;
   verifySubscription?: () => Promise<void>;

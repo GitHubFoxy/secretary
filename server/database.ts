@@ -90,6 +90,8 @@ export function openDatabase(path: string) {
   db.run(`CREATE TRIGGER IF NOT EXISTS remember_deleted_event AFTER DELETE ON events BEGIN
     UPDATE deleted_event_max SET id = OLD.rowid WHERE id < OLD.rowid;
   END`);
+  db.run('CREATE TABLE IF NOT EXISTS interrupt_receipts (session_id INTEGER NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(session_id,request_id)) WITHOUT ROWID');
+  db.run('CREATE TRIGGER IF NOT EXISTS remove_interrupt_receipts AFTER DELETE ON sessions BEGIN DELETE FROM interrupt_receipts WHERE session_id=OLD.id; END');
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
@@ -109,6 +111,9 @@ export function openDatabase(path: string) {
   })();
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
   db.query('INSERT OR IGNORE INTO reply_host VALUES (1, ?)').run(randomUUID());
+  // Only pre-upgrade events can qualify as untagged historical replies.
+  db.run('CREATE TABLE IF NOT EXISTS owner_chat_migration (id INTEGER PRIMARY KEY CHECK(id=1), through_cursor INTEGER NOT NULL)');
+  db.run('INSERT OR IGNORE INTO owner_chat_migration SELECT 1, coalesce(max(rowid),0) FROM events');
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
   // Existing rows belong exclusively to Secretary. No replay of historical thread events.
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
@@ -194,6 +199,7 @@ export function openDatabase(path: string) {
   )`);
   db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
+  addColumn('schedules', 'continuation INTEGER');
   addColumn('schedules', 'delegated INTEGER NOT NULL DEFAULT 0');
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
   db.run(`CREATE TABLE IF NOT EXISTS html_versions (

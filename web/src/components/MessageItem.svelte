@@ -116,7 +116,7 @@
         {/if}
         <div role="status" class="flex items-center gap-1 text-xs tabular-nums text-neutral-400">
           <Icon name="microphone" class="size-3.5" />{duration(m.seconds)}
-          {#if !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
+          {#if !m.cleanLocal && !m.error}<span>· {m.acknowledged ? 'принято' : !connected ? deliveryCaption(m, connected) : m.uploadedCount < m.images?.length ? 'загрузка ' + m.uploadedCount + '/' + m.images.length : m.transcript ? 'отправляю…' : 'распознаю…'}</span>{/if}
         </div>
       </div>
       {#if !connected && !m.error && !m.dispatching && !m.acknowledged}
@@ -201,7 +201,7 @@
         </div>
       {:else if m.kind === 'preparing'}
         <div class="flex max-w-[90%] items-center gap-1 text-right text-xs text-neutral-400">
-          <span role="status" class="break-words [overflow-wrap:anywhere]" class:text-red-400={m.error}>{deliveryCaption(m, connected)}</span>
+          {#if !m.cleanLocal || m.error}<span role="status" class="break-words [overflow-wrap:anywhere]" class:text-red-400={m.error}>{deliveryCaption(m, connected)}</span>{/if}
           {#if m.cancellable}
             <details>
               <summary aria-label="Действия с сообщением" class="cursor-pointer list-none px-2 py-1">•••</summary>
@@ -232,13 +232,13 @@
   {:else if m.kind === 'visual'}
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
-    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
+    <div class="max-w-[85%] min-w-0 px-1"><p class="stream-answer whitespace-pre-wrap break-words text-[15px] leading-relaxed">{m.text}</p></div>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">
-        <div bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+        <div class="answer" bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
           {#if m.preview?.id}
             <AppCard preview={m.preview} />
           {:else if m.preview}
@@ -288,3 +288,13 @@
     <iframe title={htmlFile.name} sandbox="allow-scripts" src={fileUrl(htmlFile) + '?preview'} class="min-h-0 w-full flex-1 bg-white"></iframe>
   </div>
 {/if}
+
+<style>
+  .stream-answer, .answer > :global(.md) {
+    width: fit-content;
+    max-width: 100%;
+    padding: 10px 15px;
+    border-radius: 17px 17px 17px 4px;
+    background-color: #1b1b1b;
+  }
+</style>

@@ -1,4 +1,6 @@
 <script>
+  import FailureStatus from './components/FailureStatus.svelte';
+  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
   import {phoneLaunch, phoneRoute} from './phone-request.js';
@@ -271,6 +273,12 @@
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
   const showError = transientError(value => error = value);
+  let rejectedApprovals = new Set(), dismissals = failureDismissals();
+  function dismissFailures(items) {
+    dismissals.close(items);
+    dismissals = dismissals;
+  }
+  $: failures = clean && !waitingForMode ? cleanFailures(history, dismissals.closed) : [];
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
@@ -334,7 +342,33 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
-  let experimentalMode = false;
+  let experimentalMode = false, feedKnown = false;
+  $: clean = !!current?.secretary && experimentalMode;
+  $: waitingForMode = !feedKnown && (!current || current.secretary);
+
+  function setFeedMode(enabled, initial = false) {
+    if (!initial && !feedKnown) return;
+    const changed = experimentalMode !== enabled;
+    const first = !feedKnown;
+    experimentalMode = enabled;
+    feedKnown = true;
+    const cachedClean = first && (history.some(m => m.cleanVisible) || returnToChat?.history.some(m => m.cleanVisible));
+    if (!changed && !cachedClean) return;
+    returnToChat = null;
+    if (!sessions.some(s => s.id === selected && s.secretary)) return;
+    // Drop both the old projection and in-flight reads. Filtered cursors cannot
+    // be used to resume the full feed (or vice versa).
+    workingSheet?.close();
+    historyLoader.reset();
+    history = [];
+    historyLoaded = historyHasMore = false;
+    historyVersion++;
+    reportState = new Map();
+    scrollRequest = null;
+    setQueue([]);
+    agentPreview = '';
+    if (!initial && connected) historyLoader.open();
+  }
   let todoOpen = false, todoRevision = 0;
   let intermediateReports = true;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
@@ -503,7 +537,7 @@
       reconnecting = false;
       replies.disconnect(); sessionsReceived = false;
       delivery.setReady(false);
-      connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+      pendingApprovals = []; connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
   let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
@@ -595,7 +629,21 @@
     if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
     return queueCommand('sendQueued', id);
   }
-  const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+  async function decideApproval(kind, id, approved, password) {
+    const hide = clean && !approved;
+    const key = `${kind}:${id}`, host = historyHost;
+    if (hide) rejectedApprovals = new Set(rejectedApprovals).add(key);
+    try {
+      await connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`,
+        [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+    } catch (err) {
+      if (!hide) throw err;
+      if (host !== historyHost) return;
+      rejectedApprovals.delete(key);
+      rejectedApprovals = new Set(rejectedApprovals);
+      showError('Не удалось подтвердить отказ. Проверьте соединение.');
+    }
+  }
   // Между страницами звонок может завершиться или получить первую реплику.
   let callsDuringRead;
   const historyLoader = createHistoryLoader({
@@ -611,6 +659,8 @@
       historyLoading = mode !== null && !historyLoadingOlder;
     },
     commit({messages, hasMore, replace, missing}) {
+      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary))
+        messages = messages.filter(isCleanMessage);
       messages = messages.map(m => receipts.apply(selected, m));
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
@@ -761,7 +811,7 @@
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
-    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'experimentalMode') { replies.receive(msg); setFeedMode(msg.enabled === true); return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
@@ -788,9 +838,12 @@
       idempotentChat = msg.idempotentChat === 1;
       uploadScope = msg.uploadScope;
       hostChanged = false;
-      experimentalMode = msg.experimentalMode === true;
+      const restored = failureDismissals(msg.replyHost, msg.failureProfile);
+      if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
+      setFeedMode(msg.experimentalMode === true, true);
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
+        rejectedApprovals = new Set();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -842,7 +895,7 @@
       return;
     }
     if (msg.type === 'agent_preview') {
-      if (supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
+      if (!clean && supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
       return;
     }
     if (camera.receive(msg)) return;
@@ -889,6 +942,7 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
+      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
       if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
@@ -1103,7 +1157,7 @@
         return true;
       }, {live:!!call, cancelled});
       if (!delivered) return;
-      if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
+      if (call || !optimisticMessages || (!retainCleanSend(item.id, selected, experimentalMode, connected) && (item.id !== selected || confirmed.has(item.key)))) discardVoice(item);
       else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
@@ -1273,36 +1327,43 @@
   $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(visibleHistory), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), showProgress, runningHere && showActivity, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
-  $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: confirmed = clean ? accepted : new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
   $: restoredHere = connected && !hostChanged ? restoredChecks.filter(item => item.session === selected) : [];
   $: for (const item of restoredHere) {
     if (confirmed.has(item.id)) delivery.dismissRestored(item.session,item.id);
   }
   $: unconfirmed = restoredHere.filter(item => item.stopped && !confirmed.has(item.id));
   $: for (const item of voiceMessages) {
+    if (retainCleanSend(item.id, selected, experimentalMode, connected)) continue;
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
   }
   $: for (const item of preparing) {
+    if (retainCleanSend(item.sessionId, selected, experimentalMode, connected)) continue;
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
     else if (item.sessionId === selected && confirmed.has(item.id)) delivery.confirm(selected,item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
-  $: pending = splitQueue(queue.filter(item =>
+  $: pending = splitQueue((clean || waitingForMode ? [] : queue).filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
   ), current?.status, failedIds, remote);
   $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
   $: pendingHere = pending.waiting.length + pendingRows.length;
-  $: messages = [
-
-    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
+  $: cleanTimeline = createCleanTimeline(selected);
+  $: local = [
+    ...voiceMessages.filter(item => item.id === selected && !item.speech),
+    ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
+  ];
+  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
+    ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
     ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:groupedHistory.some(m => m.live), pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
+  $: retriesToCancel = clean ? cancellableRetries(queue, messages, current?.switchOffer) : [];
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
@@ -1477,7 +1538,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar unread={unreadTotal} secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
+    <TopBar unread={unreadTotal} secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
@@ -1571,15 +1632,18 @@
         <button class="btn-ghost max-w-32" onclick={() => unconfirmed.forEach(item => delivery.dismissRestored(item.session,item.id))}>Прекратить проверку</button>
       </div>
     {/if}
-    {#if connected && historyHost && current?.secretary}
+    {#if !clean && connected && historyHost && current?.secretary}
       {#key historyHost}
         <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
       {/key}
     {/if}
+    {#if failures.length}
+      <FailureStatus {failures} {messages} ondismiss={dismissFailures} />
+    {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
         <MessageList onmemory={canProposeMemory && !chatCard?.token ? proposeMemory : null} {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
-          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {clean} sessions={waitingForMode ? [] : sessions} historyLoaded={historyLoaded && !waitingForMode} {historyLoading} {connected} historyHasMore={!waitingForMode && historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -1594,7 +1658,14 @@
               <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
             </div>
           {:else}
-          {#if pending.waiting.length}
+          {#each retriesToCancel as id (id)}
+            <div class="mx-auto flex max-w-3xl items-center justify-end gap-2 px-4 text-xs text-red-300">
+              <span role="alert">{queueErrors.has(id) ? 'Не удалось отменить повтор.' : 'Сбой доставки.'}</span>
+              <button class="min-h-11 px-2 text-neutral-200" disabled={!connected}
+                onclick={() => queueCommand('cancelQueued', id)}>Отменить повтор</button>
+            </div>
+          {/each}
+          {#if !clean && !waitingForMode && pending.waiting.length}
             {#key selected}
               <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
@@ -1604,7 +1675,7 @@
               <MemoryDraft pendingCard={!!chatCard} initial={memoryDraft.text} request={cmd => connection.request(cmd, 15000)}
                 preview={previewMemory(memoryDraft, chatCard)} close={() => memoryDraft = null} />
             {/key}
-          {:else if chatCard && current?.secretary}
+          {:else if chatCard && current?.secretary && (!clean || chatCard.type === 'ownerMemory')}
             {#key chatCard}
               <OwnerCard bind:this={chatOwnerCard}
                 onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}

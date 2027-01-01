@@ -287,7 +287,7 @@ test('устаревшая неопределённость сверяется �
   for(let i=0;i<24;i++) add(1,{type:'owner_reply',text:'ответ'});
   add(1,accepted);
   expect(chatPage(db,1,2).messages).toHaveLength(0);
-  expect(chatPage(db,1,undefined,undefined,[1,2]).deliveryUpdates).toEqual([{clientMessageId,cursor:1,superseded:true}]);
+  expect(chatPage(db,1,undefined,undefined,false,[1,2]).deliveryUpdates).toEqual([{clientMessageId,cursor:1,superseded:true}]);
   add(1,{type:'delivery_uncertain',text:'пример'});
   expect(chatPage(db,1).messages.at(-1)).toMatchObject({kind:'uncertain'});
   expect(db.query('SELECT count(*) n FROM events').get()).toEqual({n:28});

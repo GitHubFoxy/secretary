@@ -320,7 +320,48 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
   return start?.rowid;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number) {
+// Share the allow-list between live messages and replay. Leave agent context and journals intact.
+export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
+  if (event.type === 'owner_response_status' && event.failed && event.clientMessageIds?.length)
+    return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+      text:'Не удалось получить ответ'};
+  if (!message || event.callId || event.liveTranscript || event.summaryPilot || event.voice ||
+      event.service || event.delegationIntro) return null;
+  switch (message.kind) {
+    case 'user': case 'cancelled': case 'uncertain':
+      if (message.report || (!message.clientMessageId && (/^\[(по расписанию|report #)/u.test(message.text) ||
+          (event.queueId != null && !event.plainMessage)))) return null;
+      break;
+    case 'agent':
+      if (message.service || message.progress) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'failure' &&
+          event.clientMessageIds?.length) {
+        return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+          text:'Не удалось передать поручение'};
+      }
+      if (event.type === 'agent_files' && message.files?.length)
+        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
+      if (!ownerReplyText(message.text)) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'tool') break;
+      // Before replySource, only registered owner_reply events can represent a tool reply.
+      if (event.type !== 'owner_reply' || event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
+          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
+          .get(cursor, SECRETARY_ID, cursor)) return null;
+      break;
+    case 'error':
+      if (!message.clientMessageIds?.length) return null;
+      break;
+    case 'skill': case 'secret': case 'sudo': break;
+    default: return null;
+  }
+  return {...message, cleanVisible:true as const};
+}
+
+export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string; system?:boolean; callId?:string}>(items:T[]) {
+  return items.filter(item => item.clientMessageId && !item.isolated && !item.system && !item.callId);
+}
+
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', personal?:boolean | number, clean = false) {
   const query = db.query('SELECT rowid, json, time FROM events WHERE session_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 200');
   let cursor = before;
   let journalSince: number | undefined;
@@ -332,12 +373,17 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
       if (view === 'context' && event.type === 'context_reset') return;
       if (personal !== undefined && event.personalChat !== personal) continue;
       if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
-      if (view === 'chat' && event.type === 'call_start') {
+      if (!clean && view === 'chat' && event.type === 'call_start') {
         const call = callState(db, sessionId, event.callId);
         if (call) yield {kind:'call' as const, ...call, cursor};
         continue;
       }
       const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
+      if (clean) {
+        const visible = cleanMessage(db, event, message, cursor);
+        if (visible) yield {...visible, cursor};
+        continue;
+      }
       if (!message) continue;
       if (view === 'chat' && isCallTurn(event, message)) continue;
       if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
@@ -354,9 +400,9 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean | number) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, personal?:boolean | number, clean = false) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before, view, personal)) {
+  for (const message of messagesBefore(db, sessionId, before, view, personal, clean)) {
     if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
@@ -401,7 +447,7 @@ export function chatHistory(db: Database, sessionId: number, limit: number, afte
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after, personal).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, refreshUncertain?:unknown) {
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false, refreshUncertain?:unknown) {
   const deliveryUpdates = [];
   if (!before && Array.isArray(refreshUncertain)) {
     for (const cursor of new Set(refreshUncertain.slice(-100))) {
@@ -416,7 +462,8 @@ export function chatPage(db: Database, sessionId: number, before?: number, refre
         hostReceived:m?.hostReceived,agentReceived:m?.agentReceived});
     }
   }
-  const messages = recentMessages(db, sessionId, 21, 'chat', before);
+  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, undefined, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {...(deliveryUpdates.length && {deliveryUpdates}), messages:messages.slice(-20), hasMore:messages.length > 20};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {

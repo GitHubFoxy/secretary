@@ -1,3 +1,4 @@
+import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import {posix, win32} from 'node:path';
 import { Jobs } from './jobs';
@@ -75,7 +76,13 @@ export class Sessions {
     return !this.db.query("SELECT 1 FROM owner_settings WHERE name='intermediateReports' AND enabled=0").get();
   }
 
-  setExperimentalMode(enabled: unknown) { this.setPreference('experimentalMode', enabled); }
+  setExperimentalMode(enabled: unknown) {
+    const changed = this.experimentalMode !== enabled;
+    this.setPreference('experimentalMode', enabled);
+    if (!changed) return;
+    this.countsChanged = true;
+    this.publishReadState();
+  }
   setIntermediateReports(enabled: unknown) { this.setPreference('intermediateReports', enabled); }
 
   private setPreference(type: 'experimentalMode' | 'intermediateReports', enabled: unknown) {
@@ -171,6 +178,7 @@ export class Sessions {
   }
 
   constructor(readonly db: Database, private options: Options) {
+    prepareWatch(db);
     this.jobs = new Jobs(db, this.all);
     this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);
@@ -242,6 +250,7 @@ export class Sessions {
       })();
       if (this.options.nodes && session.revoked) this.revoke(session);
     }
+    this.get(SECRETARY_ID).ownerReplies.drain();
     this.reports.restore();
     this.jobs.restore();
   }
@@ -532,6 +541,8 @@ export class Sessions {
     }
   }
 
+  private notificationRetry?:ReturnType<typeof setTimeout>;
+
   private publishReplies(cursors: number[]) {
     this.publishReadState();
     // A later cursor must never overtake a failed or still delayed notification.
@@ -543,7 +554,17 @@ export class Sessions {
         if (item) await this.options.onEvent(this.get(SECRETARY_ID), {type:'secretary_reply', ...item}, undefined, since);
         this.pendingNotifications.delete(cursor);
       }
-    }).catch(error => console.error('Reply notification failed', error));
+    }).catch(error => {
+      console.error('Reply notification failed',error);
+      if(error instanceof RangeError && error.message.includes('closed database')) return;
+      if(!this.notificationRetry) {
+        this.notificationRetry=setTimeout(()=>{
+          this.notificationRetry=undefined;
+          if(this.pendingNotifications.size) this.publishReplies([]);
+        },1500);
+        this.notificationRetry.unref?.();
+      }
+    });
   }
 
   private attach(row: SessionRow) {

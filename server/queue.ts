@@ -2,9 +2,10 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
+import { assignmentDecision, continuationTask } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
-import { chatReport } from './chat';
+import { ownerQueue, chatReport } from './chat';
 import { writeEvent } from './database';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
@@ -55,7 +56,7 @@ function priority(item: Message) {
   return 3;
 }
 
-export type Message = { jobUntil?: number; isolated?: boolean; receivedAt?: number; ownerPriority?: boolean; ownerInput?: boolean; route: ReportRoute; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
+export type Message = { jobUntil?: number; assignmentTask?:number; stopReply?:boolean; isolated?: boolean; receivedAt?: number; ownerPriority?: boolean; ownerInput?: boolean; route: ReportRoute; plainMessage?: boolean; uncertain?: boolean; mode?: DeliveryMode; retrying?:boolean; id: number; callId?: string; clientMessageId?: string; text: string; images: Image[]; files: FileAttachment[]; urgent: boolean; voice: boolean; system?: boolean; delivering?: boolean; speechTarget?: SpeechTarget; callReport?: boolean };
 export type Unsent = 'cancelled' | 'delivery_uncertain';
 
 export type Selection = 'next' | 'resume' | 'retry' | { manual: Message };
@@ -104,7 +105,7 @@ export class MessageQueue {
       }
       const route = saved.privateRoute ?? (saved.ownerRoute === true
         ? ReportRoute.Owner : reportRoute(saved.delegated === true, saved.independentVoice === true));
-      const item: Message = { ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route, plainMessage:saved.plainMessage, mode:saved.mode, isolated: saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
+      const item: Message = { assignmentTask:saved.assignmentTask, stopReply:saved.stopReply===true, ownerPriority:saved.ownerPriority === true, ownerInput:saved.ownerInput === true, route, plainMessage:saved.plainMessage, mode:saved.mode, isolated: !saved.assignmentTask && saved.isolated === true, jobUntil:saved.jobUntil, receivedAt: saved.receivedAt, id: row.id, callId: saved.callId, callReport: saved.callReport === true, clientMessageId: row.clientMessageId ?? undefined, text: row.text, images: saved.images ?? saved, files: saved.files ?? [], urgent: row.urgent === 1, voice: row.voice === 1, system: saved.system === true, delivering: false };
       // Legacy immediate sends can be non-urgent when the session was idle.
       // No provenance means no permission to forward, even for an old array payload.
       const ambiguous = saved.ownerRoute == null && (item.urgent || !item.plainMessage || !item.mode);
@@ -127,8 +128,9 @@ export class MessageQueue {
     return !item.system || this.launchState(item).failures !== 0;
   }
 
-  list() {
-    return this.items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, delivering, ...item }) =>
+  list(clean = false) {
+    const items = clean ? ownerQueue(this.items) : this.items;
+    return items.filter(item => this.visible(item)).map(({ speechTarget, callReport, route, isolated, delivering, ...item }) =>
       ({...item, ...this.retryInfo(item), ...chatReport(item, item.text), delivering:delivering === true, ...(item.system ? {text:'Продолжить прерванную работу'} : {})}));
   }
 
@@ -147,6 +149,11 @@ export class MessageQueue {
     let changed = false;
     for (const item of batch) if (this.items.includes(item) && !item.delivering) { item.delivering = true; changed = true; }
     if (changed) this.publishQueue();
+  }
+
+  // The flag follows only this pending input through a restart or launch retry.
+  stopReply(item: Message) {
+    this.db.run("UPDATE pending_messages SET images=json_set(images,'$.stopReply',json('true')) WHERE id=? AND session_id=?", [item.id,this.sessionId]);
   }
 
   release(batch: Message[]) {
@@ -216,6 +223,13 @@ export class MessageQueue {
     return { items: group.map(entry => entry.item), delay: Math.max(0, deadline - Date.now()) };
   }
 
+  interruptedLaunch(item: Message) {
+    const attempts = this.launchState(item).used;
+    if (!attempts || retryDelay(attempts) === undefined) return false;
+    this.saveFailure(item.id,attempts,Date.now(),0,'interrupted');
+    return true;
+  }
+
   recordFailure(batch: Message[], error?: unknown) {
     const {transient, retryAt, kind} = launchFailure(error);
     this.db.transaction(() => {
@@ -242,18 +256,28 @@ export class MessageQueue {
   // Urgent messages stand before ordinary ones, each group in arrival order.
   add(text: string, images: Image[], urgent: boolean, voice = false, speechTarget?: SpeechTarget, files: FileAttachment[] = [], { jobUntil, origin, isolated, ownerPriority, ownerInput, route = ReportRoute.Parent, plainMessage, mode, system = false, callReport = false, commit, clientMessageId, callId }: { jobUntil?: number; origin?: Origin; isolated?: boolean; ownerPriority?: boolean; ownerInput?: boolean; route?: ReportRoute; plainMessage?: boolean; mode?: DeliveryMode; callId?: string; system?: boolean; callReport?: boolean; commit?: (id: number) => void; clientMessageId?: string } = {}) {
     const receivedAt = Date.now();
+    // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
+    let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
+      if (origin?.kind==='resume' || origin?.kind==='send')
+        assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
       const row = this.db.query('INSERT INTO pending_messages (session_id, urgent, text, images, voice, launch_failures) VALUES (?, ?, ?, ?, ?, 0)').run(this.sessionId, urgent ? 1 : 0, text, JSON.stringify({
-        images, files, jobUntil, receivedAt, isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
+        images, files, jobUntil, receivedAt, assignmentTask, isolated:assignmentTask ? true : isolated, ownerPriority, ownerInput, plainMessage, system, callReport, callId, mode,
         privateRoute: route === ReportRoute.PrivateWorker || route === ReportRoute.PrivateExecutor ? route : undefined,
         ownerRoute: route === ReportRoute.Owner, delegated: route === ReportRoute.Secretary, independentVoice: route === ReportRoute.IndependentVoice,
       }), voice ? 1 : 0);
+      if (origin?.kind==='resume' && origin.parent<0) {
+        const rowRoot=this.db.query<{root:number},[number,number]>(
+          'SELECT root FROM assignment_watch WHERE step=? AND owner=?').get(origin.parent,this.sessionId);
+        if (!rowRoot) throw Error('Нет поручения для восстановления');
+        origin={kind:'resume',parent:rowRoot.root};
+      }
       if (origin) track(this.db, Number(row.lastInsertRowid), this.sessionId, receivedAt, origin);
       commit?.(Number(row.lastInsertRowid));
       if (clientMessageId) enqueueVoice(this.db, this.sessionId, clientMessageId);
       return row;
     })();
-    const item: Message = { jobUntil, isolated, ownerPriority, ownerInput, route, plainMessage, mode, receivedAt, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
+    const item: Message = { assignmentTask, jobUntil, isolated, ownerPriority, ownerInput, route, plainMessage, mode, receivedAt, id: Number(saved.lastInsertRowid), callId, clientMessageId, text, images, files, urgent, voice, speechTarget, system, callReport, delivering: false };
     const before = this.items.findIndex(m => priority(m) > priority(item));
     this.items.splice(before < 0 ? this.items.length : before, 0, item);
     return item;
@@ -425,7 +449,10 @@ export class MessageQueue {
         cursors.push(writeEvent(this.db, this.sessionId, events[i], time));
         if (item.isolated && !review) this.db.run('DELETE FROM request_steps WHERE id=?',[item.id]);
         else {
-          if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) attest(this.db,item.text,cursors[i],item.id);
+          if (turnId && item.ownerInput && this.sessionId===SECRETARY_ID) {
+            attest(this.db,item.text,cursors[i],item.id);
+            assignmentDecision(this.db,item.text);
+          }
           const type = (events[i] as {type:string}).type;
           this.db.run('UPDATE request_steps SET input=?,turn_id=?,state=? WHERE id=?',
             [cursors[i],turnId ?? null,turnId ? 'accepted' : type==='cancelled' ? 'cancelled' : 'unknown',item.id]);

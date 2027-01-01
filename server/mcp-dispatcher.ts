@@ -1,4 +1,5 @@
-import { personalRoute } from './queue';
+import { phases, updateAssignment } from './assignment-watch';
+import { ReportRoute, personalRoute } from './queue';
 import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
@@ -83,7 +84,9 @@ function toolDefinitions(isSecretary: boolean, harnesses: string[], replies = fa
       async ({ sessions, callerId, allowed }: ToolContext, args: any) => {
         const target = args.session_id ?? callerId;
         if (!allowed.includes(target)) throw new Error('Нет доступа к Session');
-        return sessions.schedules.add(target, args.message, args.cron, args.at);
+        const resume = target===callerId && args.at ? sessions.get(callerId).delegatedSource : undefined;
+        return sessions.schedules.add(target, args.message, args.cron, args.at, Date.now(),
+          resume ? ReportRoute.Secretary : ReportRoute.Parent, resume);
       },
     ],
     ['schedule_list', 'Показать доступные расписания.', {}, [],
@@ -591,6 +594,15 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       return textControl ? tools.filter(tool => tool.name === 'android_action') : [];
     if (transport !== 'internal' && nodeId === null && !lead && !sessions.recallWorker(caller) &&
         (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
+      if (!isSecretary) tools.push({
+        name:'assignment_status',
+        description:'Сохрани состояние текущего поручения перед завершением хода. checkpoint — UUID успешного job_start с тестом этого поручения. retry — нужна безопасная сверка, waiting — требуется решение, paused — ручная пауза, blocked — продолжить невозможно, review — передай итог на проверку Secretary.',
+        inputSchema:{type:'object',properties:{phase:{type:'string',enum:phases},checkpoint:{type:'string'}},required:['phase']},
+        call:async (_:ToolContext,args:Record<string,unknown>)=>{
+          transport.reauthorize();
+          return updateAssignment(sessions,callerId,args);
+        }
+      });
       for (const tool of jobTools) tools.push({ ...tool, call: async ({resolveTarget}: ToolContext, args: Record<string,unknown>) => {
         transport.reauthorize();
         return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);

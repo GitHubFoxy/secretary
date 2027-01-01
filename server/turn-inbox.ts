@@ -17,13 +17,24 @@ export class TurnInbox {
   private closed = false;
   dispatched?: Message[];
   acceptedOwner?: Message;
+  private acceptedIds = new Set<string>();
+
+  recordAccepted(items: Message[]) {
+    for (const item of items) {
+      if (item.plainMessage && !item.system && !item.voice && !item.callId && !item.isolated && item.clientMessageId)
+        this.acceptedIds.add(item.clientMessageId);
+    }
+  }
+
+  get ownerMessageIds() { return [...this.acceptedIds]; }
   latest?: number;
   ownerClarified = false;
 
   constructor(private queue: MessageQueue, private route: ReportRoute, private turnId?:number) {}
 
   offer(item: Message) {
-    if (this.closed) return;
+    // Protected transfers need their own dispatch check and step, even during an active turn.
+    if (this.closed || item.assignmentTask) return;
     // Only non-private parent reports can cross into a delegated turn.
     if (item.route !== this.route && (item.plainMessage || item.route !== ReportRoute.Parent || this.route !== ReportRoute.Secretary)) return;
     this.waiting.add(item);
@@ -92,6 +103,7 @@ export class TurnInbox {
       }
       if (result === 'accepted' && this.dispatched) {
         this.queue.accept(batch, () => {}, this.turnId);
+        this.recordAccepted(batch);
         if (item.plainMessage) this.latest = item.id;
         if (item.ownerInput) this.ownerClarified = true;
         if (item.plainMessage && !item.callId && !item.voice) this.acceptedOwner = item;
