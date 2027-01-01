@@ -81,6 +81,7 @@ class SecretaryConnectPlugin : Plugin() {
     @PluginMethod
     fun approve(call: PluginCall) = activity.runOnUiThread {
         if (pending != null) return@runOnUiThread call.reject("busy")
+        val owner = activity
         val request = ConnectRequest(call.getString("challenge").orEmpty(), call.getString("origin").orEmpty(),
             call.getString("device").orEmpty(), call.getString("action").orEmpty(), call.getLong("expiresAt") ?: 0L)
         fun valid(): Boolean {
@@ -112,7 +113,11 @@ class SecretaryConnectPlugin : Plugin() {
                         worker.execute {
                             val signature = runCatching { signer.update(request.bytes()); encode(signer.sign()) }.getOrNull()
                             main.post complete@{
-                                if (pending !== call) return@complete
+                                when (connectDelivery(call, pending, owner, MainActivity.resumed)) {
+                                    ConnectDelivery.IGNORE -> return@complete
+                                    ConnectDelivery.REJECT -> return@complete cancel("unavailable")
+                                    ConnectDelivery.DELIVER -> Unit
+                                }
                                 if (signature == null || !valid()) return@complete cancel("unavailable")
                                 pending = null
                                 signal = null

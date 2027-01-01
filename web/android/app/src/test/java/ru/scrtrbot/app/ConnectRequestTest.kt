@@ -25,4 +25,20 @@ class ConnectRequestTest {
             assertFalse(r.valid(host, host, false, 0))
         }
     }
+
+    @Test fun signingCompletesAfterPauseOrActivityReplacement() {
+        val call = Any()
+        val owner = Any()
+        assertEquals(ConnectDelivery.DELIVER, connectDelivery(call, call, owner, owner))
+        assertEquals(ConnectDelivery.REJECT, connectDelivery(call, call, owner, null))
+        assertEquals(ConnectDelivery.REJECT, connectDelivery(call, call, owner, Any()))
+    }
+
+    @Test fun lateSignatureCannotCompleteOrCancelAnotherRequest() {
+        val call = Any()
+        val owner = Any()
+        assertEquals(ConnectDelivery.IGNORE, connectDelivery(call, null, owner, owner))
+        assertEquals(ConnectDelivery.IGNORE, connectDelivery(call, Any(), owner, owner))
+        assertEquals(ConnectDelivery.IGNORE, connectDelivery(call, Any(), owner, null))
+    }
 }

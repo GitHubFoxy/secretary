@@ -16,3 +16,12 @@ internal data class ConnectRequest(
 
     fun bytes() = "SecretaryConnect/v1\n$action\n$origin\n$device\n$challenge\n$expiresAt".toByteArray()
 }
+
+internal enum class ConnectDelivery { IGNORE, REJECT, DELIVER }
+
+internal fun <C : Any, A : Any> connectDelivery(call: C, pending: C?, owner: A, resumed: A?): ConnectDelivery =
+    when {
+        pending !== call -> ConnectDelivery.IGNORE
+        resumed !== owner -> ConnectDelivery.REJECT
+        else -> ConnectDelivery.DELIVER
+    }
