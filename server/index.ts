@@ -42,6 +42,7 @@ import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
 import { SECRETARY_ID } from './session-id';
+import { NodeImagesRejected } from './session';
 import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
@@ -391,7 +392,7 @@ const server = Bun.serve({
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
         socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
+      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(error instanceof NodeImagesRejected && {nodeImagesRejected:true}), ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
     },
   },
 });

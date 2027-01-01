@@ -48,7 +48,7 @@ test('one-use pairing separates desktop, regular and Mac credentials',async()=>{
   const dedicated=f.link(id,{platform:'linux',capability:'workspaceProbe',allowed:true,
     home:'/private',prepareFolder:true,harnesses:['claude'],codexImages:true});
   expect(dedicated.row).toMatchObject({online:true,mode:'desktop',home:'',harnesses:[]});
-  expect(f.nodes.canSendImages(id)).toBe(false);
+  expect(dedicated.row?.maxImages ?? 0).toBe(0);
   await expect(f.nodes.prepareFolder(id,'/tmp')).rejects.toThrow();
   expect(dedicated.sent).toHaveLength(1);
 });

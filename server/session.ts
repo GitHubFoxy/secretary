@@ -1,5 +1,6 @@
 import { resourceFailure } from './resources';
 import { workerReport } from './worker-notice.js';
+import { nodeImageError } from './attachment-limits.js';
 import {OwnerReplyOutbox} from './owner-reply-outbox';
 import { frameEvent } from './images';
 import {ownerShortcut} from './owner-shortcuts';
@@ -92,6 +93,8 @@ type ActiveTurn = {
   limit?: { resetsAt?: number };
 };
 
+// Этот отказ возникает только после проверки повтора, до записи сообщения.
+export class NodeImagesRejected extends Error {}
 type AndroidGrant = ((turn:AbortSignal | undefined) => void) & {frames?:boolean};
 
 export class Session {
@@ -171,7 +174,7 @@ export class Session {
     private cancelled: () => boolean = () => false,
     private switches?: SwitchPolicy,
     private allowCodexSkills: () => boolean = () => false,
-    private canSendImages: () => boolean = () => false,
+    private nodeImageLimit: () => number | undefined = () => undefined,
   ) {
     this.queue = new MessageQueue(db, row.id, (event, cursor) => {
       // Consent can arrive while a clarification is waiting for its receipt.
@@ -635,7 +638,7 @@ export class Session {
       throw new Error('На Node можно отправить только изображения');
     }
     const images = this.row.node_id === null ? validateImages(input) : nodeImages(input,this.row.harness);
-    const files = validateFiles(inputFiles);
+    const files = validateFiles(inputFiles, undefined, images);
     if (images.some(image => image.originalId && !files.some(file => file.id === image.originalId))) throw new Error('Оригинал изображения не найден среди вложений');
     if (!text.trim() && !images.length && !files.length) throw new Error('Сообщение пустое');
     // Hash the request, never whether a turn happened to be running on the first attempt.
@@ -659,8 +662,10 @@ export class Session {
       return;
     }
     this.requireAccess();
-    if (images.length && this.row.node_id !== null && !this.canSendImages())
-      throw Error('Подключите Node с поддержкой изображений и повторите отправку');
+    if (images.length && this.row.node_id !== null) {
+      const error = nodeImageError(this.nodeImageLimit(), images.length);
+      if (error) throw new NodeImagesRejected(error);
+    }
     const urgent = immediate && (!!this.turn || this.queue.length > 0);
     // Keep legacy receipt digests stable when default routing changes.
     if (mode === 'auto') mode = this.turn ? 'steer' : 'follow_up';

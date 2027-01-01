@@ -16,19 +16,20 @@ import { openDatabase, recall, writeEvent } from './database';
 import { draftState, getDraft, saveDraft } from './drafts';
 import { listNotes, saveNote, deleteNote } from './notes';
 import { harnessTiming, type Turn, type TurnOptions } from './harness';
-import type { Session } from './session';
+import { NodeImagesRejected, type Session } from './session';
 import { ReportRoute } from './queue';
 import { VoiceContext } from './voice-context';
 import { reportText, chatMessage, chatPage, chatTranscript } from './chat';
 import { Sessions } from './sessions';
 
-type Call = { startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
+type Call = { images: Parameters<Turn>[2]; startedAt: number; text: string; options: TurnOptions; start(): void; answer(text: string): void; end(completed: boolean): void; fail(error?: Error): void };
 
 function setup(db: Database = openDatabase(':memory:'), folder = '/home/u/.secretary', nodes?: (turn: Turn) => ConstructorParameters<typeof Sessions>[1]["nodes"], publish?: (event: any) => void, prepareLocalFolder?:typeof prepareFolder) {
   const calls: Call[] = [];
   const published: any[] = [];
   // Like a real harness, a started turn reports its session id, so the next turn resumes it.
-  const turn: Turn = (options, text) => new Promise((resolve, reject) => calls.push({
+  const turn: Turn = (options, text, images) => new Promise((resolve, reject) => calls.push({
+    images,
     text, options, startedAt: Date.now(),
     start() { options.onSessionId(options.resumeId ?? `thread-${calls.length}`); options.onDispatching(); options.onAccepted(); },
     answer(answer) { options.onEvent({ type: 'result', result: answer }); resolve(true); },
@@ -887,6 +888,31 @@ test('Node сохраняет привязку, ждёт связи и полу�
   calls[0].start(); calls[0].answer('готово'); await tick();
   expect(routes[1]).toBe(`n/${parent.id}/claude`);
   expect(calls[1].text).toContain('готово');
+});
+
+test('Host проверяет текущий лимит Node до записи в очередь и принимает повтор после обновления', async () => {
+  const {node, sessions, create, calls} = machines();
+  node.harnesses = ['codex'];
+  const session = await create({nodeId:'n', harness:'codex'});
+  const photos = Array(20).fill({type:'image/png', data:'iVBORw0KGgo='});
+  const id = crypto.randomUUID();
+  const send = () => session.send('серия', photos, false, false, undefined, [], id);
+  Object.assign(node, {maxImages:4});
+  expect(sessions.nodes[0].maxImages).toBe(4);
+  expect(send).toThrow(NodeImagesRejected);
+  expect(send).toThrow('4');
+  node.online = false;
+  expect(send).toThrow('подключите');
+  Object.assign(node, {online:true, maxImages:0});
+  expect(send).toThrow('обновите');
+  expect(session.queue.length).toBe(0);
+  expect(calls).toHaveLength(0);
+  Object.assign(node, {maxImages:20});
+  send();
+  expect(calls[0].images).toEqual(photos);
+  calls[0].start();
+  calls[0].answer('готово');
+  await tick();
 });
 
 test('Node отклоняет неверные настройки и вложения до очереди', async () => {
@@ -4383,6 +4409,23 @@ test('Новая папка на Node до создания Specialist, отка
   await create({parentId:s.id,folder:'/Users/u/worker'});
   s.send('test');
   expect(paths).toEqual(['n/Users/u/blocked','n/Users/u/arg']);
+});
+
+test('повтор после потери подтверждения доставляет одну подпись и 20 фото по порядку', async () => {
+  const {create, calls} = setup();
+  const session = await create();
+  const id = crypto.randomUUID();
+  const photos = Array.from({length:20}, (_, i) => ({type:'image/jpeg', data:Buffer.from([255,216,255,i]).toString('base64')}));
+  expect(() => session.send('лишнее', [...photos, photos[0]])).toThrow('20');
+  const send = () => session.send('подпись', photos, false, false, undefined, [], id);
+  send();
+  calls[0].start();
+  send();
+  calls[0].answer('готово');
+  await tick();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].text).toBe('подпись');
+  expect(calls[0].images).toEqual(photos);
 });
 
 test('в активном ходе Owner опережает поручение и серию отчётов, каждый отчёт сохраняется', async () => {
