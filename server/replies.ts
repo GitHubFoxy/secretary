@@ -1,12 +1,84 @@
 import {recordNotice} from './notification-log';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
-import { agentAnswer } from './chat';
+import { agentAnswer, ownerReplyText } from './chat';
 import { markdownText } from './speech-text';
 
+function experimental(db:Database) {
+  return !!db.query("SELECT 1 FROM owner_settings WHERE name='experimentalMode' AND enabled=1").get();
+}
+
+
+function visible(event:any, mode:'standard'|'legacy'|'tool') {
+  if (mode === 'legacy' && event?.type !== 'owner_reply') return;
+  if (event?.summaryPilot || event?.liveTranscript) return;
+  if (mode==='standard' && event?.type==='owner_reply' && !event.voice && !event.service &&
+      ['intro','failure'].includes(event.replySource)) {
+    const text=ownerReplyText(event.text);
+    return text ? {text:markdownText(text),tool:false} : undefined;
+  }
+  if (!event || event.service || event.voice || event.callId != null || event.delegationIntro ||
+      event.internalAnswer || event.report || event.reportId || event.is_error || event.parent_tool_use_id) return;
+  const tool = event.type === 'owner_reply' && event.replySource === 'tool';
+  if (!tool && (mode==='tool' || event.replySource !== undefined)) return;
+  const source = ownerReplyText(agentAnswer(event));
+  if (!source) return;
+  const text = markdownText(source);
+  if (!text || /^(?:NO_REPLY|\[report #)/u.test(text)) return;
+  return {text,tool};
+}
+
+function readEvent(db:Database,cursor:number) {
+  const row = db.query<{json:string},[number,number]>('SELECT json FROM events WHERE rowid=? AND session_id=?').get(cursor,SECRETARY_ID);
+  return row && JSON.parse(row.json);
+}
+
+function legacyThrough(db:Database) {
+  return experimental(db) ? migrationBoundary(db) : null;
+}
+
+function migrationBoundary(db: Database) {
+  return Number(db.query('SELECT through_cursor FROM owner_chat_migration WHERE id=1').values()[0]?.[0] ?? 0);
+}
+
+function policy(cursor:number, legacy:number|null) {
+  return legacy===null ? 'standard' : cursor>legacy ? 'tool' : 'legacy';
+}
+
+function *unread(db:Database,after:number,through:number) {
+  const legacy = legacyThrough(db);
+  const boundary = legacy ?? migrationBoundary(db);
+  // Filter before counting page slots. The watermark still covers hidden rows.
+  using rows = db.prepare<{cursor:number;json:string},[number,number,number]>(`
+    SELECT cursor,json FROM chat_replies r JOIN events e ON e.rowid=r.cursor AND e.session_id=r.session_id
+    WHERE r.session_id=? AND seen=0 AND cursor>? AND cursor<=? ORDER BY cursor`);
+  for (const {cursor,json} of rows.iterate(SECRETARY_ID,after,through)) {
+    const event = JSON.parse(json);
+    const reply = visible(event,policy(cursor,legacy));
+    if (reply) yield {cursor,...reply,confirmed:cursor<=boundary && !reply.tool && !!visible(event,'legacy')};
+  }
+}
+
+// Event cursors are immutable. Keep only the visibility bit for currently
+// unread replies, so each read receipt need not reparse the entire backlog.
+const counted = new WeakMap<Database,{legacy:number|null; bits:Map<number,boolean>}>();
+
 export function unreadCounts(db: Database) {
-  const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen = 0 GROUP BY session_id').values();
-  return { type: 'unreadCounts' as const, counts: Object.fromEntries(rows) };
+  const rows = db.query('SELECT session_id, count(*) FROM chat_replies WHERE seen=0 AND session_id<>? GROUP BY session_id').values(SECRETARY_ID);
+  const counts = Object.fromEntries(rows);
+  const legacy = legacyThrough(db);
+  const cache = counted.get(db);
+  const previous = cache?.legacy === legacy ? cache.bits : undefined;
+  const current = new Map<number,boolean>();
+  let count=0;
+  for (const {cursor} of db.query<{cursor:number},[number]>('SELECT cursor FROM chat_replies WHERE session_id=? AND seen=0').all(SECRETARY_ID)) {
+    const allowed = previous?.get(cursor) ?? !!visible(readEvent(db,cursor),policy(cursor,legacy));
+    current.set(cursor,allowed);
+    if (allowed) count++;
+  }
+  if (!db.inTransaction) counted.set(db,{legacy,bits:current});
+  if (count) counts[SECRETARY_ID]=count;
+  return {type:'unreadCounts' as const,counts};
 }
 
 export function replyHello(db: Database) {
@@ -15,8 +87,8 @@ export function replyHello(db: Database) {
     { replyHost: string; replyCursor: number };
 }
 
-function replyItem({cursor, json}: {cursor: number; json: string}) {
-  return {cursor, text: markdownText(agentAnswer(JSON.parse(json))!)};
+function replyItem({cursor,text,tool,confirmed}:{cursor:number;text:string;tool:boolean;confirmed:boolean}) {
+  return {cursor,text,...(tool ? {replySource:'tool'} : confirmed ? {confirmed:true} : {})};
 }
 
 export function replies(db: Database, after: number, through?:number) {
@@ -24,10 +96,12 @@ export function replies(db: Database, after: number, through?:number) {
   const replyCursor = through ?? replyHello(db).replyCursor;
   if (after > replyCursor) throw new Error('after превышает последний курсор ответа');
   const limit = 10;
-  const rows = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND seen = 0 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT ?`).all(SECRETARY_ID, after, replyCursor, limit + 1) as {cursor: number; json: string}[];
-  const items = rows.slice(0, limit).map(replyItem);
-  const hasMore = rows.length > limit;
+  const items = [];
+  let hasMore = false;
+  for (const row of unread(db,after,replyCursor)) {
+    if (items.length === limit) { hasMore=true; break; }
+    items.push(replyItem(row));
+  }
   return { items, through: hasMore ? items.at(-1)!.cursor : replyCursor, hasMore };
 }
 
@@ -48,31 +122,64 @@ export async function catchUp(db:Database,after:number,client:string) {
   return updated;
 }
 
+// Only the live broadcast is shared. Catch-up stays independent per device.
+const broadcasts = new WeakMap<Database,Set<number>>();
+
 // A visible chat can acknowledge the message while another device is waiting for its notification.
 export async function publishUnread(db: Database, event: {type: 'secretary_reply'; cursor: number; text: string}, publish: (message: object) => void, queuedAt = performance.now()) {
   // The read window runs concurrently for the whole batch, even though sends are ordered.
   const remaining = visibilityWindow - (performance.now() - queuedAt);
   if (remaining > 0) await Bun.sleep(remaining);
-  if (db.query('SELECT 1 FROM chat_replies WHERE cursor = ? AND session_id = ? AND seen = 0').get(event.cursor, SECRETARY_ID)) {
-    try { publish(event); recordNotice(db,event.cursor,'published'); }
+  const item = unreadReply(db,event.cursor);
+  if (item) {
+    let sent = broadcasts.get(db);
+    if (!sent) broadcasts.set(db,sent=new Set());
+    if (sent.has(event.cursor)) return;
+    try {
+      publish({type:'secretary_reply',...item});
+      sent.add(event.cursor);
+      if (sent.size>256) sent.delete(sent.values().next().value!);
+      recordNotice(db,event.cursor,'published');
+    }
     catch (error) { recordNotice(db,event.cursor,'failed'); throw error; }
   } else recordNotice(db,event.cursor,'suppressed');
 }
 
 // A final event alone is not proof that the harness accepted and completed the turn.
 export function restoreReplies(db: Database) {
-  db.exec(`CREATE TABLE IF NOT EXISTS confirmed_replies (
+  db.exec(`CREATE TABLE IF NOT EXISTS owner_reply_outbox (
+    id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, running INTEGER, text TEXT, cursor INTEGER UNIQUE, CHECK ((text IS NULL) != (cursor IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS owner_reply_running ON owner_reply_outbox(running);
+  CREATE TABLE IF NOT EXISTS owner_reply_intents (
+    id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, running INTEGER, text TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS owner_reply_retry (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), deadline INTEGER NOT NULL, delay INTEGER NOT NULL
+  );
+  CREATE TRIGGER IF NOT EXISTS forget_owner_reply AFTER DELETE ON events BEGIN
+    DELETE FROM owner_reply_outbox WHERE cursor=OLD.rowid;
+  END;
+  CREATE TABLE IF NOT EXISTS confirmed_replies (
     cursor INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, seen INTEGER NOT NULL
   );
   CREATE TRIGGER IF NOT EXISTS delete_confirmed_reply AFTER DELETE ON events BEGIN
     DELETE FROM confirmed_replies WHERE cursor = OLD.rowid;
   END`);
+  db.transaction(()=>{
+    for(const table of ['owner_reply_outbox','owner_reply_intents']) {
+      if(db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='seq'").get(table)) continue;
+      db.run(`ALTER TABLE ${table} ADD COLUMN seq INTEGER`);
+      db.run(`UPDATE ${table} SET seq=rowid+(SELECT coalesce(max(seq),0) FROM owner_reply_outbox)`);
+      db.run(`CREATE UNIQUE INDEX ${table}_order ON ${table}(seq)`);
+    }
+  })();
   if (!db.query("SELECT 1 FROM pragma_table_info('confirmed_replies') WHERE name='seen_at'").get())
     db.run('ALTER TABLE confirmed_replies ADD COLUMN seen_at INTEGER');
   flushReplies(db);
 }
 
-type Reply = {cursor: number; sessionId: number; seen: boolean; seenAt?: number};
+type Reply = {cursor: number; sessionId: number; seen: boolean; seenAt?: number; standardTurn?: boolean};
 
 export function flushReplies(db: Database, direct?: Reply) {
   return db.transaction(() => {
@@ -85,7 +192,7 @@ export function flushReplies(db: Database, direct?: Reply) {
       WHERE reply_times.cursor=c.cursor AND c.seen_at IS NOT NULL`);
     if (db.query('DELETE FROM confirmed_replies').run().changes !== registered.length)
       throw new Error('Не удалось зарегистрировать все ответы');
-    if (direct) {
+    if (direct && registerable(db,direct)) {
       const {cursor, sessionId, seen} = direct;
       const saved = db.query('INSERT INTO secretary_replies (cursor, session_id, seen) VALUES (?, ?, ?)').run(cursor, sessionId, Number(seen));
       if (!saved.changes) throw new Error('Не удалось зарегистрировать ответ');
@@ -98,12 +205,29 @@ export function flushReplies(db: Database, direct?: Reply) {
 }
 
 export function unreadReply(db: Database, cursor: number) {
-  const row = db.query(`SELECT cursor, json FROM chat_replies JOIN events ON events.rowid = cursor
-    WHERE chat_replies.session_id = ? AND cursor = ? AND seen = 0`).get(SECRETARY_ID, cursor) as {cursor:number; json:string} | null;
-  return row && replyItem(row);
+  for (const row of unread(db,cursor-1,cursor)) return replyItem(row);
+  return null;
+}
+
+function registerable(db:Database,{cursor,sessionId,standardTurn}:Reply) {
+  if (sessionId !== SECRETARY_ID) return true;
+  if (db.query('SELECT 1 FROM secretary_replies WHERE cursor=?').get(cursor)) return false;
+  const event = readEvent(db,cursor);
+  const strict = !standardTurn && experimental(db);
+  const reply = visible(event,strict?'tool':'standard');
+  if (!reply?.tool) return !!reply;
+  // Do not collapse identical answers to separate requests.
+  return !db.query(`SELECT 1 FROM secretary_replies r JOIN events e ON e.rowid=r.cursor
+    WHERE r.session_id=?1 AND r.cursor<?2 AND r.cursor>coalesce((
+      SELECT max(rowid) FROM events WHERE session_id=?1 AND rowid<?2
+      AND json_extract(json,'$.type') IN ('user','status')
+    ),0) AND json_extract(e.json,'$.type')='owner_reply'
+    AND json_extract(e.json,'$.replySource')='tool' AND trim(json_extract(e.json,'$.text'))=?3 LIMIT 1`)
+    .get(sessionId,cursor,event.text.trim());
 }
 
 export function confirmReply(db: Database, reply: Reply) {
+  if (!registerable(db,reply)) return flushReplies(db);
   const {cursor, sessionId, seen} = reply;
   try {
     // Roll back even a trigger's RAISE(FAIL) before trying the delivery log directly.

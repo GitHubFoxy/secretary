@@ -12,8 +12,8 @@ export function switchAgents(sessions) {
   return sessions.filter(s => s.id !== 1 && !s.internal && !s.hidden && s.node_id == null && !s.orphaned_worker);
 }
 
-export function chatOffers(sessions, sessionId) {
-  return switchAgents(sessions).filter(s => s.switchOffer &&
+export function chatOffers(sessions, sessionId, clean = false) {
+  return switchAgents(sessions).filter(s => s.switchOffer && (!clean || s.switchOffer.state === 'ask') &&
     (s.id === sessionId || (sessionId === 1 && s.parent_id != null)));
 }
 

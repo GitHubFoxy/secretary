@@ -33,3 +33,17 @@ export function withoutImageEcho(event:any) {
   if (!Array.isArray(turn?.items)) return event;
   return {...event,params:{...event.params,turn:{...turn,items:turn.items.filter((item:any)=>item?.type!=='userMessage')}}};
 }
+
+// Never persist deltas or tool payloads. A JPEG may span arbitrary events.
+export function frameEvent(event:any) {
+  if (event.method === 'turn/completed') {
+    const status = event.params?.turn?.status === 'completed' ? 'completed' : 'failed';
+    return {method:event.method,params:{turn:{status}}};
+  }
+  const item = event.params?.item;
+  if (event.method !== 'item/completed' || item?.type !== 'agentMessage' ||
+      item.phase !== 'final_answer' || typeof item.text !== 'string') return;
+  const text = /\/9j\/|[A-Za-z0-9+/]{64}/.test(item.text)
+    ? 'Ответ скрыт, так как может содержать данные снимка.' : item.text;
+  return {method:event.method,params:{item:{type:'agentMessage',phase:'final_answer',text}}};
+}
