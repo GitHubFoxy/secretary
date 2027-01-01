@@ -245,8 +245,8 @@ async function checkStop(home: string) {
   } finally { await run.close(); }
 }
 
-// A compiled Bun fixture terminates its own children at exit. Use a separate
-// Node.js CLI so the writer can actually outlive the parent on Windows.
+// Observe the real Bun process tree, then independently exercise an inherited
+// pipe that stays open. Windows can reap the entire first tree at CLI exit.
 async function inheritedPipes(home:string) {
   const node = Bun.which('node');
   assert(node);
@@ -263,7 +263,7 @@ async function inheritedPipes(home:string) {
   `);
   await Bun.write(join(home,'pipe-cli.cjs'), `
     const fs = require('node:fs');
-    require('node:child_process').spawn(process.execPath,['pipe-app.cjs'],{stdio:['ignore','inherit','inherit']});
+    require('node:child_process').spawn(process.execPath,[require('node:path').join(__dirname,'pipe-app.cjs')],{stdio:['ignore','inherit','inherit']});
     process.stdin.resume();
     process.stdin.on('end',()=>process.exit(0));
     const ready = setInterval(()=>{
@@ -288,13 +288,52 @@ async function inheritedPipes(home:string) {
     const beats = ()=>readFileSync(join(home,'heartbeat')).length;
     const before = beats();
     for (let i=0; i<40 && beats()===before; i++) await Bun.sleep(50);
-    assert(beats()>before,'descendant stopped at turn finish');
-    console.log({cliExited:true, rpcClosed:true, descendantAliveAfterFinish:true});
+    console.log({cliExited:true, rpcClosed:true, bunDescendantAlive:beats()>before});
   } finally {
     clearTimeout(timer);
     await Bun.write(join(home,'release-child'),'');
     await run.close();
-    for (let i=0; i<40 && !existsSync(join(home,'child-done')); i++) await Bun.sleep(50);
   }
-  assert(existsSync(join(home,'child-done')),'fixture cleanup');
+
+  // Node's 'exit' precedes 'close' when another process holds the CLI pipe.
+  // Keep the test observer alive until the app has acknowledged cleanup.
+  await Bun.write(join(home,'observer.cjs'), `
+    const fs = require('node:fs');
+    const cli = require('node:child_process').spawn(process.execPath,[require('node:path').join(__dirname,'pipe-cli.cjs')]);
+    cli.stdout.pipe(process.stdout,{end:false});
+    cli.stdout.on('end',()=>fs.writeFileSync('pipe-ended',''));
+    cli.on('exit',code=>fs.writeFileSync('cli-exit',String(code)));
+    cli.stdout.once('data',()=>cli.stdin.end());
+    setTimeout(()=>process.exit(1),15000).unref();
+  `);
+  const isolated = join(home,'observer');
+  mkdirSync(isolated);
+  const observer = Bun.spawn([node,join(home,'observer.cjs')],{
+    cwd:isolated,stdout:'pipe',stderr:'inherit',stdin:'ignore',
+  });
+  const file = (name:string)=>join(isolated,name);
+  const exited = new AbortController();
+  const completed = Promise.withResolvers<string>();
+  const rpc = jsonRpc(observer.stdout,()=>{},{
+    outputClosed:exited.signal, onMessage:message=>completed.resolve(message.method),
+  });
+  try {
+    for (let i=0; i<80 && !existsSync(file('cli-exit')); i++) await Bun.sleep(50);
+    assert.equal(readFileSync(file('cli-exit'),'utf8'),'0');
+    assert.equal(await Promise.race([completed.promise,Bun.sleep(1000)]),'turn/completed');
+    exited.abort();
+    assert(await Promise.race([rpc.done,Bun.sleep(1500)]),'reader waited for descendant EOF');
+    const size = ()=>readFileSync(file('heartbeat')).length;
+    const before = size();
+    for (let i=0; i<40 && size()===before; i++) await Bun.sleep(50);
+    assert(size()>before,'descendant stopped');
+    assert(!existsSync(file('pipe-ended')),'stdout was not inherited');
+    console.log({cliExited:true, rpcClosed:true, inheritedPipeOpen:true, descendantAliveAfterFinish:true});
+  } finally {
+    await Bun.write(file('release-child'),'');
+    await Promise.race([observer.exited,Bun.sleep(3000)]);
+    if (observer.exitCode === null) observer.kill();
+    await observer.exited;
+  }
+  assert(existsSync(file('child-done')) && existsSync(file('pipe-ended')),'fixture cleanup');
 }
