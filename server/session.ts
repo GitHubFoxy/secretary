@@ -57,6 +57,7 @@ type ActiveTurn = {
   noReply?: boolean;
   terminalFailure?: boolean;
   ownerFiles?: boolean;
+  albums?: Map<string,string>;
   answered?: boolean;
   inbox: TurnInbox;
   items: Message[];
@@ -772,9 +773,17 @@ export class Session {
     await this.runTurn([], true);
   }
 
-  showFiles(files: FileAttachment[], text: string, personalChat = this.personalChat) {
+  albumId(key:unknown) {
+    if (typeof key !== 'string' || !key.trim() || key.length > 128) throw Error('Укажите albumId длиной от 1 до 128 символов');
+    if (!this.turn) throw Error('Серия снимков доступна только во время хода');
+    const albums = this.turn.albums ??= new Map();
+    if (!albums.has(key)) albums.set(key,crypto.randomUUID());
+    return albums.get(key)!;
+  }
+
+  showFiles(files: FileAttachment[], text: string, personalChat = this.personalChat, albumId?:string) {
     if (this.row.node_id !== null) throw new Error('Файлы с Node пока не поддерживаются');
-    this.emit({ type: 'agent_files', text, files, personalChat });
+    this.emit({ type: 'agent_files', text, files, personalChat, albumId });
     if (files.length && this.turn) this.turn.ownerFiles = true;
   }
 
