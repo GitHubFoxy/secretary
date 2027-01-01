@@ -80,7 +80,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   if (!existsSync(cwd)) throw new Error(`SESSION_FOLDER_MISSING: нет папки ${cwd}`);
   // setsid itself can start even when the target CLI cannot. Detect that before dispatch.
   if (!Bun.which(args[0], { cwd, PATH: safeEnv(env).PATH })) throw new Error('CLI_MISSING');
-  const group = mcpRole === 'worker' ? workerGroup() : undefined;
+  const group = mcpRole === 'worker' || mcpRole === 'specialist' ? workerGroup() : undefined;
   let child: ReturnType<typeof Bun.spawn>;
   try {
     child = Bun.spawn(process.platform === 'linux' ? [setsidBinary(), ...(group?.command(args) ?? args)] : args, {
