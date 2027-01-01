@@ -113,7 +113,7 @@ test('Secretary Agent: list отдаёт сессии и модели, send со
   servers.push(env.server);
 
   const tools = await env.rpc(1, 'tools/list');
-  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read', 'memory_propose']);
+  expect(tools.body.result.tools.map((t: any) => t.name)).toEqual(['begin_delegation', 'geo_reminders', 'schedule_add', 'schedule_list', 'schedule_remove', 'request_secret', 'sudo_run', 'skill_propose', 'commitments', 'memory_search', 'recall', 'note_list', 'note_get', 'note_save', 'list', 'change_model', 'send', 'read', 'stop', 'hide', 'send_file', 'send_album', 'preview_html', 'html_render', 'publish_html', 'apps', 'call_task', 'android_action', 'report_issue', 'job_start', 'job_read', 'memory_propose']);
   expect(tools.body.result.tools.find((t: any) => t.name === 'request_secret').inputSchema.properties.replace).toEqual({type:'boolean'});
 
   const listed = await env.callTool(1, 'list');
@@ -218,6 +218,49 @@ test('send_file показывает копию файла в чате того,
     expect((env.sessions.chatHistory(id, 1) as any[])[0]).toMatchObject({ kind: 'agent', files: [{ name: 'кот.png' }] });
     expect(env.sessions.chatHistory(1, 5).filter((m: any) => m.files)).toHaveLength(1);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+for (const clean of [false,true]) test('Альбом сохраняет порядок, подписи и границы хода, clean='+clean, async()=>{
+  const root=await mkdtemp(join(tmpdir(),'secretary-album-'));
+  try {
+    const {db,sessions,calls,server,callTool}=setup(root);
+    servers.push(server);
+    sessions.setExperimentalMode(clean);
+    const main=sessions.get(1);
+    main.send('Покажи снимки');
+    calls[0].start();
+    const photos=Array.from({length:6},(_,i)=>({path:join(root,i+'.png'),caption:'Снимок '+i}));
+    photos[2].caption='NO_REPLY';
+    for (const {path,caption} of photos) await writeFile(path,caption);
+    const read=()=>chatPage(db,1,undefined,undefined,clean).messages.filter(m=>m.kind==='agent' && m.files) as any[];
+    const csv=join(root,'личное.csv');
+    await writeFile(csv,'x');
+    expect((await callTool(1,'send_album',{photos:[photos[0],{path:csv}]})).isError).toBe(true);
+    expect(read()).toHaveLength(0);
+    expect(await callTool(1,'send_album',{photos,caption:'Экран'})).toEqual({isError:false,data:{count:6}});
+    const [album]=read();
+    expect(album.text).toBe('Экран');
+    expect(album.files.map((file:any)=>file.caption)).toEqual(photos.map((p,i)=>clean && i===2 ? '' : p.caption));
+    for (const [i,file] of album.files.entries())
+      expect(await readFile(join(root,'files',file.id,file.name),'utf8')).toBe(photos[i].caption);
+    const send=(i:number)=>callTool(1,'send_file',{...photos[i],albumId:'screens'});
+    for (let i=0;i<6;i++) expect((await send(i)).isError).toBe(false);
+    const page=read();
+    expect(page).toHaveLength(7);
+    expect(page[1].albumId).toBeTruthy();
+    expect(page.slice(1).every(m=>m.albumId===page[1].albumId)).toBe(true);
+    expect(read()).toEqual(page);
+    main.send('Другая серия');
+    calls[0].answer('готово');
+    await flush();
+    calls[1].start();
+    expect((await send(0)).isError).toBe(false);
+    expect(read().at(-1).albumId).not.toBe(page[1].albumId);
+    expect((await callTool(1,'send_album',{photos:[photos[0]],caption:'Общая'})).isError).toBe(false);
+    expect(read().at(-1)).toMatchObject({text:'Общая',files:[{caption:'Снимок 0'}]});
+    calls[1].answer('готово');
+    await flush();
+  } finally {await rm(root,{recursive:true,force:true})}
 });
 
 test('report_issue: ссылка на новый issue с текстом и версией', () => {
@@ -714,7 +757,7 @@ test('Node выбирается по имени только при создан
   expect((await callTool(spec,'list')).data.resources).toBeUndefined();
   const tools = (await rpc(spec, 'tools/list')).body.result.tools;
   expect(tools.map((t: any) => t.name)).toEqual(['list', 'send', 'read', 'stop']);
-  for (const name of ['request_secret', 'sudo_run', 'send_file', 'apps', 'publish_html', 'schedule_list', 'recall', 'skill_propose', 'hide']) {
+  for (const name of ['request_secret', 'sudo_run', 'send_file', 'send_album', 'apps', 'publish_html', 'schedule_list', 'recall', 'skill_propose', 'hide']) {
     expect((await callTool(spec, name)).data).toContain('Неизвестный инструмент');
   }
   for (const extra of [{ node: 'Linux' }, { node: null }, { nodeId: null }, { worktree: true }]) {
@@ -3432,5 +3475,29 @@ for (const source of ['exception','adapter','codex','guard']) for (const accepte
     calls[2].answer('Компиляция остановлена');
     await flush();
     expect(calls[3].text).toContain('Компиляция остановлена');
+  });
+}
+
+for (const stage of ['guard','oom','adapter']) {
+  test('Specialist сообщает Secretary о нехватке памяти без повтора: '+stage, async () => {
+    const env = setup();
+    servers.push(env.server);
+    const {calls,sessions,callTool} = env;
+    const id = (await callTool(1,'send',{name:'Build',folder:'/tmp',message:'Сборка'})).data.id;
+    const { WorkerPressure } = await import('./resources');
+    if (stage !== 'guard') calls[0].start();
+    if (stage === 'adapter') {
+      calls[0].options.onEvent({type:'result',is_error:true,error:{code:'ENOMEM',message:''},result:'private path'});
+      calls[0].end(false);
+    } else calls[0].fail(new WorkerPressure(stage === 'guard' ? 'MEMORY_RESERVE':'OOM'));
+    await flush();
+    expect(sessions.get(id).queue.select('retry').items).toHaveLength(0);
+    const errors = chatPage(env.db,id).messages.filter(m=>m.kind === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({resourceNotice:true});
+    expect(errors[0].text).toStartWith(stage === 'guard' ? 'Не удалось начать работу.' : 'Работа остановилась.');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].text).toContain('Specialist');
+    expect(calls[1].text).not.toContain('private path');
   });
 }

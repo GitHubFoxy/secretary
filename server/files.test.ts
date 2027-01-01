@@ -96,7 +96,10 @@ test('до 20 оригиналов только с соответствующи�
     expect(validateFiles(files.slice(0,3), root, mixed)).toHaveLength(3);
     expect(() => validateFiles(files.slice(0,4), root, mixed)).toThrow('4');
     expect(validateFiles(files.slice(0,4), root, [...photos.slice(0,3), {...frame, originalId:files[3].id}])).toHaveLength(4);
-    expect(validateFiles(files, root, photos)).toEqual(files);
+    for (const count of [5, 20]) {
+      const originals = files.slice(0, count);
+      expect(validateFiles(originals, root, photos.slice(0, count))).toEqual(originals);
+    }
     expect(() => validateFiles(files, root)).toThrow('4');
     expect(() => validateFiles(files, root, photos.slice(1))).toThrow('4');
     expect(() => validateFiles([...files, files[0]], root, photos)).toThrow('20');

@@ -284,6 +284,7 @@ test('ресурсная остановка в чате сохраняет до�
       expect(m.text).toContain('Можно');
       const report = workerReport(code,phase === 'RUN');
       expect(reportNotice(report)).toBe(m.text);
+      expect(reportNotice(workerReport(code,phase === 'RUN','Specialist'))).toBe(m.text);
       expect(reportNotice(report+' другое сообщение')).toBeUndefined();
     }
   }
