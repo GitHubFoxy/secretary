@@ -176,6 +176,21 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 
 type Watch={ticket:string|null;task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
+// Live reports never replace the Owner's requestSource. Only an explicit steer
+// back to the same Specialist can continue a report accepted under that request.
+export function steerParent(db:Database, root:number, owner:number) {
+  const matches=db.query<{receipt:number|null},[number,number]>(`
+    SELECT r.id AS receipt FROM assignment_watch w
+    JOIN request_steps p ON p.id=w.root AND p.session=${SECRETARY_ID} AND p.kind='request' AND p.state='accepted'
+    JOIN request_steps child ON child.id=w.step AND child.session=w.owner
+    LEFT JOIN request_steps r ON r.parent=child.id AND r.session=p.session AND r.turn_id=p.turn_id
+      AND r.kind='report' AND r.state='accepted'
+    WHERE w.root=? AND w.owner=? ORDER BY r.id DESC LIMIT 2`).all(root,owner);
+  if (!matches[0]?.receipt) return root;
+  if (matches.length!==1) throw Error('Несколько поручений у одного исполнителя. Уточните поручение перед продолжением.');
+  return matches[0].receipt;
+}
+
 export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
   const source=kind==='resume' ? parent : db.query<{step:number},[number]>(`
     SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END AS step
@@ -198,7 +213,11 @@ export function canDispatch(db:Database,owner:number,task:number,message:number)
       THEN w.phase='waiting' AND m.kind='resume' AND w.owner=m.session AND EXISTS(
         SELECT 1 FROM release_wait WHERE step=w.step AND verified=1 AND restarted=1
           AND ticket=json_extract(q.images,'$.updateTicket'))
-      ELSE w.phase IN ('open','retry','review') END
+      ELSE (w.phase IN ('open','retry','review') OR
+        (w.phase='blocked' AND m.kind='report' AND m.parent=w.step
+          AND m.session=${SECRETARY_ID} AND p.session=m.session AND EXISTS(
+            SELECT 1 FROM request_steps child WHERE child.id=w.step AND child.session=w.owner
+            AND child.report IS NOT NULL))) END
     AND (m.id=w.step OR m.parent=w.step OR (m.kind='send' AND EXISTS(
       SELECT 1 FROM request_steps receipt WHERE receipt.id=m.parent AND receipt.parent=w.step AND receipt.kind='report')))
     AND p.replaced IS NULL AND p.verified IS NULL AND p.state!='cancelled'`).get(message,owner,task);
