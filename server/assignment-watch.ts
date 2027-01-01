@@ -132,7 +132,8 @@ export function continuationTask(db:Database,kind:'send'|'resume',parent:number)
     FROM request_steps WHERE id=? AND session=${SECRETARY_ID}`).get(parent)?.step;
   if (!source) return;
   const row=db.query<{task:number},[number]>('SELECT task FROM assignment_watch WHERE step=?').get(source);
-  if (!row && !db.query('SELECT 1 FROM assignment_retired WHERE step=?').get(source)) return;
+  if (!row && db.query(`SELECT 1 FROM request_steps WHERE id=?
+    AND NOT EXISTS (SELECT 1 FROM assignment_retired WHERE step=request_steps.id)`).get(source)) return;
   if (!row || db.query(`SELECT 1 FROM pending_messages
       WHERE json_extract(images,'$.assignmentTask')=? LIMIT 1`).get(row.task))
     throw Error('У поручения уже есть продолжение. Сверьте его состояние перед передачей.');

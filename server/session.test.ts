@@ -5173,7 +5173,7 @@ test('Сверка поручения не передаёт работу, ког
   await tick();
 });
 
-test('Сверка поручения при передаче А → Б → В отклоняет старый отчёт Б даже после удаления А',async()=>{
+test('Сверка поручения при передаче А → Б → В отклоняет старый отчёт Б даже после удаления А и Б',async()=>{
   const {db,sessions,worker,calls,step,create}=await delegatedWatch();
   const b=await create({harness:'codex'});
   const c=await create({harness:'codex'});
@@ -5195,6 +5195,8 @@ test('Сверка поручения при передаче А → Б → В �
   calls[4].start();
   sessions.delete(worker.id);
   expect(()=>send(b.id,old)).toThrow('уже есть продолжение');
+  sessions.delete(b.id);
+  expect(()=>send(c.id,old)).toThrow('уже есть продолжение');
   expect(db.query('SELECT task,owner FROM assignment_watch').values()).toEqual([[step,c.id]]);
   calls[3].answer('NO_REPLY');
   calls[4].answer('NO_REPLY');
