@@ -4802,6 +4802,7 @@ test('Сбой первой записи, второй ответ и поздн�
   db.exec('DROP TRIGGER broken');
   db.exec("CREATE TRIGGER broken BEFORE INSERT ON owner_reply_intents BEGIN SELECT RAISE(FAIL,'disk'); END");
   expect(main.replyToUser('Подробности').delivered).toBeFalse();
+  expect(main.replyToUser('Готово').delivered).toBeFalse();
   db.exec('DROP TRIGGER broken');
   expect(replies(db,0).items).toHaveLength(0);
   await Bun.sleep(650);
@@ -4814,5 +4815,17 @@ test('Сбой первой записи, второй ответ и поздн�
   await tick();
   expect(next.calls).toHaveLength(0);
   expect(replies(db,0).items).toHaveLength(2);
+  db.close();
+});
+
+test('Очередь предыдущей версии сохраняет ожидающие ответы при добавлении порядка',async()=>{
+  const db=openDatabase(':memory:');
+  db.exec(`CREATE TABLE owner_reply_outbox(id TEXT PRIMARY KEY, running INTEGER, text TEXT, cursor INTEGER UNIQUE);
+    CREATE TABLE owner_reply_intents(id TEXT PRIMARY KEY, running INTEGER, text TEXT NOT NULL);
+    INSERT INTO owner_reply_outbox VALUES('a',1,'Первый',NULL),('b',1,'Второй',NULL);
+    INSERT INTO owner_reply_intents VALUES('c',1,'Третий');`);
+  setup(db);
+  await tick();
+  expect(replies(db,0).items.map(m=>m.text)).toEqual(['Первый','Второй','Третий']);
   db.close();
 });

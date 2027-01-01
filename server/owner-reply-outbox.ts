@@ -22,11 +22,13 @@ export class OwnerReplyOutbox {
         coalesce((SELECT max(seq) FROM owner_reply_intents),0),
         coalesce((SELECT max(seq) FROM owner_reply_outbox),0))) ON CONFLICT(id) DO NOTHING`,
       [id,text,running ?? null]);
-    try {
-      add('owner_reply_intents');
-    } catch {
-      // If staging itself is unavailable, require a durable outbox row before accepting.
-      add('owner_reply_outbox');
+    const staged=this.db.query('SELECT 1 FROM owner_reply_intents WHERE id=? UNION ALL SELECT 1 FROM owner_reply_outbox WHERE id=?').get(id,id);
+    if(!staged) {
+      try { add('owner_reply_intents'); }
+      catch {
+        // If staging itself is unavailable, require a durable outbox row before accepting.
+        add('owner_reply_outbox');
+      }
     }
     if(!this.timer) this.drain();
     const [cursor]=this.db.query('SELECT cursor FROM owner_reply_outbox WHERE id=?').values(id)[0] ?? [null];

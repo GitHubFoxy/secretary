@@ -166,6 +166,14 @@ export function restoreReplies(db: Database) {
   CREATE TRIGGER IF NOT EXISTS delete_confirmed_reply AFTER DELETE ON events BEGIN
     DELETE FROM confirmed_replies WHERE cursor = OLD.rowid;
   END`);
+  db.transaction(()=>{
+    for(const table of ['owner_reply_outbox','owner_reply_intents']) {
+      if(db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='seq'").get(table)) continue;
+      db.run(`ALTER TABLE ${table} ADD COLUMN seq INTEGER`);
+      db.run(`UPDATE ${table} SET seq=rowid+(SELECT coalesce(max(seq),0) FROM owner_reply_outbox)`);
+      db.run(`CREATE UNIQUE INDEX ${table}_order ON ${table}(seq)`);
+    }
+  })();
   if (!db.query("SELECT 1 FROM pragma_table_info('confirmed_replies') WHERE name='seen_at'").get())
     db.run('ALTER TABLE confirmed_replies ADD COLUMN seen_at INTEGER');
   flushReplies(db);
