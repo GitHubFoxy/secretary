@@ -46,7 +46,7 @@ try {
       const callback = new URL(url.searchParams.get('redirect_uri'));
       callback.searchParams.set('state',url.searchParams.get('state'));
       callback.searchParams.set('code','fixture');
-      return route.fulfill({status:302,headers:{location:callback.href}});
+      return route.fulfill({contentType:'text/html',body:'<a href="'+callback.href+'">Allow fixture</a>'});
     }
     if (url.origin !== origin) {
       unexpected.push(url.host);
@@ -77,6 +77,7 @@ try {
   await click('#youtube','Проверить');
   await status('#youtube','Найдено записей — 1');
   await click('#x','Подключить');
+  await page.getByText('Allow fixture').click();
   await status('#x','Доступ разрешён');
   assert.equal(page.url(),origin+'/connect');
   await click('#x','Проверить');

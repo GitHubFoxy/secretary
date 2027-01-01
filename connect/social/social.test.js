@@ -1,3 +1,4 @@
+import {sources} from './sources.js';
 import {test,expect} from 'bun:test';
 import {createHash} from 'node:crypto';
 import {youtubeHistory} from './youtube';
@@ -217,4 +218,48 @@ test('X explicit OAuth rejection allows a fresh attempt',async()=>{
   expect((await adapter.complete(callback(adapter.connect()))).status).toBe('authorization_required');
   expect((await adapter.revoke()).status).toBe('disconnected');
   expect(await adapter.reconnect()).toStartWith('https://x.com/');
+});
+
+
+const host = 'https://host.invalid';
+function postSource(handle,body,owner='owner',origin=host) {
+  const data = JSON.stringify(body);
+  return handle(new Request(host+'/api/connect/sources',{method:'POST',body:data,
+    headers:{origin,'content-type':'application/json','content-length':String(data.length)}}),owner);
+}
+
+test('Connect requires a paired owner, binds OAuth return and blocks unpriced calls', async()=>{
+  const requests = [];
+  const handle = sources({origin:host,clientId:'fixture',send:async url=>{
+    requests.push(new URL(url).pathname);
+    return Response.json({token_type:'bearer',access_token:'fixture'});
+  }});
+  const body = {id:'x',op:'connect'};
+  expect((await postSource(handle,body,null)).status).toBe(403);
+  expect((await postSource(handle,body,'owner','https://other.invalid')).status).toBe(403);
+  const {url} = await (await postSource(handle,body)).json();
+  const state = new URL(url).searchParams.get('state');
+  const complete = {id:'x',op:'complete',callback:host+'/connect?code=test&state='+state};
+  await postSource(handle,complete,'other');
+  expect(requests).toEqual([]);
+  expect(await (await postSource(handle,complete)).json()).toEqual({status:'authorized'});
+  expect(await (await postSource(handle,{id:'x',op:'check',allowFreeRead:true})).json()).toEqual({status:'cost_blocked'});
+  await postSource(handle,{id:'x',op:'revoke'});
+  await postSource(handle,complete);
+  expect(requests).toEqual(['/2/oauth2/token','/2/oauth2/revoke']);
+});
+
+test('YouTube revoke during browser launch closes the profile before navigation',async()=>{
+  const launch = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const handle = sources({origin:host,openProfile:()=>{started.resolve(); return launch.promise;}});
+  const connect = postSource(handle,{id:'youtube',op:'connect'});
+  await started.promise;
+  const revoke = postSource(handle,{id:'youtube',op:'revoke'});
+  await Bun.sleep(0);
+  const calls = [];
+  launch.resolve({on(){},newPage(){calls.push('page');},close(){calls.push('close');}});
+  await connect;
+  expect(await (await revoke).json()).toEqual({status:'disconnected'});
+  expect(calls).toEqual(['close']);
 });

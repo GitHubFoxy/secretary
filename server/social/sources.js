@@ -11,7 +11,7 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
   let profile, pendingOwner;
   const running = new Map();
 
-  async function youtube(op) {
+  async function youtube(op, task) {
     if (op === 'connect') {
       const context = await openProfile();
       profile = {context, adapter:youtubeHistory({platform:'omarchy',purpose:'youtube-history',isolated:true,context})};
@@ -21,8 +21,10 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
           cards.youtube = {status:'disconnected'};
         }
       });
+      if (running.get('youtube') !== task) return {status:'revoked'};
       // Keep the manual login page separate from short-lived history checks.
       profile.login = await context.newPage();
+      if (running.get('youtube') !== task) return {status:'revoked'};
       await profile.login.goto('https://www.youtube.com/',{waitUntil:'domcontentloaded',timeout:15000});
       return {status:'login_required'};
     }
@@ -36,8 +38,8 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
     return result;
   }
 
-  async function perform(id,op,callback,owner) {
-    if (id === 'youtube') return youtube(op);
+  async function perform(id,op,callback,owner,task) {
+    if (id === 'youtube') return youtube(op,task);
     if (op === 'connect') {
       pendingOwner = owner;
       return {status:'pending',url:x.connect()};
@@ -61,7 +63,7 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
             cards.x = await x.revoke();
           } else {
             // A launch may still be acquiring its context. Close only ours.
-            await previous?.done;
+            if (!profile) await previous?.done;
             await profile?.adapter.revoke();
             await profile?.context.close();
             profile = undefined;
@@ -79,9 +81,10 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
     if (op === 'check' && ['pending','disconnected'].includes(card.status)) return card;
     const task = {};
     running.set(id,task);
-    task.done = perform(id,op,callback,owner).catch(()=>({status:'unavailable'})).then(result=>{
+    task.done = perform(id,op,callback,owner,task).catch(()=>({status:'unavailable'})).then(result=>{
       if (running.get(id) !== task) return {status:'revoked'};
       running.delete(id);
+      if (id === 'youtube' && !profile && result.status !== 'unavailable') return cards.youtube;
       const {url,...state} = result;
       if (state.status !== 'invalid_callback') cards[id] = state;
       return result;
@@ -109,7 +112,7 @@ export function hostSources(env) {
   const origin = env.SECRETARY_SOURCES_ORIGIN;
   if (!origin || !origin.startsWith('https://') || URL.parse(origin)?.origin !== origin) return sources({});
   const playwright = env.SECRETARY_OMARCHY_PLAYWRIGHT;
-  const openProfile = origin && process.platform === 'linux' && playwright?.startsWith('/') && (async()=>{
+  const openProfile = process.platform === 'linux' && playwright?.startsWith('/') && (async()=>{
     const {chromium} = await import(playwright);
     // Empty userDataDir creates a new, temporary profile for this connection.
     return chromium.launchPersistentContext('',{executablePath:'/usr/bin/chromium',

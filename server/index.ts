@@ -1,4 +1,4 @@
-import {hostSources} from '../connect/social/sources.js';
+import {hostSources} from './social/sources.js';
 import {ProtocolDevices,realGrantFile} from './protocol-devices';
 import {DeviceActions} from './device-actions';
 import { knowledgeAccess } from './knowledge';
