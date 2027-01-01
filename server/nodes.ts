@@ -1,3 +1,4 @@
+import { permissionAction, type Access } from './node-permissions';
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
@@ -13,6 +14,8 @@ type Active = {
 };
 type Link = {
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
+  macSession?:string;
+  permission?:{id:string; owner:object; clientId:string; cancel:()=>void; finish:(access?:Access)=>void};
   last:number; ready:boolean; codexImages?:boolean; folders?:Map<string,(ok:boolean)=>void>;
   desktop?:DesktopLink;
 };
@@ -106,7 +109,7 @@ export class Nodes {
 
   private machines() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    return rows.map(row => ({...row, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+    return rows.map(row => ({...row, macSession:this.links.get(row.id)?.macSession, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
   }
 
   issue(name:string, mode?:unknown) {
@@ -166,6 +169,37 @@ export class Nodes {
     this.links.set(id,link);
   }
 
+  cancelPermissions(owner:object, clientId?:string) {
+    for (const {permission} of this.links.values()) {
+      if (permission?.owner===owner && (clientId===undefined || permission.clientId===clientId)) permission.cancel();
+    }
+  }
+
+  async macPermissions(id:string, session:string, action:unknown, owner:object, clientId:string) {
+    const link=this.links.get(id);
+    if (!clean(clientId,128) || !link?.macSession || session!==link.macSession || !permissionAction(action))
+      throw Error('Обновите подключение Mac Node');
+    if (link.permission) throw Error('На Mac уже идёт проверка. Дождитесь ответа macOS.');
+    const requestId=crypto.randomUUID();
+    return new Promise<Access>((resolve,reject)=>{
+      const finish=(access?:Access)=>{
+        clearTimeout(timer);
+        link.permission=undefined;
+        if (typeof access?.accessibility==='boolean' && typeof access.screen==='boolean')
+          resolve({accessibility:access.accessibility,screen:access.screen});
+        else reject(Error('Нет подтверждения от macOS. Проверьте диалог на Mac и повторите проверку.'));
+      };
+      const cancel=()=>{
+        if (link.permission?.id!==requestId) return;
+        finish();
+        this.write(link,{type:'cancelMacPermissions',requestId});
+      };
+      const timer=setTimeout(cancel,action==='next'?60000:8000);
+      link.permission={id:requestId,owner,clientId,finish,cancel};
+      this.write(link,{type:'macPermissions',requestId,action});
+    });
+  }
+
   canSendImages(id:string) {
     return this.links.get(id)?.codexImages===true;
   }
@@ -198,6 +232,7 @@ export class Nodes {
     if (this.links.get(link.id)!==link) return;
     this.links.delete(link.id);
     clearInterval(link.timer);
+    link.permission?.finish();
     for (const finish of link.folders?.values() ?? []) finish(false);
     for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
     link.socket.close();
@@ -235,9 +270,14 @@ export class Nodes {
         this.db.query('UPDATE nodes SET platform=?,home=?,harnesses=? WHERE id=?').run(msg.platform,msg.home,JSON.stringify(msg.harnesses),id);
         if (msg.prepareFolder===true) link.folders=new Map();
         link.codexImages=msg.codexImages===true;
+        if (msg.platform==='darwin' && msg.macPermissions===true) link.macSession=crypto.randomUUID();
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
+        return;
+      }
+      if (msg.type==='macAccess') {
+        if (link.permission && link.permission.id===msg.requestId) link.permission.finish(msg.access);
         return;
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
