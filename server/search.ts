@@ -18,9 +18,13 @@ export function prepareSearch(db: Database) {
     db.run(`CREATE TRIGGER IF NOT EXISTS events_search_delete AFTER DELETE ON events BEGIN
       DELETE FROM message_search WHERE rowid = OLD.rowid;
     END`);
-    const existing = new Set((db.query('SELECT event_id FROM message_search').all() as {event_id: number}[]).map(row => row.event_id));
-    const rows = db.query('SELECT rowid, session_id, json, time FROM events').all() as {rowid: number; session_id: number; json: string; time: string}[];
-    for (const row of rows) if (!existing.has(row.rowid)) indexEvent(db, row.rowid, row.session_id, JSON.parse(row.json), row.time);
+    // Keep only one raw event in memory. Finish each FTS lookup before writing to the index.
+    const existing = db.query('SELECT 1 FROM message_search WHERE rowid = ?');
+    using rows = db.prepare<{ rowid: number; session_id: number; json: string; time: string }, []>(
+      'SELECT rowid, session_id, json, time FROM events');
+    for (const row of rows.iterate()) {
+      if (!existing.get(row.rowid)) indexEvent(db, row.rowid, row.session_id, JSON.parse(row.json), row.time);
+    }
   })();
 }
 
