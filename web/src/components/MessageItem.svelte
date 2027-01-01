@@ -229,7 +229,7 @@
   {:else}
     <div class="flex justify-start">
       <div class="max-w-[85%] min-w-0 px-1">
-        <div bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
+        <div class="answer" bind:this={answer} data-seen={m.seenAt != null || undefined} data-reply={m.kind === 'agent' && !m.progress ? m.cursor : undefined}>
           {#if m.preview?.id}
             <AppCard preview={m.preview} />
           {:else if m.preview}
@@ -279,3 +279,13 @@
     <iframe title={htmlFile.name} sandbox="allow-scripts" src={fileUrl(htmlFile) + '?preview'} class="min-h-0 w-full flex-1 bg-white"></iframe>
   </div>
 {/if}
+
+<style>
+  .answer > :global(.md) {
+    width: fit-content;
+    max-width: 100%;
+    padding: 10px 15px;
+    border-radius: 17px 17px 17px 4px;
+    background-color: #1b1b1b;
+  }
+</style>
