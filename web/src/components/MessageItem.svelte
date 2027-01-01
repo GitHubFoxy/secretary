@@ -223,7 +223,7 @@
   {:else if m.kind === 'visual'}
     <Visual message={m} {sessionId} {connected} />
   {:else if m.kind === 'agent_preview'}
-    <p class="max-w-[85%] whitespace-pre-wrap break-words px-1 text-[15px] leading-relaxed">{m.text}</p>
+    <div class="max-w-[85%] min-w-0 px-1"><p class="stream-answer whitespace-pre-wrap break-words text-[15px] leading-relaxed">{m.text}</p></div>
   {:else if m.kind === 'error'}
     <p class="max-w-[85%] whitespace-pre-wrap break-words text-[15px] leading-relaxed text-red-400">Ошибка: {m.text}</p>
   {:else}
@@ -281,7 +281,7 @@
 {/if}
 
 <style>
-  .answer > :global(.md) {
+  .stream-answer, .answer > :global(.md) {
     width: fit-content;
     max-width: 100%;
     padding: 10px 15px;
