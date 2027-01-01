@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>Подключить компьютер</title>
+<link rel="stylesheet" href="desktop.css">
+<h1>Секретарь</h1>
+<p>Откройте «Машины» в Секретаре и получите код подключения. Используйте только свой сервер. Он сможет выполнять команды на этом компьютере.</p>
+<form autocomplete="off">
+<label>Адрес сервера<input name="host" type="url" required placeholder="https://…" autofocus></label>
+<label>Код подключения<input name="code" type="password" required></label>
+<button>Подключить компьютер</button><output role="alert"></output>
+</form>
+<script src="pair.js"></script></html>

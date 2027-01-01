@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'">
+<title>Настройка Секретаря</title>
+<link rel="stylesheet" href="desktop.css">
+<h1>Доступ на этом Mac</h1>
+<p>Для фоновой Linux-машины эти разрешения не нужны. Включите только то, что хотите доверить агентам на самом Mac.</p>
+<section><div><b>Полный доступ к диску</b><small>Включает личные файлы и данные других приложений. Нажмите «+» и выберите Secretary в «Программах».</small></div><button data-pane="disk">Открыть</button></section>
+<section><div><b>Универсальный доступ</b><small>Управление окнами, мышью и клавиатурой.</small></div><button data-pane="access">Открыть</button></section>
+<section><div><b>Запись экрана</b><small>Просмотр содержимого экрана, включая личные данные.</small></div><button data-pane="screen">Открыть</button></section>
+<p>macOS может попросить перезапустить приложение. Доступ к управлению конкретными приложениями подтверждается отдельно при первом обращении.</p>
+<footer><button id="show">Показать в Finder</button><button id="done">Готово</button></footer>
+<script src="access.js"></script></html>

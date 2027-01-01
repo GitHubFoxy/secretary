@@ -1,3 +1,4 @@
+import { vmCall, vmTool } from './vm-tool';
 import { withoutImageEcho } from './images';
 import { createHash } from 'node:crypto';
 import { visiblePreview } from './chat';
@@ -23,11 +24,12 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 export async function codexLaunch(options: import('./harness').TurnOptions) {
   // Делегирование проходит через MCP Secretary с учётом прав роли.
   const args = [
-    'codex', 'app-server',
+    process.platform==='win32' ? Bun.which('codex',{PATH:process.env.PATH}) ?? 'codex' : 'codex', 'app-server',
     '-c', 'agents.enabled=false',
     '-c', 'features.multi_agent_v2=false',
     '-c', 'features.multi_agent=false', // Совместимость с CLI до agents.enabled.
   ];
+  if (options.vmExec) args.push('-c','features.shell_tool=false','-c','features.unified_exec=false','-c','mcp_servers={}', '-c','features.memories=false');
   if (options.assignmentCheck) {
     if (options.resumeId || options.mcpRoot || options.mcpUrl) throw Error('Сверке нужен отдельный контекст без MCP');
     args.push('-c','mcp_servers={}','-c','features.memories=false','-c','history.persistence="none"');
@@ -95,11 +97,17 @@ export const codexTurn: Turn = async (options, text, images) => {
     finish(message.params.turn.status === 'completed');
     options.onEvent(message);
   }
+  const vmStop = new AbortController();
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
+      if (options.vmExec && message.method==='item/tool/call') {
+        const signal=AbortSignal.any([options.stop,options.interrupt,vmStop.signal]);
+        void vmCall(message.params, options.vmExec, signal).then(result=>harness.write({id:message.id,result}));
+        return;
+      }
       if (hasImages) {
         message=withoutImageEcho(message);
         if (!message) return;
@@ -139,18 +147,20 @@ export const codexTurn: Turn = async (options, text, images) => {
   });
   const result = Promise.race([completed, done.then(() => false)]);
   try {
-    await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null });
+    await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: options.vmExec ? {experimentalApi:true} : null });
     harness.write({ jsonrpc: '2.0', method: 'initialized' });
     const account = await request('account/read', { refreshToken: false });
     if (options.subscriptionAccount) checkSubscription(account.account, options.subscriptionAccount);
     if (account.requiresOpenaiAuth && !account.account) throw new Error('Codex не вошёл в подписку. На Host выполните: codex login --device-auth');
     const start = await codexThreadStart(options);
+    if (options.vmExec) Object.assign(start,{sandbox:'read-only',dynamicTools:[vmTool]});
     const { developerInstructions } = start;
     const blocked = 'В истории Codex обнаружено служебное правило прежней версии. Запрос не отправлен. Для продолжения явно начните новый контекст.';
     if (options.legacyProcedureCheck === 'blocked') throw Error(blocked);
     const thread = options.resumeId
-      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
+      ? await request('thread/resume', { threadId: options.resumeId, ...(options.vmExec?{sandbox:'read-only',approvalPolicy:'never'}:{}), model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
+    if (options.vmExec && thread.sandbox?.type!=='readOnly') throw Error('Codex не подтвердил ограничения основной машины');
     if ((options.ephemeralFrames || options.assignmentCheck) && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
         thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
       throw Error(options.assignmentCheck ? 'Codex не подтвердил режим проверки' : 'Codex не подтвердил временный контекст для снимков');
@@ -185,7 +195,7 @@ export const codexTurn: Turn = async (options, text, images) => {
       return await result;
     }
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
-    const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
+    const skills = match && !options.vmExec ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.verifySubscription) {
@@ -259,6 +269,7 @@ export const codexTurn: Turn = async (options, text, images) => {
     if (options.ephemeralFrames && dispatched) throw Error('Временный сеанс просмотра меню прерван');
     throw error;
   } finally {
+    vmStop.abort();
     clearPreview();
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.

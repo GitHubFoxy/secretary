@@ -42,7 +42,7 @@ type Options = {
   nodes?: {
     prepareFolder?(id:string,folder:string,maxNew:number):Promise<void>;
     onRevoke?: (id: string) => void;
-    list(): Array<{ id: string; name: string; online: boolean; maxImages?: number; platform?: string; harnesses: string[]; home: string }>;
+    list(): Array<{ id: string; name: string; online: boolean; maxImages?: number; parentNodeId?: string; platform?: string; harnesses: string[]; home: string }>;
     turn(nodeId: string, sessionId: number, harness: string): Turn;
   };
   turns: Record<string, Turn>;
@@ -372,8 +372,11 @@ export class Sessions {
       if (typeof settings.folder !== 'string' || !settings.folder) throw new Error('Не указана папка');
       const parent = settings.parentId == null ? null : this.get(settings.parentId).info;
       nodeId = settings.nodeId === undefined ? parent?.node_id ?? null : settings.nodeId;
-      if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId)
-        throw new Error('Worker должен работать на машине своего Specialist');
+      if (parent && parent.id !== SECRETARY_ID && parent.node_id !== nodeId) {
+        const target = this.nodes.find(n=>n.id===nodeId);
+        if (!isSpecialist(parent) || !target || (parent.node_id && target.parentNodeId!==parent.node_id))
+          throw new Error('Машина недоступна для Worker');
+      }
       if (settings.groupLead && (!parent || !isSpecialist(parent) || nodeId !== null))
         throw new Error('Группу создаёт только Specialist на Host');
       using reservation = parent ? this.reserveChild(parent.id) : null;
@@ -385,6 +388,7 @@ export class Sessions {
           throw new Error('Недопустимый путь на Host');
         folder = hostPath(settings.folder);
       } else {
+        if (this.requireNode(nodeId).parentNodeId && settings.folder!=='/workspace') throw Error('Рабочая папка VM — /workspace');
         if (!validNodeFolder(settings.folder, this.requireNode(nodeId).platform))
           throw new Error('Нужен абсолютный путь на выбранной машине');
         folder = settings.folder;

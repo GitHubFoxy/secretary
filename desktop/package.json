@@ -1,0 +1,20 @@
+{
+  "name": "secretary-node",
+  "productName": "Secretary",
+  "description": "Секретарь — подключение компьютера",
+  "author": "Secretary",
+  "private": true,
+  "version": "0.0.0",
+  "main": "main.cjs",
+  "scripts": { "package": "node build.cjs" },
+  "devDependencies": { "electron": "45.8.3", "electron-builder": "26.18.0" },
+  "build": {
+    "appId": "ru.scrtrbot.secretary.node",
+    "files": ["desktop.css", "main.cjs", "preload.cjs", "pair.html", "pair.js", "access.html", "access.js"],
+    "extraResources": [{"from":"runtime","to":"runtime"}],
+    "icon": "runtime/icon.png",
+    "mac": {"identity":"-","hardenedRuntime":false,"target":"dmg","artifactName":"Secretary.dmg","extendInfo":{"LSUIElement":true}},
+    "win": {"target":"nsis","artifactName":"Secretary-Setup.exe"},
+    "linux": {"target":"AppImage","artifactName":"Secretary.AppImage","category":"Utility"}
+  }
+}

@@ -1,3 +1,4 @@
+import { BackgroundVM, supportedVM } from './vm';
 import { permissionAction } from './node-permissions';
 import { maxPhotos } from './attachment-limits.js';
 import { macReader } from './node-video';
@@ -112,7 +113,7 @@ export class MacWizard {
   }
 }
 
-export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, wizard = new MacWizard()) {
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, vm?: BackgroundVM, status?: (state: string) => void, wizard = new MacWizard()) {
   const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
@@ -122,6 +123,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   function close() {
     if (closed) return;
     closed = true;
+    if (ready) status?.('offline');
     video?.cancel();
     clearTimeout(timer);
     wizard.cancel(ws);
@@ -133,9 +135,12 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
     if (Date.now() >= deadline || ws.readyState !== WebSocket.OPEN) return close();
     try { ws.send(JSON.stringify(frame)); } catch { close(); }
   }
-  const turns = nodeTurns(executors, claim, send);
+  let enabled = false;
+  let configuring:Promise<void> | undefined;
+  const turns = nodeTurns(executors, claim, send, ()=>enabled ? vm : undefined);
+  const supported = !!vm && harnesses.includes('codex');
   signal.addEventListener('abort', close);
-  ws.onopen = () => send({ type: 'hello', readVideo:!!video, macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, maxImages:maxPhotos, platform: process.platform, home: homedir(), harnesses, instance });
+  ws.onopen = () => send({ type: 'hello', ...(supported?{backgroundVM:true}:{}), readVideo:!!video, macPermissions:process.platform==='darwin', prepareFolder:true, codexImages:true, maxImages:maxPhotos, platform: process.platform, home: homedir(), harnesses, instance });
   ws.onerror = ws.onclose = close;
   ws.onmessage = ({ data }) => {
     if (closed || Date.now() >= deadline) return close();
@@ -144,11 +149,21 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
       if (!ready && frame.type !== 'ready') return close();
       if (frame.type === 'ready' || frame.type === 'ping') {
         if (ready && frame.type === 'ready') return close();
+        if (!ready && vm && supported) {
+          enabled = frame.backgroundVM===true;
+          vm.publish = send;
+          if (enabled) send(vm.snapshot());
+        }
+        if (!ready) status?.('online');
         ready = true;
         deadline = Date.now() + timeout;
         clearTimeout(timer);
         timer = setTimeout(close, timeout);
         if (frame.type === 'ping') send({ type: 'pong' });
+      } else if (frame.type==='configureVM' && vm && supported) {
+        enabled=frame.enabled===true;
+        configuring = (enabled ? vm.use(async()=>{}) : vm.stop().then(()=>send({type:'vmStatus',state:'disabled'})))
+          .catch(()=>{}); // BackgroundVM publishes failures through vmStatus.
       } else if (frame.type === 'cancelMacPermissions') {
         if (typeof frame.requestId==='string') wizard.cancel(ws,frame.requestId);
       } else if (frame.type === 'macPermissions' && process.platform==='darwin' && permissionAction(frame.action)) {
@@ -165,7 +180,8 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   };
   await disconnected.promise;
   signal.removeEventListener('abort', close);
-  await turns.shutdown();
+  if (vm) vm.publish=undefined;
+  await Promise.all([turns.shutdown(), configuring]);
   return ready;
 }
 
@@ -179,14 +195,25 @@ async function denied(host: string, token: string, signal: AbortSignal) {
   return response?.status === 401 || response?.status === 403;
 }
 
-async function run(db: Database) {
+async function run(db: Database, desktop: boolean) {
   const data = await Bun.file(config).json().catch(() => null);
   const { id, token } = credentials(data);
   const host = origin(data.host);
   const url = host.replace(/^http/, 'ws') + '/node';
   const instance = crypto.randomUUID();
   const controller = new AbortController();
+  if (process.platform==='win32' && selectHarnesses().includes('codex'))
+    await (await import('./node-windows')).discoverDesktopCodex();
+  const vm = supportedVM(process.platform,process.arch) ? new BackgroundVM(process.platform==='win32'
+    ? (await import('./vm-windows')).windowsProvider : (await import('./vm-provider')).limaProvider) : undefined;
+  // A killed agent can leave its private hypervisor running without an idle timer.
+  if (vm) await vm.stop().catch(()=>{});
   const stop = () => controller.abort();
+  if (desktop) {
+    // The parent closes stdin on quit or crash, including on Windows.
+    process.stdin.once('end', stop);
+    process.stdin.resume();
+  }
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
@@ -197,8 +224,8 @@ async function run(db: Database) {
     const wizard=new MacWizard();
     let backoff = 1000;
     while (!signal.aborted) {
-      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name)).map(name => [name, adapters[name]]));
-      if (await connect(executors, url, token, instance, claim, signal, wizard)) backoff = 1000;
+      const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name, {PATH:process.env.PATH})).map(name => [name, adapters[name]]));
+      if (await connect(executors, url, token, instance, claim, signal, vm, desktop ? console.log : undefined, wizard)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;
@@ -208,6 +235,8 @@ async function run(db: Database) {
       backoff = Math.min(30000, backoff * 2);
     }
   } finally {
+    if (vm && vm.snapshot().state!=='stopped') await vm.stop().catch(()=>{});
+    if (desktop) process.stdin.pause();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
@@ -216,7 +245,7 @@ async function run(db: Database) {
 async function main() {
   const [command, ...args] = Bun.argv.slice(2);
   const pairing = command === 'pair' && (args.length === 1 || (args.length === 2 && args[1] === '--replace'));
-  if (!pairing && !(command === 'run' && !args.length))
+  if (!pairing && !(['run','desktop'].includes(command) && !args.length))
     throw new Error('bun server/node-agent.ts pair <url> [--replace] | run');
   const host = pairing ? origin(args[0]) : null;
   mkdirSync(secretaryFolder, { recursive: true, mode: 0o700 });
@@ -225,7 +254,7 @@ async function main() {
   try {
     db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS started (node TEXT, turn TEXT, PRIMARY KEY(node,turn)); COMMIT');
     if (host) await pair(host, args.length === 2);
-    else await run(db);
+    else await run(db, command === 'desktop');
   } finally {
     db.close();
   }

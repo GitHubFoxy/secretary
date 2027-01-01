@@ -25,7 +25,7 @@
   import QueuePanel from './components/QueuePanel.svelte';
   import { splitQueue, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
-  import { machineLabel } from './nodes.js';
+  import { isVMDisabling, machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import { workingAgents } from './top-bar-status.js';
   import TopBar from './components/TopBar.svelte';
@@ -1522,10 +1522,11 @@
   $: current = sessions.find(s => s.id === selected);
   $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
-  $: canAttach = !remote || current.harness === 'codex';
+  $: canAttach = !remote || (current.harness === 'codex' && !node?.parentNodeId);
   $: node = nodes.find(n => n.id === current?.node_id);
   $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
-  $: readOnly = remote && (!nodesReady || !node);
+  $: disablingVM = isVMDisabling(node);
+  $: readOnly = remote && (!nodesReady || !node || disablingVM);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
   $: nodeImageLimit = ready ? node.maxImages ?? legacyNodePhotos : undefined;
@@ -1553,6 +1554,7 @@
   let composerHeight = 0, keyboard = 0, chatViewport;
   $: if (chatViewport) keyboard = keyboardInset({ viewport: window.visualViewport, container: chatViewport, activeElement: document.activeElement });
   onMount(() => {
+    if (location.hash === "#machines") openProfile(true);
     if (resumed?.position) messageList?.restorePosition(resumed.position);
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
@@ -1727,6 +1729,10 @@
           <p class="mt-1 text-amber-300">Этот тред доступен только для чтения. Задания из очереди не будут запущены.</p>
         {:else if remote && connected && nodesReady && !node}
           <p class="mt-1 text-amber-300">Машина недоступна. Отправка отключена.</p>
+        {:else if remote && connected && nodesReady && disablingVM}
+          <p class="mt-1 text-amber-300">Новые задания не запускаются. {node.vmError ? 'Повторите отключение в разделе «Машины».' : 'Ждём подтверждения отключения фоновой машины.'}</p>
+        {:else if remote && connected && nodesReady && node.parentNodeId && node.vmState === 'error'}
+          <p class="mt-1 text-amber-300">Повторите запуск фоновой машины в разделе «Машины».</p>
         {:else if remote && connected && nodesReady && !node.online}
           <p class="mt-1 text-amber-300">Задания запустятся автоматически, когда {node.name} подключится. До запуска их можно отменить.</p>
         {:else if remote && connected && nodesReady && !ready}
@@ -1844,7 +1850,7 @@
           {/each}
           {#if !clean && !waitingForMode && pending.waiting.length}
             {#key selected}
-              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && nodesReady && !!node} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
           {#if memoryDraft}

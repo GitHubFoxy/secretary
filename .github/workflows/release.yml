@@ -3,9 +3,9 @@ on:
   push:
     tags: ['v*']
 permissions:
-  contents: write
+  contents: read
 jobs:
-  release:
+  server:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -20,9 +20,82 @@ jobs:
       - run: |
           tar --exclude='server/test-fixtures' --exclude='server/*.test.ts' -czf secretary.tar.gz server web/dist secretary install.sh update.sh scripts
           sha256sum secretary.tar.gz > secretary.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-server
+          compression-level: 0
+          retention-days: 2
+          path: |
+            secretary.tar.gz
+            secretary.tar.gz.sha256
+            install.sh
+
+  desktop:
+    needs: server
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            file: Secretary.dmg
+          - os: windows-2022
+            file: Secretary-Setup.exe
+          - os: ubuntu-24.04
+            file: Secretary.AppImage
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/secretary-builder
+          key: desktop-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/package-lock.json') }}
+      - name: Package Secretary Node
+        working-directory: desktop
+        shell: bash
+        run: |
+          export ELECTRON_BUILDER_CACHE="$(node -p "require('path').join(require('os').homedir(), '.cache', 'secretary-builder')")"
+          bun test ../server/node-agent.test.ts -t 'Трей'
+          npm ci --no-audit --no-fund --ignore-scripts
+          npm run package
+          test -s "dist/${{ matrix.file }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.file }}
+          path: desktop/dist/${{ matrix.file }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  publish:
+    needs: [server, desktop]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - run: sha256sum Secretary-Setup.exe Secretary.dmg Secretary.AppImage > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
+          fail_on_unmatched_files: true
           files: |
             secretary.tar.gz
             secretary.tar.gz.sha256
             install.sh
+            Secretary-Setup.exe
+            Secretary.dmg
+            Secretary.AppImage
+            SHA256SUMS

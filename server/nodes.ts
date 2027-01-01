@@ -10,13 +10,14 @@ import { harnessTiming, type Turn, type TurnOptions } from './harness';
 
 type Socket = { send(data:string):number; close(code?:number):void };
 type Active = {
-  options: TurnOptions; seq:number; accepted:boolean; harness:string;
+  vm?:boolean; options: TurnOptions; seq:number; accepted:boolean; harness:string;
   steering: ReturnType<typeof remoteSteering>;
   finish(ok:boolean, error?:string):void;
 };
 type Link = {
   video?:ReturnType<typeof videoLink>;
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
+  vmState?:string; vmError?:string;
   macSession?:string;
   permission?:{id:string; owner:object; clientId:string; cancel:()=>void; finish:(access?:Access)=>void};
   last:number; ready:boolean; maxImages?:number; folders?:Map<string,(ok:boolean)=>void>;
@@ -82,6 +83,9 @@ export class Nodes {
     )`);
     if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
       db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
+    db.exec("CREATE TABLE IF NOT EXISTS background_vms(parent TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL)");
+    if (!db.query("SELECT 1 FROM pragma_table_info('background_vms') WHERE name='disabling'").get())
+      db.exec('ALTER TABLE background_vms ADD COLUMN disabling INTEGER NOT NULL DEFAULT 0');
     if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='desktop'").get())
       db.exec('ALTER TABLE nodes ADD COLUMN desktop INTEGER NOT NULL DEFAULT 0');
     db.exec('CREATE TABLE IF NOT EXISTS desktop_audit(node TEXT NOT NULL, at INTEGER NOT NULL, event TEXT NOT NULL)');
@@ -114,7 +118,40 @@ export class Nodes {
 
   private machines() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    return rows.map(row => ({...row, macSession:this.links.get(row.id)?.macSession, maxImages:this.links.get(row.id)?.maxImages, harnesses:JSON.parse(row.harnesses) as string[], online:!!this.links.get(row.id)?.ready}));
+    const vms = this.db.query('SELECT * FROM background_vms').all() as {parent:string,name:string,disabling:number}[];
+    return rows.flatMap(row => {
+      const link = this.links.get(row.id);
+      const vm = vms.find(v=>v.parent===row.id);
+      const vmState = vm?.disabling ? 'stopping' : link?.vmState;
+      const status = vmState ? {vmState, ...(link?.vmError ? {vmError:link.vmError} : {})} : {};
+      const parent = {...row, ...status, macSession:link?.macSession, maxImages:link?.maxImages, harnesses:JSON.parse(row.harnesses) as string[], online:!!link?.ready};
+      if (!vm) return [parent];
+      return [parent, {id:row.id+'/vm', name:vm.name, parentNodeId:row.id, home:'/workspace', platform:'linux',
+        harnesses:['codex'], maxImages:0, online:!!link?.ready && (vmState==='running' || vmState==='stopped'), ...status}];
+    });
+  }
+
+  configureVM(id:string, enabled:boolean) {
+    const link=this.links.get(id);
+    const parent=this.list().find(n=>n.id===id);
+    if (!link?.ready || !link.vmState || !parent) throw Error('Подключите совместимую Node с Codex');
+    if (link.vmState==='stopping' && (enabled || !link.vmError)) throw Error('Ждём подтверждения отключения фоновой машины');
+    if (['starting','checking'].includes(link.vmState) || [...link.active.values()].some(t=>t.vm)) throw Error('Дождитесь завершения задач фоновой машины');
+    const name=parent.name+' VM';
+    if (enabled && (this.list().some(n=>n.id!==id+'/vm' && n.name.toLowerCase()===name.toLowerCase()) ||
+      [...this.codes.values()].some(c=>c.expiresAt>Date.now() && c.name.toLowerCase()===name.toLowerCase())))
+      throw Error('Имя фоновой машины занято');
+    if (enabled) {
+      if (!['available','error'].includes(link.vmState)) throw Error('Фоновая работа уже включена');
+      this.db.query('INSERT INTO background_vms(parent,name) VALUES(?,?) ON CONFLICT(parent) DO NOTHING').run(id,name);
+    } else {
+      if (link.vmState==='available') return;
+      this.db.query('UPDATE background_vms SET disabling=1 WHERE parent=?').run(id);
+    }
+    link.vmState=enabled?'starting':'stopping';
+    link.vmError=undefined;
+    this.write(link,{type:'configureVM',enabled});
+    this.changed();
   }
 
   issue(name:string, mode?:unknown) {
@@ -146,6 +183,8 @@ export class Nodes {
 
   revoke(id:string) {
     if (typeof id !== 'string') throw new Error('Некорректный id Node');
+    const vm = this.db.query("DELETE FROM background_vms WHERE parent=? RETURNING parent").get(id);
+    if (vm) this.onRevoke?.(id+'/vm');
     const result = this.db.query("UPDATE nodes SET token_hash=NULL,revoked_name=name,name='revoked/'||id WHERE id=? AND token_hash IS NOT NULL").run(id);
     if (!result.changes) return;
     if(this.db.query('SELECT 1 FROM nodes WHERE id=? AND desktop=1').get(id))this.audit(id,'revoked');
@@ -215,6 +254,10 @@ export class Nodes {
   }
 
   async prepareFolder(id:string,folder:string,maxNew=4096) {
+    if (id.endsWith('/vm')) {
+      if (folder!=='/workspace' || !this.list().some(n=>n.id===id && n.online)) throw Error('Для VM нужна доступная машина и папка /workspace');
+      return;
+    }
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
     const pending=link.folders;
@@ -286,8 +329,34 @@ export class Nodes {
         if (msg.platform==='darwin' && msg.readVideo===true && videoEnabled(id))
           link.video=videoLink(frame=>this.write(link,frame));
         link.ready=true;
-        this.write(link,{type:'ready'});
+        const vm=msg.backgroundVM===true && msg.harnesses.includes('codex');
+        if (vm) {
+          const guest=this.db.query('SELECT disabling FROM background_vms WHERE parent=?').get(id) as {disabling:number}|null;
+          link.vmState=guest?.disabling?'stopping':guest?'checking':'available';
+        }
+        this.write(link,{type:'ready',...(vm?{backgroundVM:link.vmState==='checking'}:{})});
+        // ready запрещает запуски, но только configureVM запрашивает остановку и disabled.
+        if (link.vmState==='stopping') this.write(link,{type:'configureVM',enabled:false});
         this.changed(id);
+        return;
+      }
+      if (msg.type==='vmStatus' && link.vmState) {
+        if (link.vmState==='available') return;
+        if (link.vmState==='stopping') {
+          if (msg.state==='disabled') {
+            this.db.query('DELETE FROM background_vms WHERE parent=?').run(id);
+            link.vmState='available';
+            link.vmError=undefined;
+          } else if (msg.state==='error') {
+            link.vmError=typeof msg.error==='string' && msg.error ? msg.error.slice(0,400) : 'Не удалось отключить фоновую машину';
+          } else return;
+          this.changed();
+          return;
+        }
+        if (!['starting','running','stopped','error'].includes(msg.state)) return this.close(link);
+        link.vmState=msg.state;
+        link.vmError=typeof msg.error==='string'?msg.error.slice(0,400):undefined;
+        this.changed(msg.state==='running' || msg.state==='stopped' ? id+'/vm':undefined);
         return;
       }
       if (msg.type==='macAccess') {
@@ -353,10 +422,11 @@ export class Nodes {
 
   turn(nodeId:string,sessionId:number,harness:string):Turn {
     return (o,text,images)=>new Promise<boolean>((resolve,reject)=>{
-      const link=this.links.get(nodeId);
+      const vm=nodeId.endsWith('/vm');
+      const link=this.links.get(vm?nodeId.slice(0,-3):nodeId);
       const node=this.list().find(n=>n.id===nodeId);
-      if (!link?.ready || !node?.harnesses.includes(harness)) throw new Error('Машина или агент недоступны');
-      const error = nodeImageError(link.maxImages, images.length);
+      if (!link?.ready || !node?.harnesses.includes(harness) || (vm && (!node.online || o.folder!=='/workspace'))) throw new Error('Машина или агент недоступны');
+      const error = nodeImageError(node.maxImages, images.length);
       if (error) throw new Error(error);
       if ((images.length && o.compact) || o.secretary || !validNodeFolder(o.folder,node.platform)) throw new Error('Недопустимый удалённый ход');
       if (o.stop.aborted || o.interrupt.aborted) return resolve(false);
@@ -374,7 +444,7 @@ export class Nodes {
       const stop=()=>cancel('stop');
       const interrupt=()=>cancel('interrupt');
       o.onDispatching();
-      link.active.set(turnId,{steering,seq:0,accepted:false,harness,options:o,finish(ok,error){
+      link.active.set(turnId,{vm,steering,seq:0,accepted:false,harness,options:o,finish(ok,error){
         clearTimeout(deadline);
         link.active.delete(turnId);
         steering.close();
@@ -385,7 +455,7 @@ export class Nodes {
       }});
       o.stop.addEventListener('abort',stop);
       o.interrupt.addEventListener('abort',interrupt);
-      this.write(link,{type:'start',...(pictures.length ? {images:pictures}:{}),preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
+      this.write(link,{type:'start',...(vm?{vm:true}:{}),...(pictures.length ? {images:pictures}:{}),preview:!!o.onPreview,steer:!!o.onSteer,turnId,sessionId,harness,text,
         options:{folder,model,reasoning,resumeId,compact,mcpRole,systemPrompt},mcp:mcpRole==='specialist' && !!o.mcpUrl});
     });
   }

@@ -177,6 +177,8 @@ function ownerKnowledge(cmd:any) {
   return db.transaction(()=>knowledgeAccess(sessions,cmd))();
 }
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  enableVM: cmd => nodes.configureVM(cmd.nodeId,true),
+  disableVM: cmd => nodes.configureVM(cmd.nodeId,false),
   macPermissions: (cmd,send) => nodes.macPermissions(cmd.nodeId, cmd.session, cmd.action, send, cmd.requestId),
   cancelMacPermissions: (cmd,send) => {
     if (typeof cmd.target==='string') nodes.cancelPermissions(send,cmd.target);

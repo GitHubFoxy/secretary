@@ -6,13 +6,14 @@ import type { Steer, Turn, TurnOptions } from './harness';
 import { nodeProxy, type McpResult } from './node-proxy';
 
 type Start = {
-  type: 'start'; images?:unknown; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean; preview?: boolean;
+  type: 'start'; vm?:boolean; images?:unknown; turnId: string; sessionId: number; harness: Harness; text: string; mcp: boolean; steer?: boolean; preview?: boolean;
   options: Pick<TurnOptions, 'folder' | 'model' | 'reasoning' | 'resumeId' | 'compact' | 'mcpRole' | 'systemPrompt'>;
 };
 type Steering = { type: 'steer'; turnId: string; messageId: string; generation: number; text: string };
 type Command = Steering | Start | McpResult | { type: 'stop' | 'interrupt'; turnId: string };
 
-export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id: string) => boolean, send: (frame: object) => void) {
+export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id: string) => boolean, send: (frame: object) => void,
+  vm?:()=>import('./vm').BackgroundVM | undefined) {
   const active = new Map<string, {
     sessionId: number; stop: AbortController; interrupt: AbortController;
     steer(frame: Steering): Promise<void>;
@@ -69,14 +70,15 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
         const execute = Object.hasOwn(executors, harness) && executors[harness];
         if (!execute) throw new Error('Harness недоступен на Node');
         const { folder, model, reasoning, resumeId, compact, mcpRole, systemPrompt } = options;
-        if (!validNodeFolder(folder, process.platform)) throw new Error('Неверный путь на Node');
+        if (frame.vm ? (folder!=='/workspace' || harness!=='codex') : !validNodeFolder(folder, process.platform)) throw new Error('Неверный путь на Node');
         if (frame.mcp === true && mcpRole !== 'worker') {
           proxy = nodeProxy(turnId, send);
           active.get(turnId)!.proxy = proxy;
         }
-        ok = await execute({
-          folder: hostPath(folder), model, reasoning, resumeId, compact, systemPrompt,
-          mcpRole, mcpRoot: secretaryFolder, mcpUrl: proxy?.mcpUrl, mcpToken: proxy?.mcpToken,
+        const invoke = (vmExec?:import('./vm').Provider['exec'])=>execute({
+          folder: vmExec ? secretaryFolder : hostPath(folder), model, reasoning, resumeId, compact, vmExec,
+          systemPrompt:vmExec ? [systemPrompt,'Рабочая машина — фоновая Linux VM. Любые команды и проверку файлов выполняй ТОЛЬКО через vm_exec. Каталог /workspace. Основной компьютер не является целью.'].join('\n') : systemPrompt,
+          mcpRole, mcpRoot: vmExec ? undefined : secretaryFolder, mcpUrl: proxy?.mcpUrl, mcpToken: proxy?.mcpToken,
           stop: stop.signal, interrupt: interrupt.signal,
           onDispatching() {}, // Host records dispatch before sending start.
           onSteer: frame.steer === true ? publish : undefined,
@@ -93,6 +95,11 @@ export function nodeTurns(executors: Partial<Record<Harness, Turn>>, claim: (id:
             if (event) emit({ type: 'event', event });
           },
         }, text, images);
+        if (frame.vm) {
+          const machine=vm?.();
+          if (!machine) throw Error('Фоновая машина отключена');
+          ok=await machine.use(invoke);
+        } else ok=await invoke();
       } catch (cause) {
         error = cause instanceof Error ? cause.message : String(cause);
       } finally {
