@@ -156,7 +156,7 @@ function outputChunks(stream: ReadableStream<Uint8Array>, signal?: AbortSignal) 
 
 async function* readUntilClosed(stream: ReadableStream<Uint8Array>, signal: AbortSignal) {
   const reader = stream.getReader();
-  const cancel = () => { void reader.cancel().catch(error => console.error('CLI pipe cancellation', error)); };
+  const cancel = () => reader.releaseLock();
   onAbort(signal, cancel);
   try {
     while (true) {
@@ -164,6 +164,9 @@ async function* readUntilClosed(stream: ReadableStream<Uint8Array>, signal: Abor
       if (chunk.done) return;
       yield chunk.value;
     }
+  } catch (error) {
+    // releaseLock rejects a pending read without cancelling the underlying pipe.
+    if (!signal.aborted) throw error;
   } finally {
     signal.removeEventListener('abort', cancel);
     reader.releaseLock();

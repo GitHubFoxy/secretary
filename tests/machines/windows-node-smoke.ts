@@ -258,6 +258,7 @@ async function inheritedPipes(home:string) {
         process.exit(0);
       }
       fs.appendFileSync('heartbeat','.');
+      if (fs.existsSync('probe')) fs.writeFileSync('alive','yes');
     },50);
     setTimeout(()=>process.exit(1),12000);
   `);
@@ -285,10 +286,9 @@ async function inheritedPipes(home:string) {
     assert.equal(await Promise.race([ready.promise,limit.promise]),'turn/completed');
     await Promise.race([run.close(true).then(()=>done),limit.promise]);
     assert.equal(run.child.exitCode,0);
-    const beats = ()=>readFileSync(join(home,'heartbeat')).length;
-    const before = beats();
-    for (let i=0; i<40 && beats()===before; i++) await Bun.sleep(50);
-    console.log({cliExited:true, rpcClosed:true, bunDescendantAlive:beats()>before});
+    await Bun.write(join(home,'probe'),'check');
+    for (let i=0; i<40 && !existsSync(join(home,'alive')); i++) await Bun.sleep(50);
+    console.log({cliExited:true, rpcClosed:true, bunDescendantAlive:existsSync(join(home,'alive'))});
   } finally {
     clearTimeout(timer);
     await Bun.write(join(home,'release-child'),'');
@@ -321,12 +321,13 @@ async function inheritedPipes(home:string) {
     for (let i=0; i<80 && !existsSync(file('cli-exit')); i++) await Bun.sleep(50);
     assert.equal(readFileSync(file('cli-exit'),'utf8'),'0');
     assert.equal(await Promise.race([completed.promise,Bun.sleep(1000)]),'turn/completed');
+    console.log({preAbort:readdirSync(isolated), observerExit:observer.exitCode});
     exited.abort();
     assert(await Promise.race([rpc.done,Bun.sleep(1500)]),'reader waited for descendant EOF');
-    const size = ()=>readFileSync(file('heartbeat')).length;
-    const before = size();
-    for (let i=0; i<40 && size()===before; i++) await Bun.sleep(50);
-    assert(size()>before,'descendant stopped');
+    await Bun.write(file('probe'),'check');
+    for (let i=0; i<40 && !existsSync(file('alive')); i++) await Bun.sleep(50);
+    console.log({postAbort:readdirSync(isolated), observerExit:observer.exitCode});
+    assert(existsSync(file('alive')),'descendant stopped');
     assert(!existsSync(file('pipe-ended')),'stdout was not inherited');
     console.log({cliExited:true, rpcClosed:true, inheritedPipeOpen:true, descendantAliveAfterFinish:true});
   } finally {
