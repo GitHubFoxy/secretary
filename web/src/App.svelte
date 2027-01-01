@@ -1327,11 +1327,11 @@
   function saveSettings({harness, model, reasoning}) { command({type:'settings', id:selected, harness, model, reasoning}); settingsOpen = false; }
   function stop() { command({type:'stop', id:selected}); }
   async function interrupt() {
-    stopSpeech();
-    if (!current?.status || current.status !== 'running' || !connected || interruptStates[selected]?.pending) return;
-    const id = selected, requestId = crypto.randomUUID();
-    interruptFeedback.start(id, requestId);
-    try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
+    if (current?.id !== selected || current?.status !== 'running' || !current.interruptTarget || !connected) return;
+    const id = selected, requestId = crypto.randomUUID(), interruptTarget = current.interruptTarget;
+    if (!interruptFeedback.start(id, requestId)) return;
+    speech.stop();
+    try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId, interruptTarget})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
   let edits = new Map(), drawerError = '';
@@ -1899,7 +1899,7 @@
           {#if connected && phone.host && offerMenu(message.trim(), phone, phone.busy || recordingActive)}
             <button class="min-h-11 w-full rounded-xl bg-teal-400/10 px-3 text-sm text-teal-200" onclick={openPhone}>Открыть Rostic’s на телефоне после подтверждения →</button>
           {/if}
-          <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {nodeImageLimit} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {nodeImageLimit} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} interruptTarget={current?.interruptTarget} stopDisabled={!connected || !current?.interruptTarget || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

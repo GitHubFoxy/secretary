@@ -371,7 +371,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
   interrupt: cmd => {
-    const accepted = sessions.get(cmd.id).interrupt(cmd.requestId);
+    if (typeof cmd.interruptTarget !== 'string') throw Error('Обновите страницу для остановки текущего хода.');
+    const accepted = sessions.get(cmd.id).interrupt(cmd.requestId, cmd.interruptTarget);
     if (accepted) stopSpeech();
     return {accepted};
   },
