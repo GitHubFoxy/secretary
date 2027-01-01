@@ -6,7 +6,7 @@
   let type = $state('all'), session = $state('all');
   let filtered = $derived(rows.filter(row => (type === 'all' || (type === 'repeat') === (row.cron !== null)) && (session === 'all' || String(row.session_id) === session)));
   let sessionIds = $derived([...new Set(rows.map(row => row.session_id))]);
-  function name(id) { const s = sessions.find(s => s.id === id); return s?.secretary ? 'Secretary Agent' : s?.name || `Session #${id}`; }
+  function name(id) { const s = sessions.find(s => s.id === id); return s?.secretary ? 'Secretary Agent' : s?.name || `Сессия #${id}`; }
   function date(value) { return value == null ? '—' : new Intl.DateTimeFormat('ru-RU', {dateStyle:'medium', timeStyle:'short', timeZone:zone}).format(value); }
   function description(row) {
     if (!row.cron) return `Разовый запуск · ${date(row.next_run ?? row.last_run)}`;
@@ -31,7 +31,7 @@
     <div class="mx-auto max-w-3xl">
       <GeoCards all />
       <h2 class="mt-4 text-sm font-medium text-neutral-300">По времени</h2>
-      <p class="mt-2 text-sm text-neutral-400">Все расписания на Host.{#if zone} Часовой пояс Host: {zone}.{/if}</p>
+      <p class="mt-2 text-sm text-neutral-400">Все расписания на сервере.{#if zone} Часовой пояс сервера: {zone}.{/if}</p>
       {#if loading}
         <p class="mt-6 text-sm text-neutral-400" role="status">Загрузка расписаний…</p>
       {:else if error}
@@ -40,7 +40,7 @@
       {:else}
         <div class="my-5 flex flex-wrap gap-2">
           <select aria-label="Тип расписания" bind:value={type} class="max-w-full rounded-lg border border-neutral-700 bg-neutral-900 p-2 text-sm"><option value="all">Все типы</option><option value="repeat">Повтор</option><option value="once">Разовый</option></select>
-          <select aria-label="Session" bind:value={session} class="max-w-full rounded-lg border border-neutral-700 bg-neutral-900 p-2 text-sm"><option value="all">Все Session</option>{#each sessionIds as id}<option value={String(id)}>{name(id)}</option>{/each}</select>
+          <select aria-label="Сессия" bind:value={session} class="max-w-full rounded-lg border border-neutral-700 bg-neutral-900 p-2 text-sm"><option value="all">Все сессии</option>{#each sessionIds as id}<option value={String(id)}>{name(id)}</option>{/each}</select>
         </div>
         {#if !filtered.length}
           <p class="rounded-xl border border-neutral-800 p-8 text-center text-sm text-neutral-400">{rows.length ? 'Расписаний по выбранным фильтрам нет.' : 'Сохранённых расписаний пока нет.'}</p>
@@ -49,7 +49,7 @@
             {#each filtered as row (row.id)}
               <details class="p-4">
                 <summary class="cursor-pointer list-none"><span class="block whitespace-pre-wrap break-words font-medium text-neutral-100">{row.text}</span><span class="mt-2 block break-words text-xs text-neutral-400">{name(row.session_id)} · {description(row)}</span><span class="mt-2 block text-xs text-neutral-300">Следующий: {date(row.next_run)}</span></summary>
-                <dl class="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-2 border-t border-neutral-800 pt-3 text-sm"><dt class="text-neutral-500">Session</dt><dd class="break-words">{name(row.session_id)}</dd><dt class="text-neutral-500">Расписание</dt><dd class="break-words">{description(row)}</dd><dt class="text-neutral-500">Исходный cron</dt><dd class="break-all">{row.cron ?? '—'}</dd><dt class="text-neutral-500">Следующий</dt><dd>{date(row.next_run)}</dd><dt class="text-neutral-500">Последний</dt><dd>{date(row.last_run)}</dd></dl>
+                <dl class="mt-4 grid grid-cols-[110px_minmax(0,1fr)] gap-2 border-t border-neutral-800 pt-3 text-sm"><dt class="text-neutral-500">Сессия</dt><dd class="break-words">{name(row.session_id)}</dd><dt class="text-neutral-500">Расписание</dt><dd class="break-words">{description(row)}</dd><dt class="text-neutral-500">Исходный cron</dt><dd class="break-all">{row.cron ?? '—'}</dd><dt class="text-neutral-500">Следующий</dt><dd>{date(row.next_run)}</dd><dt class="text-neutral-500">Последний</dt><dd>{date(row.last_run)}</dd></dl>
               </details>
             {/each}
           </div>

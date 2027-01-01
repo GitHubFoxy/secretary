@@ -361,6 +361,12 @@ test('Node Codex: фото только в своём ходе, без копи�
   const run=nodes.turn(id,2,'codex');
   await expect(run(opts,'x',[image])).rejects.toThrow();
   nodes.disconnect(id,old.socket);
+
+  nodes.connect(id,old.socket);
+  nodes.receive(id,old.socket,JSON.stringify({type:'hello',platform:'linux',home:'/home/demo',harnesses:['codex'],codexImages:true}));
+  expect(nodes.list()[0].maxImages).toBe(4);
+  for (const count of [5,20,21]) await expect(run(opts,'замена Node',Array(count).fill(image))).rejects.toThrow('4');
+  nodes.disconnect(id,old.socket);
   const socket={send(data:string){
     const frame=JSON.parse(data);
     if(frame.type==='start'){turns.receive(frame);turns.receive(frame)}
@@ -374,17 +380,168 @@ test('Node Codex: фото только в своём ходе, без копи�
     return true;
   }},key=>{if(seen.has(key))return false;seen.add(key);return true},frame=>nodes.receive(id,socket,JSON.stringify(frame)));
   nodes.connect(id,socket);
-  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true}));
+  nodes.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/demo',harnesses:['codex'],codexImages:true,maxImages:20}));
   try {
-    expect(nodes.canSendImages(id)).toBe(true);
-    for(const bad of [Array(5).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
+    expect(nodes.list()[0].maxImages).toBe(20);
+    for(const bad of [Array(21).fill(image),[{...image,data:'AA=='}],[{...image,originalId:crypto.randomUUID()}],[{...image,video:{seconds:2,time:0}}]])
       await expect(run(opts,'bad',bad)).rejects.toThrow();
-    expect(await run(opts,'снимки',[image,image])).toBe(true);
+    const photos=Array.from({length:20},(_,i)=>({...image,data:Buffer.from([137,80,78,71,13,10,26,10,i]).toString('base64')}));
+    expect(await run(opts,'пять',photos.slice(0,5))).toBe(true);
+    expect(await run(opts,'снимки',photos)).toBe(true);
     expect(await nodes.turn(id,3,'codex')(opts,'текст',[])).toBe(true);
-    expect(calls).toEqual([{text:'снимки',images:[image,image]},{text:'текст',images:[]}]);
+    expect(calls).toEqual([{text:'пять',images:photos.slice(0,5)},{text:'снимки',images:photos},{text:'текст',images:[]}]);
     expect(events[0]).toBe('accepted');
     expect(events[1].params.turn).toEqual({status:'completed',items:[]});
-    expect(JSON.stringify(events)).not.toContain(image.data);
+    expect(JSON.stringify(events)).not.toContain(photos[0].data);
   } finally {nodes.disconnect(id,socket);await turns.shutdown()}
-  expect(nodes.canSendImages(id)).toBe(false);
+  expect(nodes.list()[0].maxImages).toBeUndefined();
+});
+
+test('Mac permissions bound to capable link and a single request',async()=>{
+  const {nodes,add,connect}=fixture();
+  const {id}=await add('Mac');
+  const peer={};
+  const request=(session:string, action:string)=>nodes.macPermissions(id,session,action,peer,'test');
+  const old=connect(id,'darwin','/Users/demo');
+  await expect(request('','check')).rejects.toThrow();
+  nodes.disconnect(id,old.socket);
+  const frames:any[]=[];
+  const socket={send(raw:string){frames.push(JSON.parse(raw));return raw.length},close(){}};
+  const send=(value:object)=>nodes.receive(id,socket,JSON.stringify(value));
+  nodes.connect(id,socket);
+  send({type:'hello',platform:'darwin',macPermissions:true,home:'/Users/demo',harnesses:[]});
+  const session=nodes.list()[0].macSession!;
+  await expect(request('other','next')).rejects.toThrow();
+  await expect(request(session,'shell')).rejects.toThrow();
+  const pending=request(session,'check');
+  const {requestId}=frames.at(-1);
+  send({type:'macAccess',requestId:'old',access:{accessibility:true,screen:true}});
+  await expect(request(session,'next')).rejects.toThrow();
+  send({type:'macAccess',requestId,access:{accessibility:true,screen:false,extra:'ignored'}});
+  expect(await pending).toEqual({accessibility:true,screen:false});
+  const stopped=request(session,'next');
+  const sent=frames.at(-1);
+  nodes.cancelPermissions({},'test');
+  nodes.cancelPermissions(peer,'other');
+  expect(frames.at(-1)).toBe(sent);
+  nodes.cancelPermissions(peer,'test');
+  expect(frames.at(-1)).toEqual({type:'cancelMacPermissions',requestId:sent.requestId});
+  await expect(stopped).rejects.toThrow();
+  const next=request(session,'next');
+  send({type:'macAccess',requestId:sent.requestId,access:{accessibility:true,screen:true}});
+  nodes.revoke(id);
+  await expect(next).rejects.toThrow();
+});
+
+test('VM привязана к родителю, спит без потери маршрута и возобновляется по заданию', async()=>{
+  const {nodes,add,db}=fixture();
+  const {id}=await add('MacBook');
+  const frames:any[]=[];
+  const socket={send(data:string){frames.push(JSON.parse(data));return data.length},close(){}};
+  const send=(message:object)=>nodes.receive(id,socket,JSON.stringify(message));
+  const connect=()=>{
+    nodes.connect(id,socket);
+    send({type:'hello',platform:'darwin',home:'/Users/me',harnesses:['codex'],
+      backgroundVM:true,macPermissions:true,codexImages:true,maxImages:20});
+  };
+  connect();
+  expect(nodes.list()[0]).toMatchObject({vmState:'available',maxImages:20});
+  const macSession=nodes.list()[0].macSession;
+  expect(macSession).toBeTruthy();
+  nodes.configureVM(id,true);
+  expect(frames.at(-1)).toMatchObject({type:'configureVM',enabled:true});
+  const guest=nodes.list()[1];
+  expect(guest).toMatchObject({parentNodeId:id,name:'MacBook VM',home:'/workspace',platform:'linux',maxImages:0});
+  expect(guest.macSession).toBeUndefined();
+  expect(()=>nodes.issue('MacBook VM')).toThrow();
+  expect(()=>nodes.configureVM(guest.id,true)).toThrow();
+  send({type:'vmStatus',state:'running'});
+  nodes.disconnect(id,socket);
+  expect(nodes.list()[1].online).toBe(false);
+  connect();
+  expect(frames.at(-1)).toMatchObject({type:'ready',backgroundVM:true});
+  expect(nodes.list()[0].macSession).not.toBe(macSession);
+  expect(nodes.list()[1].online).toBe(false);
+  send({type:'vmStatus',state:'stopped'});
+  expect(nodes.list()[1]).toMatchObject({id:guest.id,online:true,vmState:'stopped'});
+  await nodes.prepareFolder(guest.id,'/workspace');
+  await expect(nodes.prepareFolder(guest.id,'/Users/me')).rejects.toThrow();
+  const turn=nodes.turn(guest.id,9,'codex')({
+    folder:'/workspace',model:'test',reasoning:null,resumeId:null,
+    interrupt:new AbortController().signal,stop:new AbortController().signal,
+    onAccepted(){},onDispatching(){},onSessionId(){},onEvent(){}
+  },'ps',[]);
+  const start=frames.at(-1);
+  expect(start).toMatchObject({type:'start',vm:true,text:'ps'});
+  expect(()=>nodes.configureVM(id,false)).toThrow();
+  send({type:'accepted',turnId:start.turnId,seq:1});
+  send({type:'finish',turnId:start.turnId,seq:2,ok:true});
+  expect(await turn).toBe(true);
+  nodes.configureVM(id,false);
+  send({type:'vmStatus',state:'error',error:'stop failed'});
+  send({type:'vmStatus',state:'running'});
+  expect(nodes.list()[1]).toMatchObject({online:false,vmState:'stopping',vmError:'stop failed'});
+  expect(nodes.list()[0]).toMatchObject({online:true,maxImages:20,macSession:expect.any(String)});
+  expect(()=>nodes.configureVM(id,true)).toThrow('отключения');
+  nodes.configureVM(id,false);
+  send({type:'vmStatus',state:'stopped'});
+  expect(nodes.list()[1].vmState).toBe('stopping');
+  send({type:'vmStatus',state:'disabled'});
+  expect(nodes.list()).toHaveLength(1);
+  nodes.configureVM(id,true);
+  expect(nodes.list()[1].id).toBe(guest.id);
+  nodes.revoke(id);
+  expect(nodes.list()).toHaveLength(0);
+  db.close();
+});
+
+test('разрыв до disabled: после переподключения и перезапуска Host повторяет отключение и блокирует VM', async()=>{
+  const {db,add,nodes}=fixture();
+  const {id}=await add('Mac');
+  const guest=id+'/vm';
+  const connect=(host:Nodes)=>{
+    const frames:any[]=[];
+    const socket={send(data:string){frames.push(JSON.parse(data));return data.length},close(){}};
+    const send=(state:string)=>host.receive(id,socket,JSON.stringify({type:'vmStatus',state}));
+    host.connect(id,socket);
+    host.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/me',harnesses:['codex'],backgroundVM:true}));
+    return {frames,send,close:()=>host.disconnect(id,socket)};
+  };
+  const initial=connect(nodes);
+  nodes.configureVM(id,true);
+  initial.send('running');
+  nodes.configureVM(id,false);
+  initial.send('stopped');
+  initial.close();
+
+  for (const restart of [false,true]) {
+    const host=restart ? new Nodes(db,()=>{}) : nodes;
+    expect(host.list()[1]).toMatchObject({id:guest,vmState:'stopping',online:false});
+    const link=connect(host);
+    try {
+      expect(link.frames).toEqual([{type:'ready',backgroundVM:false},{type:'configureVM',enabled:false}]);
+      initial.send('disabled');
+      for (const state of ['running','stopped']) {
+        link.send(state);
+        expect(host.list()[1]).toMatchObject({vmState:'stopping',online:false});
+      }
+      expect(host.list()[0]).toMatchObject({online:true,vmState:'stopping'});
+      expect(()=>host.configureVM(id,true)).toThrow('отключения');
+      await expect(host.prepareFolder(guest,'/workspace')).rejects.toThrow();
+      await expect(host.turn(guest,9,'codex')({
+        folder:'/workspace',model:'test',reasoning:null,resumeId:null,
+        interrupt:new AbortController().signal,stop:new AbortController().signal,
+        onAccepted(){},onDispatching(){},onSessionId(){},onEvent(){}
+      },'ps',[])).rejects.toThrow('недоступны');
+      expect(link.frames.some(frame=>frame.type==='start')).toBe(false);
+      if (restart) link.send('disabled');
+    } finally { link.close(); }
+  }
+  const restored=new Nodes(db,()=>{});
+  const final=connect(restored);
+  try {
+    expect(final.frames).toEqual([{type:'ready',backgroundVM:false}]);
+    expect(restored.list()).toHaveLength(1);
+    expect(restored.list()[0].vmState).toBe('available');
+  } finally { final.close(); db.close(); }
 });

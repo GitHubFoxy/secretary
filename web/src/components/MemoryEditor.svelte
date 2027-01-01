@@ -2,7 +2,7 @@
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
-  let { onback, oncopy, destination, dirty = $bindable(false) } = $props();
+  let { connected, onback, oncopy, destination, dirty = $bindable(false) } = $props();
   let editor = $state();
   // В textarea перенос CRLF занимает одну позицию, в исходном файле — две.
   function fileOffset(offset) {
@@ -28,21 +28,48 @@
   let status = $state(''), busy = $state(false);
   $effect(() => { dirty = !!name && text !== saved; });
   const url = (file) => `/settings/memory?name=${encodeURIComponent(file)}`;
-  async function list() {
-    try {
-      const response = await hostFetch('/settings/memory');
-      if (!response.ok) throw new Error(await response.text());
-      files = await response.json(); status = '';
-    } catch (err) { status = `Не удалось загрузить: ${err.message || err}`; }
+  // null — чтение завершено, пустая строка — нужен список файлов.
+  let pending = $state(''), failed = $state(null);
+  $effect(() => {
+    const file = pending;
+    if (file === null) return;
+    if (!connected) {
+      status = 'Нет связи. Загрузка продолжится после подключения.';
+      return;
+    }
+    const controller = new AbortController();
+    read(file, controller.signal);
+    return () => controller.abort();
+  });
+
+  async function read(file, cancelled) {
+    status = 'Загрузка…';
+    failed = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const signal = AbortSignal.any([cancelled, AbortSignal.timeout(15000)]);
+      try {
+        const response = await hostFetch(file ? url(file) : '/settings/memory', { signal });
+        if (!response.ok) throw new Error(await response.text());
+        const data = await response.json();
+        if (cancelled.aborted) return;
+        if (file) {
+          name = file;
+          text = saved = data.text;
+          version = data.version;
+        } else files = data;
+        status = '';
+        break;
+      } catch (err) {
+        if (cancelled.aborted || !connected) return;
+        const network = signal.aborted || err instanceof TypeError;
+        if (network && !attempt) continue;
+        failed = file;
+        status = network ? 'Не удалось загрузить файлы памяти. Проверьте соединение.' : err.message;
+      }
+    }
+    pending = null;
   }
-  async function open(file) {
-    try {
-      const response = await hostFetch(url(file));
-      if (!response.ok) throw new Error(await response.text());
-      const data = await response.json();
-      name = file; text = saved = data.text; version = data.version; status = '';
-    } catch (err) { status = `Не удалось открыть: ${err.message || err}`; }
-  }
+
   async function save() {
     busy = true;
     try {
@@ -59,15 +86,14 @@
     try {
       const response = await hostFetch(url(name), { method: 'DELETE', body: JSON.stringify({ version }) });
       if (!response.ok) throw new Error(await response.text());
-      name = ''; dirty = false; await list();
+      name = ''; dirty = false; pending = '';
     } catch (err) { status = `Не удалось удалить: ${err.message || err}`; }
     finally { busy = false; }
   }
   function back() {
     if (dirty && !confirm('Выйти без сохранения?')) return;
-    if (name) { name = ''; dirty = false; list(); } else onback();
+    if (name) { name = ''; dirty = false; pending = ''; } else onback();
   }
-  list();
 </script>
 
 <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
@@ -89,12 +115,15 @@
       <button class="self-start text-sm text-red-400" disabled={busy} onclick={remove}>Удалить файл</button>
     {:else}
       <p class="text-xs text-neutral-500">Файлы памяти агентов на Host.</p>
-      {#each files as file}
-        <button class="rounded-xl border border-neutral-800 px-3 py-3 text-left text-sm hover:bg-neutral-800/60" onclick={() => open(file)}>{file}</button>
-      {:else}
-        <p class="text-sm text-neutral-500">Пока нет файлов памяти.</p>
-      {/each}
+      {#if pending === null && failed !== ''}
+        {#each files as file}
+          <button class="rounded-xl border border-neutral-800 px-3 py-3 text-left text-sm hover:bg-neutral-800/60" onclick={() => pending = file}>{file}</button>
+        {:else}
+          <p class="text-sm text-neutral-500">Пока нет файлов памяти.</p>
+        {/each}
+      {/if}
     {/if}
+    {#if failed !== null && pending === null}<button class="btn-ghost" onclick={() => pending = failed}>Обновить</button>{/if}
     {#if status}<p role="status" class="text-xs text-neutral-500">{status}</p>{/if}
   </div>
 </div>

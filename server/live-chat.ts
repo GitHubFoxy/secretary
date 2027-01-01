@@ -1,7 +1,7 @@
 import { awaitingGeoReply } from './geo';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { isSpecialist, SECRETARY_ID } from './session';
+import { isSpecialist, SECRETARY_ID } from './session-id';
 import type { Sessions } from './sessions';
 import { VoiceContext } from './voice-context';
 
@@ -43,11 +43,11 @@ export class LiveChat {
     bytes[8] = (bytes[8] & 63) | 128;
     const clientId = bytes.subarray(0,16).toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})/,'$1-$2-$3-$4-');
     if (thread !== SECRETARY_ID && 'sendToSpecialist' in this.sessions && typeof this.sessions.sendToSpecialist === 'function') {
-      this.sessions.sendToSpecialist(thread, text, {clientMessageId:clientId});
+      this.sessions.sendToSpecialist(thread, text, {clientMessageId:clientId, dictation:true});
     } else {
       const target = this.sessions.get(thread);
       if ('node_id' in target.info && target.info.node_id) throw new Error('Маршрут к машине недоступен');
-      target.send(text, [], false, false, undefined, [], clientId, undefined, false, thread === SECRETARY_ID ? 'dictation' : false);
+      target.send(text, [], false, false, undefined, [], clientId, undefined, false, 'dictation');
     }
     if (thread === SECRETARY_ID && this.db.query('SELECT 1 FROM geo_requests WHERE source=?').get(clientId))
       return 'Ответ на запрос о напоминании сохранён в чате.';

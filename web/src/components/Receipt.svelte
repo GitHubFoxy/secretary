@@ -8,12 +8,12 @@
 </script>
 
 <div class="flex w-fit items-center">
-  <button type="button" class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md px-1 text-[11px] tabular-nums text-neutral-400 hover:bg-white/10"
+  <button type="button" class="inline-flex min-h-8 min-w-14 cursor-pointer items-center justify-center gap-0.5 rounded-md px-1 text-[10px] tabular-nums text-neutral-400 hover:bg-white/10"
     aria-expanded={expanded} aria-label={[status.label, exact].filter(Boolean).join(' · ')} onclick={() => expanded = !expanded}>
     {#if status.time != null}
       <time datetime={new Date(status.time).toISOString()}>{new Date(status.time).toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit'})}</time>
     {/if}
-    <svg aria-hidden="true" width="18" height="14" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class:text-sky-400={status.confirmed}>
+    <svg aria-hidden="true" width="14" height="11" viewBox="0 0 20 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" class:text-sky-400={status.confirmed}>
       {#if status.confirmed}
         <path d="M1 7l4 4 8-9M9 10l1 1 8-9" />
       {:else}

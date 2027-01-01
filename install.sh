@@ -109,6 +109,9 @@ Environment=PATH=%h/.secretary/bun/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bi
 ExecStart=%h/.secretary/bun/bin/bun index.ts
 Restart=on-failure
 KillMode=control-group
+Delegate=cpu memory pids
+DelegateSubgroup=control
+OOMPolicy=continue
 [Install]
 WantedBy=default.target
 UNIT

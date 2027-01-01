@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secretary Connect</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171e;color:#f7fbff;font:16px/1.45 system-ui}main{max-width:460px;margin:auto;padding:28px 20px}
+header{display:flex;align-items:center;gap:12px;font-weight:600}svg{width:37px;height:37px}small{color:#91d6c6;font-size:12px;letter-spacing:1px}
+article{border-radius:24px;padding:20px;margin:32px 0 16px;background:#1a2631;border:1px solid #314451}h1{font-size:25px;line-height:1.2;margin:14px 0 22px}
+p{color:#bed0db;margin:0 0 12px}strong{display:block;color:white}button{background:#96e6d1;color:#10271f;border:0;border-radius:14px;width:100%;padding:14px;font:600 16px system-ui}
+button:disabled{opacity:.5}#replay{margin-top:10px;background:#263743;color:#e5f4ff}#result{color:#9fe9d5;min-height:48px}footer{margin-top:22px;font-size:13px;color:#99adbb}
+</style>
+<main>
+<header><svg viewBox="0 0 40 40" fill="none" stroke="#96e6d1" stroke-width="2.6"><rect x="3" y="6" width="21" height="21" rx="8"/><rect x="15" y="14" width="21" height="21" rx="8"/></svg>Secretary Connect</header>
+<article><small>ЛОКАЛЬНЫЙ СТЕНД</small><h1 id="title">Запрос подтверждения</h1>
+<p>Адрес<strong id="origin"></strong></p><p>Устройство<strong id="device"></strong></p>
+</article>
+<p id="result" role="status">Подтвердите только свой запрос.</p>
+<button id="approve" disabled>Подтвердить</button>
+<button id="replay" hidden>Проверить повтор</button>
+<footer>Android проверяет отпечаток или код блокировки. Сервер получает только подтверждение с подписью.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const send = async (path, body = {}) => {
+  const response = await fetch('/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if (!response.ok) throw Error();
+  return response.json();
+};
+let request, last;
+async function next() {
+  request = await send('request');
+  el('title').textContent = request.action==='bind' ? 'Привязка телефона' : 'Вход с другого устройства';
+  el('origin').textContent = request.origin;
+  el('device').textContent = request.device;
+}
+const outcomes = {bound:'Телефон привязан. Ключ проверен.',approved:'Вход подтверждён. Подпись проверена.',stale:'Повтор отклонён. Запрос уже закрыт.',expired:'Время запроса истекло.',invalid:'Подпись отклонена.'};
+async function run(replay) {
+  el('approve').disabled = el('replay').disabled = true;
+  try {
+    if (!replay && (!request || Date.now() >= request.expiresAt)) await next();
+    if (!replay) {
+      el('result').textContent = 'Ожидаем подтверждения Android…';
+      const r = request;
+      request = null;
+      let proof;
+      try { proof = await Capacitor.nativePromise('SecretaryConnect','approve',r); }
+      catch (err) {
+        last = null;
+        await send('finish',{challenge:r.challenge});
+        el('result').textContent = err.message === 'cancelled' ? 'Отменено. Подпись не выдана.' : 'Запрос не подтверждён Android.';
+        return;
+      }
+      last = {challenge:r.challenge, ...proof};
+    }
+    const {status} = await send('finish',last);
+    el('result').textContent = outcomes[status] || 'Запрос не подтверждён.';
+    if (status === 'bound') await next();
+  } catch { el('result').textContent = 'Не удалось проверить результат.'; }
+  finally {
+    el('approve').disabled = el('replay').disabled = false;
+    el('replay').hidden = !last;
+    el('approve').textContent = request ? 'Подтвердить' : 'Новый запрос';
+  }
+}
+el('approve').onclick = () => run(false);
+el('replay').onclick = () => run(true);
+next().then(()=>el('approve').disabled=false).catch(()=>el('result').textContent='Нет связи с сервером.');
+</script></html>

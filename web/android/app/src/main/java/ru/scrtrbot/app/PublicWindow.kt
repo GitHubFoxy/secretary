@@ -209,6 +209,9 @@ internal data class PublicScreen private constructor(
         }
     }.groupBy { it.label }
 
+    fun isActiveCatalog(target: String, windowId: Int): Boolean =
+        pkg == target && window == windowId && section in setOf("menu", "catalog", "coupons")
+
     fun verifies(command: ControlCommand, after: PublicScreen): Boolean {
         if (pkg != after.pkg || window != after.window) return false
         val index = target(command) ?: return false

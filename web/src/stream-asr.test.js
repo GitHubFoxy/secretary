@@ -19,11 +19,9 @@ function turn(options = {}) {
       this.onstop();
     }
   };
-  globalThis.AudioContext = class {
-    async decodeAudioData() { return {duration:1}; }
-    close() {}
-  };
   globalThis.OfflineAudioContext = class {
+    constructor(_, length, rate) { expect(rate).toBe(16000); }
+    async decodeAudioData() { return {length:16000,numberOfChannels:2}; }
     createBufferSource() { return {connect() {}, start() {}}; }
     async startRendering() { return {getChannelData:() => new Float32Array(16000).fill(0.5)}; }
   };

@@ -13,8 +13,9 @@ import { Facts } from './facts';
 import type { Memory } from './memory';
 import { TextVault } from './text-vault';
 import { named, prepareText, type Example } from './text-learning';
-import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
+import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session-id';
 import type { Sessions } from './sessions';
+import { hasSessionEvents, maxEventRowid } from './event-archive';
 
 // A Host database belongs to one Owner. Paths and human-readable names are never capabilities.
 type Binding = { scope: string; after_event: number };
@@ -159,7 +160,7 @@ export class FactAccess {
 
   private canJoin(row: SessionRow, scope: string) {
     return isSpecialist(row) && this.members(scope).length === 1 && !row.harness_session_id &&
-      !this.sessions.get(row.id).queue.length && !this.db.query('SELECT 1 FROM events WHERE session_id=? LIMIT 1').get(row.id) &&
+      !this.sessions.get(row.id).queue.length && !hasSessionEvents(this.db, row.id) &&
       !this.facts.list(scope).length;
   }
 
@@ -249,8 +250,7 @@ export class FactAccess {
         if (id===SECRETARY_ID) this.db.run('DELETE FROM dismissed_preferences');
         this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
         this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
-        this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
-          (SELECT MAX(rowid) FROM events WHERE session_id=?),0) WHERE session_id=?`, [id,id]);
+        this.db.run('UPDATE fact_bindings SET after_event=? WHERE session_id=?', [maxEventRowid(this.db, id), id]);
       }
       return true;
     })();

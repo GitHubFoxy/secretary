@@ -6,6 +6,7 @@ import { openAuth } from './auth';
 
 for (const [setting, command, initial] of [
   ['experimentalMode','setExperimentalMode',false],
+  ['fastMode','setFastMode',false],
   ['intermediateReports','setIntermediateReports',true],
 ] as const) test(`Owner WS: ${setting} проверяет enabled, синхронизируется и возвращается при подключении`, async () => {
   const home = mkdtempSync(join(tmpdir(), 'secretary-mode-'));

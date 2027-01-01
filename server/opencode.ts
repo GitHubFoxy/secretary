@@ -1,6 +1,7 @@
 import { goKey } from './opencode-limits';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { withAgyHooks } from './agy-hooks';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { prepareMcp } from './external-mcp';
 import { slashCommands } from './commands';
@@ -218,7 +219,12 @@ export async function opencodeLaunch(options: Pick<TurnOptions, 'subscriptionAcc
     if (!instructions.includes(file)) instructions = [...instructions, file];
   }
   // Нативный веб-поиск отключён: ищут только через наш MCP (Parallel). Последнее правило побеждает.
-  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...base, permissions: [{ action: '*', resource: '*', effect: 'allow' }, { action: 'websearch', resource: '*', effect: 'deny' }], ...(instructions.length ? { instructions } : {}) });
+  const permissions = [
+    { action: '*', resource: '*', effect: 'allow' },
+    { action: 'websearch', resource: '*', effect: 'deny' },
+    { action: 'subagent', resource: '*', effect: 'deny' },
+  ];
+  env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ ...base, permissions, ...(instructions.length ? { instructions } : {}) });
   return { args, env, prepared };
 }
 
@@ -262,15 +268,24 @@ function versionAtLeast(version: unknown, min: [number, number, number]): boolea
   return true;
 }
 
-export const agyTurn: Turn = (options, text, images) => acpTurn({
+export const agyTurn: Turn = (options, text, images) => withAgyHooks(homedir(), dir => acpTurn({
   name: 'Antigravity CLI',
-  launch: agyLaunch,
+  launch: async options => {
+    const launch = await agyLaunch(options);
+    launch.args.push('--gemini-dir', dir);
+    return launch;
+  },
   capabilities: {},
   checkAgentInfo: info => {
     if (!versionAtLeast(info?.version, [1, 5, 31]))
       throw new Error(`AGY ${info?.version ?? 'неизвестной версии'} сохраняет секреты MCP: обновите AGY до версии 1.5.31 или новее`);
   },
-  sessionMeta: options => options.systemPrompt ? { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } } : {},
+  // Сохраняем подсказку на случай сбоя hook (AGY продолжает выполнение).
+  sessionMeta: options => {
+    const rule = 'Не запускай нативных субагентов. Делегируй только через MCP Secretary (send), если он доступен. Иначе выполняй задачу самостоятельно.';
+    const append = [options.systemPrompt, rule].filter(Boolean).join('\n\n');
+    return { _meta: { antigravity: { systemPrompt: { append } } } };
+  },
   reasoningConfigId: 'thought_level',
   resultType: 'agy_result',
   onMessage: (message, harness) => {
@@ -281,4 +296,4 @@ export const agyTurn: Turn = (options, text, images) => acpTurn({
   authError: message => /auth(?:entication)? required|auth_required|please sign in|not logged in/i.test(message)
     ? 'Antigravity CLI требует входа. На Host выполните: agy login'
     : null,
-}, options, text, images);
+}, options, text, images));

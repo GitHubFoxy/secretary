@@ -39,6 +39,8 @@ for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
           let names: string[], config: string, env: NodeJS.ProcessEnv;
           if (harness === 'claude') {
             const launch = await claudeLaunch(options);
+            const denied = launch.args.indexOf('--disallowedTools');
+            expect(launch.args.slice(denied + 1, launch.args.indexOf('--model'))).toEqual(expect.arrayContaining(['Agent', 'Task', 'WebSearch']));
             env = launch.env;
             config = launch.args[launch.args.indexOf('--mcp-config') + 1] ?? '{}';
             names = Object.keys(JSON.parse(config).mcpServers ?? {});
@@ -68,6 +70,11 @@ for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
         const result = new Promise<Capture>((resolve, reject) => { receive = resolve; fail = reject; });
         session.send('задача');
         const value = await result;
+        if (harness === 'codex') {
+          expect(value.config).toContain('-c agents.enabled=false');
+          expect(value.config).toContain('-c features.multi_agent=false');
+          expect(value.config).toContain('-c features.multi_agent_v2=false');
+        }
         await Bun.sleep(0);
         return value;
       };

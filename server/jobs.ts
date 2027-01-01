@@ -102,7 +102,7 @@ export class Jobs {
         parent = productionParent();
         this.db.run('INSERT INTO job_tests(id,file) VALUES(?,?)',[id,file]);
       }
-      const route = JSON.stringify({route:item.route});
+      const route = JSON.stringify({route:item.route,assignmentStep:file ? session.requestSource : undefined});
       this.db.run('INSERT INTO async_jobs(id,owner,target,duration,created,route) VALUES(?,?,?,?,?,?)',
         [id,owner,target,duration,Date.now(),route]);
       return this.get(id)!;

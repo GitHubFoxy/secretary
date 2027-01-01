@@ -59,6 +59,7 @@ class MainActivity : BridgeActivity() {
             setPluginsConfiguration(JSONObject().put("SystemBars", JSONObject().put("style", "DARK")))
             if (host == null) setStartPath("/setup.html") else setServerUrl(host)
         }.create()
+        if (Build.VERSION.SDK_INT >= 30) registerPlugin(SecretaryConnectPlugin::class.java)
         registerPlugin(AndroidActionsPlugin::class.java)
         registerPlugin(GeoReminders::class.java)
         registerPlugin(HostPlugin::class.java)

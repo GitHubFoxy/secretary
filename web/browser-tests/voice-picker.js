@@ -24,7 +24,7 @@ export function showVoicePicker() {
     },
     preview:()=>{throw Error('Unexpected audio');},
   };
-  mount(Profile,{target:document.body,props:{connected:true,realtime,routeHost:'demo'},
+  mount(Profile,{target:document.body,props:{initialScreen:'calls',connected:true,realtime,routeHost:'demo'},
     context:new Map([['hostFetch',async()=>Response.json(null)]])});
   return ()=>savedRoute('demo');
 }

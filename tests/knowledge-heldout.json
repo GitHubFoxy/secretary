@@ -1,0 +1,586 @@
+[
+  [
+    {
+      "text": "Какая у меня тренировка сегодня?",
+      "key": "plan",
+      "offset": 0
+    },
+    {
+      "text": "А завтра?",
+      "key": "plan",
+      "offset": 1
+    },
+    {
+      "text": "Нет, давай на послезавтра",
+      "key": "plan",
+      "offset": 2
+    },
+    {
+      "text": "Какой источник?",
+      "key": "plan",
+      "offset": 2,
+      "source": true
+    },
+    {
+      "text": "А что было вчера?",
+      "key": "plan",
+      "offset": -1
+    }
+  ],
+  [
+    {
+      "text": "Пожалуйста, подскажи, меню на завтра.",
+      "key": "menu",
+      "offset": 1
+    },
+    {
+      "text": "Откуда ты это взял?",
+      "key": "menu",
+      "offset": 1,
+      "source": true
+    },
+    {
+      "text": "А на субботу?",
+      "key": "menu",
+      "offset": 3
+    },
+    {
+      "text": "Ой, я имела в виду воскресенье.",
+      "key": "menu",
+      "offset": 4
+    },
+    {
+      "text": "А откуда информация?",
+      "key": "menu",
+      "offset": 4,
+      "source": true
+    }
+  ],
+  [
+    {
+      "text": "Что у нас в календаре на сегодня?",
+      "key": "agenda",
+      "offset": 0
+    },
+    {
+      "text": "А что было в этот понедельник?",
+      "key": "agenda",
+      "offset": -2
+    },
+    {
+      "text": "А в следующий понедельник?",
+      "key": "agenda",
+      "offset": 5
+    },
+    {
+      "text": "Какое меню на тот же день?",
+      "key": "menu",
+      "offset": 5
+    },
+    {
+      "text": "Покажи источник.",
+      "key": "menu",
+      "offset": 5,
+      "source": true
+    }
+  ],
+  [
+    {
+      "text": "Какая тренировка была ровно неделю назад?",
+      "key": "plan",
+      "offset": -7
+    },
+    {
+      "text": "А через неделю?",
+      "key": "plan",
+      "offset": 7
+    },
+    {
+      "text": "А через две недели?",
+      "key": "plan",
+      "offset": 14
+    },
+    {
+      "text": "А ещё на день позже?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А завтра?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Расписание встреч на 24 марта",
+      "key": "agenda",
+      "offset": 14
+    },
+    {
+      "text": "Откуда ты это знаешь?",
+      "key": "agenda",
+      "offset": 14,
+      "source": true
+    },
+    {
+      "text": "А на третье марта?",
+      "key": "agenda",
+      "offset": -7
+    },
+    {
+      "text": "А на второе марта?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какой источник?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Какое меню было позавчера?",
+      "key": "menu",
+      "offset": -2
+    },
+    {
+      "text": "А за вчера?",
+      "key": "menu",
+      "offset": -1
+    },
+    {
+      "text": "Теперь покажи мой рацион на сегодня",
+      "key": "menu",
+      "offset": 0
+    },
+    {
+      "text": "А завтрашнее питание как выглядит?",
+      "key": "menu",
+      "offset": 1
+    }
+  ],
+  [
+    {
+      "text": "Что за занятие в эту пятницу?",
+      "key": "plan",
+      "offset": 2
+    },
+    {
+      "text": "А какие встречи на этот день?",
+      "key": "agenda",
+      "offset": 2
+    },
+    {
+      "text": "А тут источник?",
+      "key": "agenda",
+      "offset": 2,
+      "source": true
+    },
+    {
+      "text": "Какой тренировочный план на сегодня?",
+      "key": "plan",
+      "offset": 0
+    },
+    {
+      "text": "Скажи, откуда эти данные?",
+      "key": "plan",
+      "offset": 0,
+      "source": true
+    }
+  ],
+  [
+    {
+      "text": "Какое меню на выходные?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А на субботу?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Интересует меню на 13 марта.",
+      "key": "menu",
+      "offset": 3
+    },
+    {
+      "text": "Сравни рацион за субботу и воскресенье",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А на вторник?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Какие встречи у меня завтра?",
+      "key": "agenda",
+      "offset": 1
+    },
+    {
+      "text": "Перенеси завтрашнюю встречу на пятницу",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А тогда на пятницу?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Так что в календаре на пятницу?",
+      "key": "agenda",
+      "offset": 2
+    },
+    {
+      "text": "Кто ещё видит мой календарь?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Откуда ты это знаешь?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Есть ли завтра у меня тренировка?",
+      "key": "plan",
+      "offset": 1
+    },
+    {
+      "text": "Тогда отмени завтрашнее занятие",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Ладно, а послезавтра?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какая тренировка запланирована послезавтра?",
+      "key": "plan",
+      "offset": 2
+    },
+    {
+      "text": "Можешь сократить её до полчаса?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Что в меню на 17.03.2027?",
+      "key": "menu",
+      "offset": 7
+    },
+    {
+      "text": "Извини, не на 17-е, а на 18-е.",
+      "key": "menu",
+      "offset": 8
+    },
+    {
+      "text": "Какой у этого источник?",
+      "key": "menu",
+      "offset": 8,
+      "source": true
+    },
+    {
+      "text": "А если оставить только завтраки?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А на завтра?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Покажи мои встречи на вторник, 16 марта",
+      "key": "agenda",
+      "offset": 6
+    },
+    {
+      "text": "А на день позже?",
+      "key": "agenda",
+      "offset": 7
+    },
+    {
+      "text": "А на два дня раньше?",
+      "key": "agenda",
+      "offset": 5
+    },
+    {
+      "text": "С чем ты сверялся?",
+      "key": "agenda",
+      "offset": 5,
+      "source": true
+    },
+    {
+      "text": "А теперь давай за сегодня.",
+      "key": "agenda",
+      "offset": 0
+    }
+  ],
+  [
+    {
+      "text": "Покажи тренировку и меню на завтра",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А что будет раньше?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какие планы на утро?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Который час сейчас?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Откуда это?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Какое было занятие в воскресенье 7 марта?",
+      "key": "plan",
+      "offset": -3
+    },
+    {
+      "text": "А в ту субботу?",
+      "key": "plan",
+      "offset": -4
+    },
+    {
+      "text": "А рацион за тот день?",
+      "key": "menu",
+      "offset": -4
+    },
+    {
+      "text": "Меню на сегодня?",
+      "key": "menu",
+      "offset": 0
+    },
+    {
+      "text": "А укажешь источник?",
+      "key": "menu",
+      "offset": 0,
+      "source": true
+    }
+  ],
+  [
+    {
+      "text": "Что в меню ресторана на завтра?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Как отключить питание на компьютере?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А где лунный календарь на март?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какие занятия у ребёнка в школе на завтра?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Сколько стоит тренировка модели на завтра?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Мне нужна не тренировка, а меню на завтра?",
+      "key": "menu",
+      "offset": 1
+    },
+    {
+      "text": "А всё-таки тренировка на этот день?",
+      "key": "plan",
+      "offset": 1
+    },
+    {
+      "text": "Ну и расписание встреч на завтра?",
+      "key": "agenda",
+      "offset": 1
+    },
+    {
+      "text": "Откуда его взял?",
+      "key": "agenda",
+      "offset": 1,
+      "source": true
+    },
+    {
+      "text": "Какая погода на завтра?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А на послезавтра?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Переведи фразу «Какая тренировка завтра?»",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Что бы ты ответил, если я бы спросил, какая тренировка завтра?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Сохрани записку «проверь меню на завтра»",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Не показывай, что завтра в календаре",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Напомни мне вечером уточнить, какая тренировка завтра.",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Что было в моём календаре вчера?",
+      "key": "agenda",
+      "offset": -1
+    },
+    {
+      "text": "А сегодня?",
+      "key": "agenda",
+      "offset": 0
+    },
+    {
+      "text": "А завтра?",
+      "key": "agenda",
+      "offset": 1
+    },
+    {
+      "text": "Из какого источника сведения?",
+      "key": "agenda",
+      "offset": 1,
+      "source": true
+    },
+    {
+      "text": "А встречи на послезавтра?",
+      "key": "agenda",
+      "offset": 2
+    }
+  ],
+  [
+    {
+      "text": "Можешь показать мою тренировку на 20 марта?",
+      "key": "plan",
+      "offset": 10
+    },
+    {
+      "text": "Это в субботу или в пятницу?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А на 21-е?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какое занятие на 32 марта?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Какая тренировка в среду 15 марта?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "Рацион на 2027-03-24",
+      "key": "menu",
+      "offset": 14
+    },
+    {
+      "text": "А на 03.03?",
+      "key": "menu",
+      "offset": -7
+    },
+    {
+      "text": "Какое питание на 29 февраля?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Меню сегодня или вчера?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Что посоветуешь приготовить на завтра?",
+      "key": null,
+      "offset": null
+    }
+  ],
+  [
+    {
+      "text": "У меня есть встречи на ближайшую субботу?",
+      "key": "agenda",
+      "offset": 3
+    },
+    {
+      "text": "А можно пропустить первую из встреч?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "А с кого эта встреча?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Сколько встреч до конца недели?",
+      "key": null,
+      "offset": null
+    },
+    {
+      "text": "Кто изменил расписание встреч на завтра?",
+      "key": null,
+      "offset": null
+    }
+  ]
+]

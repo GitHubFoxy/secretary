@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test';
+import { expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,7 +42,9 @@ test('обновляет старую базу без потери данных 
       expect(db.query('SELECT * FROM message_receipts').all()).toEqual([{ id: 'old', session_id: 1, digest: 'digest', pending_id: null }]);
       if (i === 0) {
         expect(db.query('SELECT parent_id,harness_session_id FROM sessions WHERE id=42').get()).toEqual({parent_id:1,harness_session_id:'resume'});
+        db.run("INSERT INTO chat_threads VALUES(42,1,'private'),(42,0,'delegated')");
         db.run('DELETE FROM sessions WHERE id=42');
+        expect(db.query('SELECT * FROM chat_threads WHERE session_id=42').all()).toEqual([]);
       } else {
         const result = db.run("INSERT INTO sessions (harness,model,folder,status) VALUES ('claude','opus','/tmp','idle')");
         expect(Number(result.lastInsertRowid)).toBeGreaterThan(42);
@@ -101,6 +103,28 @@ test('читатель с открытой транзакцией не блок�
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+test('при запуске поиск восстанавливает пропуски без выгрузки всей истории или индекса', () => {
+  const db = openDatabase(':memory:');
+  try {
+    for (let i = 0; i < 10; i++) writeEvent(db, 1, { type: 'result', result: 'факт ' + i });
+    db.run('DELETE FROM message_search WHERE rowid IN (1, 5, 10)');
+    // Bun installs all() on each statement, not on Statement.prototype.
+    const guards = (['query', 'prepare'] as const).map(method => {
+      const prepare = db[method].bind(db);
+      return spyOn(db, method).mockImplementation(sql => {
+        const statement = prepare(sql);
+        if (/\b(events|message_search)\b/i.test(sql) && !/\bLIMIT\b/i.test(sql)) {
+          statement.all = () => { throw Error('Неограниченная выборка: ' + sql); };
+        }
+        return statement;
+      });
+    });
+    try { prepareSearch(db); }
+    finally { for (const guard of guards) guard.mockRestore(); }
+    expect(recall(db, 1, 'факт')).toHaveLength(10);
+  } finally { db.close(); }
+});
 
 test('поисковый индекс перестраивается при смене версии проекции и сохраняет новые записи', () => {
   const dir = mkdtempSync(join(tmpdir(), 'secretary-search-version-'));

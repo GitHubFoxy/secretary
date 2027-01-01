@@ -108,11 +108,13 @@ try {
       await page.keyboard.press('Escape');
       await button('Список сессий').click();
       await page.locator('button[title="Настройки"]').click();
+      await page.getByRole('button',{name:/Указать имя|Изменить имя/}).click();
       const draft = page.locator('#owner-name');
       await draft.fill('synthetic draft');
       await power();
       await page.waitForFunction(()=>!window.pendingCall);
       assert.equal(await draft.inputValue(),'synthetic draft');
+      await button('Отмена').click();
       await button('Назад').click();
       assert.deepEqual(commands,[]);
       await power();

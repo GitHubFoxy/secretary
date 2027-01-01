@@ -3,7 +3,7 @@ import { speechAnswer, visibleAnswer } from './chat';
 import https from 'node:https';
 import { join } from 'node:path';
 import { secretaryFolder } from './config';
-import { speechText, splitSentences } from './speech-text';
+import { listMarker, speechText, splitSentences } from './speech-text';
 
 const settingsFile = join(secretaryFolder, 'tts-engine');
 const keyFile = join(secretaryFolder, 'inworld-key');
@@ -94,23 +94,29 @@ export function warmSpeech() {
 
 type Selection = Awaited<ReturnType<typeof selection>>;
 
+async function piper(text:string,signal:AbortSignal,voice:string,send:(pcm:Buffer)=>void) {
+  const model = join(piperFolder, voice + '.onnx');
+  if (!await available('piper')) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
+  if (signal.aborted) return;
+  const child = Bun.spawn([join(piperFolder, 'piper/piper'), '--model', model, '--output_raw'], {stdin:'pipe', stdout:'pipe', stderr:'pipe'});
+  const abort = () => child.kill('SIGKILL');
+  signal.addEventListener('abort', abort, {once:true});
+  try {
+    child.stdin.write(text + '\n'); child.stdin.end();
+    const errors = new Response(child.stderr).text();
+    for await (const chunk of child.stdout) { if (!signal.aborted) send(Buffer.from(chunk)); }
+    const status = await child.exited;
+    if (status && !signal.aborted) throw new Error((await errors).trim() || 'Ошибка Piper');
+  } catch (error) {
+    if (child.exitCode===null && !child.killed) abort();
+    throw error;
+  } finally { signal.removeEventListener('abort', abort); }
+}
+
 async function synthesize(text: string, signal: AbortSignal, send: (data: string, rate: number) => void, {engine, voice}: Selection) {
   if (signal.aborted) return;
   if (engine === 'piper') {
-    const model = join(piperFolder, voice + '.onnx');
-    if (!await available(engine)) throw new Error('Piper не установлен. Запустите scripts/install-tts.sh на Host');
-    if (signal.aborted) return;
-    const child = Bun.spawn([join(piperFolder, 'piper/piper'), '--model', model, '--output_raw'], {stdin:'pipe', stdout:'pipe', stderr:'pipe'});
-    const abort = () => child.kill('SIGKILL');
-    signal.addEventListener('abort', abort, {once:true});
-    try {
-      child.stdin.write(text + '\n'); child.stdin.end();
-      const errors = new Response(child.stderr).text();
-      for await (const chunk of child.stdout) { if (!signal.aborted) send(Buffer.from(chunk).toString('base64'), 22050); }
-      const status = await child.exited;
-      if (status && !signal.aborted) throw new Error((await errors).trim() || 'Ошибка Piper');
-    } finally { signal.removeEventListener('abort', abort); }
-    return;
+    return piper(text,signal,voice,pcm=>send(pcm.toString('base64'),22050));
   }
   const warmup = warming;
   warming = undefined;
@@ -149,11 +155,13 @@ export class Speech {
   private spoken = '';
   constructor(private publish: (message: object) => void, private speak = synthesize) {}
   stop() { this.controller?.abort(); this.controller = undefined; this.prefix = this.spoken = ''; }
-  start() {
+  start(localOnly=false, lifetime?:AbortSignal) {
     this.stop();
-    this.controller = new AbortController();
-    const {signal} = this.controller;
-    this.queue = selection().catch(error => this.fail(signal, error));
+    if (lifetime?.aborted) return;
+    const controller = this.controller = new AbortController();
+    const {signal} = controller;
+    lifetime?.addEventListener('abort',()=>controller.abort(),{once:true,signal});
+    this.queue = localOnly ? Promise.resolve<Selection>({engine:'piper',voice:voices.piper[0].id}) : selection().catch(error => this.fail(signal, error));
   }
   private fail(signal: AbortSignal, error: unknown) {
     if (signal.aborted) return;
@@ -196,26 +204,47 @@ export class Speech {
   }
 }
 
-// A verified report can be read locally if the remote model paraphrases it.
-// This path never selects another cloud service or reads the default TTS setting.
-export async function piperReport(text:string, signal:AbortSignal) {
+// Keep the complete buffer for report readers. A call can also consume the same
+// PCM as it arrives, even through a reader that forwards the original promise.
+export type Reading = Promise<Buffer> & {onPcm?:(receive:(pcm:Buffer)=>void)=>void};
+
+export function piperReport(text:string, signal:AbortSignal):Reading {
+  let receive:((pcm:Buffer)=>void)|undefined;
+  const result=localReport(text,signal,pcm=>receive?.(pcm));
+  return Object.assign(result,{onPcm(fn:(pcm:Buffer)=>void){receive=fn;}});
+}
+
+async function localReport(text:string,signal:AbortSignal,send:(pcm:Buffer)=>void) {
   const chunks:Buffer[]=[];
-  let bytes=0;
-  const limit=60*22050*2;
-  await synthesize(text,signal,base64=>{
-    const pcm=Buffer.from(base64,'base64');
-    bytes+=pcm.length;
-    if (bytes<=limit) chunks.push(pcm);
-  },{engine:'piper',voice:voices.piper[0].id});
-  if (signal.aborted || !bytes || bytes>limit || bytes%2) throw Error('Нет локальной озвучки');
-  const input=Buffer.concat(chunks);
-  const output=Buffer.alloc(Math.floor(bytes/2*24000/22050)*2);
-  for (let i=0;i<output.length/2;i++) {
-    const pos=i*22050/24000;
-    const j=Math.floor(pos);
-    const a=input.readInt16LE(2*j);
-    const b=input.readInt16LE(Math.min(2*j+2,bytes-2));
-    output.writeInt16LE(Math.round(a+(b-a)*(pos-j)),2*i);
+  let rest=Buffer.alloc(0);
+  let samples=0, produced=0;
+  // Pipe reads can split even a single PCM16 sample. Keep the interpolation
+  // position absolute and wait for the next neighbour until actual EOF.
+  function convert(block:Buffer,final=false) {
+    const input=Buffer.concat([rest,block]);
+    const start=samples-Math.floor(rest.length/2);
+    samples=start+Math.floor(input.length/2);
+    if(samples>60*22050 || (final && (!samples || input.length%2))) throw Error('Нет локальной озвучки');
+    const end=final ? Math.floor(samples*24000/22050) : Math.ceil((samples-1)*24000/22050);
+    if(end<=produced) {rest=input;return;}
+    const pcm=Buffer.allocUnsafe((end-produced)*2);
+    for(let i=0;produced<end;produced++,i+=2) {
+      const pos=produced*22050/24000;
+      const j=Math.floor(pos);
+      const a=input.readInt16LE(2*(j-start));
+      const b=input.readInt16LE(2*(Math.min(j+1,samples-1)-start));
+      pcm.writeInt16LE(Math.round(a+(b-a)*(pos-j)),i);
+    }
+    rest=input.subarray(2*(Math.floor(produced*22050/24000)-start));
+    chunks.push(pcm);
+    send(pcm);
   }
-  return output;
+  // Piper processes a line at a time. Feed complete sentences to one process.
+  const lines=Array.from(new Intl.Segmenter('ru',{granularity:'sentence'}).segment(text),
+    part=>part.segment.trim()).filter(Boolean)
+    .map(line=>line+(listMarker(line)?' ':'\n')).join('').trimEnd();
+  await piper(lines,signal,voices.piper[0].id,block=>convert(block));
+  signal.throwIfAborted();
+  convert(Buffer.alloc(0),true);
+  return Buffer.concat(chunks);
 }

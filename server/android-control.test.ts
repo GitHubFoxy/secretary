@@ -375,6 +375,7 @@ test('v4 открывает ранее неизвестный пакет без 
   expect(events).toHaveLength(0);
   const job = run();
   expect(events[0]).toMatchObject({type:'android_action',action:'open',target});
+  expect(events[0]).not.toHaveProperty('trustTurn');
   const {id} = events[0];
   expect(host.check(tab,id).allowed).toBe(false);
   expect(host.check(phone,id).allowed).toBe(true);

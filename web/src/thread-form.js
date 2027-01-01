@@ -1,4 +1,5 @@
 import { validNodeFolder } from '../../server/node-folder.js';
+import { isVMDisabling } from './nodes.js';
 import { harnesses } from './agents.js';
 
 export function allowedHarnesses(nodes, id) {
@@ -8,10 +9,11 @@ export function allowedHarnesses(nodes, id) {
 export function selectDraft(drafts, session, nodes, nodeId = session.node_id ?? null) {
   const saved = drafts.find(d => d.nodeId === nodeId);
   if (saved) return saved;
+  const node = nodes.find(n => n.id === nodeId);
   const allowed = allowedHarnesses(nodes, nodeId);
   const keep = !allowed || allowed.includes(session.harness);
   drafts.push({
-    nodeId, folder: '',
+    nodeId, folder: node?.parentNodeId ? node.home : '',
     harness: keep ? session.harness : harnesses.find(h => allowed.includes(h.value))?.value,
     model: keep ? session.model : '',
     reasoning: keep ? session.reasoning ?? null : null,
@@ -25,6 +27,7 @@ export function validFolder({ folder, nodeId }, nodes) {
 }
 
 export function canCreate(draft, nodes) {
+  if (isVMDisabling(nodes.find(n => n.id === draft.nodeId))) return false;
   const allowed = allowedHarnesses(nodes, draft.nodeId);
   return validFolder(draft, nodes)
     && (allowed === null || allowed.includes(draft.harness));

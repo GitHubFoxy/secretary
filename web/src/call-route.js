@@ -1,3 +1,4 @@
+import { chatProvider, isChat } from '../../server/call-model.js';
 import { storageKey } from './host-storage.js';
 import { ordered } from './components/call-order.js';
 
@@ -23,6 +24,10 @@ export function savedRoute(host) {
     if (route) {
       const other = parseRoute(stored.other);
       if (other && typeof other.id !== typeof route.id) route.other = other;
+      const alternate = parseRoute(stored.alternate);
+      if (alternate && typeof alternate.id === 'string' &&
+          isChat(alternate.id) !== isChat(typeof route.id === 'string' ? route.id : route.other?.id))
+        route.alternate = alternate;
       return route;
     }
   } catch { /* Storage may be disabled in a WebView. */ }
@@ -69,7 +74,17 @@ export function supportsRoute({direct, cascade}, id, voice) {
 export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host', vercel:'Vercel', pag:'PAG'};
 const accountPrefix = /^voice-(livekit|groq|openai)\/[a-f0-9-]{36}\//i;
 
+export function selectRoute(route, id, voice) {
+  const previous = route.id && {id:route.id,voice:route.voice};
+  const direct = typeof route.id === 'string' ? previous : route.other;
+  const other = typeof id === typeof route.id ? route.other : previous;
+  const alternate = typeof id === 'string' && direct && isChat(id) !== isChat(direct.id)
+    ? direct : route.alternate;
+  return {id,voice,other,alternate};
+}
+
 export function billingSource(id) {
+  id = chatProvider(id) ?? id;
   if (id?.startsWith?.('voice-pag/')) return 'pag';
   if (vercelNames.has(id)) return 'vercel';
   return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';

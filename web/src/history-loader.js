@@ -8,8 +8,11 @@ export function createHistoryLoader({selected, history, target, request, setQueu
   let session = selected();
   const boundaries = new Map();
   let generation = 0, timer;
+  // Never display another thread's cached page until this Host validates it.
+  const pagesBySession = new Map();
 
-  function reset(position) {
+  function reset(position, sameHost = false) {
+    if (!sameHost) pagesBySession.clear();
     generation++;
     clearTimeout(timer);
     resumeCursor = position ? history().at(-1)?.cursor : undefined;
@@ -44,7 +47,35 @@ export function createHistoryLoader({selected, history, target, request, setQueu
     const token = ++generation;
     const id = selected();
     const current = () => token === generation && selected() === id;
-    const read = options => request({type:'read', id, ...options}, 15000);
+    const previous = pagesBySession.get(id);
+    const read = (options = {}) => request({type:'read', id, ...options,
+      ...(!options.before && {deltas:1, pageVersion:previous?.version ?? ''})}, 15000);
+    function firstPage(page) {
+      if (page.unchanged) {
+        if (!previous || previous.version !== page.version) {
+          if (current()) pagesBySession.delete(id);
+          throw Error('Нужна полная история');
+        }
+        page = {...previous, queue:page.queue};
+      }
+      if (page.base) {
+        if (!previous || previous.version !== page.base || !Number.isInteger(page.keep) ||
+            page.keep < 1 || page.keep > previous.messages.length) {
+          if (current()) pagesBySession.delete(id);
+          throw Error('Нужна полная история');
+        }
+        page = {...page, messages:[...previous.messages.slice(-page.keep), ...page.messages]};
+      }
+      if (current()) {
+        pagesBySession.delete(id);
+        if (page.version) {
+          if (pagesBySession.size >= 3) pagesBySession.delete(pagesBySession.keys().next().value);
+          pagesBySession.set(id, {version:page.version, messages:page.messages,
+            refreshedCalls:page.refreshedCalls, hasMore:page.hasMore});
+        }
+      }
+      return page;
+    };
     loading(mode);
     try {
       if (mode === 'older') {
@@ -57,7 +88,8 @@ export function createHistoryLoader({selected, history, target, request, setQueu
       } else if (mode === 'sync' && history().length) {
         const lastCursor = resumeCursor ?? history().at(-1)?.cursor;
         const refreshCalls = history().filter(m => m.kind === 'call' && (!m.hasTurns || m.durationMs == null)).map(m => m.callId);
-        const first = await read({refreshCalls:refreshCalls.length ? refreshCalls : undefined});
+        const uncertain = history().filter(m => m.kind === 'uncertain' && m.clientMessageId && !m.agentReceived).map(m => m.cursor);
+        const first = firstPage(await read({...(uncertain.length ? {refreshUncertain:uncertain.slice(-100)} : {}), refreshCalls:refreshCalls.length ? refreshCalls : undefined}));
         if (!current()) return;
         // При восстановлении позиции сохраняем непрерывную историю до сохранённого курсора.
         const pages = [first.messages];
@@ -71,12 +103,20 @@ export function createHistoryLoader({selected, history, target, request, setQueu
         }
         const serverMessages = pages.reverse().flat();
         const merged = mergeHistory(history(), serverMessages, lastCursor, first.refreshedCalls);
+        if (first.deliveryUpdates?.length) {
+          const updates = new Map(first.deliveryUpdates.map(m => [m.cursor,m]));
+          merged.messages = merged.messages.flatMap(m => {
+            const update = updates.get(m.cursor);
+            if (m.kind !== 'uncertain' || m.agentReceived || !update || update.clientMessageId !== m.clientMessageId) return [m];
+            return update.superseded ? [] : [{...m,...update}];
+          });
+        }
         remember(serverMessages, !merged.overlap || !confirmed);
         resumeCursor = undefined;
         setQueue(batch.queue);
         commit({messages:merged.messages, replace:!merged.overlap, hasMore:merged.overlap ? undefined : batch.hasMore});
       } else {
-        const first = await read();
+        const first = firstPage(await read());
         if (!current()) return;
         setQueue(first.queue);
         let {messages, hasMore} = first;

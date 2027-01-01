@@ -15,7 +15,10 @@ jobs:
         with:
           bun-version: 1.3.5
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - run: bun test ./scripts/verify.test.ts
       - run: bun run test:server
+      - name: Connect social (synthetic fixtures)
+        run: bun test ./connect/social/social.test.js
       - run: bun test tests/android-control/agent.test.ts
       - run: bun tests/machines/report-ping.ts
   web:
@@ -31,7 +34,7 @@ jobs:
       - run: bun run check:build
   mac-report:
     if: github.event_name == 'pull_request'
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
@@ -41,3 +44,11 @@ jobs:
         with:
           bun-version: 1.3.5
       - run: bun tests/machines/report-ping.ts
+      - run: swiftc scripts/fast-helium.swift -o "$RUNNER_TEMP/fast-helium"
+      # Share one macOS allocation across all PR checks, even if a previous test failed.
+      - name: Check hidden pairing input and terminal restoration
+        if: ${{ !cancelled() }}
+        run: python3 tests/machines/pair-tty.py
+      - name: Two Nodes and a Host on loopback
+        if: ${{ !cancelled() }}
+        run: bun tests/machines/machines-e2e.ts

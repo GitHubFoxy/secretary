@@ -1,3 +1,4 @@
+import { vmCall, vmTool } from './vm-tool';
 import { withoutImageEcho } from './images';
 import { createHash } from 'node:crypto';
 import { visiblePreview } from './chat';
@@ -8,12 +9,12 @@ import { jsonRpc } from './json-rpc';
 import type { ThreadStartParams } from './protocol/v2/ThreadStartParams';
 import type { TurnStartParams } from './protocol/v2/TurnStartParams';
 
-export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames'>): Promise<ThreadStartParams> {
+export async function codexThreadStart(options: Pick<import('./harness').TurnOptions, 'folder' | 'secretary' | 'systemPrompt' | 'model' | 'ephemeralFrames' | 'assignmentCheck'>): Promise<ThreadStartParams> {
   const agentsFile = Bun.file(`${options.folder}/AGENTS.md`);
   const preferences = options.secretary && !options.ephemeralFrames && await agentsFile.exists() ? await agentsFile.text() : undefined;
   const developerInstructions = [options.systemPrompt, preferences].filter(Boolean).join('\n\n') || undefined;
   const start: ThreadStartParams = { model: options.model, cwd: options.folder, approvalPolicy: 'never', sandbox: 'danger-full-access', developerInstructions };
-  if (options.ephemeralFrames) {
+  if (options.ephemeralFrames || options.assignmentCheck) {
     start.ephemeral = true;
     start.sandbox = 'read-only';
   }
@@ -21,7 +22,18 @@ export async function codexThreadStart(options: Pick<import('./harness').TurnOpt
 }
 
 export async function codexLaunch(options: import('./harness').TurnOptions) {
-  const args = ['codex', 'app-server'];
+  // Делегирование проходит через MCP Secretary с учётом прав роли.
+  const args = [
+    process.platform==='win32' ? Bun.which('codex',{PATH:process.env.PATH}) ?? 'codex' : 'codex', 'app-server',
+    '-c', 'agents.enabled=false',
+    '-c', 'features.multi_agent_v2=false',
+    '-c', 'features.multi_agent=false', // Совместимость с CLI до agents.enabled.
+  ];
+  if (options.vmExec) args.push('-c','features.shell_tool=false','-c','features.unified_exec=false','-c','mcp_servers={}', '-c','features.memories=false');
+  if (options.assignmentCheck) {
+    if (options.resumeId || options.mcpRoot || options.mcpUrl) throw Error('Сверке нужен отдельный контекст без MCP');
+    args.push('-c','mcp_servers={}','-c','features.memories=false','-c','history.persistence="none"');
+  }
   if (options.ephemeralFrames) {
     if (options.resumeId) throw Error('Для снимков нужен временный контекст');
     // The single phone-gated tool is the only one exposed by this one-turn token.
@@ -48,6 +60,10 @@ export async function codexLaunch(options: import('./harness').TurnOptions) {
   return { args, env };
 }
 
+function imageInput(images: import('./images').Image[]) {
+  return images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }));
+}
+
 export const codexTurn: Turn = async (options, text, images) => {
   if (options.interrupt.aborted || options.stop.aborted) return false;
   const { args, env } = await codexLaunch(options);
@@ -65,7 +81,9 @@ export const codexTurn: Turn = async (options, text, images) => {
   }
   let finished = false;
   let steering = false;
+  let hasImages = images.length > 0;
   const pending = new Set<Promise<unknown>>();
+  const lateReplies = new Set<Promise<unknown>>();
   function disableSteer() {
     if (!steering) return;
     steering = false;
@@ -79,12 +97,18 @@ export const codexTurn: Turn = async (options, text, images) => {
     finish(message.params.turn.status === 'completed');
     options.onEvent(message);
   }
+  const vmStop = new AbortController();
   const { request, done } = jsonRpc(harness.child.stdout, message => harness.write(message), {
     errorMessage: error => JSON.stringify(error),
     onEof: async () => { await harness.close(); return harness.failure('Codex'); },
     onMessage: message => {
       if (!message.method) return;
-      if (images.length) {
+      if (options.vmExec && message.method==='item/tool/call') {
+        const signal=AbortSignal.any([options.stop,options.interrupt,vmStop.signal]);
+        void vmCall(message.params, options.vmExec, signal).then(result=>harness.write({id:message.id,result}));
+        return;
+      }
+      if (hasImages) {
         message=withoutImageEcho(message);
         if (!message) return;
       }
@@ -123,21 +147,23 @@ export const codexTurn: Turn = async (options, text, images) => {
   });
   const result = Promise.race([completed, done.then(() => false)]);
   try {
-    await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: null });
+    await request('initialize', { clientInfo: { name: 'secretary', version: '0.1.0' }, capabilities: options.vmExec ? {experimentalApi:true} : null });
     harness.write({ jsonrpc: '2.0', method: 'initialized' });
     const account = await request('account/read', { refreshToken: false });
     if (options.subscriptionAccount) checkSubscription(account.account, options.subscriptionAccount);
     if (account.requiresOpenaiAuth && !account.account) throw new Error('Codex не вошёл в подписку. На Host выполните: codex login --device-auth');
     const start = await codexThreadStart(options);
+    if (options.vmExec) Object.assign(start,{sandbox:'read-only',dynamicTools:[vmTool]});
     const { developerInstructions } = start;
     const blocked = 'В истории Codex обнаружено служебное правило прежней версии. Запрос не отправлен. Для продолжения явно начните новый контекст.';
     if (options.legacyProcedureCheck === 'blocked') throw Error(blocked);
     const thread = options.resumeId
-      ? await request('thread/resume', { threadId: options.resumeId, model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
+      ? await request('thread/resume', { threadId: options.resumeId, ...(options.vmExec?{sandbox:'read-only',approvalPolicy:'never'}:{}), model: options.model, excludeTurns: !options.legacyProcedureCheck, developerInstructions })
       : await request('thread/start', start);
-    if (options.ephemeralFrames && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
+    if (options.vmExec && thread.sandbox?.type!=='readOnly') throw Error('Codex не подтвердил ограничения основной машины');
+    if ((options.ephemeralFrames || options.assignmentCheck) && (thread.thread.ephemeral !== true || thread.thread.path !== null ||
         thread.sandbox?.type !== 'readOnly' || thread.sandbox.networkAccess !== false))
-      throw Error('Codex не подтвердил временный контекст для снимков');
+      throw Error(options.assignmentCheck ? 'Codex не подтвердил режим проверки' : 'Codex не подтвердил временный контекст для снимков');
     if (thread.model && options.model && thread.model !== options.model) throw Error('Codex подтвердил другую модель');
     if (options.subscriptionAccount && thread.modelProvider !== 'openai')
       throw Error('Провайдер Codex не подтверждён');
@@ -169,14 +195,14 @@ export const codexTurn: Turn = async (options, text, images) => {
       return await result;
     }
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
-    const skills = match ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
+    const skills = match && !options.vmExec ? (await slashCommands('codex', options.folder)).filter(skill => skill.name === match[1]) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     if (options.interrupt.aborted || options.stop.aborted) return false;
     if (options.verifySubscription) {
       await options.verifySubscription();
       if (options.interrupt.aborted || options.stop.aborted) return false;
     }
-    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...images.map(image => ({ type: 'image' as const, url: `data:${image.type};base64,${image.data}` }))] };
+    const turn: TurnStartParams = { threadId, model: options.model, effort: options.reasoning, summary: 'auto', input: [{ type: 'text', text, text_elements: [] }, ...(skill?.path ? [{type: 'skill' as const, name: skill.name, path: skill.path}] : []), ...imageInput(images)] };
     dispatched = true;
     options.onDispatching();
     await request('turn/start', turn, started => {
@@ -198,14 +224,26 @@ export const codexTurn: Turn = async (options, text, images) => {
     const active = !finished && !options.interrupt.aborted && !options.stop.aborted;
     if (options.onSteer && active && typeof turnId === 'string' && turnId) {
       steering = true;
-      options.onSteer(async (text, onDispatching) => {
+      options.onSteer(async (text, onDispatching, onLateAcceptance, pictures = []) => {
         if (!steering || options.interrupt.aborted || options.stop.aborted) return 'rejected';
-        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }] };
+        const params = { threadId, expectedTurnId: turnId, input: [{ type: 'text', text, text_elements: [] }, ...imageInput(pictures)] };
         onDispatching();
-        const reply = request('turn/steer', params);
+        hasImages ||= pictures.length > 0;
+        let expired = false;
+        const reply = request('turn/steer', params, response => {
+          if (expired && response?.turnId === turnId) onLateAcceptance?.();
+        });
         let timer!: Timer;
         const timeout = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('delivery_uncertain: turn/steer ACK timeout')), harnessTiming.steerDeadlineMs);
+          timer = setTimeout(() => {
+            expired = true;
+            if (onLateAcceptance) {
+              lateReplies.add(reply);
+              const cleanup = () => lateReplies.delete(reply);
+              void reply.then(cleanup, cleanup);
+            }
+            reject(new Error('delivery_uncertain: turn/steer ACK timeout'));
+          }, harnessTiming.steerDeadlineMs);
         });
         const ack = Promise.race([reply, timeout]);
         pending.add(ack);
@@ -223,7 +261,7 @@ export const codexTurn: Turn = async (options, text, images) => {
           clearTimeout(timer);
           pending.delete(ack);
         }
-      });
+      }, true);
     }
     return await result;
   } catch (error) {
@@ -231,10 +269,19 @@ export const codexTurn: Turn = async (options, text, images) => {
     if (options.ephemeralFrames && dispatched) throw Error('Временный сеанс просмотра меню прерван');
     throw error;
   } finally {
+    vmStop.abort();
     clearPreview();
     disableSteer();
     // turn/completed can precede the reply. Keep stdout open only until the outstanding ACK deadlines.
     await Promise.allSettled(pending);
+    // A busy server can write turn/completed just before the delayed steer reply.
+    if (lateReplies.size && !options.stop.aborted) {
+      let timer!: Timer;
+      await Promise.race([Promise.allSettled(lateReplies), new Promise(resolve => {
+        timer = setTimeout(resolve, 1000);
+      })]);
+      clearTimeout(timer);
+    }
     await harness.close();
     await done;
   }

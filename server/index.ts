@@ -1,3 +1,7 @@
+import {ProtocolDevices,realGrantFile} from './protocol-devices';
+import {DeviceActions} from './device-actions';
+import { knowledgeAccess } from './knowledge';
+import {reconcileAssignments} from './assignment-watch';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
@@ -19,26 +23,31 @@ import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
-import { openAuth } from './auth';
+import { openAuth, sessionCookie } from './auth';
 import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
 import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
 import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { sessionFeed } from './session-feed';
+import { receivedMessage } from './message-receipts';
+import { validatePage, cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
+import { fastEnabled } from './fast-setting';
 import { port, secretaryFolder, webDir } from './config';
 import { fileResponse, saveFile } from './files';
 import { migrateDatabase, openDatabase } from './database';
+import { eventTime } from './event-archive';
 import { VoiceTools } from './voice-tools';
 import { createDispatcher, serveMcp } from './mcp';
 import { Memory, memorySettings } from './memory';
 import { skillSettings } from './skills';
 import { ExternalMcp } from './external-mcp';
 import { draftState, saveDraft } from './drafts';
-import { SECRETARY_ID } from './session';
+import { SECRETARY_ID } from './session-id';
+import { NodeImagesRejected } from './session';
 import { todoAccess } from './todos';
 import { listNotes, listAllNotes, deleteNote } from './notes';
 import { checkReasoning, modelDetails } from './models';
@@ -65,7 +74,7 @@ const db = openDatabase(databasePath);
 const publish = (message: object) => {
   const event=message as {type?:string; cursor:number; sessionId:number};
   const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
-  return server.publish('events', JSON.stringify(payload));
+  for (const send of pairedPeers.keys()) send(payload);
 };
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
@@ -75,7 +84,8 @@ let speechOwner: ((message: object) => void) | undefined;
 let speechEventSeen = false;
 const speech = new Speech(message => speechTarget?.(message));
 function stopSpeech() { speech.stop(); speechTarget?.({type:'speech_cancel'}); speechTarget = undefined; speechOwner = undefined; }
-const publishSessions = () => publish({ type: 'sessions', sessions: sessions.list() });
+const feed = sessionFeed();
+const publishSessions = () => feed.publish(sessions.list());
 // Hosted: SECRETARY_HARNESSES=opencode оставляет только перечисленные (через запятую), по умолчанию — все.
 const enabled = new Set(selectHarnesses());
 const turns = Object.fromEntries(Object.entries(adapters).filter(([name]) => enabled.has(name as Harness)));
@@ -84,7 +94,15 @@ const nodes = new Nodes(db, connectedId => {
   publish(nodesEvent());
   if (connectedId) sessions.resumePending(connectedId);
 });
+const pairedPeers=new Map<Client,string>();
+function paired(peer:object) {
+  const identity=pairedPeers.get(peer as Client);
+  return !!identity && auth.active(identity);
+}
 const sessions = new Sessions(db, {
+  devices:process.env.SECRETARY_FAST_REAL==='1'
+    ? new DeviceActions(new ProtocolDevices(realGrantFile(homedir(),process.env),nodes)) : undefined,
+  deviceAccess:paired,
   prepareLocalFolder: prepareFolder,
   textRoot: realpathSync(secretaryFolder) + "/learned-text",
   subscriptions: subscriptions([...enabled]),
@@ -98,10 +116,18 @@ const sessions = new Sessions(db, {
     if (event.type === 'status') realtime.progress(session.id,event.status);
     if (event.type === 'secret_request' || event.type === 'secret_result') publish({type:'approvals', approvals:pendingApprovals()});
     if (event.type === 'secretary_reply' && cursor === undefined) return publishUnread(db, event, publish, queuedAt);
-    if (event.type === 'speech_start') { stopSpeech(); speechTarget = event.speechTarget; speechOwner = event.speechTarget.owner ?? event.speechTarget; speechEventSeen = false; speech.start(); speechTarget?.({type:'speech_start'}); return; }
+    if (event.type === 'speech_start') {
+      stopSpeech();
+      speechTarget = event.speechTarget;
+      speechOwner = event.speechTarget.owner ?? event.speechTarget;
+      speechEventSeen = false;
+      speech.start(event.localOnly===true, event.speechTarget.signal);
+      speechTarget?.({type:'speech_start'});
+      return;
+    }
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
-    const time = cursor === undefined ? '' : (db.query('SELECT time FROM events WHERE rowid = ?').get(cursor) as {time: string}).time;
+    const time = cursor === undefined ? '' : eventTime(db, cursor) ?? '';
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (clean && event.type === 'agent_preview') return;
     if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
@@ -146,7 +172,20 @@ function requireReplyHost(cmd:any) {
 }
 // A tab can turn its own ordinary draft into a private command by adding a suffix.
 const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
+function ownerKnowledge(cmd:any) {
+  requireReplyHost(cmd);
+  return db.transaction(()=>knowledgeAccess(sessions,cmd))();
+}
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
+  enableVM: cmd => nodes.configureVM(cmd.nodeId,true),
+  disableVM: cmd => nodes.configureVM(cmd.nodeId,false),
+  macPermissions: (cmd,send) => nodes.macPermissions(cmd.nodeId, cmd.session, cmd.action, send, cmd.requestId),
+  cancelMacPermissions: (cmd,send) => {
+    if (typeof cmd.target==='string') nodes.cancelPermissions(send,cmd.target);
+  },
+  knowledgeList: ownerKnowledge,
+  knowledgeGrant: ownerKnowledge,
+  knowledgeRevoke: ownerKnowledge,
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
@@ -171,6 +210,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
   ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
+  memoryRestore: (cmd,send) => ({card:sessions.facts.ownerMemory.restore(send,connections.get(send)!,cmd.token)}),
   memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
@@ -180,10 +220,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
   switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
+  setFastMode: cmd => sessions.setFastMode(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
+  androidState: (cmd, send) => android.state(send, cmd),
+  androidTrustedStatus: (_,send) => android.trustedStatus(send),
   androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
   androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
@@ -226,16 +268,35 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   },
   todo: cmd => todo.run(cmd),
   todoGrant: () => todo.grant(),
-  notes: cmd => { const session = sessions.get(cmd.id); return { notes: session.id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, session.id) }; },
+  notes: cmd => {
+    const {id} = sessions.get(cmd.id);
+    if (cmd.countOnly === true) return id === SECRETARY_ID
+      ? db.query('SELECT count(*) AS count FROM notes').get()
+      : db.query('SELECT count(*) AS count FROM notes WHERE session_id=?').get(id);
+    return {notes:id === SECRETARY_ID ? listAllNotes(db) : listNotes(db, id)};
+  },
   noteSave: cmd => { const session = sessions.get(cmd.id); sessions.saveNote(session.id, cmd.noteId, cmd.text, cmd.title); },
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
+  messageReceipt: (cmd, send) => {
+    requireReplyHost(cmd);
+    const identity = pairedPeers.get(send);
+    if (!identity || !auth.active(identity) || auth.uploadScope(identity) !== cmd.uploadScope)
+      throw new Error('Нет доступа к квитанции');
+    const session = sessions.get(cmd.id);
+    session.requireAccess();
+    const id = cmd.clientMessageId;
+    if (typeof id !== 'string' || !id || id.length > 128) throw new Error('Неверный ID сообщения');
+    return {received:receivedMessage(db,session.id,id)};
+  },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
     const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
     if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
+    if (cmd.deltas === 1) feed.enable(send);
+    const before = Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined;
+    const page = chatPage(db, session.id, before, cmd.refreshCalls, clean, cmd.refreshUncertain, !before && cmd.deltas === 1 ? 30 : 20);
     for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
-    return {...page,queue: session.queue.list(clean)};
+    return {...validatePage(page, cmd.pageVersion, cmd.deltas === 1 ? session.id : undefined), queue:session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -279,6 +340,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (cmd.files?.length || cmd.receiptScope) {
+      const identity = pairedPeers.get(send);
+      const scope = identity && auth.active(identity) && auth.uploadScope(identity);
+      if (!scope || (cmd.receiptScope && cmd.receiptScope !== scope) || (cmd.uploadScope && cmd.uploadScope !== scope))
+        throw new Error('Доступ к отправке отозван');
+    }
     if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
@@ -291,7 +358,7 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
       if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
         draftId=current.draftId;
     }
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send,androidRegistration:cmd.androidRegistration});
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === undefined ? undefined : cmd.mode === 'steer',idempotent:!!cmd.receiptScope,peer:send,androidRegistration:cmd.androidRegistration});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -308,8 +375,16 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     if (accepted) stopSpeech();
     return {accepted};
   },
-  rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
-  visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
+  rename: (cmd, send) => {
+    sessions.get(cmd.id).setName(cmd.name);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
+  ping: () => ({}),
+  refreshSessions: (_, send) => { feed.full(send, sessions.list()); },
+  visibility: (cmd, send) => {
+    sessions.get(cmd.id).setHidden(cmd.hidden);
+    feed.publish(sessions.list(), {send, requestId:cmd.requestId});
+  },
   delete: cmd => { sessions.delete(cmd.id); },
   create: async cmd => ({ id: (await sessions.create({ harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null, folder: cmd.folder, nodeId: cmd.nodeId })).id }),
   settings: cmd => sessions.configure(cmd.id, { harness: cmd.harness, model: cmd.model, reasoning: cmd.reasoning ?? null }),
@@ -331,35 +406,51 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
-      const {device, failureProfile}=socket.data;
-      socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      const {device, identity, failureProfile}=socket.data;
+      socket.data = (message: object) => {
+        if (socket.readyState !== 1) return;
+        if (!paired(socket.data as Client)) return socket.close(1008);
+        // A dropped frame breaks the revision chain. A new socket starts with a full snapshot.
+        if (socket.send(JSON.stringify(message)) === 0) socket.close(1013, 'resync');
+      };
       connections.set(socket.data as Client,device);
-      socket.subscribe('events');
-      socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
-      socket.send(JSON.stringify(unreadCounts(db)));
-      socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
-      socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
+      pairedPeers.set(socket.data as Client,identity);
+      (socket.data as Client)(nodesEvent());
+      const hello = replyHello(db);
+      const androidTrustScope = android.connect(socket.data as Client,hello.replyHost,identity);
+      (socket.data as Client)({type:'hello', androidTrustScope, androidTurnRevocation:true, desktopNode:1, failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, receiptLookup:1, idempotentChat:1, uploadScope:auth.uploadScope(identity), draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, knowledgeAccess:true, fastMode:fastEnabled(db), experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...hello});
+      (socket.data as Client)(unreadCounts(db));
+      feed.full(socket.data as Client, sessions.list());
+      (socket.data as Client)({ type:'approvals', approvals:pendingApprovals() });
     },
     close(socket) {
       if (socket.data?.nodeId) return nodes.disconnect(socket.data.nodeId, socket);
       const send = socket.data as (message: object) => void;
+      sessions.facts.ownerMemory.disconnect(send,connections.get(send)!);
+      nodes.cancelPermissions(send);
+      feed.close(send);
+      pairedPeers.delete(send);
       android.remove(send);
       camera.remove(send);
       stopRecognition(send);
       realtime.close(send);
       calls.close(send);
+      sessions.get(SECRETARY_ID).cancelDevices(send);
     },
     async message(socket, message) {
       if (socket.data?.nodeId) return nodes.receive(socket.data.nodeId, socket, message);
+      if (!paired(socket.data as Client)) {
+        socket.close(1008);
+        return;
+      }
       let cmd: any;
       try {
         cmd = JSON.parse(String(message));
         const command = commands[cmd.type];
         if (!command) throw new Error(`Неизвестная команда: ${cmd.type}`);
         const result = await command(cmd, socket.data as (message: object) => void);
-        socket.send(JSON.stringify({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) }));
-      } catch (error) { socket.send(JSON.stringify({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) })); }
+        (socket.data as Client)({ type: 'reply', requestId: cmd.requestId, ...(result ?? {}) });
+      } catch (error) { (socket.data as Client)({ type: 'error', message: String(error), requestId: cmd?.requestId, ...(error instanceof NodeImagesRejected && {nodeImagesRejected:true}), ...(cmd?.type === 'send' && typeof cmd.clientMessageId === 'string' && { clientMessageId: cmd.clientMessageId }) }); }
     },
   },
 });
@@ -371,7 +462,11 @@ serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: cam
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
-setInterval(() => sessions.schedules.tick(), 30_000);
+reconcileAssignments(sessions);
+setInterval(() => {
+  sessions.schedules.tick();
+  reconcileAssignments(sessions);
+}, 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
@@ -390,6 +485,14 @@ function handleRequest(request: Request, server: any) {
       return Response.json({ ok: true, app: 'secretary' }, { headers: { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' } });
     if (onboardingAssets.has(url.pathname) && request.method === 'GET')
       return new Response(Bun.file(`${webDir}/public${url.pathname}`), { headers: { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' } });
+    if (url.pathname === '/api/connect') return auth.connect(request, server.requestIP(request)?.address ?? 'unknown');
+    if (request.method === 'GET' && (url.pathname === '/connect' || url.pathname === '/connect.js')) {
+      const script = url.pathname.endsWith('.js');
+      return new Response(Bun.file(`${webDir}/public/connect.${script ? 'js' : 'html'}`), {headers:{
+        'Content-Type': script ? 'text/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+        'Cache-Control':'no-store',
+      }});
+    }
     if (url.pathname === '/pair' && request.method === 'POST') {
       // Без проверки Origin: credential здесь — одноразовый 10-минутный код + rate-limit,
       // а кука HttpOnly/Secure/SameSite=Strict всё равно остаётся в браузере жертвы.
@@ -397,7 +500,7 @@ function handleRequest(request: Request, server: any) {
       return request.formData().then(form => {
         const token = auth.pair(String(form.get('code') || ''), server.requestIP(request)?.address ?? 'unknown');
         if (!token) return new Response('Неверный или просроченный код.', { status: 401 });
-        const cookie = `secretary=${token}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=31536000`;
+        const cookie = sessionCookie(token);
         if (request.headers.get('accept')?.includes('application/json'))
           return Response.json({ ok: true }, { headers: { 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
         return new Response(null, { status: 303, headers: { 'Location': '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' } });
@@ -435,11 +538,19 @@ function handleRequest(request: Request, server: any) {
       },
         error => new Response('Приложение недоступно', { status: error instanceof AppNotFound ? 404 : 500 }));
     }
-    if (url.pathname === '/files' && request.method === 'POST')
-      return saveFile(request).then(file => Response.json(file), error => new Response(String(error), {status:400}));
+    if (url.pathname === '/files' && (request.method === 'POST' || request.method === 'HEAD')) {
+      const identity = auth.identity(request);
+      if (!identity) return new Response(null,{status:401});
+      const scope = auth.uploadScope(identity);
+      if ((request.method === 'HEAD' || request.headers.has('X-Upload-Id')) && (!expectedHost || request.headers.get('X-Upload-Scope') !== scope))
+        return new Response(null,{status:403});
+      if (request.method === 'HEAD') return new Response(null,{status:204, headers:{'Cache-Control':'no-store'}});
+      return saveFile(request, undefined, scope).then(file => auth.active(identity)
+        ? Response.json(file) : new Response(null,{status:401}), () => new Response('Не удалось сохранить файл', {status:400}));
+    }
     const stored = url.pathname.match(/^\/files\/([^/]+)\/([^/]+)$/);
     if (stored && request.method === 'GET')
-      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview')).then(response => response ?? new Response('Not found', {status:404}));
+      return fileResponse(stored[1], stored[2], url.searchParams.has('download'), undefined, url.searchParams.has('preview'), request.headers.has('If-Range') ? null : request.headers.get('Range')).then(response => response ?? new Response('Not found', {status:404}));
     if (url.pathname === '/movie-picker/api/history') return moviePickerApi(request);
     if (url.pathname.startsWith('/movie-picker/')) return new Response('Not found', { status: 404 });
     if (url.pathname === '/voice/turn' && request.method === 'POST') {
@@ -535,8 +646,9 @@ function handleRequest(request: Request, server: any) {
     }
     if (url.pathname === '/ws') {
       const identity = auth.identity(request);
-      const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
-      return server.upgrade(request,{data:{device,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+      if (!identity) return new Response('Unauthorized',{status:401});
+      const failureProfile = new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      return server.upgrade(request,{data:{device,identity,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
     }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
