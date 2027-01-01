@@ -1,4 +1,4 @@
-import { reconcileAssignments } from './assignment-watch';
+import { canDispatch, reconcileAssignments } from './assignment-watch';
 import { AndroidActions } from './android';
 import { chatPage } from './chat';
 import * as knowledge from './knowledge';
@@ -3736,3 +3736,68 @@ for (const scenario of ['steer', 'follow_up', 'verified'] as const) test(
       await rm(dir, {recursive:true, force:true});
     }
   });
+
+test('HTTP MCP: заблокированный шаг сообщает причину до финала без разрешения на повтор после рестарта', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mcp-blocked-'));
+  const open = () => setup(dir, undefined, undefined, undefined, [], undefined, join(dir, 'state.db'));
+  let env = open();
+  try {
+    const {calls, sessions, db, callTool} = env;
+    const secretary = sessions.get(1);
+    secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    calls[0].start();
+    const root = secretary.requestSource!;
+    const live: string[] = [];
+    calls[0].options.onSteer!(async (text, dispatch) => {
+      dispatch();
+      live.push(text);
+      return 'accepted';
+    });
+    const child = await sessions.create({folder:dir, parentId:1, harness:'codex', model:'test', reasoning:null});
+    const result = await callTool(1, 'send', {id:child.id, mode:'follow_up', message:'TASK', clientMessageId:crypto.randomUUID()});
+    expect(result.isError).toBe(false);
+    const step = result.data.queueId;
+    const reason = 'Нет доступа, нужно подтверждение';
+    calls[1].start();
+    calls[1].answer(reason);
+    await Bun.sleep(0);
+
+    const blocked = () => {
+      expect(env.db.query('SELECT root,step,owner,phase,attempts FROM assignment_watch WHERE task=?')
+        .values(step)).toEqual([[root,step,child.id,'blocked',0]]);
+      expect(canDispatch(env.db, child.id, step, step)).toBe(false);
+    };
+    blocked();
+    const receipts = () => env.db.query("SELECT turn_id,state FROM request_steps WHERE session=1 AND kind='report' AND parent=?").values(step);
+    const beforeFinal = {messages:live.slice(), receipts:receipts()};
+    expect(calls[0].options.interrupt.aborted).toBe(false);
+    calls[0].answer('DONE');
+    await Bun.sleep(0);
+    expect(calls).toHaveLength(2);
+    env.server.stop(true);
+    db.close();
+
+    env = open();
+    env.sessions.resumePending();
+    await Bun.sleep(0);
+    for (const delay of [120000, 1200000]) {
+      reconcileAssignments(env.sessions, Date.now()+delay);
+      await Bun.sleep(0);
+      blocked();
+      expect(env.calls).toHaveLength(0);
+    }
+    const afterRestart = receipts();
+    env.sessions.get(1).send('Продолжить поручение №'+step, [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
+    env.calls[0].start();
+    expect(canDispatch(env.db, child.id, step, step)).toBe(true);
+    env.calls[0].answer('DONE');
+    await Bun.sleep(0);
+    expect(beforeFinal).toEqual({messages:[expect.stringContaining(reason)], receipts:[[root,'accepted']]});
+    expect(live).toEqual(beforeFinal.messages);
+    expect(afterRestart).toEqual([[root,'reported']]);
+  } finally {
+    env.server.stop(true);
+    env.db.close();
+    await rm(dir, {recursive:true, force:true});
+  }
+});
