@@ -98,3 +98,65 @@ async function init() {
 }
 
 init().catch(failure);
+
+async function sourceRequest(body) {
+  const response = await fetch('/api/connect/sources',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  if (!response.ok) throw Error();
+  return response.json();
+}
+
+function sourceCard(id, state) {
+  const card = document.getElementById(id);
+  const text = card.querySelector('p');
+  const controls = card.querySelector('div');
+  const messages = {
+    disconnected:id === 'x' ? 'Подключите через OAuth на сайте X.' : 'Откроется отдельное окно Chromium на Omarchy.',
+    not_configured:'Источник не настроен на этом Host.',
+    authorized:'Доступ разрешён в X. Закладки ещё не запрашивались.',
+    pending:'Ожидаем разрешения в X.',
+    login_required:'Войдите вручную в отдельном окне YouTube на Omarchy и нажмите «Проверить».',
+    ready:'Подключено. Найдено записей — '+state.count+'.',
+    empty_or_paused:'История пуста или приостановлена.',
+    cost_blocked:'X подключён. Чтение заблокировано, бесплатный доступ не подтверждён.',
+    local_only:'Локальный доступ прекращён. Проверьте отзыв приложения в настройках X.',
+    cleanup_failed:'Закрытие профиля не подтверждено. Повторите отзыв.',
+    authorization_required:'Нужно новое разрешение. Отзовите подключение и подключите снова.',
+    invalid_callback:'Не удалось подтвердить возврат из X. Отмените подключение и повторите.',
+    rate_limited:'Лимит запросов исчерпан.'
+  };
+  text.textContent = messages[state.status] || 'Не удалось проверить источник.';
+  controls.replaceChildren();
+  function add(label,op) {
+    const button = document.createElement('button');
+    button.textContent = label;
+    button.onclick = async()=>{
+      button.disabled = true;
+      try {
+        const result = await sourceRequest({id,op});
+        if (!button.isConnected) return;
+        if (result.url) return location.assign(result.url);
+        sourceCard(id,result);
+      } catch {
+        if (button.isConnected) sourceCard(id,{status:'unavailable'});
+      }
+    };
+    controls.append(button);
+  }
+  if (state.status === 'not_configured') return;
+  if (state.status === 'disconnected') return add('Подключить','connect');
+  if (!['local_only','pending','cleanup_failed','invalid_callback'].includes(state.status)) add('Проверить','check');
+  add('Отозвать','revoke');
+}
+
+async function loadSources() {
+  const url = new URL(location.href);
+  const returning = url.searchParams.has('state');
+  if (returning) history.replaceState(null,'','/connect');
+  const states = await sourceRequest({op:'state'});
+  if (returning) states.x = await sourceRequest({id:'x',op:'complete',callback:url.href});
+  for (const id of ['x','youtube']) sourceCard(id,states[id]);
+  document.querySelector('#sources').hidden = false;
+}
+
+loadSources().catch(()=>{ /* Guests have no access to Host sources. */ });
