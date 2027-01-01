@@ -201,3 +201,29 @@ test('Отозванный WS исключён из рассылки до пер
     expect(await closed.promise).toBe(1008);
   } finally {await app.stop();}
 });
+test('ownerMemoryPreview · явный выбор текста, сверка сокета, подтверждение и отмена',async()=>{
+  const app=await startApp();
+  try {
+    const owner=await app.connect(), other=await app.connect();
+    const card=async(text:string)=>{
+      const requestId=crypto.randomUUID();
+      owner.send({type:'ownerMemoryPreview',requestId,text});
+      return (await owner.next(m=>m.requestId===requestId)).card;
+    };
+    const decide=async(client:typeof owner,token:string,confirm:boolean)=>{
+      const requestId=crypto.randomUUID();
+      client.send({type:'memoryDecision',requestId,token,confirm});
+      return client.next(m=>m.requestId===requestId);
+    };
+    const text='Не дублировать отчёты';
+    const a=await card(text);
+    expect(a).toMatchObject({type:'ownerMemory',value:text});
+    expect((await decide(other,a.token,true)).type).toBe('error');
+    expect((await decide(owner,a.token,false)).message).toContain('отменено');
+    const b=await card(text);
+    expect((await decide(owner,b.token,true)).message).toBe('Запомнил.');
+    expect((await decide(owner,b.token,true)).type).toBe('error');
+    expect((await card(text)).message).toContain('уже есть');
+    expect((await card('Забудь цвет: синий')).value).toBe('Забудь цвет: синий');
+  } finally {await app.stop();}
+},20000);

@@ -17,9 +17,11 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     return waiting;
   }
   function update(items) { preparing = items; onChange(items); }
-  async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false} = {}) {
+  async function submit(sessionId, key, prepare, beginDispatch, {live = false, androidRegistration, cancelled = () => false} = {}) {
     if (active.has(key)) return false;
     active.add(key);
+    // A grant belongs to the first live dispatch only. Never cache it with the retry payload.
+    if (!ready || deliveries.has(sessionId) || prepared.has(key)) androidRegistration = undefined;
     const previous = deliveries.get(sessionId) ?? Promise.resolve();
     let finish;
     const delivery = new Promise(resolve => { finish = resolve; });
@@ -41,7 +43,9 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
         if (beginDispatch && !beginDispatch()) return false;
         prepared.set(key, command);
         try {
-          await request(command, 30000);
+          const frame = androidRegistration ? {...command, androidRegistration} : command;
+          androidRegistration = undefined;
+          await request(frame, 30000);
           break;
         } catch (error) {
           if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
@@ -96,7 +100,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
     return {...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
-  async function send(sent) {
+  async function send(sent, androidRegistration) {
     if (active.has(sent.id)) return;
     const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
@@ -111,7 +115,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {androidRegistration, cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;

@@ -1,6 +1,7 @@
 <script>
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
+  import PhoneControl from './PhoneControl.svelte';
   import ApkUpdateScreen from './ApkUpdateScreen.svelte';
   import Nodes from './Nodes.svelte';
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
@@ -21,8 +22,9 @@
 
   let {
     connected = false,
+    initialPhone = false, phone, onphone,
     realtime,
-    callActive = false,
+    initialScreen = 'main', callActive = false,
     showProgress, onchangeprogress,
     videoInterval = '1',
     voiceStatus = '',
@@ -70,6 +72,7 @@
     if (screen === 'knowledge' && connected && !knowledgeHost) screen = 'main';
   });
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
+  screen = initialScreen;
   if (initialMachines) screen = 'nodes';
   let specialistModel = $state(undefined);
   let editedOwner = $state(ownerName);
@@ -123,12 +126,20 @@
   {#key knowledgeHost}
     <KnowledgeAccess replyHost={knowledgeHost} {request} onback={() => (screen = 'main')} />
   {/key}
+{:else if initialPhone || screen === 'phone'}
+  <PhoneControl {phone} {connected} {onphone} onback={() => initialPhone ? onphone('chat') : (screen = 'main')} />
 {:else if screen === 'apk'}
   <ApkUpdateScreen onback={() => (screen = 'main')} />
 {:else if screen === 'nodes'}
   <Nodes {onthread} {nodes} {connected} {request} onback={() => initialMachines ? onback() : (screen = 'main')} />
+{:else if screen === 'calls'}
+  <div class="h-full overflow-y-auto p-4 text-neutral-100">
+    <button class="mb-3 min-h-11" onclick={onback}>← Назад</button>
+    <h1 class="mb-3 font-medium">Звонки</h1>
+    <CallSettings {routeHost} {connected} {realtime} {callActive} />
+  </div>
 {:else if screen === 'schedules'}
-  <SchedulesScreen {request} {sessions} onback={() => (screen = 'main')} />
+  <SchedulesScreen {request} {sessions} onback={() => initialScreen === 'schedules' ? onback() : (screen = 'main')} />
 {:else if screen === 'agent-view'}
   <AgentView onback={() => (screen = 'main')} />
 {:else if screen === 'mcp'}
@@ -248,6 +259,9 @@
               <input type="checkbox" role="switch" checked={showProgress} onchange={event => onchangeprogress(event.currentTarget.checked)}
                 class={switchClass} />
             </label>
+            {#if phone}
+              {@render row('Управление телефоном', phone.pending ? 'Ожидаем подтверждения' : phone.active ? 'Управление и отзыв доступа' : 'Выбор приложений и доступ', () => (screen = 'phone'))}
+            {/if}
             {#if Capacitor.isNativePlatform()}
             {#if Capacitor.isPluginAvailable('ApkUpdate')}
               {@render row('Обновление приложения', null, () => (screen = 'apk'))}

@@ -59,7 +59,7 @@ function* spokenParts(answer:string) {
 
 // Keep the return address in memory only. Normal chat history survives disconnection.
 export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;callId:string;streamId:string},
-  send:Send,reader?:Reader) {
+  send:Send,reader?:Reader,externalReply?:(text:string,id:string)=>void) {
   const active=calls.requireActive(cmd,send);
   const control=new AbortController();
   const close=()=>control.abort();
@@ -119,7 +119,11 @@ export function conversation(calls:VoiceCalls,sessions:Sessions,cmd:{id:number;c
       // The agent may finish after a new utterance has already replaced playback.
       current=id;
       const generation=playback.signal;
-      const localReply=(answer:string)=>{if(!generation.aborted) reply(answer,undefined,id);};
+      const localReply=(answer:string)=>{
+        if (control.signal.aborted) return;
+        if (externalReply) externalReply(answer,id);
+        else if (!generation.aborted) reply(answer,undefined,id);
+      };
       const target=Object.assign(calls.target(cmd,send),{localReply,signal:control.signal});
       session.send(text,[],false,true,target,[],id,cmd.callId,false,{peer:send});
     } catch {event({kind:'task',message:'Не удалось подтвердить отправку. Проверьте историю.'});}

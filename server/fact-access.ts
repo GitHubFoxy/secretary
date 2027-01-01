@@ -1,9 +1,11 @@
+import { ProcessSuggestions } from './process-suggestions';
+import {sameFact} from './preference';
 import { OwnerMemory } from './owner-memory';
 import {ReviewVault} from './review-vault';
 import {reviewLearning} from './review-learning';
 import {artifactLearning} from './artifact-learning';
 import { writeEvent } from './database';
-import { preferences } from './commitments';
+import { dismissPreference, preferences } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { Evolution, type Kind } from './evolution';
 import { AutoSkills } from './auto-skills';
@@ -20,6 +22,18 @@ type Target = { id: number; scope: string };
 type Edit = Target & {epoch?:number;  key: string; value: string; version: number; file?: string; fileVersion?: string };
 
 export class FactAccess {
+  private processes = new ProcessSuggestions(name=>!!this.db.query(
+    'SELECT 1 FROM suggested_processes WHERE name=?').get(name),
+    name=>this.db.run('INSERT OR IGNORE INTO suggested_processes(name) VALUES (?)',[name]));
+
+  observeProcess(peer:object,id:string,text:string,answer:string) {
+    this.processes.observe(peer,this.afterEvent(SECRETARY_ID),id,text,answer,this.sessions.approvals.skills);
+  }
+
+  dismissSuggestion(value:string) {
+    dismissPreference(this.db,value);
+  }
+
   readonly ownerMemory = new OwnerMemory(this);
   ownerFacts() {
     const {scope}=this.binding(this.sessions.get(SECRETARY_ID).info);
@@ -40,6 +54,9 @@ export class FactAccess {
     this.evolution = new Evolution(db,()=>this.sessions.approvals.skills.list());
     this.skills = new AutoSkills(db, SECRETARY_ID);
     this.facts = new Facts(db);
+    // Store only the fixed procedure name or a history boundary, never the proposed personal value.
+    db.run('CREATE TABLE IF NOT EXISTS suggested_processes(name TEXT PRIMARY KEY)');
+    db.run('CREATE TABLE IF NOT EXISTS dismissed_preferences(cursor INTEGER PRIMARY KEY)');
     db.run(`CREATE TABLE IF NOT EXISTS fact_bindings (
       session_id INTEGER PRIMARY KEY, scope TEXT NOT NULL, after_event INTEGER NOT NULL DEFAULT 0
     )`);
@@ -153,7 +170,7 @@ export class FactAccess {
     const projects = this.sessions.list().filter(s => this.eligible(s) && isSpecialist(s)).map(s =>
       ({id:s.id, name:s.name || 'Сессия #' + s.id, folder:s.folder, scope:this.binding(s).scope}));
     const facts = this.facts.list(scope);
-    const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>f.value===s.value)) : undefined;
+    const suggestions = id === SECRETARY_ID ? preferences(this.db).filter(s=>!facts.some(f=>sameFact(f.value,s.value))) : undefined;
     return {scope, epoch:this.epoch(scope), projects, suggestions, evolution:id === SECRETARY_ID ? {...this.evolution.view(),ownerOnly:this.sessions.get(id).ownerProcedures,available:this.sessions.get(id).procedureAvailable} : undefined, auto: id === SECRETARY_ID ? this.skills.view() : undefined, facts, canJoin:this.canJoin(row, scope)};
   }
 
@@ -187,9 +204,9 @@ export class FactAccess {
     this.sessions.renewToken(row.id);
   }
 
-  save(cmd: Edit, markdown: Memory) {
+  save(cmd: Edit, markdown: Memory, ownerSource?:string) {
     const row = this.checked(cmd);
-    let source = 'Владелец · #' + row.id;
+    let source = ownerSource ?? ('Владелец · #' + row.id);
     if (cmd.file !== undefined) {
       const file = markdown.read(cmd.file);
       if (cmd.version !== 0 || !file.text || file.version !== cmd.fileVersion ||
@@ -229,6 +246,7 @@ export class FactAccess {
       if (members.some(s=>s.id===SECRETARY_ID)) this.evolution.invalidate(previous?.value);
       for (const {id} of members) {
         writeEvent(this.db, id, {type:'context_reset'});
+        if (id===SECRETARY_ID) this.db.run('DELETE FROM dismissed_preferences');
         this.db.run('DELETE FROM request_steps WHERE session=?',[id]);
         this.db.run('UPDATE sessions SET harness_session_id=NULL WHERE id=?', [id]);
         this.db.run(`UPDATE fact_bindings SET after_event=COALESCE(
