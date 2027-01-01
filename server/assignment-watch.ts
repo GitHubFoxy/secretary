@@ -13,28 +13,44 @@ export function prepareWatch(db:Database) {
     task INTEGER PRIMARY KEY, step INTEGER UNIQUE NOT NULL, owner INTEGER NOT NULL,
     phase TEXT NOT NULL DEFAULT 'open', checkpoint TEXT, attempts INTEGER NOT NULL DEFAULT 0,
     failures INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, notified INTEGER NOT NULL DEFAULT 0)`);
+  db.run(`CREATE TABLE IF NOT EXISTS lost_assignments(
+    task INTEGER PRIMARY KEY,parent INTEGER NOT NULL,due INTEGER NOT NULL)`);
   db.transaction(()=>{
     if (!db.query("SELECT 1 FROM pragma_table_info('assignment_watch') WHERE name='failures'").get()) {
       db.run('ALTER TABLE assignment_watch ADD COLUMN failures INTEGER NOT NULL DEFAULT 0');
       db.run('UPDATE assignment_watch SET checkpoint=NULL');
     }
-    for (const name of ['accept','resume','stop','forget','finished','hold','schedule']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
+    for (const name of ['accept','resume','stop','forget','finished','hold','schedule','lost']) db.run('DROP TRIGGER IF EXISTS watch_'+name);
     db.run(`CREATE TRIGGER watch_accept AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='send' AND NEW.state='accepted' AND OLD.state='queued'
-      BEGIN INSERT OR IGNORE INTO assignment_watch(task,step,owner,due)
-        SELECT NEW.id,NEW.id,NEW.session,unixepoch()*1000+${delays[0]}
-        FROM request_steps p WHERE p.id=NEW.parent AND p.session=${SECRETARY_ID}
-        AND NEW.session!=${SECRETARY_ID}; END`);
+      BEGIN
+        UPDATE assignment_watch SET step=NEW.id,phase='open',due=unixepoch()*1000+${delays[0]}
+          WHERE owner=NEW.session AND phase IN ('open','review','retry') AND step=(
+            SELECT parent FROM request_steps WHERE id=NEW.parent AND kind='report' AND session=${SECRETARY_ID});
+        INSERT OR IGNORE INTO assignment_watch(task,step,owner,due)
+          SELECT NEW.id,NEW.id,NEW.session,unixepoch()*1000+${delays[0]}
+          FROM request_steps p WHERE p.id=NEW.parent AND p.session=${SECRETARY_ID}
+          AND NEW.session!=${SECRETARY_ID} AND p.kind!='report';
+      END`);
     db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
         UPDATE schedules SET continuation=NEW.id WHERE continuation=NEW.parent AND session_id=NEW.session;
-        UPDATE assignment_watch SET step=NEW.id,phase='open',due=unixepoch()*1000+${delays[0]}
-        WHERE step=NEW.parent AND owner=NEW.session AND phase IN ('open','retry','review');
+        UPDATE assignment_watch SET step=NEW.id,
+          phase=CASE WHEN phase IN ('retry','review') THEN 'open' ELSE phase END,
+          due=unixepoch()*1000+${delays[0]}
+        WHERE step=NEW.parent AND owner=NEW.session;
       END`);
     db.run(`CREATE TRIGGER watch_stop AFTER UPDATE OF status ON sessions
       WHEN NEW.status='stopped' BEGIN DELETE FROM assignment_watch WHERE owner=NEW.id; END`);
+    db.run(`CREATE TRIGGER watch_lost BEFORE DELETE ON sessions BEGIN
+      INSERT OR IGNORE INTO lost_assignments(task,parent,due)
+        SELECT w.task,t.parent,unixepoch()*1000+${delays[0]}
+        FROM assignment_watch w JOIN request_steps t ON t.id=w.task
+        WHERE w.owner=OLD.id AND w.phase IN ('open','retry','review') AND NOT w.notified;
+    END`);
     db.run(`CREATE TRIGGER watch_forget AFTER DELETE ON request_steps
-      BEGIN DELETE FROM assignment_watch WHERE task=OLD.id OR step=OLD.id; END`);
+      BEGIN DELETE FROM assignment_watch WHERE task=OLD.id OR step=OLD.id;
+        DELETE FROM lost_assignments WHERE parent=OLD.id; END`);
     db.run(`CREATE TRIGGER watch_finished AFTER UPDATE OF state ON request_steps
       WHEN NEW.state NOT IN ('accepted','queued') BEGIN
         UPDATE assignment_watch SET due=unixepoch()*1000+CASE attempts ${backoff} ELSE ${delays.at(-1)} END,
@@ -62,6 +78,7 @@ export function assignmentDecision(db:Database,text:string) {
   const match=/^(Приостановить|Продолжить|Отменить) поручение №([1-9]\d{0,14})[.!]?$/iu.exec(text.trim());
   if (!match) return;
   const phase=match[1].toLowerCase()==='продолжить' ? 'retry' : match[1].toLowerCase()==='приостановить' ? 'paused' : 'cancelled';
+  if (phase!=='retry') db.run('DELETE FROM lost_assignments WHERE task=?',[Number(match[2])]);
   db.run(`UPDATE assignment_watch SET phase=?,due=?,attempts=0,failures=0,notified=0
     WHERE task=? AND phase!='cancelled' AND (?!='retry' OR phase IN ('waiting','paused','blocked'))`,
     [phase,Date.now()+delays[0],Number(match[2]),phase]);
@@ -109,6 +126,21 @@ export function checkEvidence(db:Database,owner:number,step:number,after:number)
 
 export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
   const db=sessions.db;
+  const lost=db.query<{task:number;parent:number},[number]>(`SELECT l.task,l.parent FROM lost_assignments l
+    JOIN request_steps p ON p.id=l.parent WHERE l.due<=? AND p.verified IS NULL
+    AND p.state!='cancelled' AND p.replaced IS NULL`).all(now);
+  for (const {task,parent} of lost) {
+    const secretary=sessions.get(SECRETARY_ID);
+    if (secretary.busy || secretary.queue.length || secretary.info.status==='stopped') break;
+    try {
+      secretary.enqueueCheck(`Исполнитель поручения №${task} удалён. Проверь результат просьбы №${parent}. Возьми ответственность за оставшуюся работу. Не повторяй исходное действие и не восстанавливай удалённые данные. Если продолжение невозможно, сообщи причину владельцу один раз.`,parent,()=>{
+        if (!db.query('DELETE FROM lost_assignments WHERE task=?').run(task).changes) throw Error('Проверка уже назначена');
+      });
+    } catch (error) {
+      console.error('Ошибка возврата поручения Secretary',task,error instanceof Error ? error.name : 'unknown');
+      db.run('UPDATE lost_assignments SET due=? WHERE task=?',[now+delays.at(-1)!,task]);
+    }
+  }
   const rows=db.query<Watch,[number]>(`SELECT w.*,r.state,r.result,s.status,s.harness FROM assignment_watch w
     JOIN request_steps r ON r.id=w.step JOIN sessions s ON s.id=w.owner
     JOIN request_steps task ON task.id=w.task JOIN request_steps parent ON parent.id=task.parent

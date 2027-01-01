@@ -144,6 +144,11 @@ export class Session {
     if (!visibleAnswer(answer) || !recipient || turn.replies || turn.userInterrupt || turn.stop.signal.aborted) {
       return this.reports.discard(turn.reportId);
     }
+    const check=turn.items[0];
+    if (check?.system && check.assignmentTask) {
+      if (!canDispatch(this.db,this.id,check.assignmentTask)) return this.reports.discard(turn.reportId);
+      answer=`Сверка поручения №${check.assignmentTask}. Продолжи работу с проверенной точки. Сначала сверь действующие поручения и решения владельца. Назначь только отсутствующий безопасный шаг. Не повторяй прежние команды, отправки, оплату или выпуск. Данные сверки:\n${answer}`;
+    }
     turn.reportId = this.reports.replace(turn.reportId, this, recipient, answer);
     this.db.run('UPDATE request_steps SET report=? WHERE id=?',[turn.reportId,turn.inbox.latest ?? turn.items[0].id]);
   }
@@ -1321,7 +1326,7 @@ export class Session {
               this.db.run('INSERT OR REPLACE INTO active_turns(session_id,substitute_id) VALUES(?,?)',[this.id,items[0].id]);
               writeEvent(this.db,this.id,{type:'substitute_accepted',queueId:items[0].id,model:target.model});
             }
-            if (!turn.userInterrupt && !review && !substitute && !claim.recovering && !pilot && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
+            if (!turn.userInterrupt && !review && !substitute && !claim.recovering && !pilot && !items.some(item=>item.assignmentTask) && items.some(item => !item.system && !item.jobUntil) && !turn.interrupt.signal.aborted && !turn.stop.signal.aborted && this.row.node_id === null)
               this.db.query('INSERT OR REPLACE INTO active_turns (session_id, delegated) VALUES (?, ?)')
                 .run(this.id, turn.route);
           },items[0]?.id,review);

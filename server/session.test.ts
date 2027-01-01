@@ -5026,3 +5026,59 @@ test('Сверка поручения переносит оставшиеся р
   await tick();
   expect(calls).toHaveLength(2);
 });
+
+test('Сверка поручения сохраняет паузу между dispatch и ACK и не создаёт активное воспроизведение',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+65000;
+  await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка версии'});
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due);
+  await tick();
+  calls[1].options.onDispatching();
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  calls[1].options.onAccepted();
+  expect(db.query('SELECT phase,step FROM assignment_watch').values()).toEqual([['paused',worker.acceptedItem!.id]]);
+  expect(db.query('SELECT session_id FROM active_turns').values()).toEqual([]);
+  await expect(api.execute('schedule_add',{at:new Date(due+1000).toISOString(),message:'Позже'})).rejects.toThrow();
+  calls[1].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения возвращает ответственность Secretary после удаления исполнителя',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.delete(worker.id);
+  const restored=setup(db);
+  for (let n=1;n<=2;n++) reconcileAssignments(restored.sessions,Date.now()+70000*n);
+  await tick();
+  expect(restored.calls).toHaveLength(1);
+  expect(restored.calls[0].options.secretary).toBe(true);
+  expect(restored.calls[0].text).toContain('№'+step);
+  expect(restored.calls[0].text).not.toContain('Проведи выпуск А');
+  restored.calls[0].start();
+  restored.calls[0].answer('NO_REPLY');
+  await tick();
+});
+
+test('Сверка поручения передаёт следующий шаг исполнителю без второго цикла контроля',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  calls[1].answer('На диске остался предыдущий SHA');
+  await tick();
+  expect(calls[2].text).toContain('Продолжи работу с проверенной точки');
+  calls[2].start();
+  sessions.sendToSpecialist(worker.id,'Исправь проверку на копии',{delegated:true,parent:sessions.get(1).requestSource});
+  await tick();
+  calls[3].start();
+  expect(db.query('SELECT task,step,attempts FROM assignment_watch').values()).toEqual([[step,worker.acceptedItem!.id,1]]);
+  calls[2].answer('NO_REPLY');
+  calls[3].answer('NO_REPLY');
+  await tick();
+});
