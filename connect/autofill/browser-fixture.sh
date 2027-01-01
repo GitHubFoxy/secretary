@@ -37,8 +37,12 @@ sleep 2
 navigate chrome://password-manager/passwords 'Password Manager'
 sleep 4
 # Добавление вымышленной записи через диалог Chromium 155, без чтения хранилища.
+dialog(){ python3 -B /site/button.py dialog; }
+dialog
 xdotool mousemove 906 226 click 1
 sleep 1
+[[ $(dialog) == open ]] || { echo 'Не подтверждено открытие диалога'; exit 1; }
+echo 'Диалог создания записи открыт'
 xdotool type --delay 50 http://login.localhost:8765/
 xdotool key Tab
 xdotool type synthetic
@@ -65,13 +69,17 @@ done
 sleep 1
 xdotool mousemove 806 724 click 1
 sleep 2
+[[ $(dialog) == closed ]] || { echo 'Диалог остался открыт после сохранения'; exit 1; }
+echo 'Диалог создания записи закрыт'
 navigate http://other.localhost:8765/ 'Connect 403'
 echo 'other.localhost:8765 — 403'
 python3 -B /site/renderer.py
 button_ready(){
-  # Один пиксель слева от текста кнопки, за пределами полей формы.
+  # Индикатор на левом поле страницы не зависит от высоты панели Chromium.
   local indicator
-  indicator=$(python3 -B /site/button.py) || exit 1
+  indicator=$(python3 -B /site/button.py form) || exit 1
+  echo "Состояние формы: $indicator"
+  [[ $indicator != layout-mismatch ]] || exit 1
   [[ $indicator == ready ]]
 }
 for expected in 201 401; do
@@ -91,7 +99,7 @@ for expected in 201 401; do
   fi
   xdotool key Escape
   button_ready || { echo 'Не появилась кнопка автозаполнения' >&2; exit 1; }
-  xdotool mousemove 600 790 click 1
+  xdotool key alt+j
   wait_title "Connect $expected"
   echo "login.localhost:8765 — 200 → $expected"
 done
