@@ -33,7 +33,7 @@ export class TurnInbox {
   constructor(private queue: MessageQueue, private route: ReportRoute, private turnId?:number) {}
 
   private compatible(item: Message) {
-    return this.queue.canSteer(item, this.turnId, this.latest);
+    return this.queue.canSteer(item, this.turnId);
   }
 
   offer(item: Message) {
