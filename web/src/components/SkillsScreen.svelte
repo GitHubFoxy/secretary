@@ -2,7 +2,11 @@
   import { getContext } from 'svelte';
   const hostFetch = getContext('hostFetch');
   import Icon from './Icon.svelte';
-  let { onback } = $props();
+  import AgentSkills from './AgentSkills.svelte';
+  import TextSkills from './TextSkills.svelte';
+  import ReviewSkills from './ReviewSkills.svelte';
+  let managed = $state(false);
+  let { agent, connected, request, onback, onprocedures } = $props();
   let skills = $state([]), selected = $state(null), error = $state('');
   async function load() {
     try {
@@ -25,16 +29,34 @@
       await load();
     } catch (e) { error = String(e); }
   }
-  load();
+  function back() {
+    if (selected) selected = null;
+    else if (managed) { managed = false; error = ''; }
+    else onback();
+  }
 </script>
 <div class="flex h-dvh flex-col bg-neutral-950 text-neutral-200">
   <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
-    <button class="icon-btn" aria-label="Назад" onclick={() => selected ? selected = null : onback()}><Icon name="back" /></button>
-    <h1 class="px-1 text-sm font-medium text-neutral-100">{selected?.name || 'Skills'}</h1>
+    <button class="icon-btn" aria-label="Назад" onclick={back}><Icon name="back" /></button>
+    <h1 class="px-1 text-sm font-medium text-neutral-100">{selected?.name || (managed ? 'Навыки Secretary' : 'Skills')}</h1>
   </header>
   <div class="flex-1 overflow-y-auto p-4">
-    {#if error}<p role="alert" class="mb-3 text-red-400">{error}</p>{/if}
-    {#if selected}
+    {#if managed && error}<p role="alert" class="mb-3 text-red-400">{error}</p>{/if}
+    {#if !managed}
+      <div class="mx-auto max-w-2xl">
+        <div class="mb-5 flex flex-wrap gap-2 border-b border-neutral-800 pb-3">
+          <button class="btn-ghost" onclick={() => { managed = true; load(); }}>Навыки Secretary и версии</button>
+          <button class="btn-ghost" onclick={onprocedures}>Процедурные навыки и предложения</button>
+        </div>
+        {#key JSON.stringify([agent?.id, agent?.folder, agent?.harness, agent?.model, agent?.hidden, agent?.orphaned_worker])}
+          {#if connected && agent?.id && agent.node_id == null}
+            <TextSkills {agent} {request} />
+            <ReviewSkills {agent} {request} />
+          {/if}
+          <AgentSkills {agent} {connected} {request} />
+        {/key}
+      </div>
+    {:else if selected}
       <p class="mb-3 text-xs text-neutral-400">Текущая версия: {new Date(selected.date).toLocaleString('ru-RU')}</p>
       <pre class="whitespace-pre-wrap break-words rounded-xl bg-neutral-900 p-3 text-sm">{selected.content}</pre>
       <h2 class="mt-5 mb-2 text-sm">Версии</h2>
@@ -46,6 +68,7 @@
       {:else}<p class="text-sm text-neutral-500">Предыдущих версий нет</p>{/each}
       {#if !selected.builtin}<button class="mt-5 text-sm text-red-400" onclick={() => action('DELETE')}>Удалить skill</button>{/if}
     {:else}
+      <p class="mb-3 text-xs text-neutral-400">Здесь хранятся файлы и версии Secretary. Доступность для текущего агента проверяется отдельно.</p>
       {#each skills as skill}
         <button class="block w-full border-b border-neutral-800 py-3 text-left" onclick={() => selected = skill}>
           <span class="block text-sm">{skill.name}</span><span class="block text-xs text-neutral-400">{description(skill.content)}</span><span class="text-xs text-neutral-500">{new Date(skill.date).toLocaleString('ru-RU')}</span>

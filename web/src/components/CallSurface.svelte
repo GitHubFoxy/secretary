@@ -46,6 +46,7 @@
     }
 
     node.addEventListener('pointerdown', event => {
+      if (event.target.closest('select, summary, .full .details, .details section')) return;
       if (!event.isPrimary || drag) return cancel();
       if (event.button !== 0) return;
       suppress = false;
@@ -134,11 +135,12 @@
     user-select: none;
     --t: max(12px, env(safe-area-inset-top));
     --b: max(12px, env(safe-area-inset-bottom));
-    --exit-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    --exit-bottom: calc(max(16px, (100dvh - 680px) / 2) + env(safe-area-inset-bottom, 0px));
     --exit-height: 52px;
     --height: min(100% - var(--b), max(276px, 215px + var(--footer)));
     --motion: 580ms cubic-bezier(.33,0,.12,1);
-    --size: min(80vw, 332px, 46dvh);
+    --room: calc(100dvh - var(--t) - 48px - var(--footer) - var(--exit-height) - var(--exit-bottom) - 28px);
+    --size: clamp(68px, min(58vw, var(--room) - 26px), 224px);
   }
   button { background: transparent; padding: 0; border: 0; color: inherit; cursor: pointer; min-width: 44px; min-height: 44px; }
   button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
@@ -155,7 +157,7 @@
     top: calc((100% - var(--b) - var(--height)) * (1 - var(--p)));
     bottom: calc(var(--b) * (1 - var(--p)));
     border-radius: calc(34px * (1 - var(--p)));
-    background: radial-gradient(ellipse at 50% 40%, #282828, #121212 74%);
+    background: radial-gradient(ellipse at 50% 30%, #2c2620, #181718 46%, #0e0e10 88%);
     box-shadow: 0 12px 45px #0005, inset 0 0 0 1px #ffffff18;
     transition: all var(--motion);
   }
@@ -173,6 +175,10 @@
   header, .face, .footer, .camera, .exit { position: absolute; transition: all var(--motion); }
   header { inset: 10px 10px auto; display: flex; align-items: center; gap: 6px; height: 44px; z-index: 2; }
   .full header { inset: var(--t) 14px auto; }
+  .full header {max-width:520px; margin-inline:auto}
+  .full header button:not(.name) {background:#ffffff0b}
+  .full .name {justify-items:center; margin:0 48px; font-size:18px}
+  .full header button:last-child {position:absolute; right:0}
   header button { display: grid; place-items: center; border-radius: 50%; }
   .menu { position: absolute; left: 0; opacity: 0; transition: opacity .2s; }
   .name {
@@ -186,32 +192,56 @@
     --diameter: calc(142px + (var(--size) - 142px) * var(--p));
     width: var(--diameter); height: var(--diameter); border-radius: 50%;
   }
+  .full .face {
+    top:calc(var(--t) + 48px + max(var(--room) * .5, var(--room) - 154px));
+    isolation:isolate;
+  }
+  .full .face::before, .full .face::after {
+    content:''; position:absolute; inset:-6%; border-radius:50%; pointer-events:none; z-index:-1;
+    border:1px solid #ffc25026; box-shadow:0 0 48px #ffc25016, inset 0 0 30px #ffc2500c;
+  }
+  .full .face::after {inset:-18%;opacity:.45}
   [inert] { pointer-events: none; }
   .ball .face { --diameter: 66px; top: 50%; }
   .camera { top: 64px; right: 14px; width: 88px; }
   .full .camera { top: calc(var(--t) + 52px); right: 20px; width: 90px; }
-  section:has(.camera > :global(*)) { --size: min(65vw, 260px, 34dvh); }
+  section:has(.camera > :global(*)) { --size: clamp(64px, min(38vw, var(--room) - 32px), 180px); }
   .footer {
     inset-inline: 6px; bottom: calc(15px + (var(--exit-height) + var(--exit-bottom)) * var(--p));
-    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
   }
+  .panel .details:has(:global(section)) {max-height:calc(100dvh - 310px);overflow:auto;touch-action:pan-y}
+  .surface:has(.details :global(section)) {touch-action:pan-y}
+  .ball .surface:has(.details :global(section)) {box-shadow:0 0 0 3px #ffdc93}
+  .full .details {max-height:calc(100dvh - var(--t) - var(--exit-bottom) - 250px);overflow-y:auto;touch-action:pan-y}
   .details { text-align: center; font-size: 14px; color: #ccc; overflow-wrap: anywhere; max-width: 100%; }
   .exit {
     left: 50%; transform: translateX(-50%); bottom: 0; opacity: 0;
     display: flex; align-items: center; justify-content: center; gap: 10px;
     width: min(264px, 100% - 32px); height: var(--exit-height); border-radius: 999px;
-    background: #f5f5f5; color: #141414; font-size: 16px; font-weight: 600;
+    background: #cf3845; color: white; font-size: 15px; font-weight: 600;
   }
   .exit svg { fill: currentColor; stroke: none; flex: none; width: 24px; height: 24px; }
   .exit:focus-visible { outline: 2px solid #141414; outline-offset: -5px; }
-  .exit:active { background: #ccc; transition: none; }
+  .exit:active { background: #ac2434; transition: none; }
   .full .exit { bottom: var(--exit-bottom); opacity: 1; }
   .full .menu { opacity: 1; transition-delay: .28s; }
   .ball :is(header, .footer, .camera) { opacity: 0; visibility: hidden; transition-duration: .13s; }
   .dragging :is(.surface, .face, .footer, .name, .hint), .dragging .surface::before { transition: none; }
   @media (max-height: 650px) {
-    section { --size: 40dvh; }
-    .full .face { top: 40%; }
+    .full .face::after {display:none}
+    .full .footer {gap:8px}
+    .full:has(.camera > :global(*)) .face {left:32%}
+    .full .camera {top:calc(var(--t) + 45px)}
+  }
+  @media (max-height:460px) {
+    .full .face {display:none}
+    .full .details {max-height:none;overflow:visible}
+    .full .footer {max-height:calc(100% - var(--t) - 44px - 90px); overflow-y:auto; touch-action:pan-y}
+  }
+  @media (min-width:680px) {
+    .panel .surface {max-width:440px; margin-inline:auto}
+    .full .surface {background:radial-gradient(ellipse 500px 540px at 50% 36%,#30271d,#181719 60%,#0e0e10)}
   }
   @media (prefers-reduced-motion: reduce) {
     section { --motion: 0s; }

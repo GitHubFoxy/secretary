@@ -1,0 +1,10 @@
+{
+  "format": "hermes-synthetic-v1",
+  "items": [
+    {"kind":"USER.md","text":"Вымышленный редактор просит короткие ответы."},
+    {"kind":"MEMORY.md","text":"Учебная обсерватория называется Лира."},
+    {"kind":"message","session":"demo","position":1,"role":"user","text":"Как называется учебная обсерватория?"},
+    {"kind":"message","session":"demo","position":2,"role":"assistant","text":"Лира."},
+    {"kind":"skill","name":"demo-review","text":"---\nname: demo-review\ndescription: Учебная проверка\n---\nСверь название обсерватории с условием задачи."}
+  ]
+}

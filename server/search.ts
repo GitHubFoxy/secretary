@@ -99,8 +99,6 @@ export function indexEvent(db: Database, id: number, sessionId: number, event: u
 }
 
 // Check the source event even for rows already present in the search index.
-export const outsideSummaryPilot = "json_extract(events.json, '$.summaryPilot') IS NOT 1";
-
 export function recall(db: Database, sessionId: number, query: string, after = 0) {
   const words = query.slice(0, 500).match(/[\p{L}\p{N}_]+/gu);
   if (!words) return [];

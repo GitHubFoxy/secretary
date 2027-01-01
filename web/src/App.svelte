@@ -1,12 +1,18 @@
 <script>
+  import FailureStatus from './components/FailureStatus.svelte';
+  import { retainCleanSend, failureDismissals, createCleanTimeline, cleanFailures, cleanMessages, isCleanMessage, cancellableRetries } from './clean-feed.js';
   import ArtifactDialog from './components/ArtifactDialog.svelte';
   import {submitAnswer} from './visual.js';
+  import {phoneLaunch, phoneRoute} from './phone-request.js';
+  import {phoneCommand} from '../../server/android-command.js';
   import { androidActions } from './android-actions.js';
   import { onMount, tick, setContext } from 'svelte';
   import { storageKey } from './host-storage.js';
+  import { replyReceipts } from './receipts.js';
   import { createReplyNotifications } from './browser-notifications.js';
   import { realtimeTransport } from './realtime-transport.js';
   import { createConnection } from './connection.js';
+  import { transientError } from './transient-error.js';
   import { createDelivery, deliveryError } from './delivery.js';
   import { createDrafts } from './drafts.js';
   import { createCamera } from './camera.js';
@@ -26,7 +32,11 @@
   import Notes from './components/Notes.svelte';
   import SessionDrawer from './components/SessionDrawer.svelte';
   import SettingsPanel from './components/SettingsPanel.svelte';
+  import { createGeo } from './geo.svelte.js';
+  import GeoCards from './components/GeoCards.svelte';
   import { photoRetried, retryCancelledPhoto } from './retry-photo.js';
+  import MemoryDraft from './components/MemoryDraft.svelte';
+  import OwnerCard from './components/OwnerCard.svelte';
   import MessageList from './components/MessageList.svelte';
   import { voiceText } from './voice.js';
   import { createVoiceDelivery } from './voice-delivery.js';
@@ -34,11 +44,15 @@
   import Composer from './components/Composer.svelte';
   import VoiceChatAction, { chatText, chatTargets } from './components/VoiceChatAction.svelte';
   import LiveProposal from './components/LiveProposal.svelte';
+  import {reviewProposal} from './live-tools.js';
+  import { powerCall, powerMicrophoneAllowed } from './power-call.js';
   import VoiceMode from './components/VoiceMode.svelte';
   import Modal from './components/Modal.svelte';
+  import { applySwitchReply, decisionLocks } from './model-switch.js';
   import ProfileScreen from './components/ProfileScreen.svelte';
   import AppsScreen from './components/AppsScreen.svelte';
   import { createApps } from './apps.js';
+  import { createDownloads } from './downloads.js';
   import DownloadsScreen from './components/DownloadsScreen.svelte';
   import CodexLimits from './components/CodexLimits.svelte';
   import OpenCodeLimits from './components/OpenCodeLimits.svelte';
@@ -59,7 +73,7 @@
       if (snapshot?.history?.every(m => Number.isSafeInteger(m.cursor))) cached = {...snapshot, history:cacheHistory(snapshot.history)};
     }
   } catch {}
-  // Шторка поверх другого приложения (кнопка Power): голосовой режим с Secretary Agent.
+  // Legacy overlay documents are independent of the Android assistant launch.
   const launchParams = new URLSearchParams(location.search);
   const loadDevice = import.meta.env.MODE === 'voice-preview' ? () => import('../browser-tests/VoiceDevice.svelte') : null;
   const overlay = launchParams.has('overlay');
@@ -80,7 +94,7 @@
   const overlayBridge = globalThis.SecretaryOverlay;
   // В шторке под пустым местом должно быть видно приложение, поверх которого её открыли.
   if (overlay) document.documentElement.style.background = document.body.style.background = 'transparent';
-  let voiceMode = overlay, callView = overlay ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
+  let voiceMode = overlay, callView = overlay && !overlayBridge?.openApp ? 'panel' : 'full', speechError = '', voiceOpenedAt = performance.now();
   const voiceTimings = new Map();
   function finishVoiceTiming(id) {
     const timing = voiceTimings.get(id);
@@ -90,8 +104,51 @@
     console.info('Voice Call ms', values);
     if (connected) command({type:'voiceTiming', values});
   }
+  let memoryCard = null, chatCard = null, memoryDraft = null;
+
+  let chatOwnerCard;
+
+  function proposeMemory(text) {
+    if (!canProposeMemory) return;
+    chatCard = null;
+    memoryDraft = {text};
+  }
+
+  function previewMemory(draft, previousCard) {
+    return (card, fact) => {
+      if (memoryDraft !== draft || !canProposeMemory) return;
+      if (chatCard !== previousCard) return false;
+      memoryDraft = null;
+      chatCard = card.clarify ? {...card, proposedFact:fact} : card;
+    };
+  }
   let activeCall = null, proposal = null, toolResult = null;
   const seenProposals = new Set();
+
+  let checkingStart = null;
+  async function receiveProposal(item) {
+    item.review = reviewProposal(item);
+    if (!item.review) {
+      checkingStart = null;
+      proposal = item;
+      realtime.event({...item, kind:'task', message:'Уточните действие и детали голосом. Ничего не выполнено.'});
+      return decideProposal(item, {action:'clarify', task:0, text:''});
+    }
+    if (item.handsFree !== true || item.action !== 'start' || item.tool || item.preview || item.task !== 0 || !item.text) {
+      checkingStart = null;
+      proposal = item;
+      return;
+    }
+    checkingStart = item;
+    const valid = () => connected && voiceMode && !document.hidden && realtime.matches(item);
+    const allowed = Capacitor.getPlatform() === 'android'
+      ? await powerMicrophoneAllowed(() => host.powerCallState(), valid)
+      : valid() && document.hasFocus();
+    if (checkingStart !== item || !realtime.matches(item)) return;
+    checkingStart = null;
+    proposal = item;
+    if (allowed && valid()) decideProposal(item, {action:'start', task:0, text:item.text});
+  }
 
   async function decideProposal(item, decision) {
     if (proposal !== item) return;
@@ -101,24 +158,26 @@
     try {
       await connection.request({type:'realtimeDecision', id:1, callId, streamId, token, ...decision});
     } catch (err) {
-      if (realtime.matches(item)) error = err.message;
+      if (realtime.matches(item)) showError(err.message);
     }
   }
 
-  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { proposal = toolResult = null; });
+  const realtime = realtimeTransport((...args) => connection.request(...args), () => activeCall, () => { checkingStart = proposal = toolResult = null; });
 
   function startCall() {
     if (activeCall || !connected || !callSession) return;
     const callId = crypto.randomUUID(), id = callSession.id;
     const ready = connection.request({type:'callStart', id, callId}, 15000).then(() => true, () => {
       if (activeCall?.callId === callId) {
-        error = 'Не удалось начать звонок. Проверьте соединение и повторите.';
+        showError('Не удалось начать звонок. Проверьте соединение и повторите.');
         voiceMode = false;
       }
       return false;
     });
+    chatCard = null;
     voiceOpenedAt = performance.now();
     activeCall = {id, callId, ready, started:voiceOpenedAt, controller:new AbortController()};
+    memoryCard = null;
   }
   function finishCall() {
     if (!activeCall) return;
@@ -130,10 +189,11 @@
     seenProposals.clear();
     realtime.stop();
     activeCall = null;
+    memoryCard = null;
     controller.abort(connected ? 'closed' : 'offline');
     // On disconnect the server closes this UUID. Never replay callEnd on another socket.
     if (connected) connection.request({type:'callEnd', id, callId, durationMs:Math.round(performance.now() - started)}, 15000)
-      .catch(err => { if (!err.disconnected) error = 'Не удалось подтвердить завершение звонка.'; });
+      .catch(err => { if (!err.disconnected) showError('Не удалось подтвердить завершение звонка.'); });
   }
   $: if (!voiceMode && activeCall) finishCall();
   function setCallView(view) {
@@ -146,7 +206,9 @@
     if (overlay) openProfile();
     else drawerOpen = true;
   }
+  let powerOpening = false;
   function finishForExit() {
+    powerOpening = false;
     voiceMode = false;
     finishCall();
     return !overlay || !(pendingInput || composer?.recordingMedia());
@@ -162,7 +224,7 @@
     if (overlay) overlayBridge?.close ? overlayBridge.close() : location.replace('/');
   }
   function openVoiceMode() {
-    if (composer?.recordingMedia()) { error = "Завершите запись сообщения перед звонком."; return; }
+    if (composer?.recordingMedia()) { showError("Завершите запись сообщения перед звонком."); return; }
     setCallView('full');
     if (voiceMode) return;
     speechError = '';
@@ -170,6 +232,32 @@
     if (secretary && selected !== secretary.id) select(secretary.id);
     appsOpen = machineOpen = drawerOpen = settingsOpen = renameOpen = profileOpen = false;
     voiceMode = true;
+  }
+  let power;
+  $: powerReady = connected && sessionsReceived && !!callSession;
+  $: if (power && powerReady) power.check();
+
+  function openPowerCall() {
+    if (voiceMode) {
+      workingSheet?.close();
+      return setCallView('full');
+    }
+    // Child editors (including SwitchSettings) own drafts unknown to App.
+    if (profileOpen || settingsOpen || machineOpen || notesOpen || todoOpen || limitsOpen ||
+        recordingActive || composer?.recordingMedia() || editorOpen || renameOpen ||
+        notesBusy || shareBusy || switching) {
+      showError('Завершите запись или редактирование перед звонком.');
+      return;
+    }
+    workingSheet?.close();
+    downloadsOpen = false;
+    openVoiceMode();
+    powerOpening = voiceMode;
+  }
+
+  function cancelPowerLaunch() {
+    power?.invalidate();
+    if (powerOpening) endVoiceMode();
   }
   if (openSecretaryOnLaunch || (useSessionUrl && initialSession === null)) {
     if (!cached?.sessions?.find(s => s.id === cached.selected)?.secretary) cached = null;
@@ -184,6 +272,13 @@
   let nodes = [], revoked = [], nodesReady = false, initialNodeId, profileMachines = false;
   let historyHost = cached?.replyHost;
   let sessions = cached?.sessions ?? [], history = cached?.history ?? [], queue = resumed?.queue ?? [], selected = cached?.selected ?? null, message = resumed?.draft ?? '', error = '', connected = false;
+  const showError = transientError(value => error = value);
+  let rejectedApprovals = new Set(), dismissals = failureDismissals();
+  function dismissFailures(items) {
+    dismissals.close(items);
+    dismissals = dismissals;
+  }
+  $: failures = clean && !waitingForMode ? cleanFailures(history, dismissals.closed) : [];
   let pendingApprovals = [], sessionUnavailable = false;
   if (cached) { historyLoaded = true; historyHasMore = cached.hasMore; }
   let voiceMessages = [], voiceStatus = '', videoInterval = '1', speaking = false, playing = false;
@@ -209,7 +304,7 @@
   let composer, recordingActive = false, shared = [], shareBusy = false, switching = false;
   async function loadShared() {
     try { shared = (await share.pending()).items; }
-    catch (err) { error = `Не удалось получить общий контент: ${err.message}`; }
+    catch (err) { showError(`Не удалось получить общий контент: ${err.message}`); }
   }
   async function applyShared(item, secretary) {
     shareBusy = true;
@@ -226,10 +321,10 @@
       if (!composer) throw new Error('Поле ввода недоступно');
       if (item.text) { message += (message ? '\n' : '') + item.text; scheduleDraft(message); }
       if (files.length) composer.add(files);
-      if (item.error) error = item.error;
+      if (item.error) showError(item.error);
       await share.acknowledge({id:item.id});
       await loadShared();
-    } catch (err) { error = `Не удалось получить общий контент: ${err.message}`; shared = []; }
+    } catch (err) { showError(`Не удалось получить общий контент: ${err.message}`); shared = []; }
     finally { shareBusy = false; }
   }
   $: secretarySession = sessions.find(s => s.secretary);
@@ -247,7 +342,33 @@
   let orcarouterLimits = null, orcarouterLimitsStatus = '';
   let profileOpen = false, appsOpen = false, downloadsOpen = false, instructionsDirty = false;
   let ownerName = '';
-  let experimentalMode = false;
+  let experimentalMode = false, feedKnown = false;
+  $: clean = !!current?.secretary && experimentalMode;
+  $: waitingForMode = !feedKnown && (!current || current.secretary);
+
+  function setFeedMode(enabled, initial = false) {
+    if (!initial && !feedKnown) return;
+    const changed = experimentalMode !== enabled;
+    const first = !feedKnown;
+    experimentalMode = enabled;
+    feedKnown = true;
+    const cachedClean = first && (history.some(m => m.cleanVisible) || returnToChat?.history.some(m => m.cleanVisible));
+    if (!changed && !cachedClean) return;
+    returnToChat = null;
+    if (!sessions.some(s => s.id === selected && s.secretary)) return;
+    // Drop both the old projection and in-flight reads. Filtered cursors cannot
+    // be used to resume the full feed (or vice versa).
+    workingSheet?.close();
+    historyLoader.reset();
+    history = [];
+    historyLoaded = historyHasMore = false;
+    historyVersion++;
+    reportState = new Map();
+    scrollRequest = null;
+    setQueue([]);
+    agentPreview = '';
+    if (!initial && connected) historyLoader.open();
+  }
   let todoOpen = false, todoRevision = 0;
   let intermediateReports = true;
   let notesOpen = false, notesRevision = 0, notesCount = 0, notesBusy = false;
@@ -262,14 +383,17 @@
   function setQueue(items) {
     queue = Array.isArray(items) ? items : [];
     if (queueErrors.size) queueErrors = new Map([...queueErrors].filter(([id, failure]) =>
-      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && !item.retrying)));
+      failure.sessionId !== selected || queue.some(item => item.id === id && !item.delivering && (!item.retrying || item.retry))));
   }
   let agentPreview = '', supportsPreview = false;
   let messageReceipts = false, optimisticMessages = false, scrollRequest = null;
   function lockHost() {
+    receipts.clear();
     replies.resetHost();
     todoOpen = false;
     hostChanged = true;
+    chatCard = null;
+    memoryCard = null;
     pendingNodes = undefined;
     connection.disconnect();
   }
@@ -284,6 +408,10 @@
     return response;
   }
   setContext('hostFetch', hostFetch);
+  const downloadMethods = Capacitor.PluginHeaders?.find(plugin => plugin.name === 'Downloads')?.methods ?? [];
+  const downloads = setContext('downloads', createDownloads(hostFetch,
+    Capacitor.isNativePlatform() ? registerPlugin('Downloads') : null, () => { downloadsOpen = true; }, downloadMethods.map(method => method.name)));
+  const geo = setContext('geo', createGeo(hostFetch));
   const initialDocument = launchParams.get('artifact');
   let artifactId = /^[a-f0-9-]{36}$/.test(initialDocument) ? initialDocument : null;
   let artifactRevision = 0;
@@ -334,7 +462,7 @@
         drafts.busy || attachmentDrafts.size || images.length || preparing.length || shareBusy || shared.length ||
         Object.values(interruptStates).some(state => state?.pending)) return true;
     if (overlay || notesBusy || notesOpen || machineOpen || renameOpen || settingsOpen || profileOpen || sheetOpen ||
-        appsOpen || downloadsOpen || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
+        appsOpen || downloadsOpen || downloads.busy() || drawerOpen || limitsOpen || resetting || pendingApprovals.length) return true;
     return document.hidden || !navigator.onLine || performance.now() - lastInteraction < 1200 ||
       document.activeElement?.matches('input, textarea, [contenteditable=true]') ||
       window.getSelection()?.type === 'Range' ||
@@ -345,7 +473,7 @@
     if (!cacheChat) return null;
     const position = messageList.readingPosition();
     return {
-      selected, sessions, replyHost:historyHost, queue, draft:message, position,
+      selected, sessions, replyHost:historyHost, queue, draft:current?.secretary && /запомни|забудь|памят/iu.test(message) ? '' : message, position,
       history:cacheHistory(position ? history : history.slice(-30)),
       hasMore:historyHasMore || (!position && history.length > 30),
       reports:[...reportState],
@@ -381,23 +509,75 @@
     url: `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`,
     onAttempt: () => { attemptTimer = setTimeout(() => { reconnecting = true; }, 250); },
     onClose: () => {
+      cancelPowerLaunch();
       connectionEpoch++;
+      chatCard = null;
+      memoryDraft = null;
+      memoryCard = null;
       pendingNodes = undefined;
+      frameHost = phoneHost = phoneAllHost = false;
       android.reset();
+      geo.connect(null);
       clearTimeout(attemptTimer);
       voiceDelivery.setConnected(false);
       reconnecting = false;
       replies.disconnect(); sessionsReceived = false;
       delivery.setReady(false);
-      connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
+      pendingApprovals = []; connected = nodesReady = false; finishCall(); messageReceipts = false; supportsPreview = false; agentPreview = ''; for (const id of voiceTimings.keys()) finishVoiceTiming(id); speech.stop(); interruptFeedback.disconnect(); },
     onMessage: handleMessage,
   });
-  let androidStatus = '';
-  const android = androidActions(Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null,
-    connection.request, status => androidStatus = status);
+  let androidStatus = '', phoneHost = false, phoneAllHost = false, phoneAllApk = false, profilePhone = false;
+  let phoneState = {active:false, pending:false, apps:[], ready:false};
+  let menuScan = false, frameApk = false, frameHost = false;
+  const androidPlugin = Capacitor.isPluginAvailable('AndroidActions') ? registerPlugin('AndroidActions') : null;
+  androidPlugin?.controlInfo().then(info => { phoneAllApk = info?.allApps === true; menuScan = info?.menuScan === true; frameApk = info?.screenshot === true; }).catch(() => {});
+  const android = androidActions(androidPlugin,
+    connection.request, status => androidStatus = status, state => { phoneState = state; if (!state.active) androidStatus = ''; });
+  $: phone = {...phoneState, frames:frameHost && frameApk, menuReader:menuScan ? androidPlugin : null, host:phoneHost, allHost:phoneAllHost, allApk:phoneAllApk, apk:!!androidPlugin, status:androidStatus,
+    request:current?.secretary ? message.trim() : '',
+    busy:!!images.length || !!preparing.length || current?.status === 'running' || !!queue.length,
+    eligible:!!current?.secretary && !voiceMode && !readOnly};
+  $: if (!profileOpen) profilePhone = false;
+  function openPhone() {
+    profilePhone = true;
+    openProfile();
+  }
+  function onphone(mode, text) {
+    if (mode === 'launch') {
+      if (!profileOpen || !connected || !current?.secretary || readOnly || voiceMode) return;
+      const request = phoneLaunch(phone, text);
+      if (!request) return;
+      const grant = android.takeMessageRegistration();
+      if (!grant) return;
+      const id = crypto.randomUUID();
+      const sent = {id, sessionId:selected, text:request, images:[], immediate:false};
+      if (message.trim() === text.trim()) {
+        sent.draftId = drafts.take(selected);
+        message = '';
+      }
+      profileOpen = false;
+      scrollRequest = id;
+      void delivery.send(sent, grant);
+      return;
+    }
+    if (mode === 'frames' && (!phone.frames || phone.active)) return;
+    if (mode === 'all' && (!phoneAllApk || !phoneAllHost || phone.active)) return;
+    if (mode === 'chat') { profileOpen = false; return; }
+    if (mode === 'off' || (phone.eligible && connected && phoneHost && !phone.pending)) {
+      androidStatus = '';
+      android.configure(mode);
+    }
+  }
   let readSync = false, unread = {};
   $: unreadTotal = sessions.reduce((sum, s) => sum + (s.hidden || (s.internal && !s.secretary) ? 0 : unread[s.id] ?? 0), 0);
+  let loadDiagnostics = null;
+  const receipts = replyReceipts();
   const replies = createReplyNotifications({
+    diagnostics: load => loadDiagnostics = load,
+    onSeen(id, cursor, seenAt) {
+      receipts.record(id, cursor, seenAt);
+      if (id === selected) history = history.map(m => m.cursor === cursor ? receipts.apply(id, m) : m);
+    },
     hosted: !cacheChat,
     request: value => connection.request(value, 15000),
     native: Capacitor.isNativePlatform(),
@@ -408,7 +588,11 @@
     },
   });
   // Commands whose only visible result is a broadcast (sessions, message) or an error.
-  const command = value => connection.request(value).catch(err => { error = err.message; });
+  const command = value => {
+    if (value.type === 'voiceTiming' || value.type === 'speechStop') return connection.request(value).catch(() => {});
+    const finish = showError.pending();
+    return connection.request(value).then(() => finish(), err => finish(err.message));
+  };
   async function queueCommand(type, messageId) {
     const id = selected, host = historyHost;
     try {
@@ -417,20 +601,35 @@
       if (queueErrors.delete(messageId)) queueErrors = new Map(queueErrors);
     } catch (err) {
       if (host !== historyHost) return;
-      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && !item.retrying)) {
+      if (id !== selected || !historyLoaded || historyLoading || queue.some(item => item.id === messageId && !item.delivering && (!item.retrying || item.retry))) {
         queueErrors = new Map(queueErrors).set(messageId, {sessionId:id, message:deliveryError(err)});
-      } else error = err.message;
+      } else showError(err.message);
     }
   }
   function sendQueued(id) {
     // Статус мог измениться до перерисовки кнопки.
     const item = queue.find(item => item.id === id);
+    if (current?.switchOffer || item?.retry?.retryAt > Date.now()) return;
     const sessionStatus = sessions.find(session => session.id === selected)?.status;
     if (!item || !shouldShowSendNow({...item, sessionStatus})) return;
     if (item.report) return command({type:'sendQueued', id:selected, messageId:id});
     return queueCommand('sendQueued', id);
   }
-  const decideApproval = (kind, id, approved, password) => connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`, [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+  async function decideApproval(kind, id, approved, password) {
+    const hide = clean && !approved;
+    const key = `${kind}:${id}`, host = historyHost;
+    if (hide) rejectedApprovals = new Set(rejectedApprovals).add(key);
+    try {
+      await connection.request({type:`${kind}${approved ? 'Approve' : 'Reject'}`,
+        [kind === 'skill' ? 'skillId' : 'sudoId']:id, ...(password ? {password} : {})});
+    } catch (err) {
+      if (!hide) throw err;
+      if (host !== historyHost) return;
+      rejectedApprovals.delete(key);
+      rejectedApprovals = new Set(rejectedApprovals);
+      showError('Не удалось подтвердить отказ. Проверьте соединение.');
+    }
+  }
   // Между страницами звонок может завершиться или получить первую реплику.
   let callsDuringRead;
   const historyLoader = createHistoryLoader({
@@ -446,6 +645,9 @@
       historyLoading = mode !== null && !historyLoadingOlder;
     },
     commit({messages, hasMore, replace, missing}) {
+      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary))
+        messages = messages.filter(isCleanMessage);
+      messages = messages.map(m => receipts.apply(selected, m));
       history = callsDuringRead?.size ? messages.map(m => {
         const change = m.kind === 'call' && callsDuringRead.get(m.callId);
         return change ? {...m, ...change, hasTurns:m.hasTurns || change.hasTurns} : m;
@@ -455,14 +657,14 @@
       if (replace) historyVersion++;
       if (missing) {
         replyTarget = null;
-        error = 'Ответ из уведомления недоступен';
+        showError('Ответ из уведомления недоступен');
       }
     },
   });
   let draftBusy = false;
   const drafts = createDrafts({inDelivery:(id, draftId) => preparing.some(item => item.sessionId === id && item.draftId === draftId) ||
       voiceMessages.some(item => item.id === id && item.draftId === draftId),
-    onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: value => { error = value; }});
+    onBusy: busy => draftBusy = busy, request: value => connection.request(value), selected: () => selected, setText: text => { message = text; }, onError: showError});
   const scheduleDraft = drafts.schedule;
   function sessionHref(id) {
     const url = new URL(location.href);
@@ -494,7 +696,11 @@
     if (!sessions.some(s => s.id === id && s.secretary)) replyTarget = null;
     setSessionUrl(id, urlMethod);
     if (selected !== id) {
+      android.leaveSession();
+      showError();
       if (selected !== null) drafts.save(selected);
+      chatCard = null;
+      memoryCard = null;
       if (selected !== null && images.length) attachmentDrafts.set(selected, images);
       images = attachmentDrafts.get(id) ?? [];
       attachmentDrafts.delete(id);
@@ -508,7 +714,7 @@
       const saved = returnToChat;
       returnToChat = null;
       reportState = saved.reportState;
-      history = saved.history;
+      history = saved.history.map(m => receipts.apply(selected, m));
       historyLoader.reset(saved.position);
       historyVersion++;
       historyHasMore = saved.historyHasMore;
@@ -558,6 +764,16 @@
       if (msg.type === 'nodes') pendingNodes = msg;
       return;
     }
+    if (msg.type === 'ownerMemory' || msg.type === 'ownerShortcut') {
+      if (hostChanged || !connected) return;
+      if (msg.callId) {
+        if (activeCall?.callId === msg.callId) memoryCard = msg;
+      } else if (current?.secretary && (!activeCall || msg.type === 'ownerShortcut')) {
+        chatCard = msg;
+      }
+      return;
+    }
+    if (msg.type === 'android_revoke') return android.revokedByHost(msg.registration);
     if (msg.type === 'android_action') return android.receive(msg);
     if (msg.type === 'realtime') {
       if (msg.kind === 'toolResult') {
@@ -567,24 +783,28 @@
       if (msg.kind === 'proposal') {
         if (realtime.matches(msg) && !seenProposals.has(msg.token)) {
           seenProposals.add(msg.token);
-          proposal = msg;
+          void receiveProposal(msg);
         }
         return;
       }
       if (msg.kind === 'dismiss') {
+        if (checkingStart?.token === msg.token && realtime.matches(msg)) checkingStart = null;
         if (proposal?.token === msg.token && realtime.matches(msg)) proposal = null;
         return;
       }
-      if (msg.kind === 'error' && realtime.matches(msg)) proposal = null;
+      if (msg.kind === 'error' && realtime.matches(msg)) checkingStart = proposal = null;
       return realtime.event(msg);
     }
     if (msg.type === 'approvals') pendingApprovals = msg.approvals || [];
     if (msg.type === 'intermediateReports') { intermediateReports = msg.enabled; return; }
-    if (msg.type === 'experimentalMode') { experimentalMode = msg.enabled === true; return; }
+    if (msg.type === 'experimentalMode') { replies.receive(msg); setFeedMode(msg.enabled === true); return; }
     if (msg.type === 'unreadCounts' && readSync) { unread = msg.counts; return; }
     if (msg.type === 'secretary_reply' || msg.type === 'replySeen') replies.receive(msg);
     if (msg.type === 'artifact_changed' && msg.id === artifactId) artifactRevision++;
     if (msg.type === 'hello') {
+      frameHost = msg.androidScreenshot === true;
+      phoneHost = msg.androidControl === 3;
+      phoneAllHost = msg.androidAllApps === true;
       artifactRevision++;
       if (connected) return;
       clearTimeout(attemptTimer);
@@ -597,9 +817,12 @@
         return;
       }
       hostChanged = false;
-      experimentalMode = msg.experimentalMode === true;
+      const restored = failureDismissals(msg.replyHost, msg.failureProfile);
+      if (restored.key !== dismissals.key || historyHost !== msg.replyHost) dismissals = restored;
+      setFeedMode(msg.experimentalMode === true, true);
       intermediateReports = msg.intermediateReports !== false;
       if (historyHost !== msg.replyHost) {
+        rejectedApprovals = new Set();
         // Cursors are local to a database. Never merge cached rows into another Host.
         if (historyHost !== undefined) replyTarget = null;
         returnToChat = null;
@@ -613,6 +836,7 @@
         unread = {};
         ownerName = '';
         videoInterval = '1';
+        receipts.clear();
         historyHost = msg.replyHost;
         history = [];
         historyLoaded = historyHasMore = false;
@@ -628,6 +852,7 @@
       replies.receive(msg);
       restoreReset(msg.replyHost);
       connected = true;
+      geo.connect(historyHost);
       if (pendingNodes) {
         handleMessage(pendingNodes);
         pendingNodes = undefined;
@@ -638,7 +863,7 @@
       messageReceipts = msg.messageReceipts === 1;
       supportsPreview = msg.agentPreview === 1;
       delivery.setReady(true);
-      if (voiceMode) startCall();
+      if (voiceMode && !powerOpening) startCall();
       voiceDelivery.setConnected(true);
       apps.refresh(); notesRevision++; drafts.reconnect(msg.draftVersions === 1); camera.reconnect();
       if (selected !== null) {
@@ -649,7 +874,7 @@
       return;
     }
     if (msg.type === 'agent_preview') {
-      if (supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
+      if (!clean && supportsPreview && msg.sessionId === selected) agentPreview = msg.text ?? '';
       return;
     }
     if (camera.receive(msg)) return;
@@ -676,7 +901,7 @@
       speechError = msg.code === 'rate_limit_exceeded'
         ? 'Достигнут лимит озвучки. Ответ можно прочитать в чате.'
         : 'Озвучка недоступна. Ответ можно прочитать в чате.';
-      if (!voiceMode && !overlay) error = speechError;
+      if (!voiceMode && !overlay) showError(speechError);
     }
     if (msg.type === 'nodes') {
       nodes = msg.nodes;
@@ -685,6 +910,7 @@
     }
     if (msg.type === 'sessions') {
       sessions = msg.sessions;
+      decisions.sync(msg.sessions);
       sessionsReceived = true;
       if (openSecretaryPending && sessions.some(s => s.secretary)) openSecretary();
       restoreSessionFromUrl();
@@ -695,41 +921,85 @@
     }
     if (msg.type === 'message' && msg.sessionId === selected) {
       const m = msg.message;
+      if (experimentalMode && sessions.some(s => s.id === selected && s.secretary) && !isCleanMessage(m)) return;
+      if (current?.secretary && m.kind === 'agent' && !m.progress) geo.refresh();
       if (m.kind === 'error' || (m.kind === 'agent' && !m.progress && m.text)) agentPreview = '';
       if (m.kind === 'call' && m.durationMs != null && callsDuringRead) {
         callsDuringRead.set(m.callId, {durationMs:m.durationMs, hasTurns:m.hasTurns || callsDuringRead.get(m.callId)?.hasTurns || false});
       }
-      history = receiveMessage(history, m);
+      history = receiveMessage(history, receipts.apply(selected, m));
       // Отмена приходит раньше обновлённой очереди.
       if (m.report && m.queueId != null) setQueue(queue.filter(item => item.id !== m.queueId));
     }
     if (msg.type === 'queue' && msg.sessionId === selected) setQueue(msg.items);
     if (msg.type === 'interrupt_result') interruptFeedback.result(msg.sessionId, msg.requestId, msg.outcome);
-    if (msg.type === 'error') error = msg.message;
+    if (msg.type === 'error' && (msg.sessionId == null || msg.sessionId === selected)) showError(msg.message);
   }
   async function submit(immediate = false, video = null) {
     if (!current || readOnly || (video && sessions.find(s => s.id === video.id)?.node_id != null)) return;
-    const attachments = remote ? [] : images;
+    const attachments = video ? [video] : images;
     const text = video ? '' : message.trim();
-    if (!video && !text && !attachments.length) return;
+    if (!text && !attachments.length) return;
+    showError();
+    const saveMemory = /^да, сохрани в память$/iu.test(text);
+    if (current.secretary && (saveMemory || /^отмени изменение памяти$/iu.test(text))) {
+      if (attachments.length || immediate) return showError('Отправьте ответ отдельно, без вложений и прерывания.');
+      const input = message, id = selected, epoch = connectionEpoch;
+      const card = chatCard, generation = drafts.generation;
+      const decision = canProposeMemory && !artifactId && !memoryDraft &&
+        chatOwnerCard?.decideText(card?.token, saveMemory);
+      if (!decision) return showError('Откройте карточку памяти и проверьте предложение перед ответом.');
+      if (await decision && selected === id && epoch === connectionEpoch && chatCard === card &&
+          drafts.generation === generation && message === input) {
+        message = '';
+        scheduleDraft('');
+        drafts.save(id);
+      }
+      return;
+    }
+    if (phone.ready && phone.eligible && !attachments.length && !text.startsWith('/')) {
+      openPhone();
+      return;
+    }
+    const route = phoneRoute(text, phone, !!attachments.length || immediate || !!preparing.length ||
+      current.status === 'running' || !!queue.length);
+    if (route) {
+      if (route === 'blocked') return showError('Откройте управление телефоном в основном чате после завершения хода, без вложений.');
+      if (route === 'profile') { openPhone(); return; }
+      onphone(route);
+      message = ''; scheduleDraft(''); drafts.save(selected);
+      return;
+    }
+    if (attachments.length && !canAttach) {
+      showError('Изображения на удалённой машине доступны только для Codex');
+      return;
+    }
+    if (remote && attachments.length && !ready) {
+      showError('Для отправки изображений подключите удалённую машину с Codex');
+      return;
+    }
+    if (current.secretary && attachments.length && /^(?:секретарь[, ]+)?(?:запомни|забудь|(?:исправь|поправь|измени|сохрани) в памяти)|[,;.!—]\s*(?:и )?запомни/iu.test(text)) {
+      showError('Отправьте команду памяти отдельно, без вложений.');
+      return;
+    }
     if (text === '/compact') {
-      if (!connected) { error = 'Для /compact нужно подключение к серверу'; return; }
-      if (attachments.length) { error = 'Команду /compact нельзя отправить с вложениями'; return; }
-      if (current?.status === 'running') { error = 'Сессия работает'; return; }
+      if (!connected) { showError('Для /compact нужно подключение к серверу'); return; }
+      if (attachments.length) { showError('Команду /compact нельзя отправить с вложениями'); return; }
+      if (current?.status === 'running') { showError('Сессия работает'); return; }
       const id = selected;
-      try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { error = err.message; }
+      try { await connection.request({type:'compact', id}); if (selected === id && message.trim() === '/compact') { message = ''; scheduleDraft(''); } } catch (err) { if (selected === id) showError(err.message); }
       return;
     }
     if (!video && !attachments.length && current.secretary && android.handle(text)) {
       message = ''; scheduleDraft(''); drafts.save(selected);
       return;
     }
-    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:video ? [video] : attachments, immediate};
+    const sent = {id:crypto.randomUUID(), sessionId:video ? video.id : selected, text, images:attachments, remote, immediate};
     if (!video) {
       if (!immediate && !attachments.length) sent.mode = 'steer';
       sent.draftId = drafts.take(selected);
       message = '';
-      if (!remote) images = [];
+      images = [];
     }
     if (!interruptStates[sent.sessionId]?.pending) interruptFeedback.clear(sent.sessionId);
     if (sent.sessionId === selected) scrollRequest = sent.id;
@@ -807,6 +1077,7 @@
     const pendingDraft = call ? (chatPending.at(-1) ?? chatAction) : null;
     try {
       const delivered = await delivery.submit(item.id, item.key, async () => {
+        if (phoneCommand(item.text)) throw Error('Откройте «Управление телефоном» в профиле');
         const signal = AbortSignal.any([AbortSignal.timeout(180000), item.signal, call?.controller.signal].filter(Boolean));
         if (call && !await call.ready) throw new Error('Звонок не начался');
 
@@ -818,6 +1089,9 @@
           transcript = (await response.json()).text;
           if (!transcript) throw new Error('Речь не распознана');
           update({transcript});
+        }
+        if (phoneCommand(transcript)) {
+          throw Error('Откройте «Управление телефоном» в профиле');
         }
         if (item.timing) item.timing.recognized = performance.now();
         const text = voiceText([item.text?.trim(), transcript].filter(Boolean).join('\n\n'), item.seconds);
@@ -861,7 +1135,7 @@
         return true;
       }, {live:!!call, cancelled:() => !voiceMessages.some(v => v.key === item.key)});
       if (!delivered) return;
-      if (call || !optimisticMessages || item.id !== selected || confirmed.has(item.key)) discardVoice(item);
+      if (call || !optimisticMessages || (!retainCleanSend(item.id, selected, experimentalMode, connected) && (item.id !== selected || confirmed.has(item.key)))) discardVoice(item);
       else update({acknowledged:true});
     } catch (err) {
       if (item.timing) { if (!voiceTimings.has(item.key)) voiceTimings.set(item.key, item.timing); finishVoiceTiming(item.key); }
@@ -888,7 +1162,7 @@
     try { interruptFeedback.ack(id, requestId, (await connection.request({type:'interrupt', id, requestId})).accepted); }
     catch (err) { if (!err.disconnected) interruptFeedback.fail(id, requestId, err.message); }
   }
-  function setHidden(session, hidden) { if (connected) { error = ''; command({type:'visibility', id:session.id, hidden}); } }
+  function setHidden(session, hidden) { if (connected) { showError(); command({type:'visibility', id:session.id, hidden}); } }
   function openSettings() { initialNodeId = undefined; settingsOpen = true; }
   function newThread(nodeId) {
     profileOpen = false;
@@ -896,16 +1170,47 @@
     settingsOpen = true;
   }
   function openRename() { newName = title; settingsOpen = false; renameOpen = true; }
-  function rename() { if (!connected || !newName.trim()) return; error = ''; command({type:'rename', id:selected, name:newName}); renameOpen = false; }
+  function rename() { if (!connected || !newName.trim()) return; showError(); command({type:'rename', id:selected, name:newName}); renameOpen = false; }
   async function createThread({harness, model, reasoning, name, folder, nodeId}) {
     if (!current) return;
     try {
       const {id} = await connection.request({type:'create', harness, model, reasoning, folder:folder.trim(), nodeId});
       if (name.trim()) await connection.request({type:'rename', id, name});
       settingsOpen = false; select(id);
-    } catch (err) { error = err.message; }
+    } catch (err) { showError(err.message); }
   }
-  function openProfile(machines = false) { profileMachines = machines; drawerOpen = false; profileOpen = true; }
+  let profileAgent = null;
+  let switchLocks = new Map();
+  const decisions = decisionLocks(async command => {
+    const reply = await connection.request(command, 15000);
+    if (command.type === 'switchDecision') sessions = applySwitchReply(sessions, command, reply);
+  }, locks => switchLocks = locks);
+
+  async function decideSwitch(id, offer, decision) {
+    if (!sessionsReceived) throw new Error('Дождитесь обновления списка агентов');
+    const currentOffer = sessions.find(s => s.id === id)?.switchOffer;
+    if (currentOffer?.queueId !== offer.queueId || currentOffer.version !== offer.version) return;
+    await decisions.send(id, offer, decision);
+  }
+
+  let profileStart = 'main';
+  function openShortcut({destination,callId}) {
+    if (!connected || hostChanged || profileOpen || settingsOpen || notesOpen || notesBusy ||
+        machineOpen || renameOpen || sheetOpen || appsOpen || downloadsOpen || todoOpen || limitsOpen || editorOpen)
+      return 'Сначала закройте открытый экран или редактор.';
+    if (!current?.secretary && destination === 'notes') {
+      if (composer?.busyForUpdate() || !sessions.some(s => s.secretary)) return 'Вернитесь в основной чат, чтобы открыть его заметки.';
+      openSecretary();
+    }
+    if (callId) memoryCard = null;
+    else chatCard = null;
+    if (voiceMode) setCallView(destination === 'calls' ? 'full' : 'ball');
+    if (destination === 'notes') notesOpen = true;
+    if (destination === 'chats') drawerOpen = true;
+    if (destination === 'chat' && !voiceMode) openSettings();
+    if (destination === 'schedules' || (destination === 'calls' && !voiceMode)) openProfile(false, null, destination);
+  }
+  function openProfile(machines = false, agentId = null, start = 'main') { profileStart = start; profileAgent = agentId; profileMachines = machines; drawerOpen = false; profileOpen = true; }
   async function loadLimits() {
     const read = ++limitsRead;
     try {
@@ -982,7 +1287,7 @@
       resumedProgress = {id:selected, since:current.runningSince, through:history.at(-1)?.cursor ?? 0};
     }
     showProgress = value;
-    if (!saveProgress(value, routeHost)) error = 'Настройка действует до перезагрузки. Хранилище браузера недоступно.';
+    if (!saveProgress(value, routeHost)) showError('Настройка действует до перезагрузки. Хранилище браузера недоступно.');
   }
   $: runningHere = connected && sessionsReceived && historyLoaded && !historyLoading && current?.status === 'running';
   $: resumeThrough = runningHere && resumedProgress?.id === selected && resumedProgress.since === current.runningSince
@@ -1000,37 +1305,45 @@
   $: groupedHistory = groupSteps(insertVoices(mergeSwitches(mergeApprovals(uniqueMessages(visibleHistory), pendingApprovals)).map(m => ({...m, images:[...(m.images || []), ...(m.files || [])], key:m.clientMessageId || `${selected}:${m.cursor}`})), voiceMessages.filter(item => item.id === selected && !item.speech), confirmed), showProgress, runningHere && showActivity, current?.runningSince);
   $: preparingHere = preparing.filter(item => item.sessionId === selected);
   $: accepted = new Set(history.map(item => item.clientMessageId).filter(Boolean));
-  $: confirmed = new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
+  $: confirmed = clean ? accepted : new Set([...accepted, ...queue.map(item => item.clientMessageId)]);
   $: for (const item of voiceMessages) {
+    if (retainCleanSend(item.id, selected, experimentalMode, connected)) continue;
     if ((item.acknowledged && item.id !== selected) || ((item.acknowledged || item.error) && item.id === selected && confirmed.has(item.key))) discardVoice(item);
   }
   $: for (const item of preparing) {
+    if (retainCleanSend(item.sessionId, selected, experimentalMode, connected)) continue;
     if (item.acknowledged && item.sessionId !== selected) delivery.discard(item.id);
     else if ((item.acknowledged || item.error) && item.sessionId === selected && confirmed.has(item.id)) delivery.discard(item.id);
   }
   $: failedIds = new Set(history.flatMap(item => item.kind === 'error' ? item.clientMessageIds ?? [] : []));
   $: historyQueueIds = new Set(history.map(item => item.queueId).filter(id => id != null));
-  $: pending = splitQueue(queue.filter(item =>
+  $: pending = splitQueue((clean || waitingForMode ? [] : queue).filter(item =>
     !item.callId && !accepted.has(item.clientMessageId) && !historyQueueIds.has(item.id)
   ), current?.status, failedIds, remote);
   $: pendingRows = deliveryRows(accepted, pending.inline, preparingHere.filter(item => !confirmed.has(item.id))).map(item => ({
     ...item, canRetry:!item.uncertain || (messageReceipts && item.protectedSend),
   }));
   $: pendingHere = pending.waiting.length + pendingRows.length;
-  $: messages = [
-
-    ...(experimentalMode && current?.secretary ? groupedHistory.filter(m => m.kind !== 'steps') : groupedHistory),
+  $: cleanTimeline = createCleanTimeline(selected);
+  $: local = [
+    ...voiceMessages.filter(item => item.id === selected && !item.speech),
+    ...preparingHere.map(item => ({...item, kind:'preparing', key:item.id, canRetry:!item.uncertain || (messageReceipts && item.protectedSend)})),
+  ];
+  $: messages = waitingForMode ? [] : clean ? cleanMessages(history, pendingApprovals, local, selected, rejectedApprovals, cleanTimeline, historyLoaded) : [
+    ...groupedHistory,
     ...pending.reports,
     ...(agentPreview ? [{kind:'agent_preview', text:agentPreview, key:`${selected}:preview`}] : []),
     ...pendingRows,
     ...(showActivity && progressText && shouldShowActivity({sessionStatus:current?.status, live:groupedHistory.some(m => m.live), pendingCount:pendingHere}) ? [{kind:'activity', text:progressText, key:`${selected}:activity`}] : []),
   ];
+  $: retriesToCancel = clean ? cancellableRetries(queue, messages, current?.switchOffer) : [];
   $: if (cacheChat && historyLoaded && selected !== null) {
     try { localStorage.setItem('last-chat', JSON.stringify({replyHost:historyHost, selected, sessions, history:cacheHistory(history.slice(-30)).map(m => ({...m, images:m.images?.filter(image => !image.video || image.video.time === 0)})), hasMore:historyHasMore || history.length > 30})); } catch { localStorage.removeItem('last-chat'); }
   }
   $: current = sessions.find(s => s.id === selected);
   $: machineVisible = current && !current.secretary && !!current.folder;
   $: remote = current?.node_id != null;
+  $: canAttach = !remote || current.harness === 'codex';
   $: node = nodes.find(n => n.id === current?.node_id);
   $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
   $: readOnly = remote && (!nodesReady || !node);
@@ -1041,9 +1354,18 @@
     delegated:sessions.find(s => s.id === delegated),
     realtime, connected:connected && !!callSession, openedAt:voiceOpenedAt,
     onstart:() => { startCall(); micPress(); },
+    powerCheck:powerOpening ? () => powerMicrophoneAllowed(
+      () => host.powerCallState(),
+      () => powerOpening && voiceMode && connected && !document.hidden,
+    ) : null,
+    onlistening:() => { powerOpening = false; },
     onphoto:image => connection.request({type:'send', id:callSession.id, text:'Снимок с камеры', images:[image]}), oncamera:camera.set,
   };
-  $: readingChat = current && (current.secretary || readSync) && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
+  $: canProposeMemory = connected && !hostChanged && chatVisible && current?.secretary &&
+    !sessionUnavailable && !readOnly && !voiceMode && !activeCall && !overlay;
+  $: if (!canProposeMemory) memoryDraft = null;
+  $: readingChat = chatVisible && (current.secretary || readSync);
+  $: chatVisible = current && !profileOpen && !appsOpen && !downloadsOpen && !machineOpen && !editorOpen && (!voiceMode || callView === 'ball') &&
     !sheetOpen && !drawerOpen && !settingsOpen && !renameOpen && !limitsOpen && !notesOpen && !todoOpen;
   $: title = current?.name || (current?.secretary ? 'Secretary' : `Сессия #${selected}`);
 
@@ -1055,18 +1377,35 @@
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];
     for (const name of events) document.addEventListener(name, interaction, {capture:true, passive:true});
+    if (Capacitor.getPlatform() === 'android' && !overlay) {
+      power = powerCall({
+        state: () => host.powerCallState(),
+        take: id => host.takePowerCall({id}),
+        ready: () => powerReady && !document.hidden,
+        open: openPowerCall,
+      });
+      window.addEventListener('secretary-power', power.check);
+      window.addEventListener('secretary-power-cancel', cancelPowerLaunch);
+      window.addEventListener('pagehide', cancelPowerLaunch);
+    }
     connection.connect();
     window.addEventListener('pagehide', finishCall);
+    window.addEventListener('pagehide', downloads.cancelAll);
     if (overlay) window.addEventListener('secretary-overlay-back', overlayBack);
     let shareListener;
     if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('Share')) {
       share.addListener('received', loadShared).then(listener => { shareListener = listener; loadShared(); });
     }
-    const reconnect = () => { if (document.visibilityState === 'visible') { connection.connect(); updates.check(); } };
+    const reconnect = () => {
+      if (document.hidden) return cancelPowerLaunch();
+      connection.connect();
+      power?.check();
+      updates.check();
+    };
     const updateTimer = setInterval(() => { if (document.visibilityState === 'visible') updates.check(); }, 5000);
     if (useSessionUrl) window.addEventListener('popstate', restoreSessionFromUrl);
     const protectPending = event => {
-      if (voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
+      if (downloads.busy() || voiceMessages.some(item => !item.speech && !item.acknowledged) || preparing.some(item => !item.acknowledged && !confirmed.has(item.id))) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -1084,31 +1423,47 @@
     document.addEventListener('focusin', update);
     document.addEventListener('focusout', update);
     update();
-    return () => { window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
+    return () => {
+      showError();
+      if (power) {
+        power.invalidate();
+        window.removeEventListener('secretary-power', power.check);
+        window.removeEventListener('secretary-power-cancel', cancelPowerLaunch);
+        window.removeEventListener('pagehide', cancelPowerLaunch);
+      }
+      window.removeEventListener('pagehide', downloads.cancelAll); downloads.cancelAll();
+      window.removeEventListener('secretary-overlay-back', overlayBack); window.removeEventListener('pagehide', finishCall); finishCall(); shareListener?.remove(); clearInterval(updateTimer); replies.destroy(); for (const name of events) document.removeEventListener(name, interaction, true); historyLoader.reset(); updates.stop(); interruptFeedback.dispose(); clearTimeout(attemptTimer); geo.connect(null); android.destroy(); connection.stop(); window.removeEventListener('popstate', restoreSessionFromUrl); window.removeEventListener('beforeunload', protectPending); window.removeEventListener('online', reconnect); document.removeEventListener('visibilitychange', reconnect); window.removeEventListener('resize', update); document.removeEventListener('focusin', update); document.removeEventListener('focusout', update); vv?.removeEventListener('resize', update); vv?.removeEventListener('scroll', update); };
   });
 </script>
 
 <svelte:head><title>Secretary</title></svelte:head>
 
 {#if voiceMode}
-  {#if toolResult}
-    <section role="dialog" aria-modal="true" aria-label="Ответ инструмента" class="fixed inset-3 z-[1000] flex flex-col gap-3 rounded-2xl bg-neutral-900 p-4 text-white">
-      <h2>Ответ инструмента</h2>
-      {#if toolResult.notice}<p role="status">{toolResult.notice}</p>{/if}
-      <pre class="flex-1 overflow-auto whitespace-pre-wrap break-words text-sm">{toolResult.value}</pre>
-      <button class="min-h-12 rounded-xl bg-white text-black" onclick={() => toolResult = null}>Закрыть</button>
-    </section>
-  {:else if chatAction}
-    {#key chatAction.key}
-      <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
-    {/key}
-  {:else if proposal}
-    {#key proposal.token}
-      <LiveProposal {proposal} ondecide={decideProposal} />
-    {/key}
-  {/if}
   {#key routeHost}
-    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode} />
+    <VoiceMode {routeHost} {...voiceProps} view={callView} onview={setCallView} onprofile={callProfile} onclose={endVoiceMode}
+      resultNotice={toolResult?.notice} hasAction={!!(toolResult || chatAction || proposal || memoryCard)}>
+      {#if memoryCard && !toolResult && !chatAction && !proposal}
+        {#key memoryCard}<OwnerCard onopen={openShortcut} card={memoryCard} request={cmd=>connection.request(cmd)} close={()=>memoryCard=null}/>{/key}
+      {/if}
+      {#if toolResult}
+        <section aria-label="Ответ инструмента" class="grid w-[min(86vw,350px)] min-w-0 gap-1 rounded-2xl bg-neutral-800 p-3 text-left text-sm text-white">
+          <div class="flex items-center justify-between">
+            <h2 class="font-medium">Ответ инструмента</h2>
+            <button class="min-h-11 px-2 text-amber-200" onclick={() => toolResult = null}>Закрыть</button>
+          </div>
+          {#if toolResult.notice}<p role="status" class="text-amber-200">{toolResult.notice}</p>{/if}
+          <pre class="max-h-[16dvh] touch-pan-y overflow-auto overscroll-contain select-text whitespace-pre-wrap [overflow-wrap:anywhere] text-xs">{toolResult.value}</pre>
+        </section>
+      {:else if chatAction}
+        {#key chatAction.key}
+          <VoiceChatAction action={chatAction} {sessions} onsend={sendChatAction} oncancel={cancelChatAction} />
+        {/key}
+      {:else if proposal}
+        {#key proposal.token}
+          <LiveProposal {proposal} ondecide={decideProposal} />
+        {/key}
+      {/if}
+    </VoiceMode>
   {/key}
   {#if loadDevice && !overlay}
     {#await loadDevice() then device}
@@ -1122,9 +1477,10 @@
 {:else if downloadsOpen}
   <DownloadsScreen onback={() => (downloadsOpen = false)} />
 {:else if profileOpen}
-  <ProfileScreen {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
+  <ProfileScreen initialScreen={profileStart} agent={sessionsReceived ? current : null} initialAgent={profileAgent} {routeHost} {nodes} initialMachines={profileMachines} onthread={newThread}
     {realtime} {connected}
     callActive={voiceMode}
+    initialPhone={profilePhone} {phone} {onphone}
     {showProgress} onchangeprogress={changeProgress}
     request={value => connection.request(value)}
     {videoInterval}
@@ -1152,7 +1508,7 @@
       {:else if pendingInput}<p role="status" class="px-3 py-1 text-center text-sm text-amber-200">Звонок завершён. Сохраните изменения перед закрытием.</p>{/if}
     {/if}
     <WorkingSheet bind:this={workingSheet} onvisibility={value => sheetOpen = value} {working} {sessions} onselect={openWorkingThread} />
-    <TopBar unread={unreadTotal} secretary={current?.secretary} working={working.length} onworking={() => workingSheet.open()}
+    <TopBar unread={unreadTotal} secretary={current?.secretary} working={waitingForMode ? 0 : working.length} onworking={() => workingSheet.open()}
       {title}
       {machine}
       onmachine={machineVisible ? () => machineOpen = true : undefined}
@@ -1199,6 +1555,9 @@
     </Modal>
 
     <Modal open={settingsOpen} title={current?.secretary ? 'Secretary Agent' : 'Настройки чата'} onclose={() => (settingsOpen = false)}>
+      {#if current?.secretary && !voiceMode}
+        <button class="mb-4 w-full rounded-xl bg-neutral-900 p-4 text-left font-semibold" onclick={() => { settingsOpen = false; openPhone(); }}>Управление телефоном →</button>
+      {/if}
       {#if voiceMode && current?.secretary}
         <p>Изменить настройки чата можно после завершения звонка.</p>
       {:else if current}{#key selected}<SettingsPanel {initialNodeId} {nodes} session={current} {connected} onsave={saveSettings} onstop={stop} oncreate={createThread} onrename={openRename} />{/key}{/if}
@@ -1237,10 +1596,18 @@
       <p role="alert" class="border-b border-neutral-900 px-4 py-2 text-center text-sm text-red-400">{error || 'Сессия недоступна'}</p>
     {/if}
 
+    {#if !clean && connected && historyHost && current?.secretary}
+      {#key historyHost}
+        <div class="max-h-[40dvh] overflow-y-auto px-3"><GeoCards /></div>
+      {/key}
+    {/if}
+    {#if failures.length}
+      <FailureStatus {failures} {messages} ondismiss={dismissFailures} />
+    {/if}
     <div bind:this={chatViewport} class="relative flex min-h-0 flex-1 flex-col">
       {#key historyVersion}
-        <MessageList sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
-          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {sessions} {historyLoaded} {historyLoading} {connected} historyHasMore={historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
+        <MessageList onmemory={canProposeMemory && !chatCard?.token ? proposeMemory : null} {loadDiagnostics} {switchLocks} onswitchsettings={id => openProfile(false, id)} onswitchdecision={decideSwitch} sessionId={selected} onsendQueued={remote && !ready ? null : sendQueued} bind:this={messageList} {reportState} {replyTarget} onlocated={() => replyTarget = null} onseen={readingChat ? replies.seen : null}
+          loadTranscript={callId => connection.request({type:'callTranscript', id:selected, callId}, 15000)} {scrollRequest} ondecide={decideApproval} {messages} {clean} sessions={waitingForMode ? [] : sessions} historyLoaded={historyLoaded && !waitingForMode} {historyLoading} {connected} historyHasMore={!waitingForMode && historyHasMore} {historyLoadingOlder} onloadOlder={() => historyLoader.older()} bottomInset={composerHeight + keyboard} onselect={select} onrestorePreparing={restorePreparing} onretryPreparing={delivery.retry} ondiscardPreparing={delivery.discard} restoreDisabled={!!message.trim() || !!images.length} onretryVoice={sendVoice} oncancelVoice={discardVoice} />
       {/key}
 
       <div bind:offsetHeight={composerHeight} style:bottom="{keyboard}px" class="pointer-events-none absolute inset-x-0 z-10 bg-linear-to-t from-neutral-950 from-60% to-transparent pt-6">
@@ -1255,12 +1622,31 @@
               <button class="btn-ghost" disabled={!connected} onclick={() => newThread(null)}>Создать новый тред</button>
             </div>
           {:else}
-          {#if pending.waiting.length}
+          {#each retriesToCancel as id (id)}
+            <div class="mx-auto flex max-w-3xl items-center justify-end gap-2 px-4 text-xs text-red-300">
+              <span role="alert">{queueErrors.has(id) ? 'Не удалось отменить повтор.' : 'Сбой доставки.'}</span>
+              <button class="min-h-11 px-2 text-neutral-200" disabled={!connected}
+                onclick={() => queueCommand('cancelQueued', id)}>Отменить повтор</button>
+            </div>
+          {/each}
+          {#if !clean && !waitingForMode && pending.waiting.length}
             {#key selected}
-              <QueuePanel {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
-          <Composer oneditor={open => editorOpen = open} bind:recordingActive {remote} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images={() => remote ? [] : images, value => images = value} disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
+          {#if memoryDraft}
+            {#key memoryDraft}
+              <MemoryDraft pendingCard={!!chatCard} initial={memoryDraft.text} request={cmd => connection.request(cmd, 15000)}
+                preview={previewMemory(memoryDraft, chatCard)} close={() => memoryDraft = null} />
+            {/key}
+          {:else if chatCard && current?.secretary && (!clean || chatCard.type === 'ownerMemory')}
+            {#key chatCard}
+              <OwnerCard bind:this={chatOwnerCard}
+                onopen={openShortcut} card={chatCard} request={cmd => connection.request(cmd, 15000)}
+                close={() => chatCard = null} calling={voiceMode} onclarify={canProposeMemory ? proposeMemory : null} />
+            {/key}
+          {/if}
+          <Composer secretary={current?.secretary} oneditor={open => editorOpen = open} bind:recordingActive {remote} {canAttach} {chatVisible} calling={voiceMode} loadReferences={(id, query) => connection.request({type:'references', id, query}).then(result => result.references)} sessionHarness={current?.harness} sessionFolder={current?.folder} loadCommands={id => connection.request({type:'slashCommands', id}).then(result => result.commands)} bind:this={composer} {videoInterval} bind:value={message} bind:images disabled={selected === null || readOnly} stopDisabled={!connected || !!interruptStates[selected]?.pending} running={current?.status === 'running'} sessionId={selected} oninput={scheduleDraft} onblur={drafts.blur} onsubmit={submit} oninterrupt={interrupt} onvoice={sendVoice} onvideo={video => submit(false, video)} />
           {/if}
         </div>
       </div>

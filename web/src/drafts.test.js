@@ -216,3 +216,60 @@ test('после blur применяется последняя удалённа
   client.blur();
   expect(text).toBe('');
 });
+
+test('личная команда после переподключения сохраняет версию префикса, но не чужой черновик', async()=>{
+  const requests=[];
+  const base={text:'  Сразу обновляй',draftId:crypto.randomUUID(),revision:2};
+  let text='';
+  const drafts=createDrafts({selected:()=>1,setText:value=>text=value,onError:message=>{throw Error(message);},
+    request:async cmd=>{
+      requests.push(cmd);
+      return cmd.type==='draft' ? base : {localOnly:true};
+    }});
+  drafts.reconnect(true);
+  await Bun.sleep(0);
+  text+=', запомни это';
+  drafts.schedule(text);
+  drafts.save(1);
+  await Bun.sleep(0);
+  drafts.receive({type:'draftChanged',sessionId:1,text:'Другой текст',revision:3,draftId:crypto.randomUUID()},false);
+  drafts.reconnect(true);
+  await Bun.sleep(0);
+  expect(text).toContain('запомни это');
+  expect(requests.at(-1).previousDraft).toEqual({draftId:base.draftId,revision:2});
+  drafts.take(1);
+  await Bun.sleep(0);
+  expect(drafts.busy).toBe(false);
+});
+
+test('личная команда сразу после reconnect передаёт версию до очистки поля',async()=>{
+  const base={text:'Сразу обновляй',draftId:crypto.randomUUID(),revision:2};
+  let write;
+  const drafts=createDrafts({selected:()=>1,setText(){},request:async cmd=>{
+    if(cmd.type==='draft') return base;
+    write=cmd;
+    return {localOnly:true};
+  }});
+  drafts.reconnect(true);
+  await Bun.sleep(0);
+  drafts.schedule(base.text+', запомни это');
+  drafts.take(1);
+  expect(write.previousDraft).toEqual({draftId:base.draftId,revision:2});
+});
+
+test('поздняя ошибка загрузки или сохранения черновика не попадает в другой чат', async () => {
+  let selected = 1;
+  const errors = [];
+  const drafts = createDrafts({
+    selected: () => selected,
+    onError: message => errors.push(message),
+    request: async () => { throw Error('отказ'); },
+  });
+  drafts.select(1);
+  drafts.schedule('текст');
+  drafts.save(1);
+  selected = 2;
+  await Promise.resolve();
+  expect(errors).toEqual([]);
+  expect(drafts.busy).toBe(true);
+});

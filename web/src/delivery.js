@@ -17,9 +17,11 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     return waiting;
   }
   function update(items) { preparing = items; onChange(items); }
-  async function submit(sessionId, key, prepare, beginDispatch, {live = false, cancelled = () => false} = {}) {
+  async function submit(sessionId, key, prepare, beginDispatch, {live = false, androidRegistration, cancelled = () => false} = {}) {
     if (active.has(key)) return false;
     active.add(key);
+    // A grant belongs to the first live dispatch only. Never cache it with the retry payload.
+    if (!ready || deliveries.has(sessionId) || prepared.has(key)) androidRegistration = undefined;
     const previous = deliveries.get(sessionId) ?? Promise.resolve();
     let finish;
     const delivery = new Promise(resolve => { finish = resolve; });
@@ -41,7 +43,9 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
         if (beginDispatch && !beginDispatch()) return false;
         prepared.set(key, command);
         try {
-          await request(command, 30000);
+          const frame = androidRegistration ? {...command, androidRegistration} : command;
+          androidRegistration = undefined;
+          await request(frame, 30000);
           break;
         } catch (error) {
           if (error.disconnected || error.uncertain) uncertain.set(key, protectedSend);
@@ -77,7 +81,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     if (results.length) progress?.();
     const attempts = await Promise.allSettled(results.map(async ({file}, index) => {
       const image = sent.images[index];
-      if (!file || image.uploaded) return;
+      if (sent.remote || !file || image.uploaded) return;
       try {
         const response = await fetch(`/files?name=${encodeURIComponent(file.name)}`, {method:'POST', headers:{'Content-Type':file.type || 'application/octet-stream'}, body:file, signal:AbortSignal.timeout(180000)});
         if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
@@ -90,13 +94,13 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
     }));
     const failure = attempts.find(result => result.status === 'rejected');
     if (failure) throw failure.reason;
-    const uploaded = sent.images.map(image => image.uploaded);
+    const uploaded = sent.remote ? [] : sent.images.map(image => image.uploaded);
     const files = uploaded.filter(Boolean);
     const frames = results.flatMap((result, index) => result.frames.map(frame => uploaded[index] ? {...frame, originalId:uploaded[index].id} : frame));
     if (JSON.stringify(frames).length > 29 * 1024 * 1024) throw new Error('Вложения слишком большие для отправки');
     return {...(sent.mode ? {mode:sent.mode} : {}), ...(sent.draftId ? {draftId:sent.draftId} : {}), text:[sent.text, ...descriptions].filter(Boolean).join('\n\n'), images:frames, files, immediate:sent.immediate};
   }
-  async function send(sent) {
+  async function send(sent, androidRegistration) {
     if (active.has(sent.id)) return;
     const pending = {...sent, uploadedCount:undefined, error:'', dispatching:false, cancellable:!sent.uncertain};
     update(preparing.some(item => item.id === sent.id)
@@ -111,7 +115,7 @@ export function createDelivery({ready = true, request, fetch, onChange, revoke, 
       return true;
     }
     try {
-      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
+      if (!await submit(sent.sessionId, sent.id, () => prepareAttachments(pending, progress), beginDispatch, {androidRegistration, cancelled:() => !preparing.some(item => item.id === sent.id)})) return;
       if (supportsOptimistic()) {
         update(preparing.map(item => item.id === sent.id ? {...pending, cancellable:false, acknowledged:true} : item));
         return;

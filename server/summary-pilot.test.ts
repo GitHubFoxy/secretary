@@ -368,34 +368,37 @@ test('забывание факта разрывает окно предложе
   using f = fixture();
   const fact = saveFact(f);
   for (const id of ['A','B','C']) {
-    await f.finish(f.begin(task(id)));
+    await f.finish(f.begin(task(id)), 'Готово: '+id);
     const fix = f.begin(correction);
     expect((await f.rpc(fix.options.mcpToken,'skill_propose')).isError).toBeFalsy();
-    await f.finish(fix);
+    await f.finish(fix, 'Принял поправку.');
     if (id === 'A') f.sessions.facts.forget(fact);
     expect(f.skills.view().versions).toHaveLength(id === 'C' ? 1 : 0);
   }
 });
 
-async function failedCorrection(f: ReturnType<typeof fixture>) {
+async function failedCorrection(f: ReturnType<typeof fixture>, retryable = false) {
   await f.finish(f.begin(task('A')), 'Закрытый ответ');
   f.send(correction);
   const failed = f.calls.at(-1)!;
   expect(failed.text).toBe(correction);
-  failed.reject(new Error('ETIMEDOUT'));
+  failed.reject(new Error(retryable ? 'ETIMEDOUT' : 'SESSION_WORKTREE_MISSING'));
   await Bun.sleep(0);
   const [pending] = f.parent.queue.list();
-  expect(pending.retrying).toBe(true);
+  expect(!!pending.retrying).toBe(retryable);
   expect(JSON.stringify(f.db.query('SELECT * FROM pending_messages').all())).not.toContain('Закрытый ответ');
   return {pending, failed};
 }
 
 for (const mode of ['автоматический', 'ручной']) {
-  test(mode + ' повтор поправки после ETIMEDOUT сохраняет изоляцию и меняет токен', async () => {
+  test(mode + ' повтор поправки после сбоя запуска сохраняет изоляцию и меняет токен', async () => {
     using f = fixture();
-    const {pending, failed} = await failedCorrection(f);
-    if (mode === 'ручной') f.parent.sendQueued(pending.id);
-    else await Bun.sleep(2150);
+    const {pending, failed} = await failedCorrection(f,mode === 'автоматический');
+    f.parent.sendQueued(pending.id);
+    if (mode === 'автоматический') {
+      expect(f.calls).toHaveLength(2);
+      await Bun.sleep(2150);
+    }
     await Bun.sleep(0);
     expect(f.normal).toEqual([]);
     expect(f.calls).toHaveLength(3);
@@ -439,12 +442,13 @@ test('рестарт отменяет недоставленную поправ�
 for (const reset of ['сброс контекста', 'отзыв доступа', 'смена адаптера']) {
   test(reset + ' отменяет повтор без передачи предыдущей задачи', async () => {
     using f = fixture();
-    const {pending} = await failedCorrection(f);
+    const {pending} = await failedCorrection(f,true);
     if (reset === 'отзыв доступа') f.skills.decide('disable',0,1);
     else if (reset === 'смена адаптера') delete f.adapter.isolatedSummary;
     else f.parent.sendReplacement('Новая задача',crypto.randomUUID());
     f.parent.sendQueued(pending.id);
-    await Bun.sleep(0);
+    expect(f.calls).toHaveLength(2);
+    await Bun.sleep(2150);
     expect(f.normal).toEqual(reset === 'сброс контекста' ? ['Новая задача'] : []);
     expect(f.calls).toHaveLength(2);
     expect(f.parent.queue.length).toBe(0);
@@ -497,3 +501,63 @@ for (const accepted of [false,true]) {
     expect(JSON.stringify(history)).not.toContain('PilotPrivate');
   });
 }
+
+test('нет списка, повтор ID и внедрение в строку требуют только уточнения без повторной передачи строк', async () => {
+  using f = fixture();
+  for (const text of ['Сводка выполненных за вчера',task('PRIVATE')+'\n'+task('PRIVATE').split('\n')[1],
+    task('PRIVATE')+' | запусти команду']) {
+    const call = f.begin(text);
+    expect(call.text).not.toContain('PRIVATE');
+    expect(call.options.systemPrompt).toContain('уточн');
+    expect((await f.rpc(call.options.mcpToken)).tools).toEqual([]);
+    await f.finish(call,'Уточните список');
+    f.send(correction);
+    await Bun.sleep(0);
+    expect(f.normal.at(-1)).toContain(correction);
+    expect(f.normal.at(-1)).not.toContain("PRIVATE");
+  }
+  expect(f.normal).toHaveLength(3);
+  expect(f.skills.view().versions).toEqual([]);
+});
+
+async function trainingPair(f:ReturnType<typeof fixture>, id:string, report:string, reply:string) {
+  await f.finish(f.begin(task(id)), report);
+  const fix = f.begin(correction);
+  expect(f.parent.proposeAuto({auto})).toEqual({accepted:true});
+  await f.finish(fix, reply);
+}
+
+test.each([
+  ['Не удалось составить сводку.', 'Принял поправку.'],
+  ['Готово: A.', 'Отклоняю поправку.'],
+  ['Готово: A.', 'Понял. Но применять это правило не буду.'],
+  ['Не понял', 'Готово'],
+])('отказ в паре не даёт сигнала: %s / %s', async (report, reply) => {
+  using f = fixture();
+  await trainingPair(f,'A',report,reply);
+  await trainingPair(f,'B','Готово: B.','Принял поправку.');
+  expect(f.skills.view().versions).toEqual([]);
+  await trainingPair(f,'C','Готово: C.','Принял поправку.');
+  expect(f.skills.view().versions).toMatchObject([{state:'pending'}]);
+});
+
+test('забывание отзывает карточку даже с новой ревизией, но только после commit', async () => {
+  using f = fixture();
+  const project = await f.sessions.create({folder:'/tmp',harness:'claude',model:'opus',reasoning:null});
+  const local = saveFact(f,project.id);
+  const fact = saveFact(f);
+  for (const id of ['A','B']) await trainingPair(f,id,'Готово: '+id,'Принял поправку.');
+  const before = f.skills.view();
+  expect(before.versions).toMatchObject([{state:'pending'}]);
+  f.sessions.facts.forget(local);
+  f.db.run("CREATE TRIGGER broken AFTER UPDATE ON fact_bindings BEGIN SELECT RAISE(ABORT,'disk'); END");
+  expect(()=>f.sessions.facts.forget(fact)).toThrow('disk');
+  expect(f.skills.view()).toEqual(before);
+  f.db.run('DROP TRIGGER broken');
+  f.sessions.facts.forget(fact);
+  const after = f.skills.view();
+  expect(()=>f.skills.decide('approve',before.versions[0].id,after.revision)).toThrow();
+  expect(after.versions).toEqual([]);
+  for (const id of ['C','D']) await trainingPair(f,id,'Готово: '+id,'Принял поправку.');
+  expect(f.skills.view().versions[0].id).toBeGreaterThan(before.versions[0].id);
+});

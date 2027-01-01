@@ -30,7 +30,7 @@ function words(text: string) {
 const required = ['только готовые', 'по дате завершения'];
 
 export function correction(text: string) {
-  if ([...text].length > 300 || !/^\p{L}[\p{L} ,.!?;:—–-]*$/u.test(text)) return false;
+  if ([...text].length > 300 || !/^\p{L}[\p{L} ,.!;:—–-]*$/u.test(text)) return false;
   const [verb, ...rest] = words(text);
   const body = ' ' + rest.join(' ') + ' ';
   return ['исправь','считай','учитывай','проверяй'].includes(verb) &&

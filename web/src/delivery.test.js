@@ -267,3 +267,38 @@ test('подпись не пропускает распознавание ком
   expect(sent).toHaveLength(1);
   expect(sent[0]).toMatchObject({text:'[Голосовое 0:02] План\n\nЗдесь вход', images:[{data:'red', originalId:'marked'}]});
 });
+
+test('удалённый чат получает кадры без загрузки оригиналов, в том числе при повторе', async () => {
+  const commands = [], uploads = [];
+  const delivery = createDelivery({request: async command => {
+    commands.push(command);
+    if (commands.length === 1) throw Error('offline');
+  }, fetch: async url => uploads.push(url), onChange: () => {}});
+  const frames = ['a', 'b'].map(data => ({type:'image/webp', data}));
+  const images = frames.map(frame => ({ready:Promise.resolve({file:{name:'image.png'}, frames:[frame]})}));
+  await delivery.send({id:'1', sessionId:5, text:'', images, remote:true});
+  await delivery.retry('1');
+  expect(uploads).toEqual([]);
+  expect(commands).toHaveLength(2);
+  for (const command of commands) {
+    expect(command.images).toEqual(frames);
+    expect(command.files).toEqual([]);
+  }
+});
+
+test('Android v3 не переносит согласие в повтор после потери ACK и в очередь отправки', async () => {
+  const frames = [];
+  const delivery = createDelivery({onChange(){}, supportsReceipts:()=>true, request:async frame => {
+    frames.push(frame);
+    if (frames.length === 1) {
+      delivery.setReady(false);
+      setTimeout(() => delivery.setReady(true), 0);
+      throw Object.assign(Error('offline'), {disconnected:true});
+    }
+  }});
+  const send = id => delivery.send({id,sessionId:1,text:'Каталог',images:[]}, 'original');
+  await Promise.all([send('a'), send('b')]);
+  expect(frames.map(f => [f.clientMessageId,f.androidRegistration])).toEqual([
+    ['a','original'], ['a',undefined], ['b',undefined],
+  ]);
+});

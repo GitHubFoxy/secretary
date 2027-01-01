@@ -1,4 +1,34 @@
+import { supported as allowed } from './voice-account';
 import { voiceEnv } from './voice-env';
+
+type Option = {id:string; name:string};
+type Kind = 'asr'|'llm'|'tts';
+export type CascadeAccount = {
+  options(kind:Kind):Option[];
+  resolve(id:string):{key:string; model:string}|undefined;
+};
+
+export function accountOptions(account:CascadeAccount|undefined, kind:Kind):Option[] {
+  try {
+    const options = account?.options(kind) ?? [];
+    return options.filter(({id,name})=>typeof id==='string' && id.length>0 && allowed[kind].includes(name)
+      && options.filter(option=>option.id===id).length===1).map(({id,name})=>({id,name}));
+  } catch { return []; }
+}
+
+export function resolveAccount(account:CascadeAccount|undefined, kind:Kind, id:string) {
+  const option = accountOptions(account,kind).find(item=>item.id===id);
+  if (option) {
+    try {
+      const resolved = account?.resolve(id);
+      if (resolved?.model===option.name && typeof resolved.key==='string' && /^[!-~]+$/.test(resolved.key))
+        return {key:resolved.key,model:option.name};
+    } catch { /* Never propagate credential storage errors. */ }
+  }
+  throw Error('Модель OpenAI недоступна');
+}
+
+export type CloudRequest = (url:string|URL, init:RequestInit)=>Promise<Response>;
 
 function configuration() {
   const key = voiceEnv.SECRETARY_CALL_KEY?.trim();
@@ -7,12 +37,13 @@ function configuration() {
   const url = new URL(endpoint);
   if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
       !url.pathname.endsWith('/chat/completions')) return;
-  const ids = voiceEnv.SECRETARY_CALL_MODELS?.split(',').map(id => id.trim()).filter(Boolean);
+  const ids = voiceEnv.SECRETARY_CALL_MODELS?.split(',').map(id => id.trim()).filter(id => id && !id.startsWith('voice-pag/'));
   return {key, url, models: new Set(ids)};
 }
 
-export function llmCatalog(): {id:string, name:string}[] {
-  return Array.from(configuration()?.models ?? [], id => ({id, name:id}));
+export function llmCatalog(account?:CascadeAccount):Option[] {
+  const models = configuration()?.models ?? new Set<string>();
+  return [...Array.from(models,id=>({id,name:id})), ...accountOptions(account,'llm').filter(o=>!models.has(o.id))];
 }
 
 function check(valid: unknown): asserts valid {
@@ -64,7 +95,7 @@ function parse(value: string) {
 }
 
 async function readAnswer(body: ReadableStream<Uint8Array>, model: string, signal: AbortSignal,
-                          onText: (delta:string) => void): Promise<'answer'|'delegate'> {
+                          onText: (delta:string) => void, aliases:string[] = []): Promise<'answer'|'delegate'> {
   let text = '', name = '', args = '', callId = '';
   let tool = false, finished = false;
   for await (const data of events(body, signal)) {
@@ -74,7 +105,7 @@ async function readAnswer(body: ReadableStream<Uint8Array>, model: string, signa
     }
     const chunk = parse(data);
     check(chunk && !chunk.error && Array.isArray(chunk.choices));
-    if (chunk.model !== model) throw new Error('Шлюз не подтвердил точный ID выбранной модели');
+    if (chunk.model !== model && !aliases.includes(chunk.model)) throw new Error('Шлюз не подтвердил точный ID выбранной модели');
     if (!chunk.choices.length && chunk.usage) continue;
     check(!finished && chunk.choices.length === 1);
     const choice = chunk.choices[0];
@@ -117,31 +148,61 @@ async function readAnswer(body: ReadableStream<Uint8Array>, model: string, signa
   throw new Error('Нет ответа голосовой модели');
 }
 
-export async function generateCloud(
-  model: string, messages: {role:'system'|'assistant'|'user', content:string}[],
-  signal: AbortSignal, onText: (delta:string) => void,
-): Promise<'answer'|'delegate'> {
-  signal.throwIfAborted();
-  const config = configuration();
-  if (!config?.models.has(model)) throw new Error('Голосовая модель не настроена или запрещена');
-  const body = JSON.stringify({
-    model, messages, stream:true, max_tokens:1024,
-    tools:[{type:'function', function:{
-      name:'delegate', description:'Request delegation to the Secretary Agent.',
-      parameters:{type:'object', properties:{}, additionalProperties:false},
-    }}],
-    ...(config.url.hostname === 'openrouter.ai' && {provider:{allow_fallbacks:false, require_parameters:true}}),
-  });
-  if (Buffer.byteLength(body) > 256 * 1024) throw new Error('Слишком большой запрос голосовой модели');
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-  const response = await fetch(config.url, {
-    method:'POST', redirect:'error', signal:deadline, body,
-    headers:{Authorization:'Bearer ' + config.key, 'Content-Type':'application/json', Accept:'text/event-stream'},
-  });
-  if (response.status !== 200 || response.redirected || !response.body ||
-      response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
-    void response.body?.cancel().catch(() => {});
-    throw new Error('Ожидался поток голосовой модели, HTTP ' + response.status);
-  }
-  return readAnswer(response.body, model, deadline, onText);
+export function cloudGenerator(request:CloudRequest) {
+  return async function generateCloud(
+    id: string, messages: {role:'system'|'assistant'|'user', content:string}[],
+    signal: AbortSignal, onText: (delta:string) => void, account?:CascadeAccount,
+  ): Promise<'answer'|'delegate'> {
+    signal.throwIfAborted();
+    const legacy = configuration();
+    const config = legacy?.models.has(id) ? {...legacy,model:id} : {
+      ...resolveAccount(account,'llm',id), url:new URL('https://api.openai.com/v1/chat/completions'),
+    };
+    return complete(request,config,messages,signal,onText);
+  };
 }
+
+type Messages = {role:'system'|'assistant'|'user', content:string}[];
+
+export function gatewayAnswer(auth:{provider:'groq'|'livekit';model:string;key:string},
+  messages:Messages,signal:AbortSignal,onText:(delta:string)=>void,request:CloudRequest=fetch) {
+  const url = new URL(auth.provider==='groq' ? 'https://api.groq.com/openai/v1/chat/completions'
+    : 'https://agent-gateway.livekit.cloud/v1/chat/completions');
+  return complete(request,{...auth,url},messages,signal,onText);
+}
+
+export async function complete(request:CloudRequest,config:{url:URL;model:string;key:string;provider?:string},
+  messages:Messages,signal:AbortSignal,onText:(delta:string)=>void):Promise<'answer'|'delegate'> {
+    signal.throwIfAborted();
+    const livekit=config.provider==='livekit';
+    const {model} = config;
+    const body = JSON.stringify({
+      model, messages, stream:true,
+      ...(livekit ? {max_completion_tokens:1024,stream_options:{include_usage:true}} : {max_tokens:1024}),
+      tools:[{type:'function', function:{
+        name:'delegate', description:'Request delegation to the Secretary Agent.',
+        parameters:{type:'object', properties:{}, additionalProperties:false},
+      }}],
+      ...(config.url.hostname === 'openrouter.ai' && {provider:{allow_fallbacks:false, require_parameters:true}}),
+    });
+    if (Buffer.byteLength(body) > 256 * 1024) throw new Error('Слишком большой запрос голосовой модели');
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
+    const response = await request(config.url, {
+      method:'POST', redirect:'error', signal:deadline, body,
+      headers:{Authorization:'Bearer ' + config.key, 'Content-Type':'application/json', Accept:'text/event-stream'},
+    }).catch(()=>{
+      deadline.throwIfAborted();
+      throw Error('Нет соединения с голосовой моделью');
+    });
+    if (response.status !== 200 || response.redirected || !response.body ||
+        response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+      void response.body?.cancel().catch(() => {});
+      throw new Error('Ожидался поток голосовой модели, HTTP ' + response.status);
+    }
+    const name=model.replace(/^openai\//,'');
+    const snapshot=name==='gpt-5.4' ? 'gpt-5.4-2026-03-05' : 'gpt-5.4-mini-2026-03-17';
+    const aliases=livekit ? [name,snapshot,'openai/'+snapshot] : [];
+    return readAnswer(response.body, model, deadline, onText, aliases);
+}
+
+export const generateCloud = cloudGenerator((url,init)=>fetch(url,init));

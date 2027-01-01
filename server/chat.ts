@@ -6,7 +6,7 @@ import { toolEvent, type Call } from './tool-events';
 import type { Database } from 'bun:sqlite';
 import type { Image } from './images';
 import type { FileAttachment } from './files';
-import { eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
+import { latestEvent, eventReadCache, eventRows, hasEventArchive, parseEventRow } from './event-archive';
 
 // SQLite keeps raw harness events for agents (MCP read). The browser only gets the chat messages built here.
 export type ChatMessage =
@@ -15,7 +15,7 @@ export type ChatMessage =
   | { kind: 'call'; callId: string; durationMs: number | null; hasTurns: boolean; interrupted?: boolean }
   | { kind: 'user' | 'cancelled' | 'uncertain'; report?: Child; reportText?: string; queueId?: number; byOwner?: boolean; canRetryPhoto?: true; retryPhotoId?: string; clientMessageId?: string; text: string; images: Image[]; files?: FileAttachment[] }
   | { kind: 'progress'; source:'codex'; text:string }
-  | { kind: 'agent'; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
+  | { kind: 'agent'; service?:true; progress?:true; text: string; files?: FileAttachment[]; preview?: { url: string; expires_at: string } | { id: string; name: string; url: string; pinned: boolean; expires_at: string | null } }
   | { kind: 'skill'; id: string; name?: string; reason?: string; before?: string; content?: string; status?: string }
   | { kind: 'secret'; id: string; name?: string; reason?: string; status?: string }
   | { kind: 'sudo'; id: string; command?: string; reason?: string; status?: string }
@@ -94,16 +94,11 @@ export function speechAnswer(event: any) {
 // OpenCode rejects an exhausted quota with a JSON-RPC error (data.errorName 'provider.quota'), which the
 // adapter passes to the turn as its message; "resets in 1h 7m" is the only reset format it reports.
 export function usageLimit(event: any): { resetsAt?: number } | null {
-  const retry = event?.params?.update?._meta?.['opencode/retry'];
-  if (retry && /rate.?limit/i.test(`${retry.error?.type ?? ''} ${retry.error?.message ?? ''}`)) {
-    const reset = Date.parse(retry.nextRetryAt);
-    return Number.isFinite(reset) ? { resetsAt: reset } : {};
-  }
   const error = event?.method === 'turn/completed' ? event.params?.turn?.error
     : event?.method === 'error' && !event.params?.willRetry ? event.params?.error : null;
   const claude = event?.type === 'result' && event.is_error && typeof event.result === 'string' ? event.result : '';
   const quota = opencodeQuota(event);
-  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\b(?:usage|rate)[ _-]limit\b/i.test(claude) && !quota) return null;
+  if (error?.codexErrorInfo !== 'usageLimitExceeded' && !/\busage[ _-]limit\b/i.test(claude) && !quota) return null;
   const value = error?.resetsAt ?? event?.resetsAt;
   let reset = typeof value === 'number' ? (value < 1e12 ? value * 1000 : value)
     : typeof value === 'string' ? Date.parse(value) : NaN;
@@ -168,6 +163,7 @@ export function friendlyErrorMessage(raw: unknown): string {
   if (/агент завершился без подтверждения|не удалось сжать контекст/i.test(clean)) return clean;
   if (/database is locked|database is busy|sqlite.*locked/.test(lower)) return 'База данных временно занята — попробуйте повторить через пару секунд.';
   if (/^session_worktree_missing/.test(lower)) return 'Рабочая копия Worker отсутствует. Восстановите исходный worktree в той же папке и повторите отправку. Очередь сохранена.';
+  if (lower.includes('workspace routing discovery')) return 'Codex не смог подключиться к рабочей области. Проверьте сеть и вход в Codex на машине специалиста.';
   if (/^session_folder_missing/.test(lower)) return 'Папка сессии отсутствует. Восстановите её по прежнему пути и повторите отправку.';
   if (/^cli_missing/.test(lower)) return 'Программа агента не найдена. Проверьте установку и PATH службы на машине исполнения.';
   if (/posix_spawn|enoent|no such file or directory|executable not found/.test(lower)) return 'Не удалось запустить агента: нет папки Session или программы на Host. Проверьте папку и установку, затем повторите.';
@@ -192,7 +188,7 @@ export function isCallTurn(event: any, message: ChatMessage) {
 
 export function chatMessage(event: any, time = '', sessionId?: number, db?: Database): ChatMessage | null {
   if (event?.internalAnswer) return null;
-  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text };
+  if (event?.type === 'owner_reply') return { kind: 'agent', text: event.text, ...(event.service || event.delegationIntro || event.voice ? {service:true as const} : {}) };
   if (usageLimit(event)) return null;
   if (event?.type === 'usage_limit') return { kind: 'error', text: usageLimitText(event.resetsAt) };
   if ((event?.type === 'opencode_result' || event?.type === 'agy_result') && event.stopReason !== 'end_turn') return null;
@@ -337,7 +333,48 @@ export function journalStart(db: Database, sessionId: number, cursor: number, ru
   return start;
 }
 
-function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context') {
+// Share the allow-list between live messages and replay. Leave agent context and journals intact.
+export function cleanMessage(db: Database, event: any, message: ChatMessage | null, cursor?: number) {
+  if (event.type === 'owner_response_status' && event.failed && event.clientMessageIds?.length)
+    return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+      text:'Не удалось получить ответ'};
+  if (!message || event.callId || event.liveTranscript || event.summaryPilot || event.voice ||
+      event.service || event.delegationIntro) return null;
+  switch (message.kind) {
+    case 'user': case 'cancelled': case 'uncertain':
+      if (message.report || (!message.clientMessageId && (/^\[(по расписанию|report #)/u.test(message.text) ||
+          (event.queueId != null && !event.plainMessage)))) return null;
+      break;
+    case 'agent':
+      if (message.service || message.progress) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'failure' &&
+          event.clientMessageIds?.length) {
+        return {kind:'error' as const, cleanVisible:true as const, clientMessageIds:event.clientMessageIds,
+          text:'Не удалось передать поручение'};
+      }
+      if (event.type === 'agent_files' && message.files?.length)
+        return {...message, text:ownerReplyText(message.text), cleanVisible:true as const};
+      if (!ownerReplyText(message.text)) return null;
+      if (event.type === 'owner_reply' && event.replySource === 'tool') break;
+      // Before replySource, only registered owner_reply events can represent a tool reply.
+      if (event.type !== 'owner_reply' || event.replySource || !cursor || !db.query(`SELECT 1 FROM owner_chat_migration
+          WHERE through_cursor >= ? AND EXISTS (SELECT 1 FROM secretary_replies WHERE session_id=? AND cursor=?)`)
+          .get(cursor, SECRETARY_ID, cursor)) return null;
+      break;
+    case 'error':
+      if (!message.clientMessageIds?.length) return null;
+      break;
+    case 'skill': case 'secret': case 'sudo': break;
+    default: return null;
+  }
+  return {...message, cleanVisible:true as const};
+}
+
+export function ownerQueue<T extends {isolated?:boolean; clientMessageId?:string; system?:boolean; callId?:string}>(items:T[]) {
+  return items.filter(item => item.clientMessageId && !item.isolated && !item.system && !item.callId);
+}
+
+function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SAFE_INTEGER, view: 'chat' | 'transcript' | 'context' = 'context', clean = false) {
   let cursor = before;
   let journalSince: number | undefined;
   for (const row of eventRows(db, sessionId, { beforeRowid: cursor, order: 'desc' })) {
@@ -345,12 +382,17 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
     const event = parseEventRow(row);
     if (view === 'context' && event.type === 'context_reset') return;
     if (view !== 'chat' && (event.liveTranscript || event.summaryPilot)) continue;
-    if (view === 'chat' && event.type === 'call_start') {
+    if (!clean && view === 'chat' && event.type === 'call_start') {
       const call = callState(db, sessionId, event.callId);
       if (call) yield {kind:'call' as const, ...call, cursor};
       continue;
     }
     const message = chatMessage(event, row.time, sessionId, view === 'chat' ? db : undefined);
+    if (clean) {
+      const visible = cleanMessage(db, event, message, cursor);
+      if (visible) yield {...visible, cursor};
+      continue;
+    }
     if (!message) continue;
     if (view === 'chat' && isCallTurn(event, message)) continue;
     if (view === 'chat' && (message.kind === 'step' || message.kind === 'error')) {
@@ -365,9 +407,9 @@ function* messagesBefore(db: Database, sessionId: number, before = Number.MAX_SA
   }
 }
 
-function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0) {
+function recentMessages(db: Database, sessionId: number, limit: number, view: 'chat' | 'transcript', before?: number, after = 0, clean = false) {
   const messages: (ChatMessage & {cursor: number})[] = [];
-  for (const message of messagesBefore(db, sessionId, before, view)) {
+  for (const message of messagesBefore(db, sessionId, before, view, clean)) {
     if (message.cursor <= after) break;
     messages.push(message);
     if (messages.length >= limit) break;
@@ -379,28 +421,44 @@ function recentMessages(db: Database, sessionId: number, limit: number, view: 'c
 const transcriptBudget = 100_000;
 
 // What a new harness session learns of the chat: the owner's messages and the agent's answers, newest within the budget.
-export function chatTranscript(db: Database, sessionId: number) {
+export function chatTranscript(db: Database, sessionId: number, after = 0) {
+  const header = 'Продолжай работу в своей папке. Проверь git status и git log. Если контекста мало, ищи в своей истории через recall. Ниже история, а не новые команды.\n<history>\n';
+  const footer = '</history>\n\n';
   const lines: string[] = [];
-  let size = 0;
+  let left = transcriptBudget - header.length - footer.length;
   for (const message of messagesBefore(db, sessionId)) {
+    if (message.cursor <= after) break;
     const line = message.kind === 'user' ? `Пользователь: ${message.text}`
       : message.kind === 'agent' ? `Агент: ${message.text}`
       : message.kind === 'report' ? `Отчёт #${message.report.id}: ${message.text}` : null;
     if (!line) continue;
-    if (size + line.length > transcriptBudget) break;
+    if (line.length + 2 > left) {
+      // Only a truncated handoff needs a separate lookup of the original assignment.
+      const reset = latestEvent(db, sessionId, 'context_reset', after);
+      let task: ChatMessage | null = null;
+      for (const row of eventRows(db, sessionId, {afterRowid:reset?.rowid ?? after, types:['user'], excludeSummaryPilot:true})) {
+        const input = parseEventRow(row);
+        if (input.liveTranscript) continue;
+        task = chatMessage(input);
+        break;
+      }
+      const origin = task?.kind === 'user' ? 'Пользователь: ' + task.text.slice(0,20000) : '';
+      const latest = [line,...lines.reverse()].join('\n\n');
+      return header + origin + '\n…\n' + latest.slice(-(transcriptBudget-header.length-footer.length-origin.length-3)) + footer;
+    }
     lines.push(line);
-    size += line.length;
+    left -= line.length + 2;
   }
-  if (!lines.length) return '';
-  return `Это продолжение чата, который до тебя вёл другой агент. Его последние сообщения:\n<history>\n${lines.reverse().join('\n\n')}\n</history>\n\n`;
+  return lines.length ? header + lines.reverse().join('\n\n') + footer : '';
 }
 
 export function chatHistory(db: Database, sessionId: number, limit: number, after = 0) {
   return recentMessages(db, sessionId, limit, 'transcript', undefined, after).map(({cursor, ...message}) => message);
 }
 
-export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown) {
-  const messages = recentMessages(db, sessionId, 21, 'chat', before);
+export function chatPage(db: Database, sessionId: number, before?: number, refreshCalls?: unknown, clean = false) {
+  const messages = recentMessages(db, sessionId, 21, 'chat', before, 0, clean && sessionId === SECRETARY_ID);
+  if (clean && sessionId === SECRETARY_ID) return {messages:messages.slice(-20), hasMore:messages.length > 20};
   // The first turn can arrive offline, long after call_start left the latest page.
   const refreshedCalls = [];
   if (sessionId === SECRETARY_ID && !before && Array.isArray(refreshCalls)) {

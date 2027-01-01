@@ -1,4 +1,14 @@
+import {reconcileAssignments} from './assignment-watch';
+import { prepareFolder } from './new-folder';
+import {memoryRequest} from './owner-memory';
+import { geoResponse } from './geo';
+import { VoiceProviders } from './voice-providers';
+import { homedir } from 'node:os';
+import { realpathSync } from 'node:fs';
+import {clientNotice, noticeHistory, receiptFields, recordNotice, replyStates, seenTime} from './notification-log';
+import { subscriptions } from './subscriptions';
 import { artifactResponse } from './artifacts';
+import { phoneCommand } from './android-command.js';
 import { AndroidActions } from './android';
 import './voice-env';
 import { LiveChat } from './live-chat';
@@ -8,16 +18,15 @@ import { moviePickerApi, moviePickerShell } from './movie-picker';
 import { agentView } from './observability';
 import { cameraRequests } from './camera';
 import { AppNotFound, listApps, servePreview, setAppPinned } from './preview';
-import { mediaCatalog, openAsr, speakCloud } from './cloud-media';
-import { llmCatalog, generateCloud } from './cloud-llm';
 import { Realtime } from './realtime';
 import { VoiceCalls } from './calls';
 import { openAuth } from './auth';
+import { hermesImport } from './hermes-import';
 import { OwnerError, ownerName, saveInstructions, saveOwnerName } from './owner';
-import { publishUnread, replies, replyHello, unreadCounts } from './replies';
-import { slashCommands } from './commands';
+import { publishUnread, catchUp, replyHello, unreadCounts } from './replies';
+import { agentCommands, agentSkills } from './agent-skills';
 import { findFiles } from './references';
-import { chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
+import { cleanMessage, chatPage, chatMessage, journalStart, hasCallTurns, isCallTurn } from './chat';
 import { adapters } from './adapters';
 import { codexRateLimits, consumeCodexReset } from './codex';
 import { selectHarnesses, type Harness } from './harnesses';
@@ -55,7 +64,11 @@ ensurePersona(secretaryFolder);
 const databasePath = `${secretaryFolder}/secretary.sqlite`;
 migrateDatabase('secretary.sqlite', databasePath);
 const db = openDatabase(databasePath);
-const publish = (message: object) => server.publish('events', JSON.stringify(message));
+const publish = (message: object) => {
+  const event=message as {type?:string; cursor:number; sessionId:number};
+  const payload=event.type==='replySeen' ? {...event,id:event.sessionId,seenAt:seenTime(db,event.cursor)} : message;
+  return server.publish('events', JSON.stringify(payload));
+};
 const todo = todoAccess(db, () => publish({type:'todosChanged'}));
 const calls = new VoiceCalls(db, publish, camera.remove);
 const pendingApprovals = () => sessions.approvals.secrets.listPending().map(item => ({...item, kind:'secret'}));
@@ -74,6 +87,9 @@ const nodes = new Nodes(db, connectedId => {
   if (connectedId) sessions.resumePending(connectedId);
 });
 const sessions = new Sessions(db, {
+  prepareLocalFolder: prepareFolder,
+  textRoot: realpathSync(secretaryFolder) + "/learned-text",
+  subscriptions: subscriptions([...enabled]),
   nodes,
   turns,
   checkModel: checkReasoning,
@@ -88,8 +104,12 @@ const sessions = new Sessions(db, {
     if (event.type === 'speech_event') { if (!speechEventSeen) { speechEventSeen = true; speechTarget?.({type:'speech_event'}); } speech.event(event.event); return; }
     if (event.type === 'speech_end') { speech.end(event.interrupted); return; }
     const time = cursor === undefined ? '' : eventTime(db, cursor) ?? '';
-    const message = chatMessage(event, time, session.id, db);
-    if (cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (clean && event.type === 'agent_preview') return;
+    if (clean && event.type === 'queue') return publish({type:'queue',sessionId:session.id,items:session.queue.list(true)});
+    const raw = chatMessage(event, time, session.id, db);
+    const message = clean ? cleanMessage(db, event, raw, cursor) : raw;
+    if (!clean && cursor !== undefined && (message?.kind === 'step' || message?.kind === 'error')) {
       message.journalSince = journalStart(db, session.id, cursor, session.runningSince);
     }
     if (event.callId && event.type === 'agent_preview') return;
@@ -97,7 +117,7 @@ const sessions = new Sessions(db, {
       if ((message.kind === 'user' || message.kind === 'agent') && hasCallTurns(db, session.id, event.callId)) publish({type:'callChanged', sessionId:session.id, callId:event.callId});
       return;
     }
-    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, cursor, callId:event.callId} });
+    if (message) publish({ type: 'message', sessionId: session.id, message: {...message, ...receiptFields(db,cursor,message.kind), cursor, callId:event.callId} });
     else if (event.type === 'draftChanged' || event.type === 'queue' || (cursor === undefined && event.type === 'agent_preview') || event.type === 'interrupt_result') publish({ ...event, sessionId: session.id });
   },
 });
@@ -118,34 +138,57 @@ function stopRecognition(send: Client) {
 }
 const liveTasks = new LiveTasks(sessions, db);
 const liveChat = new LiveChat(sessions, db);
-const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, {
-  catalog:()=>({...mediaCatalog(),llm:llmCatalog()}), openAsr, speakCloud, generateCloud,
-}, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
+const voiceAccount = new VoiceProviders(homedir() + '/.config/secretary', () => calls.busy, fetch, secretaryFolder);
+const realtime = new Realtime(calls, event => sessions.get(SECRETARY_ID).emit(event), undefined, undefined, liveTasks, liveChat, voiceAccount.cascade, (owner,display,callId)=>new VoiceTools(db,liveChat,createDispatcher(sessions,{
   android, device:owner, cameraFrame:()=>camera.request(owner),
-}),display,callId));
+}),display,callId),voiceAccount,undefined,sessions);
+const connections=new WeakMap<Client,string>();
+function requireReplyHost(cmd:any) {
+  if (cmd.replyHost!==replyHello(db).replyHost) throw Error('Другой Host');
+}
+// A tab can turn its own ordinary draft into a private command by adding a suffix.
+const ownerDrafts=new WeakMap<Client,{draftId:string;revision:number}>();
 const commands: Record<string, (cmd: any, send: (message: object) => void) => unknown> = {
   pairNode: cmd => nodes.issue(cmd.name),
   revokeNode: cmd => { nodes.revoke(cmd.nodeId); },
   replyWatermark: () => replyHello(db),
-  replies: cmd => replies(db, cmd.after),
-  replySeen: async cmd => {
+  replies: (cmd,send) => catchUp(db, cmd.after,connections.get(send)!),
+  replyStates: cmd => {requireReplyHost(cmd); return replyStates(db,cmd.cursors);},
+  notificationDiagnostic: (cmd,send) => {requireReplyHost(cmd); clientNotice(db,cmd,connections.get(send)!);},
+  notificationDiagnostics: cmd => {requireReplyHost(cmd); return noticeHistory(db,cmd);},
+  replySeen: async (cmd,send) => {
     if (cmd.sessionId !== undefined && cmd.replyHost === undefined) throw new Error('Не указан replyHost');
     const committed = await sessions.replySeen(cmd.cursor, cmd.sessionId, cmd.replyHost);
     if (!committed) throw new Error('Ответ не сохранён');
+    recordNotice(db,cmd.cursor,'seen','host',connections.get(send));
+    return {seenAt:seenTime(db,cmd.cursor)};
   },
+  hermesImport: cmd => hermesImport(db, cmd),
+  reviewSkills: cmd => sessions.facts.reviewSkills(cmd.id),
+  reviewSkillDecision: cmd => sessions.facts.reviewDecision(cmd),
+  textSkills: cmd => sessions.facts.textSkills(cmd.id),
+  textSkillRollback: cmd => sessions.facts.rollbackText(cmd),
   facts: cmd => sessions.facts.view(cmd.id),
+  procedureDecision: cmd => sessions.facts.procedure(cmd),
   autoSkillDecision: cmd => sessions.facts.decide(cmd),
   factJoin: cmd => sessions.facts.join(cmd),
+  ownerMemoryPreview: (cmd,send) => ({card:{type:'ownerMemory',...sessions.facts.ownerMemory.selected(send,cmd.text)}}),
+  memoryDecision: (cmd,send) => sessions.facts.ownerMemory.decide(send,cmd.token,cmd.confirm,memory),
   factSave: cmd => sessions.facts.save(cmd, memory),
   factForget: cmd => sessions.facts.forget(cmd),
   schedules: () => ({ schedules: sessions.schedules.list(sessions.list().map(s => s.id)), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  switchSources: () => sessions.switchSources(),
+  switchSettings: cmd => sessions.switchSettings(cmd.sourceId),
+  saveSwitchSettings: cmd => sessions.saveSwitchSettings(cmd.sourceId,cmd.settings,cmd.revision),
+  switchDecision: cmd => sessions.switchDecision(cmd),
   setIntermediateReports: cmd => sessions.setIntermediateReports(cmd.enabled),
   setExperimentalMode: cmd => sessions.setExperimentalMode(cmd.enabled),
   mcpList: () => ({ servers: externalMcp.list() }),
   mcpSave: cmd => { externalMcp.save(cmd.servers); },
-  androidState: (cmd, send) => android.register(send, cmd.installed),
+  androidState: (cmd, send) => android.register(send, cmd.installed, cmd.protocol, cmd.allApps, cmd.screenshot),
+  androidCheck: (cmd, send) => android.check(send, cmd.id),
   androidRun: (cmd, send) => android.run(cmd.args, send),
-  androidReply: (cmd, send) => android.reply(send, cmd.id, cmd.status),
+  androidReply: ({type, requestId, id, status, ...data}, send) => android.reply(send, id, status, data),
   cameraState: (cmd, send) => { camera.set(send, cmd.enabled === true); },
   cameraReply: (cmd, send) => camera.reply(send, cmd.id, cmd.image, cmd.error),
   compact: cmd => sessions.get(cmd.id).compact(),
@@ -156,7 +199,8 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     const agents = sessions.list().filter(s => !s.internal && s.id !== session.id && `${s.name || ''} #${s.id}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())).slice(0, 30);
     return { references: [...agents.map(s => ({label:`@${s.name || 'Session'} (#${s.id})`, value:`@${s.name || 'Session'} (#${s.id})`})), ...files.map(path => ({label:path, value:path}))] };
   },
-  slashCommands: async cmd => { const {harness, folder} = sessions.getLocal(cmd.id).info; return {commands: await slashCommands(harness, folder)}; },
+  agentSkills: cmd => agentSkills(sessions, cmd.id),
+  slashCommands: cmd => agentCommands(sessions, cmd.id),
   skillApprove: cmd => sessions.approvals.skills.approve(cmd.skillId),
   skillReject: cmd => sessions.approvals.skills.reject(cmd.skillId),
   secretApprove: cmd => sessions.approvals.secrets.approve(cmd.sudoId, cmd.password),
@@ -164,10 +208,21 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   sudoApprove: cmd => sessions.approvals.sudo.approve(cmd.sudoId, cmd.password),
   sudoReject: cmd => sessions.approvals.sudo.reject(cmd.sudoId),
   draft: cmd => draftState(db, sessions.get(cmd.id).id),
-  draftSave: cmd => {
+  draftSave: (cmd,send) => {
     const session = sessions.get(cmd.id);
     if (typeof cmd.from !== 'string') throw new Error('Некорректный id вкладки');
+    // A personal command must never be mirrored as a draft to other tabs.
+    if(session.id===SECRETARY_ID && typeof cmd.text==='string' && memoryRequest(cmd.text)) {
+      if(cmd.previousDraft) {
+        const {draftId,revision}=draftState(db,session.id);
+        if(draftId===cmd.previousDraft.draftId && revision===cmd.previousDraft.revision)
+          ownerDrafts.set(send,{draftId,revision});
+      }
+      return {localOnly:true};
+    }
     const state = saveDraft(db, session.id, cmd.text, cmd.draftId, cmd.retryRevision);
+    if(session.id===SECRETARY_ID && !('unchanged' in state))
+      ownerDrafts.set(send,{draftId:state.draftId,revision:state.revision});
     if (!('unchanged' in state)) publish({type:'draftChanged', sessionId:session.id, ...state, from:cmd.from});
     return state;
   },
@@ -178,8 +233,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   noteDelete: cmd => { const session = sessions.get(cmd.id); deleteNote(db, session.id, cmd.noteId); publish({type:'notesChanged', sessionId:session.id}); },
   read: (cmd, send) => {
     const session = sessions.get(cmd.id);
-    if (!cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
-    return {...chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls), queue: session.queue.list()};
+    const clean = session.id === SECRETARY_ID && sessions.experimentalMode;
+    if (!clean && !cmd.before && session.preview) send({type:'agent_preview', sessionId:session.id, text:session.preview});
+    const page=chatPage(db, session.id, Number.isSafeInteger(cmd.before) && cmd.before > 0 ? cmd.before : undefined, cmd.refreshCalls, clean);
+    for (const m of page.messages) Object.assign(m,receiptFields(db,m.cursor,m.kind));
+    return {...page,queue: session.queue.list(clean)};
   },
   streamAsr: (cmd, send) => {
     calls.requireActive(cmd, send);
@@ -190,7 +248,12 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
     }
     return stream.asr.handle(cmd);
   },
-  cascadeCatalog: cmd => realtime.catalog(cmd),
+  voiceAccount: cmd => voiceAccount.command(cmd),
+  cascadeCatalog: async cmd => {
+    if (cmd.id !== SECRETARY_ID) throw Error('Облачный звонок недоступен');
+    await voiceAccount.pag.refresh();
+    return realtime.catalog(cmd);
+  },
   cascadePreview: (cmd, send) => realtime.preview(cmd,send),
   realtimeModels: cmd => realtime.models(cmd),
   realtimeStart: (cmd, send) => realtime.start(cmd, send),
@@ -218,11 +281,19 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   callReceipt: cmd => calls.receipt(cmd),
   callTranscript: cmd => calls.transcript(cmd),
   send: (cmd, send) => {
+    if (phoneCommand(cmd.text)) throw Error('Обновите интерфейс Secretary и откройте «Управление телефоном» в профиле');
     if (cmd.callId !== undefined && cmd.voice !== true) throw new Error('Для звонка требуется voice:true');
     const target = typeof cmd.voiceTimingId === 'string' && cmd.voiceTimingId.length <= 64
       ? Object.assign((message: object) => send({...message, voiceTimingId:cmd.voiceTimingId}), {owner:send}) : send;
     const speech = cmd.callId !== undefined ? calls.target(cmd, send, target) : cmd.voice === true ? target : undefined;
-    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId:cmd.draftId, steer:cmd.mode === 'steer'});
+    let draftId=cmd.draftId;
+    const own=ownerDrafts.get(send);
+    if(own && draftId && cmd.id===SECRETARY_ID && typeof cmd.text==='string' && memoryRequest(cmd.text)) {
+      const current=draftState(db,SECRETARY_ID);
+      if(current.draftId===own.draftId && current.revision===own.revision && cmd.text.startsWith(current.text.trim()))
+        draftId=current.draftId;
+    }
+    sessions.get(cmd.id).send(cmd.text, cmd.images, cmd.immediate === true, cmd.voice === true, speech, cmd.files, cmd.clientMessageId, cmd.callId, false, {draftId, steer:cmd.mode === 'steer',peer:send,androidRegistration:cmd.androidRegistration});
   },
   voiceTiming: cmd => {
     const keys = ['listening', 'end', 'recognized', 'event', 'audio'];
@@ -234,7 +305,11 @@ const commands: Record<string, (cmd: any, send: (message: object) => void) => un
   speechWarm: async (_, send) => { if (speechOwner === send) stopSpeech(); warmSpeech(); return {smartTurn:await hasSmartTurn()}; },
   speechStop: (_, send) => { if (speechOwner === send) stopSpeech(); },
   stop: cmd => { if (!sessions.get(cmd.id).info.group_lead) stopSpeech(); sessions.stop(cmd.id); },
-  interrupt: cmd => { stopSpeech(); return { accepted: sessions.get(cmd.id).interrupt(cmd.requestId) }; },
+  interrupt: cmd => {
+    const accepted = sessions.get(cmd.id).interrupt(cmd.requestId);
+    if (accepted) stopSpeech();
+    return {accepted};
+  },
   rename: cmd => { sessions.get(cmd.id).setName(cmd.name); publishSessions(); },
   visibility: cmd => { sessions.setHidden(cmd.id, cmd.hidden); },
   delete: cmd => { sessions.delete(cmd.id); },
@@ -258,10 +333,12 @@ const server = Bun.serve({
     maxPayloadLength: 30 * 1024 * 1024,
     open(socket) {
       if (socket.data?.nodeId) return nodes.connect(socket.data.nodeId, socket);
+      const {device, failureProfile}=socket.data;
       socket.data = (message: object) => { if (socket.readyState === 1) socket.send(JSON.stringify(message)); };
+      connections.set(socket.data as Client,device);
       socket.subscribe('events');
       socket.send(JSON.stringify(nodesEvent()));
-      socket.send(JSON.stringify({type:'hello', draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, ...replyHello(db)}));
+      socket.send(JSON.stringify({type:'hello', failureProfile, androidControl:3, androidScreenshot:true, androidAllApps:true, draftVersions:1, messageReceipts:1, optimisticMessages:1, agentPreview:1, experimentalMode:sessions.experimentalMode, intermediateReports:sessions.intermediateReports, readSync:true, replyStates:true, notificationDiagnostics:1, ...replyHello(db)}));
       socket.send(JSON.stringify(unreadCounts(db)));
       socket.send(JSON.stringify({ type: 'sessions', sessions: sessions.list() }));
       socket.send(JSON.stringify({ type:'approvals', approvals:pendingApprovals() }));
@@ -296,7 +373,11 @@ serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: cam
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
-setInterval(() => sessions.schedules.tick(), 30_000);
+reconcileAssignments(sessions);
+setInterval(() => {
+  sessions.schedules.tick();
+  reconcileAssignments(sessions);
+}, 30_000);
 
 console.log(`Secretary: ${server.url}`);
 
@@ -329,9 +410,13 @@ function handleRequest(request: Request, server: any) {
       }).catch(() => new Response('Invalid request', { status: 400 }));
     }
     if (url.pathname === '/movie-picker/' && request.method === 'GET') return moviePickerShell();
-    if (!auth.authorized(request)) {
+    const device = auth.pairedDevice(request);
+    if (!device) {
       if (url.pathname === '/' && request.method === 'GET') return new Response(Bun.file(`${webDir}/public/setup.html`), { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Security-Policy': onboardingCsp } });
-      return new Response('Unauthorized', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      const headers = new Headers({'Cache-Control':'no-store'});
+      if (url.pathname === '/api/geo' && request.headers.get('X-Secretary-Host') === replyHello(db).replyHost)
+        headers.set('X-Secretary-Host-Matched','1');
+      return new Response('Unauthorized', {status:401, headers});
     }
     if ((request.method !== 'GET' || url.pathname === '/ws') && !sameOrigin(request, url)) return new Response('Forbidden', { status: 403 });
     // Android DownloadManager forwards the login cookie but cannot set our custom header.
@@ -340,6 +425,7 @@ function handleRequest(request: Request, server: any) {
     const expectedHost = request.headers.get('X-Secretary-Host') ?? downloadHost;
     if (expectedHost && expectedHost !== replyHello(db).replyHost)
       return new Response('Подключён другой Host', {status:409, headers:{'X-Secretary-Host-Mismatch':'1'}});
+    if (url.pathname === '/api/geo') return geoResponse(db, replyHello(db).replyHost, auth.identity(request)!, request);
     if (request.method === 'GET' && (url.pathname === '/api/android/update' || url.pathname === '/api/android/update.apk'))
       return androidUpdate(secretaryFolder, url.pathname.endsWith('.apk'));
     if (url.pathname.startsWith('/api/artifacts/')) {
@@ -453,9 +539,26 @@ function handleRequest(request: Request, server: any) {
       }).then(() => new Response(null, { status: 204 }), error => new Response(String(error), { status: 400 }));
       return new Response(null, { status: 405 });
     }
-    if (url.pathname === '/ws') return server.upgrade(request) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    if (url.pathname === '/ws') {
+      const identity = auth.identity(request);
+      const failureProfile = identity && new Bun.CryptoHasher('sha256').update('dismissals:' + identity).digest('hex');
+      return server.upgrade(request,{data:{device,failureProfile}}) ? undefined : new Response('WebSocket upgrade failed', { status: 400 });
+    }
     const path = url.pathname === '/' ? '/index.html' : url.pathname;
     if (path.includes('..')) return new Response('Not found', { status: 404 });
+    if (/^\/assets\/index-[\w-]{8}\.(js|css)$/.test(path)) {
+      const file = Bun.file(`${webDir}/dist${path}`);
+      const headers = new Headers({'Content-Type':file.type, 'Cache-Control':'no-cache', 'Vary':'Accept-Encoding'});
+      const encodings = request.headers.get('Accept-Encoding')?.toLowerCase().split(',').map(value => value.trim());
+      if (!request.headers.has('Range') && encodings?.includes('gzip')) {
+        const compressed = Bun.file(`${webDir}/dist${path}.gz`);
+        if (compressed.size > 0 && file.size > 0) {
+          headers.set('Content-Encoding', 'gzip');
+          return new Response(compressed, {headers});
+        }
+      }
+      return new Response(file, {headers});
+    }
     // Only the isolated interpreter worker needs WebAssembly compilation.
     if (/^\/assets\/visual\.worker-[\w-]+\.js$/.test(path))
       return new Response(Bun.file(`${import.meta.dir}/../web/dist${path}`), {headers:{'Content-Security-Policy':"default-src 'none'; script-src 'wasm-unsafe-eval'"}});

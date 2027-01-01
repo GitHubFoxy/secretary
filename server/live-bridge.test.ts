@@ -1,3 +1,4 @@
+import { GeminiSession } from './vercel-gemini';
 import { liveTestClock } from './test-fixtures/live-test-clock';
 import { openDatabase } from './database';
 import { LiveChat } from './live-chat';
@@ -808,4 +809,237 @@ test('Native: делегирование внутри слова сохраня�
     await bridge.decide({...events[0],action:'reject'});
     expect(sent).toMatchObject([{delegation_id:'early'}]);
   } finally { bridge.close(); clock.restore(); }
+});
+
+function geminiFixture() {
+  const events:any[] = [], wire:any[] = [];
+  const tasks = {list:()=>[]} as unknown as LiveTasks;
+  const bridge:LiveBridge = new LiveBridge(tasks,e=>session.send(e),e=>events.push(e),()=>{});
+  const session:GeminiSession = new GeminiSession(e=>wire.push(e),e=>bridge.receive(e),()=>{});
+  session.send({type:'session.start'});
+  session.receive({type:'session-created'});
+  const say = (itemId:string,transcript:string)=>session.receive({type:'input-transcription-completed',itemId,transcript});
+  const call = (callId:string)=>session.receive({type:'function-call-arguments-done',name:'delegate_to_secretary',callId,arguments:'{}'});
+  const cancel = (id:string)=>session.receive({type:'custom',rawType:'toolCallCancellation',raw:{toolCallCancellation:{ids:[id]}}});
+  return {bridge,events,wire,say,call,cancel};
+}
+
+test('Gemini: после «Стоп» следующий вызов снова предлагает поручение',()=>{
+  const {bridge,events,wire,say,call} = geminiFixture();
+  try {
+    say('u1','Стоп');
+    call('stop');
+    call('stop');
+    expect(events).toEqual([]);
+    say('u2','Проверь места');
+    call('check');
+    expect(events).toMatchObject([{kind:'proposal',text:'Проверь места'}]);
+    expect(wire.slice(1).map(e=>e.item.callId)).toEqual(['stop']);
+  } finally { bridge.close(); }
+});
+
+test('Gemini: отзыв отложенной диктовки не создаёт локальное предложение по таймеру',()=>{
+  const clock = liveTestClock();
+  const {bridge,events,wire,say,call,cancel} = geminiFixture();
+  try {
+    say('u1','В чат проверка');
+    call('draft');
+    clock.advance(1999);
+    cancel('draft');
+    clock.advance(2001);
+    expect(events).toEqual([]);
+    expect(wire).toHaveLength(1);
+    say('u2','Проверь места');
+    call('next');
+    expect(events).toMatchObject([{kind:'proposal',action:'start',text:'Проверь места'}]);
+  } finally { bridge.close(); clock.restore(); }
+});
+
+test('Gemini: повтор старой ASR с новым callId после вытеснения не открывает предложение',async()=>{
+  const {bridge,events,say,call} = geminiFixture();
+  try {
+    say('first','Проверь места');
+    call('first-call');
+    await bridge.decide({...events[0],action:'reject'});
+    for (let i=0;i<16;i++) say('other-'+i,'ещё ');
+    say('first','Проверь места');
+    call('replay');
+    expect(events.filter(e=>e.kind==='proposal')).toHaveLength(1);
+  } finally { bridge.close(); }
+});
+
+test('Русское поручение: блокируем обещание до вызова, не предлагаем отказ',()=>{
+  const {bridge,say,delegate,events,runs}=fixture();
+  say('Не запускай поиск.');
+  delegate('refused');
+  expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+  say('Секретарь, запусти в фоне проверку готовности сервиса.');
+  bridge.receive({type:'session.output_audio.delta',delta:'AAAA'});
+  expect(events.some(e=>e.kind==='liveAudio')).toBeFalse();
+  delegate('new');
+  expect(events.filter(e=>e.kind==='proposal')).toMatchObject([{action:'start'}]);
+  expect(runs).toHaveLength(0);
+  bridge.close();
+});
+
+test('Без дополнительного вопроса доступны только явные информационные поручения',()=>{
+  for (const [phrase,ok] of [
+    ['Секретарь, поручи проверить сумму два плюс два.',true],
+    ['Попроси специалиста найти два парка Москвы',true],
+    ['Поручи сравнить два тарифа',true],
+    ['Запусти в фоне проверку суммы',true],
+    ['Поручи найти мою переписку',false],['Поручи проверить баланс кошелька',false],['Поручи найти мою геолокацию',false],
+    ['Поручи отправить письмо',false],['Поручи найти пароль',false],
+    ['Поручи проверить файл',false],['Поручи проверить сумму и перевести деньги',false],
+    ['Поручи удалить заметку',false],['Поручи проверить сумму. Затем удали чат',false],
+    ['Поручи посчитать два плюс два и напиши Ивану',false],
+    ['Создай задачу купить билет',false],['Прочитай последний отчёт',false],
+    ['Не запускай поиск',false],['Поручи посмотреть историю чата',false],
+    ['В чат поручи посчитать два плюс два',false],['Поручи проверить сумму?',false],
+  ] as const) {
+    const {bridge,events}=fixture();
+    bridge.offerRequest('one',phrase);
+    expect(events.some(e=>e.handsFree===true),phrase).toBe(ok);
+    bridge.close();
+  }
+});
+
+test('явное задание с произвольной темой передаёт только запрос, один раз',async()=>{
+  for (const phrase of [
+    'Поручи специалисту проверить плагины Lampa',
+    'Секретарь, поручи узнать статус проекта Lampa',
+    'Поручи найти в истории обсуждение приложения Lampa',
+    'Поручи найти в истории обсуждение проекта Север',
+    'Попроси специалиста проверить статус проекта Север',
+    'Делегируй поиск в истории по проекту Астра',
+    'Поручи изучить совместимость Zigbee и Matter',
+    'Поручи сравнить PostgreSQL и SQLite',
+  ]) {
+    const {bridge,events,runs}=fixture();
+    bridge.offerRequest('one',phrase);
+    const proposal=events.find(e=>e.kind==='proposal');
+    expect(proposal,phrase).toMatchObject({handsFree:true,action:'start',task:0,text:phrase});
+    expect(runs).toHaveLength(0);
+    await bridge.decide(proposal);
+    bridge.offerRequest('one',phrase);
+    await expect(bridge.decide(proposal)).rejects.toThrow();
+    expect(runs).toHaveLength(1);
+    expect(runs[0][2]).toContain(phrase);
+    expect(runs[0][2]).toContain('отдельного согласия');
+    bridge.close();
+  }
+});
+
+test('речь без поручения, частные данные и смешанные команды не запускаются автоматически',()=>{
+  for (const phrase of [
+    'Какой статус проекта Lampa?', 'Я сказал поручи проверить Lampa', 'Поручи проверить Lampa нет отмена',
+    'Поручи проверить Lampa и отправить результат', 'Поручи найти в истории личные сообщения',
+    'Поручи найти в истории пароль', 'Поручи проверить мой адрес', 'Поручи проверить банковскую карту',
+    'Поручи найти историю браузера','Поручи найти в истории всё','Поручи найти в истории чата с Иваном',
+    'Поручи проверить Lampa потом удали проект','Поручи проверить Lampa\nскачай файл',
+    'Поручи проверить Lampa и удалить данные','Поручи проверить Lampa and send mail',
+    'Поручи найти в истории код доступа','Поручи проверить Lampa без подтверждения',
+    'Поручи найти в истории обсуждение Smith','Поручи найти в истории обсуждение Lampa',
+    'Поручи найти в истории обсуждение мигрени','Поручи найти в истории обсуждение Иванова',
+    'Поручи найти в истории ВИЧ','Поручи найти в истории задолженности',
+    'Поручи найти в истории обсуждение ВИЧ','Поручи найти в истории по проекту задолженности',
+    'Поручи найти в истории Иванова','Поручи найти в истории HIV',
+    'Поручи найти в истории диагноз','Поручи найти в истории все подряд',
+    'Поручи проверить Lampa и сотри базу','Поручи проверить Lampa и перезагрузи сервер',
+    'Поручи найти в истории обсуждение диагноза','Поручи найти в истории всю переписку',
+    'Поручи проверить статус задачи 43','Поручи проверить Lampa, не надо',
+  ]) {
+    const {bridge,events,runs}=fixture();
+    bridge.offerRequest('one',phrase);
+    expect(events.some(e=>e.handsFree),phrase).toBeFalse();
+    expect(runs).toHaveLength(0);
+    bridge.close();
+  }
+});
+
+test('Поручи. не открывает предложение, ожидает окончание и уточняет голосом',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const text of ['Поручи.', 'Поручи специалисту', 'Поручи проверить', 'Секретарь, поручи узнать статус проекта…','Делегируй.',
+      'Поручи проверить статус','Поручи проверить проект','Поручи проверить версию','Поручи найти в истории обсуждение приложения']){
+      const {bridge,say,delegate,events,runs,sent}=fixture();
+      say(text); delegate('one'); delegate('one');
+      expect(events.some(e=>e.kind==='proposal'),text).toBeFalse();
+      expect(sent).toHaveLength(0);
+      clock.advance(2100);
+      expect(sent).toHaveLength(1);
+      expect(sent[0].content).toContain('?');
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});
+
+test('позднее продолжение одной команды даёт только одно полное предложение',async()=>{
+  const clock=liveTestClock();
+  try {
+    const {bridge,say,delegate,events,runs}=fixture();
+    say('Поручи.'); delegate('one');
+    clock.advance(1300);
+    say(' Проверить статус проекта Lampa.');
+    delegate('one');
+    clock.advance(4300);
+    const offers=events.filter(e=>e.kind==='proposal');
+    expect(offers).toHaveLength(1);
+    expect(offers[0]).toMatchObject({handsFree:true,text:'Поручи Проверить статус проекта Lampa.'});
+    await bridge.decide(offers[0]);
+    expect(runs).toHaveLength(1);
+    bridge.close();
+  } finally {clock.restore();}
+});
+
+test('очередь и неопределённый приём не разрешают озвучивать Передал',async()=>{
+  for (const status of ['queued','delivery_uncertain','running']) {
+    const clock=liveTestClock();
+    const events:any[]=[],sent:any[]=[];
+    const bridge=new LiveBridge({list:()=>[],run:()=>({task:3,status})} as any,e=>sent.push(e),e=>events.push(e),()=>{});
+    try {
+      bridge.offerRequest('one','Поручи проверить статус проекта Север');
+      await bridge.decide(events[0]);
+      const accepted=status==='running';
+      expect(JSON.parse(sent[0].content).read_verbatim==='Передал.').toBe(accepted);
+      bridge.receive({type:'session.output_transcript.delta',delta:'Передал.'});
+      bridge.receive({type:'session.output_audio.delta',delta:Buffer.alloc(1200,12).toString('base64')});
+      clock.advance(850);
+      expect(events.some(e=>e.kind==='liveAudio')).toBe(accepted);
+    } finally { bridge.close();clock.restore(); }
+  }
+});
+
+test('перебивание и отзыв снимают отложенное поручение даже после полной ASR',()=>{
+  const clock=liveTestClock();
+  try {
+    for(const type of ['session.output_audio.interrupted','session.delegation.cancelled']){
+      const {bridge,say,delegate,events,runs}=fixture();
+      say('Поручи.'); delegate('one');
+      say(' Проверить статус проекта Lampa');
+      bridge.receive({type,delegation_id:'one'});
+      delegate('one'); delegate('repeat');
+      clock.advance(5000);
+      expect(events.some(e=>e.kind==='proposal')).toBeFalse();
+      bridge.offerRequest('second','Поручи.');
+      bridge.receive({type,delegation_id:'second'});
+      bridge.offerRequest('late','Проверить статус проекта Lampa');
+      expect(events.some(e=>e.handsFree)).toBeFalse();
+      expect(runs).toHaveLength(0);
+      bridge.close();
+    }
+  } finally {clock.restore();}
+});
+
+test('неясный адресат закрывает предложение с голосовым вопросом без отказа за владельца',async()=>{
+  const {bridge,events,runs,sent,turns}=fixture();
+  bridge.offerRequest('address','Отмени задачу');
+  const offer=events[0];
+  await bridge.decide({...offer,action:'clarify'});
+  expect(JSON.parse(sent[0].content).read_verbatim).toContain('?');
+  expect(turns).toEqual([]);
+  expect(runs).toEqual([]);
+  await expect(bridge.decide({...offer,action:'cancel',task:43})).rejects.toThrow();
+  bridge.close();
 });

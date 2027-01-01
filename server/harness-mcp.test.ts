@@ -75,14 +75,15 @@ for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
       const before = await launch(worker);
       expect(before.options.mcpRole).toBe('worker');
       expect(before.options.mcpRoot).toBe(root);
-      expect(before.options.mcpUrl).toBeUndefined();
-      expect(before.options.mcpToken).toBeUndefined();
+      expect(before.options.mcpUrl).toContain('/mcp/' + worker.id);
+      expect(before.options.mcpToken).toBeTruthy();
       expect(sessions.authorizeMcp(worker.id, `Bearer ${specialist.context.mcpToken}`)).toBe(false);
-      expect(before.names).toEqual(['worker_only']);
+      expect(before.names.sort()).toEqual(['secretary', 'worker_only']);
 
       registry.save([{ ...parallel, roles: [...parallel.roles, 'worker'] }, specialistOnly, workerOnly, disabled, unallowed]);
       const after = await launch(worker);
-      expect(after.names.sort()).toEqual(['parallel', 'worker_only']);
+      expect(after.options.mcpToken).not.toBe(before.options.mcpToken);
+      expect(after.names.sort()).toEqual(['parallel', 'secretary', 'worker_only']);
       expect(after.config).toContain(parallel.url);
       if (harness === 'opencode' || harness === 'agy') {
         const entry = JSON.parse(after.config).find((server: any) => server.name === 'parallel');

@@ -18,7 +18,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   const resume = args.indexOf('--resume');
   const prompt = args.indexOf('--append-system-prompt');
   appendFileSync('calls.log', JSON.stringify({ text, resume: resume >= 0 ? args[resume + 1] : null, prompt: prompt >= 0 ? args[prompt + 1] : null }) + '\n');
-  out({ type: 'system', subtype: 'init', session_id });
+  out({ type: 'system', subtype: 'init', session_id, model: text === 'WRONG_MODEL' ? 'other' : args[args.indexOf('--model') + 1] });
+  if (text === 'MODEL_CHANGED') out({type:'assistant', message:{model:'other'}});
   if (text.includes('CRASH')) { process.stderr.write('Invalid API key · Please run /login\n'); process.exit(1); }
   if (text.includes('LONG') || text.includes('STUBBORN')) { busy = text; return; }
   out({ type: 'result', is_error: false, result: `ANSWER ${text}`, session_id });

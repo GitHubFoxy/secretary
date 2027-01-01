@@ -1,8 +1,9 @@
 <script>
+  import Procedures from "./Procedures.svelte";
   import Icon from './Icon.svelte';
   import MemoryEditor from './MemoryEditor.svelte';
 
-  let { request, onback, dirty = $bindable(false) } = $props();
+  let { request, onback, procedures = false, dirty = $bindable(false) } = $props();
   let id = $state(1), data = $state(null), busy = $state(false), error = $state('');
   let markdown = $state(false), fileDirty = $state(false), draft = $state(null);
   let project = $derived(data?.projects.find(p => p.id === id));
@@ -45,7 +46,7 @@
   function edit({ key = '', value = '', version = 0, file, fileVersion } = {}) {
     markdown = false;
     error = '';
-    draft = { key, value, version, file, fileVersion };
+    draft = { key, value, version, file, fileVersion, epoch: data.epoch };
   }
 
   function back() {
@@ -55,7 +56,7 @@
   }
 
   function forget({ key, version }) {
-    if (confirm(`Забыть «${key}»? Чат и файлы Markdown сохранятся.`))
+    if (confirm(`Забыть «${key}»? Чат и файлы Markdown сохранятся. Следующий ход начнётся без прежнего контекста модели. Все обученные текстовые процедуры этой области станут недоступны, включая их версии.`))
       mutate({ type: 'factForget', key, version });
   }
 
@@ -119,11 +120,12 @@
             <option value={1}>{destinationGeneral}</option>
             {#each data.projects as p}<option value={p.id}>{label(p)}</option>{/each}
           </select>
+          {#if data.evolution}<Procedures expanded={procedures} data={data.evolution} {busy} {mutate} />{/if}
           {#if data.auto}
             {@const auto = data.auto}
             {@const pending = auto.versions.some(v => v.state === 'pending')}
             <details class="rounded-xl border border-neutral-800 p-3">
-              <summary>Автонавык «Сводка работ» · {auto.enabled ? auto.active ? 'версия ' + auto.active : 'обучение' : 'выключен'}</summary>
+              <summary>Пилот с ручным одобрением «Сводка работ» · {auto.enabled ? auto.active ? 'версия ' + auto.active : 'обучение' : 'выключен'}</summary>
               <p class="my-2 text-neutral-400">После двух разных сводок с одинаковой поправкой появится предложение. Начните со строки «Сводка выполненных за вчера». Ниже укажите работы по одной на строку, например «A | готово | 2026-05-10T09:00Z | –». После ответа напишите «Считай только готовые по дате завершения, без даты отдельно, по номеру, сверь номера и количество». Можно заменить «отдельно» на «уточняй», «по номеру» на «по времени завершения», «номера и количество» на «количество». При смене активной версии контекст основного чата сбросится.</p>
               <button class="btn-ghost" disabled={busy} onclick={() => decide(auto.enabled ? 'disable' : 'enable')}>{auto.enabled ? 'Выключить' : 'Включить обучение'}</button>
               {#if auto.enabled}
@@ -143,8 +145,9 @@
               {/if}
             </details>
           {/if}
+          {#if id===1}<p class="text-sm text-neutral-300">В основном чате и звонке можно сказать «Запомни цвет: синий» или «Покажи память». Изменения подтверждаете вы.</p>{/if}
           {#if project}<p class="text-xs text-neutral-400">{project.folder}</p>{/if}
-          <p class="text-xs leading-relaxed text-neutral-400">Чтобы старые ответы не влияли на новые, после исправления или забывания факта все связанные сессии начинают с чистого контекста. Прежняя история видна в чате, но исключена из поиска по памяти (recall) и продолжения сессии (resume). Старые файлы Markdown сохраняются.</p>
+          <p class="text-xs leading-relaxed text-neutral-400">Чтобы старые ответы не влияли на новые, после исправления или забывания факта все связанные сессии начинают с чистого контекста. Прежняя история видна в чате, но исключена из поиска по памяти (recall) и продолжения сессии (resume). Старые файлы Markdown сохраняются. Все обученные текстовые процедуры этой области и их версии станут недоступны.</p>
           <div class="flex items-center justify-between">
             <h2 class="font-medium">Факты · {data.facts.length}</h2>
             <button class="btn" disabled={busy} onclick={() => edit()}>Добавить факт</button>

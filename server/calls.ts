@@ -1,3 +1,4 @@
+import { receivedQueueId } from './message-receipts';
 import { hasCallTurns } from './chat';
 import type { Database } from 'bun:sqlite';
 import { writeEvent } from './database';
@@ -19,6 +20,8 @@ export class VoiceCalls {
     // No websocket from the previous process can still own an unfinished call.
     db.run('UPDATE voice_calls SET interrupted = 1 WHERE duration_ms IS NULL AND interrupted = 0');
   }
+
+  get busy() { return this.active.size > 0; }
 
   private announce(callId: string, cursor: number, durationMs: number | null) {
     this.publish({type:'message', sessionId:SECRETARY_ID, message:{kind:'call', callId, cursor, durationMs, hasTurns:hasCallTurns(this.db, SECRETARY_ID, callId)}});
@@ -70,7 +73,7 @@ export class VoiceCalls {
   receipt(cmd: Command & {clientMessageId: string}) {
     identity(cmd);
     if (typeof cmd.clientMessageId !== 'string') throw new Error('Нет идентификатора сообщения');
-    return {received: !!this.db.query('SELECT 1 FROM message_receipts WHERE id = ? AND session_id = ?').get(cmd.clientMessageId, SECRETARY_ID)};
+    return {received: receivedQueueId(this.db, SECRETARY_ID, cmd.clientMessageId) !== undefined};
   }
 
   transcript(cmd: Command) {

@@ -1,5 +1,8 @@
 package ru.scrtrbot.app
 
+import android.app.KeyguardManager
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.Bundle
 import android.Manifest
 import android.content.Intent
@@ -23,12 +26,27 @@ import com.getcapacitor.CapConfig
 import org.json.JSONObject
 
 class MainActivity : BridgeActivity() {
-    companion object { var resumed: MainActivity? = null }
+    companion object {
+        var resumed: MainActivity? = null
+        internal val power = PowerCall()
+    }
 
     private val replyClick = ReplyClick()
 
-    public override fun onResume() { super.onResume(); resumed = this; openReply() }
-    public override fun onPause() { resumed = null; super.onPause() }
+    public override fun onResume() { super.onResume(); resumed = this; openReply(); signalPower() }
+    public override fun onPause() {
+        if (resumed === this) resumed = null
+        if (!canStartPowerCall()) cancelPowerLaunch()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            openReply()
+            signalPower()
+        }
+    }
 
     override fun load() {
         HostAddress.get(this)?.let { findViewById<ComposerWebView>(com.getcapacitor.android.R.id.webview).bindHost(it) }
@@ -42,11 +60,13 @@ class MainActivity : BridgeActivity() {
             if (host == null) setStartPath("/setup.html") else setServerUrl(host)
         }.create()
         registerPlugin(AndroidActionsPlugin::class.java)
+        registerPlugin(GeoReminders::class.java)
         registerPlugin(HostPlugin::class.java)
         registerPlugin(SharePlugin::class.java)
         registerPlugin(DownloadsPlugin::class.java)
         registerPlugin(ApkUpdatePlugin::class.java)
         super.onCreate(savedInstanceState)
+        startGeo(this)
         bridge.webViewClient = object : BridgeWebViewClient(bridge) {
             override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
                 (view as ComposerWebView).endCallAudio()
@@ -66,9 +86,12 @@ class MainActivity : BridgeActivity() {
                 else super.onPermissionRequest(request)
             }
         }
+        // Capacitor can dispatch the initial intent to onNewIntent inside super.onCreate.
+        val action = intent?.action
+        val powerLaunch = power.alreadyAccepted(action) || receivePower(action)
         if (host != null) {
             ContextCompat.startForegroundService(this, Intent(this, ReplyService::class.java))
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            if (!powerLaunch && Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
         }
         // WebView does not download files by itself: the system downloader saves them to Downloads with the login cookie.
@@ -93,18 +116,61 @@ class MainActivity : BridgeActivity() {
         share(intent)
     }
 
+    internal fun receivePower(action: String?): Boolean {
+        val host = if (canStartPowerCall()) HostAddress.get(this) else null
+        if (!power.accept(action, host, SystemClock.elapsedRealtime())) return false
+        replyClick.action = null
+        signalPower()
+        return true
+    }
+
+    internal fun powerForeground() = resumed === this && !isFinishing && !isDestroyed && hasWindowFocus()
+
+    private fun signalPower() {
+        if (!power.pending || !powerForeground()) return
+        if (!canStartPowerCall()) cancelPowerLaunch()
+        else bridge.triggerWindowJSEvent("secretary-power")
+    }
+
+    private fun cancelPowerLaunch() {
+        power.cancel()
+        bridge.triggerWindowJSEvent("secretary-power-cancel")
+    }
+
+    internal fun powerHost(): String? {
+        if (!powerForeground()) return null
+        val host = HostAddress.get(this)
+        val page = bridge.webView.url.orEmpty().substringBefore('#').substringBefore('?')
+        val trusted = host != null && (page == host.trimEnd('/') || page == host.trimEnd('/') + "/")
+        return if (trusted && canStartPowerCall()) host else null
+    }
+
+    internal fun takePowerCall(id: String?): Boolean {
+        if (!powerForeground()) return false
+        return power.take(id, powerHost(), SystemClock.elapsedRealtime())
+    }
+
     private fun receiveReply(intent: Intent?) {
+        if (intent?.action == "ru.scrtrbot.app.GEO") {
+            intent.action = null
+            startActivity(Intent(this, GeoActivity::class.java))
+            return
+        }
         val action = intent?.action ?: return
         if (!action.startsWith("reply.")) return
+        power.cancel()
         intent.action = null
         replyClick.action = action
         openReply()
     }
 
     internal fun openReply() {
+        if (replyClick.action == null || resumed !== this || !hasWindowFocus()) return
         val target = ReplyService.target ?: return
         if (target.address != HostAddress.get(this)) return
-        val path = replyClick.consume(target) ?: return
+        val unlocked = getSystemService(PowerManager::class.java).isInteractive &&
+            !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val path = replyClick.consume(target, unlocked) ?: return
         bridge.webView.loadUrl(target.address + path)
     }
 
@@ -112,8 +178,15 @@ class MainActivity : BridgeActivity() {
         (bridge.getPlugin("Share")?.instance as? SharePlugin)?.receive(intent)
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receiveReply(intent); share(intent) }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (!receivePower(intent.action)) {
+            receiveReply(intent)
+            share(intent)
+        }
+    }
     public override fun onStop() {
+        if (!power.awaitingActivity) cancelPowerLaunch()
         CookieManager.getInstance().flush()
         super.onStop()
     }

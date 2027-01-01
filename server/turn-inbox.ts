@@ -10,6 +10,16 @@ export class TurnInbox {
   private closed = false;
   dispatched?: Message;
   acceptedOwner?: Message;
+  private acceptedIds = new Set<string>();
+
+  recordAccepted(items: Message[]) {
+    for (const item of items) {
+      if (item.plainMessage && !item.system && !item.voice && !item.callId && !item.isolated && item.clientMessageId)
+        this.acceptedIds.add(item.clientMessageId);
+    }
+  }
+
+  get ownerMessageIds() { return [...this.acceptedIds]; }
   latest?: number;
   ownerClarified = false;
 
@@ -36,12 +46,12 @@ export class TurnInbox {
 
   pump() {
     if (this.closed || !this.channel || this.sending) return;
-    const item = this.queue.peek('steer')[0];
-    if (!item || item.urgent || !this.waiting.has(item)) return;
+    const item = this.queue.peekWaiting(this.waiting);
+    if (!item) return;
     const channel = this.channel;
     this.sending = Promise.resolve().then(async () => {
-      // A higher priority item may have arrived since pump was scheduled.
-      if (this.closed || this.queue.peek('steer')[0] !== item) return;
+      // A higher priority waiting item may have arrived since pump was scheduled.
+      if (this.closed || this.queue.peekWaiting(this.waiting) !== item) return;
       this.waiting.delete(item);
       this.queue.begin([item]);
       let result: 'accepted' | 'rejected' | undefined;
@@ -68,6 +78,7 @@ export class TurnInbox {
       if (!this.queue.has(item)) return;
       if (result === 'accepted' && this.dispatched) {
         this.queue.accept([item], () => {}, this.turnId);
+        this.recordAccepted([item]);
         if (item.plainMessage) this.latest = item.id;
         if (item.ownerInput) this.ownerClarified = true;
         if (item.plainMessage && !item.callId && !item.voice) this.acceptedOwner = item;

@@ -14,8 +14,8 @@ test('reconnects with backoff, refreshes on open and never resends a command', a
     onOpen:() => c.request({type:'read', id:1, requestId:'r'}).catch(() => {}), onClose:() => {}, onMessage:() => {} });
   c.connect(); await expect(c.request({type:'send'})).rejects.toMatchObject({disconnected:true});
   sockets[0].open(); c.request({type:'send', text:'hello', requestId:'s'}).catch(() => {});
-  sockets[0].close(); expect(timers[0].delay).toBe(1000);
-  timers[0].fn(); sockets[1].close(); expect(timers[1].delay).toBe(2000);
+  sockets[0].close(); expect(timers[0].delay).toBe(0);
+  timers[0].fn(); sockets[1].close(); expect(timers[1].delay).toBe(1000);
   timers[1].fn(); sockets[2].open();
   expect(calls).toEqual([{type:'read',id:1,requestId:'r'},{type:'send',text:'hello',requestId:'s'},{type:'read',id:1,requestId:'r'}]);
   sockets[2].close(); expect(timers[2].delay).toBe(1000);
@@ -29,7 +29,7 @@ test('manual reconnect cancels pending timer and does not duplicate sockets', ()
   class FakeSocket { constructor() { this.readyState = 0; sockets.push(this); } close() { this.readyState = 3; this.onclose?.(); } }
   const c = createConnection({url:'ws://test', WebSocketImpl:FakeSocket, schedule:(fn, delay) => { const t = {fn, delay}; timers.push(t); return t; }, cancel:t => t.cancelled = true, onOpen:()=>{}, onClose:()=>{}, onMessage:()=>{}});
   c.connect(); c.connect(); expect(sockets.length).toBe(1);
-  sockets[0].close(); c.connect(); expect(timers[0].cancelled).toBe(true); expect(sockets.length).toBe(2);
+  sockets[0].close(); expect(timers[0].delay).toBe(1000); c.connect(); expect(timers[0].cancelled).toBe(true); expect(sockets.length).toBe(2);
   c.stop();
 });
 

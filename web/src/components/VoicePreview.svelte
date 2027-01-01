@@ -39,9 +39,9 @@
 </script>
 
 {#if !tts || !realtime.preview}
-  <p>Для этого режима предпрослушивание недоступно.</p>
+  <p class="px-2 text-xs text-neutral-400">В этом режиме предпрослушивание недоступно.</p>
 {:else}
-  <p>За каждый запрос образца провайдер может списать деньги или квоту.</p>
+  <p class="px-2 py-1 text-xs text-neutral-400">За образец могут списать деньги или квоту.</p>
   <button class="btn" onclick={preview}>{context ? 'Остановить' : 'Прослушать голос'}</button>
   {#if error}<p role="alert">{error}</p>{/if}
 {/if}

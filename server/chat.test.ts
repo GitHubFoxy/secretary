@@ -155,9 +155,9 @@ test('OpenCode: сжатие видно и через обновление, и �
   expect(chatMessage(opencodeUpdate({ sessionUpdate: 'session_info_update', _meta: { 'opencode/compaction': { status: 'started' } } }), time)).toBeNull();
 });
 
-test('OpenCode: повтор после rate-limit распознаётся как лимит', () => {
+test('OpenCode: промежуточный повтор не означает исчерпания подписки', () => {
   const retry = (type: string) => opencodeUpdate({ sessionUpdate: 'session_info_update', _meta: { 'opencode/retry': { attempt: 1, nextRetryAt: '2026-11-27T12:00:05.000Z', error: { type, message: 'slow down' } } } });
-  expect(usageLimit(retry('provider.rate-limit'))).toEqual({ resetsAt: Date.parse('2026-11-27T12:00:05.000Z') });
+  expect(usageLimit(retry('provider.rate-limit'))).toBeNull();
   expect(chatMessage(retry('provider.rate-limit'))).toBeNull();
   expect(usageLimit(retry('provider.auth'))).toBeNull();
 });

@@ -31,6 +31,7 @@ class HostPlugin : Plugin() {
         activity.runOnUiThread {
             activity.stopService(Intent(activity, ReplyService::class.java))
             ReplyService.clearReplies(activity)
+            clearGeo(activity)
             HostAddress.set(activity, address)
             HostAddress.setPendingName(activity, call.getString("name")?.trim()?.take(80)?.ifEmpty { null })
             call.resolve()
@@ -47,6 +48,19 @@ class HostPlugin : Plugin() {
     fun clearPendingName(call: PluginCall) {
         HostAddress.setPendingName(activity, null)
         call.resolve()
+    }
+
+    @PluginMethod
+    fun powerCallState(call: PluginCall) = activity.runOnUiThread {
+        val allowed = (activity as? MainActivity)?.powerHost() != null
+        val state = JSObject().put("allowed", allowed)
+        if (allowed) MainActivity.power.pendingId?.let { state.put("id", it) }
+        call.resolve(state)
+    }
+
+    @PluginMethod
+    fun takePowerCall(call: PluginCall) = activity.runOnUiThread {
+        call.resolve(JSObject().put("start", (activity as? MainActivity)?.takePowerCall(call.getString("id")) == true))
     }
 
     @PluginMethod
@@ -82,6 +96,7 @@ class HostPlugin : Plugin() {
         activity.runOnUiThread {
             activity.stopService(Intent(activity, ReplyService::class.java))
             ReplyService.clearReplies(activity)
+            clearGeo(activity)
             HostAddress.set(activity, null)
             HostAddress.setPendingName(activity, null)
             CookieManager.getInstance().removeAllCookies {

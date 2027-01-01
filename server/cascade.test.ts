@@ -270,7 +270,7 @@ for (const [action,status,expected] of [
     if (status === 'blocked') s.cancel(0,id);
     s.played(id); s.played(id);
     expect(f.calls.transcript(f.cmd).messages.map(m=>m.text)).toEqual(['Как дела?',expected]);
-    expect(f.spoken).toEqual([expected]);
+    expect(f.spoken).toEqual([action==='start' && status==='running' ? 'Передал.' : expected]);
     f.rt.progress(77,'idle');
     expect(f.spoken).toHaveLength(1);
   } finally {f.close();}
@@ -303,4 +303,31 @@ for (const split of [false,true]) test('Cascade диктует без LLM, дв�
     await tick();
     expect(target.sent).toEqual(['Привет!']);
   } finally { f.close(); target.close(); }
+});
+
+test('явное информационное поручение не зависит от решения облачной LLM',async()=>{
+  const f=setup({openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>'Поручи проверить статус проекта Lampa'})});
+  try {
+    const s=f.start();
+    s.audio(packet); s.commit(crypto.randomUUID());
+    await tick();
+    expect(f.requests).toHaveLength(0);
+    expect(f.events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,action:'start'}]);
+  } finally {f.close();}
+});
+
+test('Cascade уточняет обрывок без облачного решения и принимает полное продолжение',async()=>{
+  const lines=['Поручи.','Проверить статус проекта Lampa'];
+  const f=setup({openAsr:()=>({ready:Promise.resolve(),audio(){},stop(){},finish:async()=>lines.shift()!})});
+  try {
+    const s=f.start();
+    const id=crypto.randomUUID();
+    s.audio(packet);s.commit(id);await tick();
+    expect(f.spoken).toEqual(['Что именно поручить?']);
+    expect(f.events.some(e=>e.kind==='proposal')).toBeFalse();
+    s.played(id);
+    s.audio(packet);s.commit(crypto.randomUUID());await tick();
+    expect(f.events.filter(e=>e.kind==='proposal')).toMatchObject([{handsFree:true,action:'start'}]);
+    expect(f.requests).toHaveLength(0);
+  } finally {f.close();}
 });

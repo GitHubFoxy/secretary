@@ -1,4 +1,7 @@
 <script>
+  import { harnessCaption } from '../retry.js';
+  import SwitchOffer from './SwitchOffer.svelte';
+  import { chatOffers, offerKey } from '../model-switch.js';
   import CallRecord from './CallRecord.svelte';
   import MessageItem from './MessageItem.svelte';
   import Icon from './Icon.svelte';
@@ -7,7 +10,9 @@
   // bottomInset — высота поля ввода поверх списка (плюс клавиатура), под ней должны оставаться видимыми последние сообщения.
   // Кнопки догрузки истории нет навсегда: older-страницы тянем фоном при приближении к верху (shouldPrefetch)
   // и тихим автоповтором при ошибке — сверху допустим только короткий skeleton/spinner.
-  let { onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, ondecide, messages = [], sessions = [], historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  let { onmemory, loadDiagnostics, onsendQueued, loadTranscript, scrollRequest = null, reportState, replyTarget, onlocated, onseen, sessionId, switchLocks, onswitchsettings, onswitchdecision, ondecide, messages = [], sessions = [], clean = false, historyLoaded = false, historyLoading = false, connected = false, historyHasMore = false, historyLoadingOlder = false, onloadOlder, bottomInset = 0, onselect, onretryVoice, oncancelVoice, onrestorePreparing, onretryPreparing, ondiscardPreparing, restoreDisabled = false } = $props();
+  const retries = $derived(clean ? [] : sessions.filter(s => s.harnessRetry && (s.id === sessionId || (sessionId === 1 && s.parent_id != null && !s.hidden && !s.internal))));
+  const offers = $derived(chatOffers(sessions, sessionId, clean));
   setContext('reportState', () => reportState);
   let scroller = $state();
   let content = $state();
@@ -107,7 +112,7 @@
       const bounds = list.getBoundingClientRect();
       const now = performance.now();
       for (const [row, since] of pending) {
-        if (!list.contains(row)) pending.delete(row);
+        if (!list.contains(row) || row.hasAttribute('data-seen')) pending.delete(row);
         else if (blocked || !readable(row, bounds)) pending.set(row, null);
         else if (since === null) pending.set(row, now);
         else if (now - since >= 400) {
@@ -130,7 +135,7 @@
     }, {root:list, rootMargin:`0px 0px -${bottomInset}px 0px`});
     $effect(() => {
       void messages;
-      for (const row of list.querySelectorAll('[data-reply]')) {
+      for (const row of list.querySelectorAll('[data-reply]:not([data-seen])')) {
         if (!reported.has(row)) observer.observe(row);
       }
     });
@@ -237,7 +242,7 @@
   <div bind:this={content} class="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-6">
     {#if historyLoading && !messages.length}
       <p role="status" class="text-center text-sm text-neutral-400">Загрузка сообщений…</p>
-    {:else if messages.length === 0}
+    {:else if messages.length === 0 && !offers.length && !retries.length}
       {#if historyLoaded}
         <section class="mx-auto max-w-sm px-4 pt-[15vh] text-center">
           <div class="mx-auto grid size-12 place-items-center rounded-2xl bg-violet-400/15 text-violet-300">
@@ -252,8 +257,14 @@
       {#if m.kind === 'call'}
         <CallRecord call={m} {loadTranscript} />
       {:else}
-        <MessageItem {sessionId} {onsendQueued} {ondecide} message={m} {sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
+        <MessageItem {onmemory} loadDiagnostics={sessionId === 1 ? loadDiagnostics : null} {sessionId} {onsendQueued} {ondecide} message={m} sessions={clean ? [] : sessions} {connected} {restoreDisabled} {onselect} {onrestorePreparing} {onretryPreparing} {ondiscardPreparing} {onretryVoice} {oncancelVoice} />
       {/if}
+    {/each}
+    {#each retries as s (s.id)}
+      <p role="status" class="text-sm text-neutral-400">{s.name || 'Сессия'} · #{s.id} · {harnessCaption(s.harnessRetry)}</p>
+    {/each}
+    {#each offers as agent (offerKey(agent.id, agent.switchOffer))}
+      <SwitchOffer lock={switchLocks.get(offerKey(agent.id, agent.switchOffer))} {agent} {connected} onsettings={onswitchsettings} ondecision={onswitchdecision} />
     {/each}
   </div>
 </div>

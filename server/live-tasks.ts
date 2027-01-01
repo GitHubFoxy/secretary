@@ -1,3 +1,4 @@
+import { incomplete } from './voice-command';
 import { taskOutcome, type TaskOutcome } from './task-outcome';
 import { chatMessage } from './chat';
 import type { Database } from 'bun:sqlite';
@@ -119,7 +120,7 @@ export class LiveTasks {
       WHERE task = ? AND action IN ('start','followup') ORDER BY rowid DESC LIMIT 1`).get(task) as {key:string; queue_id:number|null};
     if (key && key !== request.key) return {task, status:'idle'};
     const pending = session.queue.list().find(item => item.id === request.queue_id);
-    if (pending) return {task, status: status === 'interrupted' ? status : pending.delivering ? 'running' : 'queued'};
+    if (pending) return {task, status: pending.uncertain ? 'delivery_uncertain' : status === 'interrupted' ? status : 'queued'};
     const last = this.lastMessage(task, request.queue_id);
     // A discarded followup says nothing about work still running in the tree.
     if (status === 'idle' || last?.kind === 'uncertain' || last?.kind === 'cancelled') {
@@ -142,6 +143,7 @@ export class LiveTasks {
     if (!Number.isSafeInteger(task) || (action === 'start' ? task !== 0 : task <= 0)) throw new Error('Некорректный номер поручения');
     if (typeof text !== 'string' || (action === 'start' || action === 'followup' ? !text.trim() : text !== ''))
       throw new Error('Текст нужен только для start и followup');
+    if (action === 'start' && incomplete(text)) throw new LiveStartRejected('Уточните задание');
     if (action === 'status') return this.status(this.owned(task));
     if (typeof key !== 'string' || !key.trim() || key.includes('\0')) throw new Error('Нужен ключ запроса');
 

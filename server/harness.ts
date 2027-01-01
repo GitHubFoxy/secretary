@@ -11,14 +11,22 @@ export type Steer = (text: string, onDispatching: () => void) => Promise<'accept
 // harness (from then on a retry could run it twice); onAccepted at most once, when the harness has the message.
 // Resolves true when the turn completed successfully.
 export type TurnOptions = {
+  ephemeralFrames?: boolean;
+  assignmentCheck?: boolean;
+  allowCodexSkills?: boolean;
+  subscriptionAccount?: string;
+  verifySubscription?: () => Promise<void>;
   folder: string; model: string; reasoning: string | null; resumeId: string | null; compact?: boolean;
   todoKey?: string;
+  legacyProcedureCheck?: 'blocked' | ((userMessages: string[]) => boolean);
   secretary?: boolean; experimentalMode?: boolean; mcpRoot?: string; mcpRole?: Role; mcpUrl?: string; mcpToken?: string; systemPrompt?: string;
   // Aborted when the owner wants the turn to end. Before dispatch the adapter returns without sending;
   // after it, the adapter asks the harness to stop and kills it if it doesn't within the deadline.
   interrupt: AbortSignal;
   // Aborted to kill the harness at once.
   stop: AbortSignal;
+  onUnrestrictedCodex?: () => void;
+  onModel?: (model: string, reasoning?: string) => void;
   onSessionId: (id: string) => void;
   onEvent: (event: any) => void;
   onSteer?: (send: Steer | null) => void;
@@ -31,8 +39,13 @@ export type SummaryTurn = (options: Pick<TurnOptions,
   'model' | 'reasoning' | 'interrupt' | 'stop' | 'onDispatching' | 'onAccepted'> & {
   mcpUrl:string; mcpToken:string; systemPrompt:string;
 }, text:string) => Promise<string>;
+export type IsolatedProcedure = (input: {
+  model:string; systemPrompt:string; text:string; signal:AbortSignal;
+}) => Promise<string | {text:string; input:number; output:number}>;
 export type Turn = ((options: TurnOptions, text: string, images: Image[]) => Promise<boolean>) & {
   isolatedSummary?: SummaryTurn;
+  ownerProcedures?: boolean;
+  isolatedProcedure?: IsolatedProcedure;
 };
 
 export const harnessTiming = { interruptDeadlineMs: 10_000, steerDeadlineMs: 5_000, remoteSteerDeadlineMs: 15_000 };
@@ -58,7 +71,7 @@ function safeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 // macOS has no setsid executable. Bun's detached mode creates a separate process group there.
 // If Secretary itself dies, systemd kills whatever is left (secretary.service uses KillMode=control-group).
-export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey'>, env: NodeJS.ProcessEnv = process.env) {
+export function spawnHarness(args: string[], cwd: string, { interrupt, stop, todoKey, ephemeralFrames }: Pick<TurnOptions, 'interrupt' | 'stop' | 'todoKey' | 'ephemeralFrames'>, env: NodeJS.ProcessEnv = process.env) {
   // A missing session folder (deleted worktree, moved project) is the usual cause of
   // "ENOENT: no such file or directory, posix_spawn setsid": fail early with a marker
   // that chat.ts turns into a Russian hint, instead of a raw posix_spawn error.
@@ -77,7 +90,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   // The journal keeps the whole stderr; the owner sees its end when the harness dies.
   let stderrTail = '';
   const decoder = new TextDecoder();
-  const stderr = (async () => { for await (const chunk of child.stderr) { process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
+  const stderr = (async () => { for await (const chunk of child.stderr) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
   let closed = false;
   let deadline: Timer | undefined;
   // After the harness exits its process group lives on while any tool it started does, and Linux does not reuse

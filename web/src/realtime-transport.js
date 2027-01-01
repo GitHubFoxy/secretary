@@ -32,6 +32,7 @@ export function realtimeTransport(request, current, onstop) {
 
   return {
     matches,
+    voiceAccount: (action = 'status', key, revision, provider = 'openai', secret) => request({type:'voiceAccount', id:1, action, key, revision, provider, secret}, 15000),
     catalog: () => request({type:'cascadeCatalog', id:1}, 8000),
     preview: (tts, voice) => request({type:'cascadePreview', id:1, tts, voice}, 15000),
     async models() {
@@ -57,7 +58,10 @@ export function realtimeTransport(request, current, onstop) {
         const active = stream;
         if (message.kind === 'error' && message.closed) stream = undefined;
         const accepted = active.receive(message);
-        if (message.kind === 'answer' && accepted === true) active.turnId = message.turnId;
+        if (message.kind === 'answer' && message.turnId && stream === active) {
+          if (accepted === true) active.turnId = message.turnId;
+          else if (accepted === false) transmit('realtimeCancel',{playedMs:0,turnId:message.turnId});
+        }
       }
     },
     audio: (audio, turnId) => transmit('realtimeAudio', {audio, turnId}),

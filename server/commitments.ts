@@ -1,6 +1,7 @@
+import {preference} from './preference';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
-import { eventById, eventsByRowids, parseEventRow } from './event-archive';
+import { eventsByRowids, parseEventRow } from './event-archive';
 
 // Only references. Text stays in events, under its original visibility and forgetting boundary.
 export function prepareCommitments(db: Database) {
@@ -47,14 +48,13 @@ export function attest(db:Database, text:string, event:number, id:number) {
     [event,Number(match[2]),id,event]);
 }
 
-export function preferences(db: Database) {
-  const counts = new Map<string,number>();
+function* preferenceSources(db: Database) {
   let matched = 0;
   let cursor = Number.MAX_SAFE_INTEGER;
   while (matched < 100) {
     const steps = db.query<{ id: number; session: number; input: number }, [number]>(`
       SELECT id, session, input FROM request_steps
-      WHERE kind='request' AND turn_id IS NOT NULL AND input IS NOT NULL AND id < ?
+      WHERE session=${SECRETARY_ID} AND kind='request' AND state IN ('reported','succeeded') AND turn_id IS NOT NULL AND input IS NOT NULL AND id < ?
       ORDER BY id DESC LIMIT 64`).all(cursor);
     if (!steps.length) break;
     cursor = steps[steps.length - 1].id;
@@ -65,17 +65,35 @@ export function preferences(db: Database) {
       const event = parseEventRow(row);
       if (event?.queueId !== step.id) continue;
       if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
-      const text = event?.message?.content;
+      yield {text:event?.message?.content, cursor:step.input};
       matched++;
-      if (typeof text === 'string' && /^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) {
-        const value = text.trim();
-        counts.set(value,(counts.get(value) ?? 0)+1);
-      }
       if (matched >= 100) break;
     }
     if (steps.length < 64) break;
   }
-  return [...counts].filter(([,n])=>n>=2).map(([value])=>({value})).slice(0,5);
+}
+
+export function dismissPreference(db:Database,value:string) {
+  db.transaction(()=>{
+    for(const {text,cursor} of preferenceSources(db)) {
+      if(typeof text==='string' && preference(text)?.value===value)
+        db.run('INSERT OR IGNORE INTO dismissed_preferences(cursor) VALUES (?)',[cursor]);
+    }
+  })();
+}
+
+export function preferences(db: Database) {
+  const counts = new Map<string,{value:string;count:number}>();
+  const ignored=db.query('SELECT 1 FROM dismissed_preferences WHERE cursor=?');
+  for (const {text,cursor} of preferenceSources(db)) {
+    if (ignored.get(cursor)) continue;
+    const candidate=typeof text==='string' && preference(text);
+    if (!candidate) continue;
+    const entry=counts.get(candidate.value) ?? {value:text.trim(), count:0};
+    entry.count++;
+    counts.set(candidate.value,entry);
+  }
+  return [...counts.values()].filter(item=>item.count>=2).map(({value})=>({value})).slice(0,5);
 }
 
 type Step = {
@@ -103,7 +121,7 @@ export function weekly(db: Database, after:number, before = Number.MAX_SAFE_INTE
   for (const row of needed) {
     const eventRow = events.get(row.input!);
     if (!eventRow || eventRow.session_id !== row.session) continue;
-    const event = JSON.parse(eventRow.json);
+    const event = parseEventRow(eventRow);
     if (event?.queueId !== row.id) continue;
     if (event?.summaryPilot === 1 || event?.summaryPilot === true) continue;
     row.text = (event?.message?.content ?? null) as string | null;

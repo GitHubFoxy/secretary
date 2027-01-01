@@ -1,12 +1,13 @@
+import { initGeo } from './geo';
 import { prepareTodos } from './todos';
 import { prepareCommitments } from './commitments';
 import { chatMessage } from './chat';
 import { Database } from 'bun:sqlite';
 import { indexEvent, prepareSearch } from './search';
 export { recall } from './search';
-import { existsSync, linkSync, unlinkSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, linkSync, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { eventRows, eventSessionIds, parseEventRow, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
+import { maxEventRowid, eventRows, eventSessionIds, parseEventRow, refreshChatRepliesView, upgradeEventArchiveSchema } from './event-archive';
 
 export function migrateDatabase(source: string, destination: string) {
   if (!existsSync(source) || existsSync(destination)) return;
@@ -23,6 +24,18 @@ export function migrateDatabase(source: string, destination: string) {
 }
 
 export function openDatabase(path: string) {
+  // SQLite inherits the database mode for newly created WAL and shared memory.
+  if (path !== ':memory:' && process.platform !== 'win32') {
+    for (const file of [path, path + '-wal', path + '-shm']) {
+      const info = lstatSync(file, { throwIfNoEntry: false });
+      if (!info) {
+        if (file === path) closeSync(openSync(path, 'wx', 0o600));
+        continue;
+      }
+      if (!info.isFile() || info.nlink !== 1) throw Error('Ожидался отдельный файл базы Host');
+      if ((info.mode & 0o777) !== 0o600) chmodSync(file, 0o600);
+    }
+  }
   const db = new Database(path, { create: true });
   db.run('PRAGMA busy_timeout = 5000');
   db.run('PRAGMA journal_mode = WAL');
@@ -55,6 +68,17 @@ export function openDatabase(path: string) {
   })();
   addColumn('sessions', 'node_id TEXT');
   addColumn('sessions', 'group_lead INTEGER NOT NULL DEFAULT 0');
+  db.run(`CREATE TABLE IF NOT EXISTS model_changes (
+    request_id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, caller INTEGER NOT NULL,
+    intent TEXT NOT NULL, settings TEXT NOT NULL, pending INTEGER NOT NULL
+  )`);
+  db.run('CREATE UNIQUE INDEX IF NOT EXISTS next_model ON model_changes(session_id) WHERE pending=1');
+  // Legacy session consent must never become a shared rule.
+  db.run('CREATE TABLE IF NOT EXISTS switch_rules(harness TEXT, model TEXT, source TEXT NOT NULL, settings TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(harness,model))');
+  db.run('CREATE TABLE IF NOT EXISTS switch_settings(session INTEGER PRIMARY KEY, source TEXT NOT NULL, settings TEXT NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS switch_decisions(uuid TEXT PRIMARY KEY COLLATE NOCASE, intent TEXT NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS subscription_wait(scope TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS switch_pending(session INTEGER PRIMARY KEY, queue_id INTEGER UNIQUE NOT NULL, data TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS owner_settings (name TEXT PRIMARY KEY, enabled INTEGER NOT NULL)');
   db.run(`CREATE TABLE IF NOT EXISTS events (session_id INTEGER NOT NULL, json TEXT NOT NULL, time TEXT NOT NULL)`);
   db.run('CREATE INDEX IF NOT EXISTS events_session_id ON events(session_id)');
@@ -64,6 +88,8 @@ export function openDatabase(path: string) {
   db.run(`CREATE TRIGGER IF NOT EXISTS remember_deleted_event AFTER DELETE ON events BEGIN
     UPDATE deleted_event_max SET id = OLD.rowid WHERE id < OLD.rowid;
   END`);
+  db.run('CREATE TABLE IF NOT EXISTS interrupt_receipts (session_id INTEGER NOT NULL, request_id TEXT NOT NULL, PRIMARY KEY(session_id,request_id)) WITHOUT ROWID');
+  db.run('CREATE TRIGGER IF NOT EXISTS remove_interrupt_receipts AFTER DELETE ON sessions BEGIN DELETE FROM interrupt_receipts WHERE session_id=OLD.id; END');
   db.run('CREATE TABLE IF NOT EXISTS stopping_sessions (session_id INTEGER PRIMARY KEY)');
   db.run('CREATE TABLE IF NOT EXISTS voice_calls (id TEXT PRIMARY KEY, duration_ms INTEGER)');
   addColumn('voice_calls', 'interrupted INTEGER NOT NULL DEFAULT 0');
@@ -84,9 +110,38 @@ export function openDatabase(path: string) {
   })();
   db.run('CREATE TABLE IF NOT EXISTS reply_host (id INTEGER PRIMARY KEY CHECK(id = 1), uuid TEXT NOT NULL)');
   db.query('INSERT OR IGNORE INTO reply_host VALUES (1, ?)').run(randomUUID());
+  // Only pre-upgrade events can qualify as untagged historical replies.
+  db.run('CREATE TABLE IF NOT EXISTS owner_chat_migration (id INTEGER PRIMARY KEY CHECK(id=1), through_cursor INTEGER NOT NULL)');
+  if (!db.query('SELECT 1 FROM owner_chat_migration WHERE id=1').get())
+    db.run('INSERT OR IGNORE INTO owner_chat_migration VALUES (1, ?)', [maxEventRowid(db, 1)]);
   db.run('CREATE TABLE IF NOT EXISTS secretary_replies (cursor INTEGER PRIMARY KEY, seen INTEGER NOT NULL)');
   // Existing rows belong exclusively to Secretary. No replay of historical thread events.
   addColumn('secretary_replies', 'session_id INTEGER NOT NULL DEFAULT 1');
+  // Legacy seen flags have no timestamp. Do not invent a viewing time at migration.
+  db.exec(`CREATE TABLE IF NOT EXISTS reply_times (
+    cursor INTEGER PRIMARY KEY, registered_at INTEGER, seen_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS notification_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, cursor INTEGER NOT NULL, at INTEGER NOT NULL,
+    device TEXT NOT NULL, client TEXT NOT NULL, reason TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS notices_by_reply ON notification_log(cursor,id);
+  CREATE TRIGGER IF NOT EXISTS trim_notices AFTER INSERT ON notification_log BEGIN
+    DELETE FROM notification_log WHERE id<=NEW.id-4096;
+  END;
+  CREATE TRIGGER IF NOT EXISTS register_reply_time AFTER INSERT ON secretary_replies BEGIN
+    INSERT INTO reply_times(cursor,registered_at,seen_at)
+    VALUES(NEW.cursor,round(unixepoch('subsec')*1000),CASE WHEN NEW.seen THEN round(unixepoch('subsec')*1000) END);
+  END;
+  CREATE TRIGGER IF NOT EXISTS mark_reply_time AFTER UPDATE OF seen ON secretary_replies
+    WHEN OLD.seen=0 AND NEW.seen=1 BEGIN
+    INSERT INTO reply_times(cursor,seen_at) VALUES(NEW.cursor,round(unixepoch('subsec')*1000))
+      ON CONFLICT(cursor) DO UPDATE SET seen_at=excluded.seen_at;
+  END;
+  CREATE TRIGGER IF NOT EXISTS forget_reply_time AFTER DELETE ON secretary_replies BEGIN
+    DELETE FROM reply_times WHERE cursor=OLD.cursor;
+    DELETE FROM notification_log WHERE cursor=OLD.cursor;
+  END;`);
   db.run('CREATE INDEX IF NOT EXISTS replies_by_session ON secretary_replies(session_id, cursor)');
   db.run('CREATE INDEX IF NOT EXISTS unread_replies ON secretary_replies(cursor) WHERE seen = 0');
   // Legacy call replies still advance Android's cursor, but have no message to read in chat.
@@ -98,11 +153,15 @@ export function openDatabase(path: string) {
   END`);
   // Messages confirmed to the client that have not reached a harness yet. They survive a restart.
   db.run(`CREATE TABLE IF NOT EXISTS pending_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, urgent INTEGER NOT NULL, text TEXT NOT NULL, images TEXT NOT NULL)`);
+  db.run(`CREATE TRIGGER IF NOT EXISTS clear_switch AFTER DELETE ON pending_messages BEGIN
+    DELETE FROM switch_pending WHERE queue_id=OLD.id;
+  END`);
   addColumn('pending_messages', 'in_flight INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'voice INTEGER NOT NULL DEFAULT 0');
   // A harness id can outlive many turns. Only acceptance of this turn permits a continuation.
   db.run('CREATE TABLE IF NOT EXISTS pending_reports (id TEXT PRIMARY KEY, child_id INTEGER NOT NULL, parent_id INTEGER NOT NULL, text TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS active_turns (session_id INTEGER PRIMARY KEY)');
+  addColumn('active_turns', 'substitute_id INTEGER');
   addColumn('active_turns', 'delegated INTEGER NOT NULL DEFAULT 0');
   addColumn('pending_messages', 'launch_failures INTEGER');
   // Stable client message identities survive queue resolution and process restarts.
@@ -119,6 +178,7 @@ export function openDatabase(path: string) {
   )`);
   db.run('CREATE INDEX IF NOT EXISTS message_receipts_session_id ON message_receipts(session_id)');
   db.run(`CREATE TABLE IF NOT EXISTS schedules (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL, text TEXT NOT NULL, cron TEXT, next_run INTEGER, last_run INTEGER)`);
+  addColumn('schedules', 'continuation INTEGER');
   addColumn('schedules', 'delegated INTEGER NOT NULL DEFAULT 0');
   db.run('DELETE FROM schedules WHERE cron IS NULL AND next_run IS NULL');
   db.run(`CREATE TABLE IF NOT EXISTS html_versions (
@@ -131,6 +191,8 @@ export function openDatabase(path: string) {
   prepareTodos(db);
   prepareCommitments(db);
   prepareSearch(db);
+  initGeo(db);
+  addColumn('geo_rules', 'lastTurn TEXT');
   return db;
 }
 

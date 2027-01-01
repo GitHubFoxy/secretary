@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { migrateDatabase, openDatabase, recall, writeEvent } from './database';
@@ -205,4 +205,35 @@ test('старые активные ходы и расписания не пол
     expect(db.query('SELECT text, next_run, delegated FROM schedules').values()).toEqual([['личное', 123, 0]]);
     db.close();
   } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('база Host и файлы WAL доступны только владельцу и после повторного открытия', () => {
+  if (process.platform === 'win32') return;
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-mode-'));
+  const path = join(dir, 'host.sqlite');
+  try {
+    for (let i = 0; i < 2; i++) {
+      const db = openDatabase(path);
+      try {
+        for (const suffix of ['', '-wal', '-shm'])
+          expect(statSync(path + suffix).mode & 0o777).toBe(0o600);
+      } finally { db.close(); }
+      chmodSync(path, 0o644);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('ссылка вместо WAL не меняет права чужого файла', () => {
+  if (process.platform === 'win32') return;
+  const dir = mkdtempSync(join(tmpdir(), 'secretary-link-'));
+  const path = join(dir, 'host.sqlite');
+  const manual = join(dir, 'SKILL.md');
+  try {
+    writeFileSync(path, '');
+    writeFileSync(manual, 'manual');
+    symlinkSync(manual, path + '-wal');
+    chmodSync(manual, 0o644);
+    expect(() => openDatabase(path)).toThrow();
+    expect(statSync(manual).mode & 0o777).toBe(0o644);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

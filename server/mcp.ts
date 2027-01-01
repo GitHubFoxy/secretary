@@ -35,13 +35,14 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       let caller;
       try { caller = sessions.get(callerId).info; } catch { return new Response('Session not found', { status: 404 }); }
       const isSecretary = caller.id === SECRETARY_ID;
-      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller)) return new Response('Forbidden', { status: 403 });
+      if (!isSecretary && !isSpecialist(caller) && !sessions.isGroupLead(caller) && !sessions.recallWorker(caller)) return new Response('Forbidden', { status: 403 });
 
       const nodeId = caller.node_id;
       const record = isSecretary && !secretary.inPilot ? secretary.delegationRecorder() : undefined;
       const source = isSecretary ? secretary.callSource : undefined;
       const restricted = isSecretary && sessions.voiceMcp;
       const accepted = isSecretary && secretary.inPilot && secretary.acceptedItem;
+      const turnItem = sessions.get(callerId).jobItem;
       const msg = await req.json();
       if (!authorized()) return new Response('Unauthorized', { status: 401 });
       if (msg.id === undefined) return new Response(null, { status: 202 });
@@ -49,6 +50,10 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       if (msg.method === 'initialize') return ok({ protocolVersion: msg.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'secretary', version: '0.1' } });
       const changed = () => isSecretary && (source !== secretary.callSource || restricted !== sessions.voiceMcp);
       const reauthorize = () => {
+        if (msg.params?.name === 'android_action' && sessions.get(callerId).jobItem !== turnItem)
+          throw Error('Ход изменился');
+        if (['job_start','job_read','assignment_status'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
+          throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
         if (isSecretary && secretary.inPilot && (!accepted || accepted !== secretary.acceptedItem))
           throw new Error('Нет принятого хода пилота');
@@ -66,6 +71,16 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
           reauthorize();
           if (record && delegation) secretary.beginDelegation();
           const result = await dispatcher.execute(msg.params.name, msg.params.arguments || {});
+          if (msg.params.name === 'android_action') {
+            reauthorize();
+            if (result.image) {
+              const {image, ...metadata} = result;
+              return Response.json({jsonrpc:'2.0', id:msg.id, result:{content:[
+                {type:'text', text:JSON.stringify(metadata)},
+                {type:'image', mimeType:'image/jpeg', data:image},
+              ]}}, {headers:{'Cache-Control':'no-store'}});
+            }
+          }
           if (record && delegation) {
             const { id, status, delivery, queueId } = result;
             // An old UUID receipt can lack a queue id. Another message may own the current thread status.
@@ -88,5 +103,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       return Response.json({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found' } });
     },
   });
+  const android = options.android;
+  if (android) secretary.androidActions = android;
   return server;
 }

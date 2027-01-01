@@ -4,6 +4,7 @@
   "scripts": {
     "start": "bun run --cwd web build && bun run --cwd server start",
     "test": "bun run test:server && bun run test:web",
+    "test:changed": "bun scripts/test-changed.ts",
     "verify": "bun run test && bun run check:build",
     "test:server": "cd server && bun test --timeout 10000",
     "test:web": "cd web && bun test",

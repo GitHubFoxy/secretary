@@ -1,18 +1,44 @@
-import {parseAndroid} from '../../server/android-command.js';
+import {parseAndroid, inspectionReason} from '../../server/android-command.js';
 
-export function androidActions(plugin, request, show) {
-  let enabled = false, generation = 0, token;
+export function androidActions(plugin, request, show, change = () => {}) {
+  let screenshot = false, enabled = false, generation = 0, token, registration, apps, legacy, nextMessage, allApps = false;
+  function publish() {
+    change({...(screenshot && {screenshot:true}), active:enabled, pending:!!token && !enabled, legacy:!!legacy, allApps, apps:apps ?? legacy ?? [], ready:!!nextMessage});
+  }
   const unregister = () => request({type:'androidState', installed:null}, 5000);
   // Keep consumed ids across reconnects. A lost reply says nothing about the gesture.
   const executions = new Map();
-  async function execute(target, action) {
-    try { return (await plugin.execute({target, action, token})).status; }
-    catch { return 'unverified'; }
+  async function execute(frame, version) {
+    try {
+      if (!allApps && apps && !apps.includes(frame.target)) return {status:'blocked'};
+      const scoped = apps || frame.target === 'rostics_demo';
+      if (scoped) {
+        const check = await request({type:'androidCheck', id:frame.id}, 3000);
+        if (!check?.allowed || version !== generation || !enabled || Date.now() >= frame.expires)
+          return {status:'blocked'};
+      }
+      const capture = ['screenshot','screenshot_next'].includes(frame.action);
+      if (capture && !screenshot) return {status:'blocked'};
+      const {status, screen, elements, reason, image, more} = await plugin.execute({...frame, token});
+      if (capture && status === 'verified') {
+        if (typeof image !== 'string' || image.length > 450000 || typeof more !== 'boolean' ||
+            Date.now() >= frame.expires) return {status:'unverified'};
+        return {status,image,more};
+      }
+      if (scoped && (capture || frame.action === 'inspect') && (status === 'blocked' || status === 'unverified') && inspectionReason(reason))
+        return {status, reason};
+      if (scoped && status === 'verified') {
+        if (!screen || !Array.isArray(elements)) return {status:'unverified'};
+        return {status, screen, elements:elements.map(({id, label, actions}) => ({id, label, actions}))};
+      }
+      return {status};
+    } catch { return {status:'unverified'}; }
   }
   function reset() {
     generation++;
-    enabled = false;
-    token = undefined;
+    screenshot = enabled = allApps = false;
+    token = registration = apps = legacy = nextMessage = undefined;
+    publish();
     return plugin?.disable();
   }
   function report(error) { show(error.message); }
@@ -30,28 +56,57 @@ export function androidActions(plugin, request, show) {
       if (version === generation) report(error);
     }
   }
-  async function configure(on) {
+  async function configure(mode) {
+    if (!['all','apps','on','off','frames'].includes(mode)) return;
     if (!plugin) return show('Требуется APK с действиями Android');
-    if (!on) return revoke('Действия отключены');
+    if (mode === 'off') return revoke('Действия отключены');
     const disabled = reset();
+    token = crypto.randomUUID();
+    publish();
     const version = generation;
     try {
       await Promise.all([disabled, unregister(), listener]);
       if (version !== generation) return;
-      token = crypto.randomUUID();
-      const consent = await plugin.enable({token});
+      const frames = mode === 'frames';
+      const all = mode === 'all', universal = frames || all || mode === 'apps';
+      const requested = all ? 4 : universal ? 3 : 2;
+      const consent = await plugin.enable({token, protocol:requested, ...(frames && {screenshot:true})});
       if (version !== generation) return;
-      if (consent.token !== token) throw new Error('Обновите APK Secretary');
-      const installed = consent.installed;
-      await request({type:'androidState', installed}, 5000);
+      const {installed, protocol} = consent;
+      if (frames !== (consent.screenshot === true) || consent.token !== token || all !== (consent.allApps === true) ||
+          (universal ? protocol !== requested : ![undefined,1,2].includes(protocol)))
+        throw new Error('Обновите APK Secretary');
+      if (!Array.isArray(installed) || (all ? installed.length : universal && !installed.length))
+        throw Error('Проверьте доступ на телефоне');
+      const state = await request({type:'androidState', installed, protocol, ...(frames && {screenshot:true}), ...(all && {allApps:true})}, 5000);
       if (version !== generation) return;
+      registration = state?.registration;
+      if ((universal || installed.includes('rostics_demo')) && !registration) throw Error('Обновите Host Secretary');
+      if (universal) { apps = installed; nextMessage = registration; }
+      else legacy = installed;
+      screenshot = frames;
+      allApps = all;
       enabled = true;
-      show('Действия включены · ' + (installed.join(', ') || 'нет приложений'));
+      publish();
+      show(frames ? 'Меню · передача каждого кадра только после подтверждения' : all ? 'Все приложения · один запрос · только безопасные действия' : (apps ? 'Android подключён на один запрос · ' : 'Действия включены · ') + (installed.join(', ') || 'нет приложений'));
     } catch (error) {
       if (version === generation) await revoke(error.message);
     }
   }
   return {
+    configure,
+    takeMessageRegistration() {
+      const grant = nextMessage;
+      nextMessage = undefined;
+      publish();
+      return grant;
+    },
+    revokedByHost(id) {
+      if (registration && registration === id) revoke('Управление завершено');
+    },
+    leaveSession() {
+      if (token) revoke('Доступ отключён при смене чата');
+    },
     reset() {
       if (enabled) show('');
       reset()?.catch(report);
@@ -61,11 +116,11 @@ export function androidActions(plugin, request, show) {
       listener?.then(handle => handle.remove()).catch(report);
     },
     handle(text, voice = false) {
-      if (!voice && /^\/android (on|off)$/.test(text.trim())) {
-        configure(text.trim() === '/android on');
+      if (!voice && /^\/android (on|off|apps)$/.test(text.trim())) {
+        configure(text.trim().slice(9));
         return true;
       }
-      const args = enabled && parseAndroid(text);
+      const args = enabled && !apps && parseAndroid(text);
       if (!args) return false;
       const start = performance.now();
       function report(status) {
@@ -78,21 +133,24 @@ export function androidActions(plugin, request, show) {
       });
       return true;
     },
-    async receive({id, target, action, expires}) {
+    async receive({id, target, action, expires, screen, element, text}) {
       const version = generation;
-      let status = 'blocked';
+      const frame = {id, target, action, expires, screen, element, text};
+      let reply = {status:'blocked'};
       const job = executions.get(id);
       if (enabled && job?.version === version) {
         // Host correlates replies by id alone. A conflict must not settle the original request.
-        if (job.target !== target || job.action !== action || job.expires !== expires) return;
-        status = await job.result;
+        if (Object.keys(frame).some(key => frame[key] !== job.frame[key])) return;
+        if (!job.result) return;
+        reply = await job.result;
       } else if (enabled && !job && typeof id === 'string' && id && Number.isFinite(expires) && expires >= Date.now()) {
-        const result = execute(target, action);
-        executions.set(id, {version, target, action, expires, result});
-        status = await result;
+        const result = execute(frame, version);
+        // A duplicate capture must neither scroll again nor retain pixels for replay.
+        executions.set(id, {version, frame, result:screenshot ? null : result});
+        reply = await result;
       }
       if (version !== generation) return;
-      await request({type:'androidReply', id, status}, 5000).catch(() => {
+      await request({type:'androidReply', id, ...reply}, 5000).catch(() => {
         if (version === generation) show('Host не подтвердил получение результата · не повторяйте действие');
       });
     },

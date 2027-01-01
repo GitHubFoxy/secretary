@@ -630,3 +630,229 @@ test('ответ на запрос разрешения после смены Ho
   await tick();
   expect(shown).toEqual([]);
 });
+
+test('replySeen с id другого чата не закрывает карточку Secretary с тем же cursor', async () => {
+  const c = client();
+  c.receive({...hello(4), readSync:true});
+  c.receive(live(5));
+  await tick();
+  c.receive({type:'replySeen', id:8, cursor:5, seenAt:100});
+  expect(shown[0].closed).toBeFalsy();
+  c.receive({type:'replySeen', id:1, cursor:5, seenAt:200});
+  expect(shown[0].closed).toBe(true);
+});
+
+test('серверная отметка до показа подавляет только точный ответ', async () => {
+  const c = client();
+  c.receive({...hello(4), readSync:true});
+  c.receive({...live(5),seenAt:100});
+  c.receive(live(6));
+  await tick();
+  expect(shown.map(card => card.body)).toEqual(['Ответ 6']);
+});
+
+test('диагностика отделяет события браузера от запроса показа и не передаёт текст', async () => {
+  const events = [];
+  const c = createReplyNotifications({request:async value => events.push(value)});
+  clients.push(c);
+  c.receive({...hello(4), readSync:true, notificationDiagnostics:1});
+  c.receive(live(5));
+  await tick();
+  expect(events).toHaveLength(0);
+  shown[0].onshow();
+  c.receive(live(5));
+  await tick();
+  c.receive({type:'replySeen',cursor:5,id:1,seenAt:200});
+  shown[0].onclose();
+  c.receive(live(6));
+  c.receive({type:'replySeen',cursor:6,id:1,seenAt:205});
+  await tick();
+  c.receive(live(7));
+  await tick();
+  shown[1].onerror();
+  expect(events).toEqual(['shown','duplicate','closed','suppressed','failed'].map((reason,i) =>
+    ({type:'notificationDiagnostic',replyHost:'A',device:'browser',id:1,cursor:[5,5,5,6,7][i],reason})));
+});
+
+test('только сервер передаёт время просмотра для конкретного чата и Host', async () => {
+  const marks = [];
+  const c = createReplyNotifications({native:true, request:async () => ({}), onSeen:(...args)=>marks.push(args)});
+  clients.push(c);
+  c.receive({...hello(4),readSync:true});
+  await c.seen(4,2);
+  c.receive({type:'replySeen',cursor:4,id:2,replyHost:'other',seenAt:1});
+  c.receive({type:'replySeen',cursor:4,id:2});
+  expect(marks).toEqual([]);
+  c.receive({type:'replySeen',cursor:4,id:2,seenAt:123});
+  expect(marks).toEqual([[2,4,123]]);
+});
+
+test('после реконнекта история с seenAt закрывает показанную карточку', async () => {
+  const c = client();
+  c.receive(hello(1));
+  c.receive(live(2));
+  await tick();
+  c.disconnect();
+  reply = () => ({items:[{...live(2),seenAt:300}],through:2,hasMore:false});
+  c.receive(hello(2));
+  await tick();
+  expect(shown[0].closed).toBe(true);
+  expect(shown).toHaveLength(1);
+});
+
+test('диагностика только по запросу, только с поддержкой Host, старый ответ отбрасывается', async () => {
+  let load;
+  const pending = Promise.withResolvers();
+  const c = createReplyNotifications({native:true, diagnostics:fn => load = fn,
+    request:cmd => {commands.push(cmd); return pending.promise;}});
+  clients.push(c);
+  c.receive(hello(5));
+  expect(load).toBeFalsy();
+  c.receive({...hello(5), notificationDiagnostics:1});
+  expect(commands).toHaveLength(0);
+  const old = load;
+  const result = load(4);
+  expect(commands).toEqual([{type:'notificationDiagnostics',replyHost:'A',id:1,cursor:4}]);
+  c.receive({...hello(5,'B'),notificationDiagnostics:1});
+  pending.resolve({events:[],seenAt:200,delivery:'unknown'});
+  await expect(result).rejects.toThrow();
+  await expect(old(5)).rejects.toThrow();
+  expect(commands).toHaveLength(1);
+  c.disconnect();
+  expect(load).toBeFalsy();
+});
+
+test('без notificationDiagnostics браузер не шлёт отчёты о показе', async () => {
+  const c = client();
+  c.receive(hello(4));
+  c.receive(live(5));
+  await tick();
+  shown[0].onshow();
+  expect(commands).toHaveLength(0);
+});
+
+test('история диагностики уточняет просмотр без новой команды чтения', async () => {
+  let load;
+  const marks = [];
+  const events = [{device:'browser',at:10,client:'tab',reason:'shown'}];
+  const c = createReplyNotifications({native:true, diagnostics:fn => load = fn,
+    onSeen:(...args) => marks.push(args), request:async cmd => {
+      commands.push(cmd);
+      return {events, seenAt:15, delivery:'unknown'};
+    }});
+  clients.push(c);
+  c.receive({...hello(7), notificationDiagnostics:1, readSync:true});
+  expect(await load(6)).toEqual(events);
+  await c.seen(6,1);
+  expect(marks).toEqual([[1,6,15]]);
+  expect(commands).toEqual([{type:'notificationDiagnostics',id:1,cursor:6,replyHost:'A'}]);
+});
+
+test('чистая лента: догоняющие и live показывают только явные и подтверждённые старые ответы',async()=>{
+  const c=client();
+  c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  c.disconnect();
+  const good={...live(7),replySource:'tool'};
+  reply=()=>({items:[live(1),{...live(2),replySource:'fallback'},{...live(3),replySource:'tool',service:true},
+    {...live(4),replySource:'tool',delegationIntro:true},{...live(5),replySource:'tool',voice:true},
+    {...live(6),confirmed:true},good],through:7,hasMore:false});
+  c.receive({...hello(7),experimentalMode:true});
+  c.receive(good);
+  c.receive({...live(8),replySource:'tool',text:'[report #4 codex /tmp/demo] отчёт'});
+  c.receive({...live(9),replySource:'tool',sessionId:2});
+  c.receive({...live(10),replySource:'tool',reportId:'fixture'});
+  c.receive({...live(11),replySource:'fallback'});
+  c.receive({...live(12),replySource:'tool'});
+  await tick();
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 6','Ответ 7','Ответ 12']);
+});
+
+test('чистая лента: включение во время ожидания и возврат обычных уведомлений',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.receive(live(1));
+  c.receive({type:'experimentalMode',enabled:true});
+  await tick();
+  expect(shown).toHaveLength(0);
+  c.receive({type:'experimentalMode',enabled:false});
+  c.receive(live(2));
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+});
+
+test('чистая лента: страница из одних скрытых событий не останавливает синхронизацию',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  reply=after=>after===0
+    ? {items:[{...live(1),replySource:'fallback'}],through:1,hasMore:true}
+    : {items:[{...live(2),replySource:'tool'}],through:2,hasMore:false};
+  c.receive({...hello(2),experimentalMode:true});
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+  expect(commands).toEqual([{type:'replies',after:0},{type:'replies',after:1}]);
+});
+
+test('выключение чистого режима догоняет скрытый ответ в двух вкладках без дубля инструмента',async()=>{
+  const clients=[client(),client()];
+  const tool={...live(2),replySource:'tool'};
+  for(const c of clients)c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  for(const c of clients)c.receive(tool);
+  await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2']);
+  reply=()=>({items:[live(1),tool],through:2,hasMore:false});
+  for(const c of clients)c.receive({type:'experimentalMode',enabled:false});
+  await tick(); await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 2','Ответ 1']);
+});
+
+test('после перезапуска обычный режим догоняет пропущенное между страницами чистого режима',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const tool={...live(3),replySource:'tool'};
+  reply=after=>after===0?{items:[],through:2,hasMore:true}:{items:[tool],through:3,hasMore:false};
+  c.receive({...hello(3),experimentalMode:true});
+  await tick();await tick();
+  c.destroy();
+  reply=()=>({items:[live(1),live(2),tool],through:3,hasMore:false});
+  client().receive(hello(3));
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 3','Ответ 1','Ответ 2']);
+});
+
+test('без live в чистом режиме выключение сверяет свежую границу Host',async()=>{
+  const c=createReplyNotifications({native:false,hosted:false,open:()=>{},request:async cmd=>{
+    if(cmd.type==='replyWatermark')return {replyHost:'A',replyCursor:1};
+    if(cmd.type==='replies')return page(1,[1]);
+  }});
+  clients.push(c);
+  c.receive({...hello(0),experimentalMode:true});
+  await tick();
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown.map(x=>x.body)).toEqual(['Ответ 1']);
+});
+
+test('после 257 старых ответов возвращается только пропущенное вступление',async()=>{
+  const c=client();
+  c.receive(hello(0));
+  await tick();
+  c.disconnect();
+  const items=Array.from({length:257},(_,i)=>({...live(i+2),confirmed:true}));
+  reply=()=>({items,through:258,hasMore:false});
+  c.receive({...hello(258),experimentalMode:true});
+  await tick();await tick();
+  expect(shown).toHaveLength(257);
+  reply=()=>({items:[live(1),...items],through:258,hasMore:false});
+  c.receive({type:'experimentalMode',enabled:false});
+  await tick();await tick();
+  expect(shown).toHaveLength(258);
+  expect(shown.at(-1).body).toBe('Ответ 1');
+});

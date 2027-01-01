@@ -1,3 +1,5 @@
+import {closeSync, constants, fstatSync, openSync, readFileSync} from 'node:fs';
+
 // Consume Host-only credentials before any harness, MCP or helper inherits the environment.
 function take(name: string) {
   const value = process.env[name];
@@ -5,7 +7,28 @@ function take(name: string) {
   return value;
 }
 
+function vercelKey() {
+  const key = take('SECRETARY_VERCEL_VOICE_KEY');
+  const path = take('SECRETARY_VERCEL_VOICE_KEY_FILE');
+  if (key !== undefined || !path?.startsWith('/')) return key;
+  return voiceKeyFile(path);
+}
+
+export function voiceKeyFile(path:string) {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const file = fstatSync(fd);
+      if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) || file.size > 4096) return;
+      const value = readFileSync(fd, 'utf8').trim();
+      if (/^[!-~]+$/.test(value)) return value;
+    } finally { closeSync(fd); }
+  } catch { /* Missing or inaccessible credentials disable this route only. */ }
+}
+
 export const voiceEnv = {
+  SECRETARY_PAG_BASE_URL: take('SECRETARY_PAG_BASE_URL'),
+  SECRETARY_VERCEL_VOICE_KEY: vercelKey(),
   SECRETARY_DEEPGRAM_KEY: take('SECRETARY_DEEPGRAM_KEY'),
   SECRETARY_CARTESIA_KEY: take('SECRETARY_CARTESIA_KEY'),
   SECRETARY_CARTESIA_VOICES: take('SECRETARY_CARTESIA_VOICES'),

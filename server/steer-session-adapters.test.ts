@@ -35,7 +35,7 @@ for (const [harness, mode] of [
     process.env.PATH = root + ':' + path;
     try {
       sessions.load(root);
-      const s = await sessions.create({ harness, folder, model: 'default', reasoning: null });
+      const s = await sessions.create({ harness, folder, model: harness === 'claude' ? 'claude-test' : 'default', reasoning: null });
       try {
         s.send('долгая команда');
         await until(() => s.events().some(e => e.type === 'assistant' || e.params?.update?.sessionUpdate === 'tool_call'));

@@ -10,7 +10,10 @@ import { replyHello, unreadReply } from './replies';
 import { Session } from './session';
 import { daySummary } from './day-summary';
 import { createHash } from 'node:crypto';
-import { replies, restoreReplies } from './replies';
+import { confirmReply, replies, restoreReplies, unreadCounts } from './replies';
+import { receiptFields } from './notification-log';
+import { checkEvidence, prepareWatch } from './assignment-watch';
+import { dismissPreference, preferences } from './commitments';
 import {
   archiveEvents, deleteArchivedEvents, eventArchiveStatus, eventById, eventRows, eventTime,
   hasEventArchive, hasSessionEvents, maxEventRowid, restoreArchivedEvents, verifyEventArchive,
@@ -664,4 +667,63 @@ test('потеря блока с ответом не удаляет его из 
   expect(() => prepareSearch(db)).toThrow();
   expect(db.query('SELECT text FROM message_search WHERE rowid = ?').get(id)).toEqual({ text: 'искомый ответ' });
   db.close();
+});
+
+test('архив сохраняет чистую историю, квитанции и дедупликацию в пределах одной просьбы', () => {
+  const db = openDatabase(':memory:');
+  try {
+    restoreReplies(db);
+    db.run("INSERT INTO owner_settings VALUES ('experimentalMode',1)");
+    const add = (event:object) => writeEvent(db,1,event);
+    const input = add({type:'user',clientMessageId:'a',queueId:1,savedAt:10,message:{role:'user',content:'Тест'}});
+    const tool = {type:'owner_reply',replySource:'tool',text:'Ответ'};
+    const reply = add(tool);
+    const register = (cursor:number) => confirmReply(db,{cursor,sessionId:1,seen:false});
+    expect(register(reply)).toHaveLength(1);
+    const internal = add({type:'result',result:'Служебное'});
+    db.run('INSERT INTO secretary_replies(cursor,session_id,seen) VALUES (?,1,0)',[internal]);
+    db.run("INSERT INTO owner_reply_outbox(id,seq,cursor) VALUES ('a',1,?)",[reply]);
+    const read = () => ({
+      messages:chatPage(db,1,undefined,undefined,true).messages.map(m=>m.cursor),
+      notices:replies(db,0).items.map(m=>m.cursor),
+      input:receiptFields(db,input,'user'), reply:receiptFields(db,reply,'agent'),
+    });
+    const before = read();
+    expect(before.messages).toEqual([input,reply]);
+    expect(before.notices).toEqual([reply]);
+    archiveEvents(db,{keepRecent:0});
+    expect(read()).toEqual(before);
+    expect(unreadCounts(db).counts).toEqual({1:1});
+    expect(register(add(tool))).toHaveLength(0);
+    add({type:'user',clientMessageId:'b',message:{role:'user',content:'Ещё раз'}});
+    expect(register(add(tool))).toHaveLength(1);
+    expect(db.query('SELECT cursor FROM owner_reply_outbox').values()).toEqual([[reply]]);
+    db.transaction(()=>deleteArchivedEvents(db,1))();
+    expect(db.query('SELECT cursor FROM owner_reply_outbox').values()).toEqual([]);
+  } finally { db.close(); }
+});
+
+test('архив сохраняет границу забывания при сверке и принятие только успешных предпочтений', () => {
+  const db = openDatabase(':memory:');
+  try {
+    prepareWatch(db);
+    db.run('CREATE TABLE job_tests(id TEXT PRIMARY KEY,file TEXT,code INTEGER)');
+    db.run('CREATE TABLE dismissed_preferences(cursor INTEGER PRIMARY KEY)');
+    const result = writeEvent(db,2,{type:'result',result:'Результат проверки'});
+    db.run("INSERT INTO request_steps(id,session,kind,created,result) VALUES(20,2,'send',0,?)",[result]);
+    db.run("INSERT INTO assignment_watch(task,step,owner,due) VALUES(20,20,2,0)");
+    for (const id of [1,2,3,4]) {
+      const session = id === 4 ? 2 : 1;
+      const input = writeEvent(db,session,{type:'user',queueId:id,message:{content:'Отвечай кратко'}});
+      db.run("INSERT INTO request_steps(id,session,kind,created,input,turn_id,state) VALUES(?,?,'request',0,?,?,?)",
+        [id,session,input,id,id === 3 ? 'failed' : 'reported']);
+    }
+    archiveEvents(db,{keepRecent:0});
+    expect(checkEvidence(db,2,20,0)).toContain('Результат проверки');
+    expect(checkEvidence(db,2,20,result)).not.toContain('Результат проверки');
+    expect(preferences(db)).toEqual([{value:'Отвечай кратко'}]);
+    dismissPreference(db,'Предпочитаю краткие ответы');
+    expect(db.query('SELECT count(*) FROM dismissed_preferences').values()).toEqual([[2]]);
+    expect(preferences(db)).toEqual([]);
+  } finally { db.close(); }
 });

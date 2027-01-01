@@ -97,7 +97,7 @@ export type IndexMeta = {
 const BATCH = 64;
 const archiveTables = ['event_archive_blocks', 'event_archive_index', 'event_archive_meta'] as const;
 type ArchiveCache = { entries: Map<number, ParsedBlock>; bytes: number; token: string; validated: Set<number>; checkedSessions: Set<number> };
-type ReadCache = { journal: Map<number, any>; origin: Map<number, any>; token: string };
+type ReadCache = { journal: Map<number, any>; token: string };
 const cache = new WeakMap<Database, ArchiveCache>();
 const readCaches = new WeakMap<Database, ReadCache>();
 const parsedRows = new WeakMap<object, any>();
@@ -226,7 +226,7 @@ export function eventReadCache(db: Database) {
   const token = mutationToken(db);
   let entry = readCaches.get(db);
   if (!entry || entry.token !== token) {
-    entry = { journal: new Map(), origin: new Map(), token };
+    entry = { journal: new Map(), token };
     readCaches.set(db, entry);
   }
   return entry;
@@ -553,6 +553,10 @@ export function* archivedEventsInTimeRange(db: Database, fromTime: string, toTim
   }
 }
 
+export function latestEvent(db: Database, sessionId: number, type: string, afterRowid = 0, beforeRowid?: number) {
+  for (const row of eventRows(db, sessionId, {order:'desc', types:[type], afterRowid, beforeRowid, limit:1})) return row;
+}
+
 export function* eventRows(db: Database, sessionId: number, options: EventRowOptions = {}): Generator<EventRow> {
   const order = options.order ?? 'asc';
   if (!Number.isSafeInteger(sessionId)) throw new Error('Некорректная сессия');
@@ -792,6 +796,7 @@ export function deleteArchivedEvents(db: Database, sessionId: number) {
     db.run('DELETE FROM secretary_replies WHERE session_id = ?', [sessionId]);
     deleteInChunks(db, 'secretary_replies', 'cursor', innerRowids);
   }
+  if (tableExists(db, 'owner_reply_outbox')) deleteInChunks(db, 'owner_reply_outbox', 'cursor', innerRowids);
   if (tableExists(db, 'confirmed_replies')) {
     db.run('DELETE FROM confirmed_replies WHERE session_id = ?', [sessionId]);
     deleteInChunks(db, 'confirmed_replies', 'cursor', innerRowids);

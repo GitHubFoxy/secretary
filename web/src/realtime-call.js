@@ -13,7 +13,7 @@ export function realtimeCall(api, context, update, fail) {
   let closed = false, pending = false, ended, committed;
   let turnId, finished;
   let cascade = false, repeatRequested = false;
-  let live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
+  let gemini = false, live = false, lastPacket = 0, quiet = 0, interrupted = false, vad = initialVoiceActivity();
   let first, echoUntil = 0;
   const unwatch = typeof document === "undefined" ? null : watchCallAudio(document, window, () => resumeAudio(context));
   const output = playback(context, () => {
@@ -42,7 +42,13 @@ export function realtimeCall(api, context, update, fail) {
     api.cancel(Math.max(0, Math.floor(heard * 1000)), turnId);
   }
 
-  function play(data) {
+  let localId, discarded;
+  const deferred=[];
+  function interruptLocal() {
+    discarded=localId;
+    localId=undefined;
+  }
+  function play(data,local=false) {
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
     if (!bytes.length) return;
     if (bytes.length % 2) throw new Error('PCM16');
@@ -50,7 +56,7 @@ export function realtimeCall(api, context, update, fail) {
     const buffer = context.createBuffer(1, bytes.length / 2, rate);
     const channel = buffer.getChannelData(0);
     for (let i = 0; i < channel.length; i++) channel[i] = pcm.getInt16(i * 2, true) / 32768;
-    if (live) {
+    if (live && !local) {
       // Continuous PCM also contains silence. Don't animate the face during pauses.
       if (channel.some(x => Math.abs(x) > 0.008)) quiet = 0;
       else quiet += buffer.duration;
@@ -69,12 +75,25 @@ export function realtimeCall(api, context, update, fail) {
     state();
   }
 
-  function event({kind, audio, message, turnId:id}) {
+  function event({kind, audio, message, turnId:id, utterances}) {
     if (closed) return;
+    if(kind==='ready' && utterances) live=gemini=false;
+    if(kind==='secretaryAudio'){
+      if(!id || id===discarded) return;
+      if(input.streaming || pending) { deferred.push({kind,audio,turnId:id});return; }
+      localId=id;
+      try {play(audio,true);} catch {fail('Не удалось воспроизвести ответ');}
+      return;
+    }
     if (kind === 'error') return fail(message || 'Ошибка голосового соединения');
     if (kind === 'task') {
       repeatRequested = false;
       return update({task:message});
+    }
+    if (gemini && kind === 'interrupted') {
+      output.stop();
+      state();
+      return;
     }
     if (live && kind === 'liveAudio') {
       try { play(audio); } catch { fail('Не удалось воспроизвести ответ'); }
@@ -98,6 +117,7 @@ export function realtimeCall(api, context, update, fail) {
       finished = id === turnId && !first;
       confirm();
       state();
+      for(const frame of deferred.splice(0))event(frame);
     }
   }
 
@@ -112,6 +132,7 @@ export function realtimeCall(api, context, update, fail) {
     speaking:() => output.playing || context.currentTime < echoUntil,
     pause:output.pause,
     begin() {
+      interruptLocal();
       cancel();
       if (repeatRequested) {
         repeatRequested = false;
@@ -134,7 +155,8 @@ export function realtimeCall(api, context, update, fail) {
     focus:output.focus,
     start(model, voice) {
       cascade = model?.mode === 'cascade';
-      live = ['openai/gpt-live-1','gpt-live-1'].includes(model);
+      gemini = model === 'google/gemini-live-1' || model === 'voice-vercel/google/gemini-live-1';
+      live = gemini || ['openai/gpt-live-1','gpt-live-1','voice-vercel/openai/gpt-live-1'].includes(model);
       return api.start(model, voice, event);
     },
     frame(samples) {
@@ -143,8 +165,10 @@ export function realtimeCall(api, context, update, fail) {
       // Live detects speech on the server. Local interruption stops playback only.
       vad = microphoneFrame(vad, samples, rate, output.playing, output.pause);
       if (vad.interrupt) {
+        interruptLocal();
         vad = initialVoiceActivity();
         output.stop();
+        if (gemini) api.cancel(0);
         interrupted = true;
         state();
       }

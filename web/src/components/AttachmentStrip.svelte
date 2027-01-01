@@ -22,7 +22,7 @@
           <span class="absolute left-1 top-1 rounded bg-black/60 p-1"><Icon name="video" class="size-4" /></span>
         {:else}
           <button type="button" class="block size-24" aria-label="Разметить изображение" title={image.name} onclick={() => onedit(image)}>
-            <img class="size-full object-cover" src={image.url} alt={image.name} />
+            <img class="size-full object-contain" src={image.url} alt={image.name} />
           </button>
         {/if}
         {#if image.processing}

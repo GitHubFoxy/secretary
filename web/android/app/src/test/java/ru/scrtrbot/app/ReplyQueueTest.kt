@@ -20,6 +20,133 @@ class ReplyQueueTest {
         while (timers.isNotEmpty()) timers.removeFirst()()
     }
 
+    @Test fun rejectedPostCannotLoseReplyOrAdvanceOverItsNeighbour() {
+        val attempts = mutableListOf<Long>()
+        val connection = ReplyQueue(
+            { saved.add(it) }, { requests.add(it) }, { _, task -> timers.add(task) },
+            { attempts.add(it.cursor); false }, { cancelled.add(it) }
+        )
+        val page = listOf(Reply(2, "a"), Reply(3, "b"))
+        connection.start(1, 3)
+        connection.page(page, 3, false)
+        flush()
+        connection.page(page, 3, false)
+        flush()
+        assertEquals(listOf(2L), attempts)
+        assertTrue(saved.isEmpty())
+        val next = newQueue()
+        next.start(saved.lastOrNull() ?: 1L, 3)
+        assertEquals(1L, requests.last())
+    }
+
+    @Test fun partialSnapshotCannotCancelCardBeyondThrough() {
+        queue.start(1, 5, setOf(5L))
+        queue.page(emptyList(), 3, false)
+        assertTrue(cancelled.isEmpty())
+    }
+
+    @Test fun liveAheadOfVisibleWindowWaitsForCatchup() {
+        queue.start(null, 1)
+        queue.live(Reply(5, "a"))
+        flush()
+        queue.page(emptyList(), 3, false)
+        flush()
+        queue.page(listOf(Reply(5, "a")), 5, false)
+        flush()
+        assertEquals(listOf(5L), shown)
+    }
+
+    @Test fun reconnectChecksOnlyExistingCardsAndCatchesUpFromCheckpoint() {
+        val checks = mutableListOf<Set<Long>>()
+        val events = mutableListOf<Pair<Long, String>>()
+        val connection = ReplyQueue(
+            { saved.add(it) }, { requests.add(it) }, { _, task -> timers.add(task) },
+            { shown.add(it.cursor) }, { cancelled.add(it) },
+            { cursor, reason -> events.add(cursor to reason) }, { checks.add(it) }
+        )
+        connection.start(1000, 1003, setOf(1L, 1001L))
+        assertEquals(listOf(setOf(1L, 1001L)), checks)
+        assertEquals(listOf(1000L), requests)
+        connection.read(1)
+        val items = (1001L..1003L).map { Reply(it, "same") }
+        connection.page(items, 1003, false)
+        connection.live(items.last())
+        connection.read(1002)
+        flush()
+        connection.page(items, 1003, false)
+        flush()
+        connection.page(items, 1003, false)
+        flush()
+        assertEquals(listOf(1003L), shown)
+        assertEquals(setOf(1003L), checks.last())
+        assertEquals(listOf(1L, 1002L), cancelled)
+        assertEquals(listOf(1003L to "duplicate", 1002L to "suppressed"), events)
+        assertEquals(1003L, saved.last())
+    }
+
+    @Test fun reconnectRetriesWindowEvenWithoutLiveBroadcast() {
+        queue.start(1, 4)
+        queue.page(emptyList(), 2, false)
+        flush()
+        assertEquals(listOf(1L, 2L), requests)
+        queue.page(listOf(Reply(4, "offline")), 4, false)
+        flush()
+        queue.page(listOf(Reply(4, "offline")), 4, false)
+        flush()
+        assertEquals(listOf(4L), shown)
+    }
+
+    @Test fun restoredPermissionRechecksDesktopReadAndDeliversOnlyRemainingReply() {
+        var enabled = false
+        val connection = ReplyQueue(
+            { saved.add(it) }, { requests.add(it) }, { _, task -> timers.add(task) },
+            { enabled && shown.add(it.cursor) }, { cancelled.add(it) }
+        )
+        val page = listOf(Reply(2, "a"), Reply(3, "b"))
+        connection.start(1, 3)
+        repeat(2) {
+            connection.page(page, 3, false)
+            flush()
+        }
+        assertTrue(saved.isEmpty())
+        enabled = true
+        connection.resume()
+        flush()
+        assertEquals(listOf(1L, 1L, 1L), requests)
+        repeat(2) {
+            connection.page(page.drop(1), 3, false)
+            flush()
+        }
+        assertEquals(listOf(3L), shown)
+        assertEquals(3L, saved.last())
+    }
+
+    @Test fun liveWhileDisabledSurvivesReadOfBlockedCardAndPartialCatchup() {
+        var enabled = false
+        val connection = ReplyQueue(
+            { saved.add(it) }, { requests.add(it) }, { _, task -> timers.add(task) },
+            { enabled && shown.add(it.cursor) }, { cancelled.add(it) }
+        )
+        connection.start(1, 2)
+        repeat(2) {
+            connection.page(listOf(Reply(2, "blocked")), 2, false)
+            flush()
+        }
+        connection.live(Reply(5, "new"))
+        connection.read(2)
+        flush()
+        connection.page(emptyList(), 3, false)
+        flush()
+        assertEquals(3L, requests.last())
+        enabled = true
+        repeat(2) {
+            connection.page(listOf(Reply(5, "new")), 5, false)
+            flush()
+        }
+        assertEquals(listOf(5L), shown)
+        assertEquals(5L, saved.last())
+    }
+
     @Test fun otherThreadCannotSuppressOrCancelSecretaryReply() {
         queue.start(0, 1)
         queue.read(1, 3)
@@ -237,20 +364,31 @@ class ReplyQueueTest {
     private val db = "e77a848b-4dd7-4a32-836d-39236ee42d13"
     private val target = ReplyTarget("https://example.org", "a", db, 12)
 
+    @Test fun lockedClickWaitsForUnlockAndChecksTargetAgain() {
+        val click = ReplyClick()
+        click.action = "reply.a.123"
+        assertNull(click.consume(target, false))
+        assertEquals("/?secretary&reply=123&replyHost=$db", click.consume(target, true))
+        click.action = "reply.a.123"
+        assertNull(click.consume(target, false))
+        assertNull(click.consume(target.confirm("https://other.example", db, 123), true))
+        assertNull(click.consume(target, true))
+    }
+
     @Test fun coldClickWaitsForHello() {
         val click = ReplyClick()
         click.action = "reply.a.123"
-        assertNull(click.consume(null))
-        assertEquals("/?secretary&reply=123&replyHost=$db", click.consume(target))
-        assertNull(click.consume(target))
+        assertNull(click.consume(null, true))
+        assertEquals("/?secretary&reply=123&replyHost=$db", click.consume(target, true))
+        assertNull(click.consume(target, true))
     }
 
     @Test fun changedDatabaseAtSameAddressDiscardsPendingClick() {
         val click = ReplyClick()
         click.action = "reply.a.123"
-        assertNull(click.consume(null))
-        assertNull(click.consume(target.confirm(target.address, "c440a109-b7d7-4403-a6df-39236ee42d13", 123)))
-        assertNull(click.consume(target))
+        assertNull(click.consume(null, true))
+        assertNull(click.consume(target.confirm(target.address, "c440a109-b7d7-4403-a6df-39236ee42d13", 123), true))
+        assertNull(click.consume(target, true))
     }
 
     @Test fun clickRequiresCurrentScopeAndCanonicalPositiveCursor() {

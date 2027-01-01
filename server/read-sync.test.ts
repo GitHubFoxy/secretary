@@ -54,6 +54,7 @@ test('два устройства разделяют прочтение, пос�
   }
   try {
     const url = await start();
+    expect((await fetch(new URL('/ws',url))).status).toBe(401);
     const a = connect(url, tokens[0]), b = connect(url, tokens[1]);
     const {replyHost, readSync} = await a.next('hello');
     expect(readSync).toBe(true);
@@ -77,17 +78,49 @@ test('два устройства разделяют прочтение, пос�
     }
     b.send(ack);
     await b.next('reply');
-    for (const client of [a,b]) expect(await client.next('replySeen')).toEqual({type:'replySeen', sessionId:2, cursor});
+    for (const client of [a,b]) expect(await client.next('replySeen')).toMatchObject({type:'replySeen', sessionId:2, cursor, seenAt:expect.any(Number)});
     await counts({1:1,2:1});
     b.send(ack);
     await b.next('reply');
+    // Both sockets are connected, but neither acknowledged the visible area.
     expect(await b.next('secretary_reply')).toEqual({type:'secretary_reply', cursor:main, text:'ответ'});
-    b.send({type:'replySeen', cursor:main});
+    const diagnostic={type:'notificationDiagnostic',replyHost,id:1,cursor:main,device:'android',reason:'shown'};
+    for (const bad of [{id:2},{cursor:first},{replyHost:'other'},{device:'unknown'},{reason:'PRIVATE_MESSAGE'}]) {
+      b.send({...diagnostic,...bad});
+      await b.next('error');
+    }
+    b.send({...diagnostic,text:'PRIVATE_MESSAGE'});
     await b.next('reply');
-    for (const client of [a,b]) expect(await client.next('replySeen')).toEqual({type:'replySeen', sessionId:1, cursor:main});
+    const historyCommand={type:'notificationDiagnostics',id:1,cursor:main,replyHost};
+    a.send(historyCommand);
+    const diagnosticResult=await a.next('reply');
+    expect(diagnosticResult).toMatchObject({delivery:'unknown',seenAt:null});
+    expect(diagnosticResult.events.map((e:any)=>e.reason)).toEqual(['published','shown']);
+    expect(JSON.stringify(diagnosticResult)).not.toContain('PRIVATE_MESSAGE');
+    b.send({type:'replySeen', cursor:main});
+    const {seenAt}=await b.next('reply');
+    expect(seenAt).toBeNumber();
+    for (const client of [a,b]) expect(await client.next('replySeen')).toMatchObject({type:'replySeen', sessionId:1, cursor:main, seenAt:expect.any(Number)});
     await counts({2:1});
+    a.send({type:'replySeen',cursor:main,sessionId:1,replyHost});
+    expect((await a.next('reply')).seenAt).toBe(seenAt);
+    a.send({type:'read',id:1});
+    const page=await a.next('reply');
+    expect(page.messages.find((m:any)=>m.cursor===main).seenAt).toBe(seenAt);
+    expect(page.messages.find((m:any)=>m.kind==='user')).toMatchObject({savedAt:expect.any(Number),acceptedAt:expect.any(Number)});
     a.send({type:'replies', after:0});
     expect(await a.next('reply')).toMatchObject({items:[], through:main});
+    // The phone asks for catch-up while the browser is rendering this answer.
+    a.send({type:'send', id:1, text:'следующий'});
+    await a.next('reply');
+    await counts({1:1,2:1});
+    const visible = a.events.filter(e=>e.message?.kind==='agent').at(-1).message.cursor;
+    b.send({type:'replies',after:main});
+    await Bun.sleep(50);
+    a.send({type:'replySeen',cursor:visible,sessionId:1,replyHost});
+    await a.next('reply');
+    expect(await b.next('reply')).toMatchObject({items:[],through:visible});
+    await counts({2:1});
     proc!.kill();
     await proc!.exited;
     // Older Hosts recorded call turns in the same notification journal as chat replies.
@@ -106,6 +139,12 @@ test('два устройства разделяют прочтение, пос�
     const restored = connect(await start(), tokens[0]);
     expect(await restored.next('hello')).toMatchObject({replyHost, replyCursor:last});
     expect((await restored.next('unreadCounts')).counts).toEqual({1:1,2:1});
+    restored.send({type:'replyStates',replyHost,cursors:[main,visible,first,last]});
+    expect((await restored.next('reply')).seen).toEqual([main,visible]);
+    restored.send({type:'replyStates',replyHost:'other',cursors:[main]});
+    await restored.next('error');
+    restored.send(historyCommand);
+    expect((await restored.next('reply')).seenAt).toBe(seenAt);
     restored.send({type:'replies', after:main});
     expect(await restored.next('reply')).toMatchObject({items:[{cursor:chat, text:'в чате'}], through:last, hasMore:false});
     restored.send({type:'replySeen', cursor:last});

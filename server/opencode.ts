@@ -1,3 +1,4 @@
+import { goKey } from './opencode-limits';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -130,11 +131,22 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       ? await request('session/resume', { sessionId: options.resumeId, cwd: options.folder, mcpServers: servers, ...meta })
       : await request('session/new', { cwd: options.folder, mcpServers: servers, ...meta });
     sessionId = options.resumeId ?? session.sessionId;
+    let observed: string | undefined, effort: string | undefined;
+    async function configure(configId:string, value:string) {
+      const result = await request('session/set_config_option', {sessionId,configId,value});
+      for (const option of result?.configOptions ?? []) {
+        if (option.id === 'model') observed = option.currentValue;
+        if (option.id === spec.reasoningConfigId) effort = option.currentValue;
+      }
+    }
+    if (aborted()) return false;
+    if (options.model && options.model !== 'default') await configure('model',options.model);
+    if (aborted()) return false;
+    if (options.reasoning !== null) await configure(spec.reasoningConfigId,options.reasoning);
+    if (observed && options.model && options.model !== 'default' && observed !== options.model) throw Error('ACP подтвердил другую модель');
+    if (effort && options.reasoning !== null && effort !== options.reasoning) throw Error('ACP подтвердил другой reasoning');
+    if (observed) options.onModel?.(observed,effort);
     options.onSessionId(sessionId);
-    if (aborted()) return false;
-    if (options.model && options.model !== 'default') await request('session/set_config_option', { sessionId, configId: 'model', value: options.model });
-    if (aborted()) return false;
-    if (options.reasoning !== null) await request('session/set_config_option', { sessionId, configId: spec.reasoningConfigId, value: options.reasoning });
     if (aborted()) return false;
     if (spec.name === 'OpenCode' && initialized?._meta?.steering?.supported === true && !options.compact) {
       steer = async (text, onDispatching) => {
@@ -148,6 +160,10 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
       };
     }
     const prompt = async (promptText: string, blocks: any[]) => {
+      if (options.verifySubscription) {
+        await options.verifySubscription();
+        if (aborted()) return false;
+      }
       dispatched = true;
       options.onDispatching();
       onAbort(options.interrupt, () => harness.write({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } }));
@@ -184,13 +200,17 @@ export async function acpTurn(spec: AcpSpec, options: TurnOptions, text: string,
 // (agents run without confirmations, like Claude with --dangerously-skip-permissions) and passes the
 // Secretary system prompt as an instructions file, because systemPrompt must not touch the project's
 // folder. Owner keys already in the variable survive.
-export async function opencodeLaunch(options: Pick<TurnOptions, 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) {
+export async function opencodeLaunch(options: Pick<TurnOptions, 'subscriptionAccount' | 'systemPrompt' | 'mcpRoot' | 'mcpRole'>) {
   const args = ['opencode', 'acp'];
   const prepared = await prepareMcp(options.mcpRoot, options.mcpRole);
   const env = prepared.env;
   let base: Record<string, unknown> = {};
   try { base = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? 'null') ?? {}; } catch {}
   if (!base || typeof base !== 'object') base = {};
+  if (options.subscriptionAccount) {
+    const apiKey = await goKey(options.subscriptionAccount);
+    base = {enabled_providers:['opencode-go'], provider:{'opencode-go':{ options:{apiKey} }}};
+  }
   let instructions = Array.isArray(base.instructions) ? base.instructions.filter((v: unknown): v is string => typeof v === 'string') : [];
   if (options.systemPrompt) {
     const file = join(tmpdir(), `secretary-opencode-${createHash('sha256').update(options.systemPrompt).digest('hex').slice(0, 16)}.md`);
@@ -214,7 +234,7 @@ export const opencodeTurn: Turn = (options, text, images) => acpTurn({
   resultType: 'opencode_result',
   preparePrompt: async (text, options) => {
     const match = text.match(/^\/([^\s]+)(?=\s|$)/);
-    const skills = match ? (await slashCommands('opencode', options.folder)).filter(skill => skill.name === match[1] && skill.path) : [];
+    const skills = match && options.allowCodexSkills ? (await slashCommands('opencode', options.folder, true)).filter(skill => skill.name === match[1] && skill.path) : [];
     const skill = skills.length === 1 ? skills[0] : undefined;
     return skill ? `${text}\n\nПрочитай и выполни инструкции skill: ${skill.path}` : text;
   },
