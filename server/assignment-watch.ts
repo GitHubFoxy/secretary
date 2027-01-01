@@ -136,6 +136,21 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 
 type Watch={task:number;root:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
+// Live reports never replace the Owner's requestSource. Only an explicit steer
+// back to the same Specialist can continue a report accepted under that request.
+export function steerParent(db:Database, root:number, owner:number) {
+  const matches=db.query<{receipt:number|null},[number,number]>(`
+    SELECT r.id AS receipt FROM assignment_watch w
+    JOIN request_steps p ON p.id=w.root AND p.session=${SECRETARY_ID} AND p.kind='request' AND p.state='accepted'
+    JOIN request_steps child ON child.id=w.step AND child.session=w.owner
+    LEFT JOIN request_steps r ON r.parent=child.id AND r.session=p.session AND r.turn_id=p.turn_id
+      AND r.kind='report' AND r.state='accepted'
+    WHERE w.root=? AND w.owner=? ORDER BY r.id DESC LIMIT 2`).all(root,owner);
+  if (!matches[0]?.receipt) return root;
+  if (matches.length!==1) throw Error('Несколько поручений у одного исполнителя. Уточните поручение перед продолжением.');
+  return matches[0].receipt;
+}
+
 export function continuationTask(db:Database,kind:'send'|'resume',parent:number) {
   const source=kind==='resume' ? parent : db.query<{step:number},[number]>(`
     SELECT CASE WHEN kind='report' THEN parent WHEN kind='resume' THEN id END AS step

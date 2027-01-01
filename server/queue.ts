@@ -2,7 +2,7 @@ import { launchFailure, lifetime } from './retry';
 import { enqueueVoice, resolveVoice } from './voice-operations';
 import { pendingWithReceipts } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
-import { assignmentDecision, canDispatch, continuationTask } from './assignment-watch';
+import { assignmentDecision, canDispatch, continuationTask, steerParent } from './assignment-watch';
 import { attest, track, type Origin } from './commitments';
 import type { Database } from 'bun:sqlite';
 import { ownerQueue, chatReport } from './chat';
@@ -260,6 +260,8 @@ export class MessageQueue {
     // A previous Host discards isolated inputs at startup. It cannot safely run a protected continuation.
     let assignmentTask:number|undefined;
     const saved = this.db.transaction(() => {
+      if (origin?.kind==='send' && mode==='steer')
+        origin={kind:'send',parent:steerParent(this.db,origin.parent,this.sessionId)};
       if (origin?.kind==='resume' || origin?.kind==='send')
         assignmentTask=continuationTask(this.db,origin.kind,origin.parent);
       if (origin?.kind==='report' && this.sessionId===SECRETARY_ID)
