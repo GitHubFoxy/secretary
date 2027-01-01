@@ -5427,6 +5427,7 @@ test('Сверка поручения после отката и двух зап
   expect(restored.calls).toHaveLength(1);
   const call=restored.calls[0];
   expect(call.options.assignmentCheck).toBe(true);
+  expect(call.options.mcpRole).toBeUndefined();
   expect(call.options.resumeId).toBeNull();
   expect(call.options.mcpUrl).toBeUndefined();
   expect(call.text).toContain('№'+step);
