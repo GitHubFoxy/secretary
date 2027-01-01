@@ -51,6 +51,37 @@ async function check(page) {
   await settle();
   assert.ok(Math.abs(await gap('Первый вопрос') - 12) <= 1);
 
+  const visit = async section => {
+    await page.getByRole('button', {name:'Список сессий'}).click();
+    await section.click();
+    await page.getByRole('button', {name:'Назад', exact:true}).click();
+    await list.waitFor();
+    await settle();
+  };
+  const profile = page.locator('button[title="Настройки"]');
+  const apps = page.getByText('Приложения', {exact:true});
+  for (const section of [profile, apps]) {
+    await send('Перед переходом ' + (section === profile ? 'в профиль' : 'в приложения'));
+    append({kind:'user',text:sent.text,clientMessageId:sent.clientMessageId});
+    append({kind:'agent',text:'Длинный ответ '.repeat(400)});
+    await settle();
+    await list.evaluate(s => {
+      s.dispatchEvent(new WheelEvent('wheel', {deltaY:500, bubbles:true}));
+      s.scrollTop = s.scrollHeight;
+    });
+    await settle();
+    await visit(section);
+    assert.ok(await list.evaluate(s => s.scrollTop > 0 && s.scrollHeight - s.clientHeight - s.scrollTop <= 1));
+  }
+  await list.evaluate(s => {
+    s.dispatchEvent(new WheelEvent('wheel', {deltaY:-300, bubbles:true}));
+    s.scrollTop -= 300;
+  });
+  await settle();
+  const reading = await list.evaluate(s => s.scrollTop);
+  await visit(profile);
+  assert.ok(Math.abs(await list.evaluate(s => s.scrollTop) - reading) <= 1);
+
   await page.emulateMedia({reducedMotion:'no-preference'});
   await list.evaluate(s => {
     s.addEventListener('scroll', () => {

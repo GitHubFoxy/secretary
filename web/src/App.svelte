@@ -764,6 +764,27 @@
     if (href !== location.href) window.history[method](null, '', href);
   }
   let workingSheet, sheetOpen = false, editorOpen = false, messageList;
+  let sectionChat;
+  $: sectionOpen = appsOpen || downloadsOpen || profileOpen;
+  $: preserveChatPosition(sectionOpen);
+
+  async function preserveChatPosition(open) {
+    if (open) {
+      if (messageList) {
+        sectionChat = {id:selected, position:messageList.readingPosition()};
+        // При повторном монтировании не прокручивать к уже отправленному вопросу.
+        scrollRequest = null;
+      }
+      return;
+    }
+    const saved = sectionChat;
+    sectionChat = null;
+    if (!saved) return;
+    await tick();
+    if (!sectionOpen && selected === saved.id && !scrollRequest && !replyTarget)
+      messageList?.restorePosition(saved.position);
+  }
+
   let returnToChat = resumed?.back && {...resumed.back, reportState:new Map(resumed.back.reportState)};
   let reportState = new Map(resumed?.reports);
   $: working = workingAgents(sessions);

@@ -176,6 +176,11 @@
   }
   export function restorePosition(position) {
     releaseAnchor();
+    if (position == null) {
+      pinned = true;
+      layout();
+      return;
+    }
     pinned = false;
     const anchor = position.key && [...content.children].find(el => el.dataset.message === position.key);
     if (anchor) scroller.scrollTop += anchor.getBoundingClientRect().top - scroller.getBoundingClientRect().top - position.offset;
