@@ -37,6 +37,8 @@ try {
       return profile;
     }});
   const context = await browser.newContext({serviceWorkers:'block'});
+  const peer = await context.newPage();
+  peer.setDefaultTimeout(7000);
   let phone = 'bound';
   await context.route('**/*',async route=>{
     const req = route.request();
@@ -55,7 +57,7 @@ try {
     if (url.pathname === '/api/connect/sources') {
       const body = req.postData();
       const response = await handler(new Request(req.url(),{method:req.method(),headers:{
-        ...req.headers(),'content-length':String(Buffer.byteLength(body))},body}),'fixture-owner');
+        ...req.headers(),'content-length':String(Buffer.byteLength(body))},body}),req.frame().page() === peer ? 'other-device' : 'fixture-owner');
       return route.fulfill({status:response.status,body:await response.text(),contentType:'application/json'});
     }
     if (url.pathname === '/api/connect') {
@@ -71,6 +73,8 @@ try {
   page.setDefaultTimeout(6000);
   const click = (id,name)=>page.locator(id).getByRole('button',{name,exact:true}).click();
   const status = (id,text)=>page.locator(id+' p').filter({hasText:text}).waitFor();
+  await peer.goto(origin+'/connect');
+  await peer.locator('#x[data-status="disconnected"]').waitFor();
   await page.goto(origin+'/connect');
   await click('#youtube','Подключить');
   await status('#youtube','Войдите');
@@ -101,6 +105,18 @@ try {
   assert.deepEqual((await second('x','state')).x,{status:'other_device'});
   assert.deepEqual(await second('x','check'),{status:'other_device'});
   assert.deepEqual(await second('youtube','check'),{status:'other_device'});
+  const peerX = peer.locator('#x');
+  await peerX.getByRole('button',{name:'Отозвать'}).waitFor();
+  assert.equal(await peerX.locator('button').count(),1);
+  assert.ok(!(await peerX.innerText()).includes('Найдено записей'));
+  // Complete both transitions between two reads of the original device.
+  await page.waitForResponse(r=>r.url()===origin+'/api/connect/sources' && r.request().postDataJSON().op==='state');
+  await peerX.getByRole('button',{name:'Отозвать'}).click();
+  await peerX.locator('button',{hasText:'Подключить'}).waitFor();
+  assert.equal((await second('x','connect')).status,'pending');
+  await status('#x','другого устройства');
+  assert.ok(!(await page.locator('#x').innerText()).includes('Найдено записей'));
+  assert.equal(await page.locator('#x button').count(),1);
   assert.equal((await second('x','revoke')).status,'disconnected');
   await status('#x','через OAuth');
   let started;
@@ -122,5 +138,5 @@ try {
   }
   assert.deepEqual(calls,['/','/feed/history','/2/oauth2/token','/2/users/me','/2/users/42/bookmarks','/2/oauth2/revoke','/feed/history']);
   assert.deepEqual(unexpected,[]);
-  console.log('PASS Connect 360/1280, OAuth PKCE, separate YouTube context, phone revoke, reload, second device: X revoke, hung YouTube check cancelled without reload, zero further provider requests');
+  console.log('PASS Connect 360/1280, OAuth PKCE, separate YouTube context, phone revoke, reload, pre-opened second device: X revoke and reconnect, hung YouTube check cancelled without reload, zero further provider requests');
 } finally { await browser.close(); }

@@ -99,14 +99,16 @@ async function init() {
 
 init().catch(failure);
 
-async function sourceRequest(body) {
-  const response = await fetch('/api/connect/sources',{method:'POST',
+async function sourceRequest(body, signal) {
+  const response = await fetch('/api/connect/sources',{method:'POST',signal,
     headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   if (!response.ok) throw Error();
   return response.json();
 }
 
+const displayed = new Map();
 function sourceCard(id, state) {
+  displayed.set(id,state);
   const card = document.getElementById(id);
   card.dataset.status = state.status;
   const text = card.querySelector('p');
@@ -135,6 +137,8 @@ function sourceCard(id, state) {
     button.textContent = label;
     button.onclick = async()=>{
       button.disabled = true;
+      // Preserve the OAuth redirect until the connect request itself completes.
+      if (op === 'connect') displayed.delete(id);
       try {
         const result = await sourceRequest({id,op});
         if (!button.isConnected) return;
@@ -160,17 +164,22 @@ async function loadSources() {
   if (returning) states.x = await sourceRequest({id:'x',op:'complete',callback:url.href});
   for (const id of ['x','youtube']) sourceCard(id,states[id]);
   document.querySelector('#sources').hidden = false;
-  // Only reconcile local revocation. Never trigger a provider check from a timer.
+  // Read only the Host's snapshot, including sources connected elsewhere since page load.
+  let polling = false;
   const refresh = async()=>{
-    const active = ['x','youtube'].map(id=>document.getElementById(id))
-      .filter(card=>!['disconnected','not_configured'].includes(card.dataset.status));
-    if (!active.length || document.hidden) return;
-    const before = active.map(card=>card.querySelector('button'));
-    const next = await sourceRequest({op:'state'});
-    active.forEach((card,i)=>{
-      if (before[i]?.isConnected && next[card.id].status === 'disconnected')
-        sourceCard(card.id,next[card.id]);
-    });
+    if (polling || document.hidden) return;
+    const before = [...displayed].filter(([,state])=>state.status !== 'not_configured');
+    if (!before.length) return;
+    polling = true;
+    try {
+      const next = await sourceRequest({op:'state'},AbortSignal.timeout(10000));
+      for (const [id,state] of before) {
+        if (displayed.get(id) !== state) continue;
+        const current = next[id];
+        if (current.status !== state.status || current.count !== state.count)
+          sourceCard(id,current);
+      }
+    } finally { polling = false; }
   };
   const sync = ()=>refresh().catch(()=>{});
   document.addEventListener('visibilitychange',sync);
