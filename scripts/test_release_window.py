@@ -20,6 +20,13 @@ class Window(unittest.TestCase):
         for query in window.CHECKS.values():
             self.db.execute('CREATE TABLE '+query.split()[0]+'(status,duration_ms,interrupted,next_run,state,notified)')
 
+    def test_scheduled_window(self):
+        for delay, expected in [(None, ()), (-60, ('scheduled',)), (1190, ('scheduled',)), (1800, ())]:
+            with self.subTest(delay=delay):
+                self.db.execute('DELETE FROM schedules')
+                self.db.execute('INSERT INTO schedules(next_run) VALUES ((unixepoch()+?)*1000)', (delay,))
+                self.assertEqual(window.blockers(self.db), expected)
+
     def test_busy(self):
         self.assertFalse(window.blockers(self.db))
         for name, query in window.CHECKS.items():

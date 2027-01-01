@@ -13,7 +13,7 @@ CHECKS = {
     'messages': 'pending_messages',
     'reports': 'pending_reports',
     'calls': 'voice_calls WHERE duration_ms IS NULL AND interrupted=0',
-    'scheduled': 'schedules WHERE next_run BETWEEN unixepoch()*1000 AND (unixepoch()+1200)*1000',
+    'scheduled': 'schedules WHERE next_run <= (unixepoch()+1200)*1000',
     'jobs': 'async_jobs WHERE state=\'waiting\' OR notified=0',
 }
 
