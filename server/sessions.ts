@@ -537,12 +537,13 @@ export class Sessions {
       }
     }).catch(error => {
       console.error('Reply notification failed',error);
+      if(error instanceof RangeError && error.message.includes('closed database')) return;
       if(!this.notificationRetry) {
         this.notificationRetry=setTimeout(()=>{
           this.notificationRetry=undefined;
           if(this.pendingNotifications.size) this.publishReplies([]);
         },1500);
-        this.notificationRetry.unref();
+        this.notificationRetry.unref?.();
       }
     });
   }

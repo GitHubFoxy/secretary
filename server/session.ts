@@ -392,7 +392,7 @@ export class Session {
         turn.ownerEvidence={cursor:result.cursor,text};
         turn.replies.sent.add(text);
       } else turn.replies.queued=true;
-      return result;
+      return result.delivered ? {delivered:true} : result;
     }
     turn.replies.pending = text;
     this.commitOwnerReply(turn, text, 'tool');
@@ -910,8 +910,10 @@ export class Session {
         writeEvent(this.db,this.id,{type:'substitute_interrupted',queueId:accepted.substitute_id});
         return;
       }
-      if (this.id===SECRETARY_ID && this.db.query(`SELECT 1 FROM owner_reply_outbox WHERE cursor IS NULL
-          AND running=(SELECT rowid FROM events WHERE session_id=? AND json_extract(json,'$.type')='status' ORDER BY rowid DESC LIMIT 1)`).get(this.id)) return;
+      if (this.id===SECRETARY_ID && this.db.query(`WITH active AS (
+        SELECT rowid AS id FROM events WHERE session_id=? AND json_extract(json,'$.type')='status' ORDER BY rowid DESC LIMIT 1
+      ) SELECT 1 FROM active WHERE EXISTS (SELECT 1 FROM owner_reply_outbox WHERE running=active.id)
+        OR EXISTS (SELECT 1 FROM owner_reply_intents WHERE running=active.id)`).get(this.id)) return;
       if (this.jobs.interrupted(this.id) || !accepted || !hadHarnessSession || this.row.node_id !== null) return;
       this.queue.add('Secretary перезапустился посреди твоего хода. Продолжи работу с того места, где остановился; если всё уже сделано — коротко подведи итог.', [], true, false, undefined, [], { system:true, route:accepted.delegated, origin:prior ? {kind:'resume',parent:prior.id} : undefined });
     })();

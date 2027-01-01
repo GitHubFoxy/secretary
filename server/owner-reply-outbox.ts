@@ -10,17 +10,21 @@ type Delivered = {event:{type:'owner_reply';replySource:'tool';text:string;reply
 export class OwnerReplyOutbox {
   private timer?:ReturnType<typeof setTimeout>;
   private delay=500;
-  private waiting=new Map<string,{text:string;running?:number}>();
   private broadcast?:Delivered;
 
   constructor(private db:Database, private publish:(item:Delivered)=>void) {}
 
   send(queueId:number,text:string,running?:number) {
     const id=queueId+'-'+createHash('sha256').update(text).digest('hex');
-    this.waiting.set(id,{text,running});
-    this.drain();
-    if(this.waiting.has(id)) return {delivered:false,replyId:id,cursor:null};
-    const [cursor]=this.db.query('SELECT cursor FROM owner_reply_outbox WHERE id=?').values(id)[0];
+    const args=[id,text,running ?? null];
+    try {
+      this.db.run('INSERT INTO owner_reply_intents(id,text,running) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',args);
+    } catch {
+      // If staging itself is unavailable, require a durable outbox row before accepting.
+      this.db.run('INSERT INTO owner_reply_outbox(id,text,running) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',args);
+    }
+    if(!this.timer) this.drain();
+    const [cursor]=this.db.query('SELECT cursor FROM owner_reply_outbox WHERE id=?').values(id)[0] ?? [null];
     return {delivered:cursor!=null,replyId:id,cursor:cursor as number|null};
   }
 
@@ -38,11 +42,13 @@ export class OwnerReplyOutbox {
 
   drain() {
     clearTimeout(this.timer);
+    this.timer=undefined;
     try {
-      for(const [id,{text,running}] of this.waiting) {
-        this.db.run('INSERT INTO owner_reply_outbox(id,text,running) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',[id,text,running ?? null]);
-        this.waiting.delete(id);
-      }
+      this.db.transaction(()=>{
+        this.db.run(`INSERT INTO owner_reply_outbox(id,text,running)
+          SELECT id,text,running FROM owner_reply_intents WHERE true ORDER BY rowid ON CONFLICT(id) DO NOTHING`);
+        this.db.run('DELETE FROM owner_reply_intents');
+      })();
       while(this.broadcast ??= this.commit()) {
         this.publish(this.broadcast);
         this.broadcast=undefined;
@@ -53,7 +59,7 @@ export class OwnerReplyOutbox {
       if(error instanceof RangeError && error.message.includes('closed database')) return;
       console.error('Owner reply delivery deferred',error instanceof Error ? error.name : 'storage');
       this.timer=setTimeout(()=>this.drain(),this.delay);
-      this.timer.unref();
+      this.timer.unref?.();
       this.delay=Math.min(30000,this.delay*2);
     }
   }

@@ -1227,10 +1227,10 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   expect(sessions.authorizeMcp(1, 'Bearer ' + token)).toBe(false);
   const failWrite = "CREATE TRIGGER fail BEFORE INSERT ON events WHEN json_extract(NEW.json,'$.type')='owner_reply' BEGIN SELECT RAISE(FAIL,'disk'); END";
   db.run(failWrite);
-  expect((await reply('ответ')).isError).toBe(true);
+  expect((await reply('ответ')).data).toMatchObject({delivered:false,replyId:expect.any(String)});
   db.run('DROP TRIGGER fail');
   calls[1].answer('запасной ответ');
-  await Bun.sleep(0);
+  await Bun.sleep(650);
   expect(agents()).toEqual(['**ответ**', 'ответ']);
   expect(delivered).toHaveLength(2);
 
@@ -1238,10 +1238,10 @@ test('reply_to_user привязан к принятому ходу Secretary, �
   calls[2].start();
   expect((await reply('проверяю')).isError).toBe(false);
   db.run(failWrite);
-  expect((await reply('не потерять')).isError).toBe(true);
+  expect((await reply('не потерять')).data).toMatchObject({delivered:false,replyId:expect.any(String)});
   db.run('DROP TRIGGER fail');
   calls[2].answer('NO_REPLY');
-  await Bun.sleep(0);
+  await Bun.sleep(650);
   expect(agents().slice(-2)).toEqual(['проверяю', 'не потерять']);
   expect(delivered).toHaveLength(4);
   expect(new Set(delivered.map(e => e.cursor)).size).toBe(4);
