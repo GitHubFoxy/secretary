@@ -8,7 +8,12 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
     x:{status:x ? 'disconnected' : 'not_configured'},
     youtube:{status:openProfile ? 'disconnected' : 'not_configured'}
   };
-  let profile, pendingOwner;
+  let profile;
+  const owners = new Map();
+  function view(id,identity) {
+    return owners.has(id) && owners.get(id)!==identity
+      ? {status:'other_device'} : cards[id];
+  }
   const running = new Map();
 
   async function youtube(op, task) {
@@ -18,6 +23,7 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
       context.on('close',()=>{
         if (profile?.context === context) {
           profile = undefined;
+          owners.delete('youtube');
           cards.youtube = {status:'disconnected'};
         }
       });
@@ -41,7 +47,6 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
   async function perform(id,op,callback,owner,task) {
     if (id === 'youtube') return youtube(op,task);
     if (op === 'connect') {
-      pendingOwner = owner;
       return {status:'pending',url:x.connect()};
     }
     if (op === 'complete') return x.complete(callback);
@@ -59,26 +64,34 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
       task.done = (async()=>{
         try {
           if (id === 'x') {
-            pendingOwner = undefined;
             cards.x = await x.revoke();
           } else {
             // A launch may still be acquiring its context. Close only ours.
             if (!profile) await previous?.done;
-            await profile?.adapter.revoke();
-            await profile?.context.close();
+            // Closing the dedicated context also cancels a hung page.close().
+            const current = profile;
+            if (current) {
+              void current.adapter.revoke().catch(error=>console.warn('YouTube cleanup',error.name));
+              await current.context.close();
+            }
             profile = undefined;
             cards.youtube = {status:'disconnected'};
           }
         } catch { cards[id] = {status:'cleanup_failed'}; }
-        finally { running.delete(id); }
+        finally {
+          if (cards[id].status === 'disconnected') owners.delete(id);
+          running.delete(id);
+        }
         return cards[id];
       })();
       return task.done;
     }
+    if (owners.has(id) && owners.get(id)!==owner) return view(id,owner);
     if (previous || card.status === 'cleanup_failed' || card.status === 'local_only') return card;
     if (op === 'connect' && card.status !== 'disconnected') return card;
-    if (op === 'complete' && (id !== 'x' || card.status !== 'pending' || pendingOwner !== owner)) return card;
+    if (op === 'complete' && (id !== 'x' || card.status !== 'pending')) return card;
     if (op === 'check' && ['pending','disconnected'].includes(card.status)) return card;
+    if (op === 'connect') owners.set(id,owner);
     const task = {};
     running.set(id,task);
     task.done = perform(id,op,callback,owner,task).catch(()=>({status:'unavailable'})).then(result=>{
@@ -101,10 +114,11 @@ export function sources({origin, clientId, openProfile, send, allowFreeRead}) {
     if (!size || size > 4096) return new Response(null,{status:413});
     const body = await request.json().catch(()=>null);
     const reply = data=>Response.json(data,{headers:{'Cache-Control':'no-store'}});
-    if (body?.op === 'state') return reply(cards);
+    if (body?.op === 'state') return reply({x:view('x',identity),youtube:view('youtube',identity)});
     if (!['x','youtube'].includes(body?.id) || !['connect','complete','check','revoke'].includes(body.op))
       return new Response(null,{status:400});
-    return reply(await action(body.id,body.op,body.callback,identity));
+    const result = await action(body.id,body.op,body.callback,identity);
+    return reply(result.status === 'revoked' ? view(body.id,identity) : result);
   };
 }
 

@@ -92,11 +92,27 @@ try {
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
     await page.screenshot({path:'connect-'+width+'.png',fullPage:true});
   }
-  await click('#x','Отозвать');
+  const second = async (id,op)=>{
+    const body = JSON.stringify({id,op});
+    const response = await handler(new Request(origin+'/api/connect/sources',{method:'POST',
+      headers:{origin,'content-type':'application/json','content-length':String(body.length)},body}),'other-device');
+    return response.json();
+  };
+  assert.deepEqual((await second('x','state')).x,{status:'other_device'});
+  assert.deepEqual(await second('x','check'),{status:'other_device'});
+  assert.deepEqual(await second('youtube','check'),{status:'other_device'});
+  assert.equal((await second('x','revoke')).status,'disconnected');
   await status('#x','через OAuth');
+  let started;
+  const waiting = new Promise(resolve=>started=resolve);
+  await profile.route('**/feed/history',route=>{
+    calls.push('/feed/history');
+    started();
+    // Simulate a provider that never responds. Revoke must close the profile.
+  });
   await click('#youtube','Проверить');
-  await page.waitForFunction(()=>!document.querySelector('#youtube button').disabled);
-  await click('#youtube','Отозвать');
+  await Promise.race([waiting,page.waitForTimeout(3000).then(()=>{throw Error('History request missing');})]);
+  assert.equal((await second('youtube','revoke')).status,'disconnected');
   await status('#youtube','отдельное окно');
   assert.ok(!browser.contexts().includes(profile));
   for (const id of ['x','youtube']) {
@@ -106,5 +122,5 @@ try {
   }
   assert.deepEqual(calls,['/','/feed/history','/2/oauth2/token','/2/users/me','/2/users/42/bookmarks','/2/oauth2/revoke','/feed/history']);
   assert.deepEqual(unexpected,[]);
-  console.log('PASS Connect 360/1280, OAuth PKCE, separate YouTube context, phone revoke, reload, X revoke, YouTube revoke, zero further provider requests');
+  console.log('PASS Connect 360/1280, OAuth PKCE, separate YouTube context, phone revoke, reload, second device: X revoke, hung YouTube check cancelled without reload, zero further provider requests');
 } finally { await browser.close(); }

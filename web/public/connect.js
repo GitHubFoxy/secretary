@@ -108,9 +108,12 @@ async function sourceRequest(body) {
 
 function sourceCard(id, state) {
   const card = document.getElementById(id);
+  card.dataset.status = state.status;
   const text = card.querySelector('p');
   const controls = card.querySelector('div');
   const messages = {
+    other_device:'Подключение с другого устройства. Здесь доступен только отзыв.',
+    revoked:'Доступ отозван.',
     disconnected:id === 'x' ? 'Подключите через OAuth на сайте X.' : 'Откроется отдельное окно Chromium на Omarchy.',
     not_configured:'Источник не настроен на этом Host.',
     authorized:'Доступ разрешён в X. Закладки ещё не запрашивались.',
@@ -144,8 +147,8 @@ function sourceCard(id, state) {
     controls.append(button);
   }
   if (state.status === 'not_configured') return;
-  if (state.status === 'disconnected') return add('Подключить','connect');
-  if (!['local_only','pending','cleanup_failed','invalid_callback'].includes(state.status)) add('Проверить','check');
+  if (['revoked','disconnected'].includes(state.status)) return add('Подключить','connect');
+  if (!['other_device','local_only','pending','cleanup_failed','invalid_callback'].includes(state.status)) add('Проверить','check');
   add('Отозвать','revoke');
 }
 
@@ -157,6 +160,21 @@ async function loadSources() {
   if (returning) states.x = await sourceRequest({id:'x',op:'complete',callback:url.href});
   for (const id of ['x','youtube']) sourceCard(id,states[id]);
   document.querySelector('#sources').hidden = false;
+  // Only reconcile local revocation. Never trigger a provider check from a timer.
+  const refresh = async()=>{
+    const active = ['x','youtube'].map(id=>document.getElementById(id))
+      .filter(card=>!['disconnected','not_configured'].includes(card.dataset.status));
+    if (!active.length || document.hidden) return;
+    const before = active.map(card=>card.querySelector('button'));
+    const next = await sourceRequest({op:'state'});
+    active.forEach((card,i)=>{
+      if (before[i]?.isConnected && next[card.id].status === 'disconnected')
+        sourceCard(card.id,next[card.id]);
+    });
+  };
+  const sync = ()=>refresh().catch(()=>{});
+  document.addEventListener('visibilitychange',sync);
+  setInterval(sync,2000);
 }
 
 loadSources().catch(()=>{ /* Guests have no access to Host sources. */ });
