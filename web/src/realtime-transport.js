@@ -58,7 +58,10 @@ export function realtimeTransport(request, current, onstop) {
         const active = stream;
         if (message.kind === 'error' && message.closed) stream = undefined;
         const accepted = active.receive(message);
-        if (message.kind === 'answer' && accepted === true) active.turnId = message.turnId;
+        if (message.kind === 'answer' && message.turnId && stream === active) {
+          if (accepted === true) active.turnId = message.turnId;
+          else if (accepted === false) transmit('realtimeCancel',{playedMs:0,turnId:message.turnId});
+        }
       }
     },
     audio: (audio, turnId) => transmit('realtimeAudio', {audio, turnId}),

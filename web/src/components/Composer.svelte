@@ -15,13 +15,13 @@
   import { prepareImage } from '../prepare-image.js';
   import { prepareVideo, frameFromCanvas, finishVideo } from '../prepare-video.js';
   // Статус может измениться между двумя нажатиями Enter. Прерывание требует явного выбора.
-  let { oneditor, recordingActive = $bindable(false), remote = false, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
+  let { oneditor, recordingActive = $bindable(false), remote = false, secretary = false, canAttach, chatVisible, value = $bindable(''), images = $bindable([]), disabled = false, calling = false, stopDisabled = false, running = false, sessionId, sessionHarness, sessionFolder, loadCommands, loadReferences, videoInterval = 1, onsubmit, oninterrupt, onvoice, onvideo, onmicpress, onrecordstart, oninput, onblur } = $props();
   let canSend = $derived(!!value.trim() || images.length > 0 || !!comment);
   let commands = $state([]), commandError = $state(''), menuClosed = $state(false), selectedCommand = $state(0), requestToken = 0;
   let cursor = $state(0), references = $state([]), referenceError = $state(''), referenceToken = 0;
   let atMatch = $derived(!remote && /(?:^|\s)@([^\s@]*)$/.exec(value.slice(0, cursor)));
   let slashMatch = $derived(!remote && slashToken(value.slice(0, cursor)));
-  let matches = $derived(atMatch ? references : filterCommands(commands, value.slice(0, cursor)));
+  let matches = $derived(atMatch ? references : filterCommands(commands, value.slice(0, cursor), secretary));
   let menuOpen = $derived(!menuClosed && (!!atMatch || !!slashMatch));
   $effect(() => {
     const id = sessionId, query = atMatch?.[1], token = ++referenceToken;
@@ -420,7 +420,7 @@
   {#if notice}<p role="alert" class="mx-auto max-w-3xl text-sm text-red-400">{notice}</p>{/if}
   {#if menuOpen}
     <div class="absolute bottom-full left-3 right-3 z-20 mx-auto max-h-64 max-w-3xl overflow-y-auto rounded-xl border border-neutral-700 bg-neutral-900 p-1 shadow-lg" aria-label="Команды">
-      {#if atMatch ? referenceError : commandError}<p class="p-2 text-sm text-red-400">{atMatch ? referenceError : commandError}</p>
+      {#if atMatch ? referenceError : !matches.length && commandError}<p class="p-2 text-sm text-red-400">{atMatch ? referenceError : commandError}</p>
       {:else if !matches.length}<p class="p-2 text-sm text-neutral-400">{atMatch ? 'Нет результатов' : 'Нет команд'}</p>
       {:else}{#each matches as command, i}
         <button type="button" class:!bg-neutral-700={i === selectedCommand} class="block w-full rounded-lg p-2 text-left text-sm hover:bg-neutral-700" onclick={() => choose(command)}><span class="text-neutral-100">{atMatch ? command.label : `/${command.name}`}</span> <span class="text-neutral-400">{command.description || ''}</span></button>

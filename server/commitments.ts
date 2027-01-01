@@ -1,3 +1,4 @@
+import {preference} from './preference';
 import type { Database } from 'bun:sqlite';
 import { SECRETARY_ID } from './session-id';
 
@@ -46,16 +47,35 @@ export function attest(db:Database, text:string, event:number, id:number) {
     [event,Number(match[2]),id,event]);
 }
 
-export function preferences(db: Database) {
-  const counts = new Map<string,number>();
-  for (const {text} of db.query<{text:string},[]>(`SELECT json_extract(e.json,'$.message.content') text
+function preferenceSources(db: Database) {
+  return db.query<{text:string;cursor:number},[]>(`SELECT s.input cursor,json_extract(e.json,'$.message.content') text
     FROM request_steps s JOIN events e ON e.rowid=s.input AND e.session_id=s.session
-    WHERE kind='request' AND turn_id IS NOT NULL AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1 ORDER BY s.id DESC LIMIT 100`).all()) {
-    if (typeof text !== 'string' || !/^(?:Я предпочитаю|Мне удобнее|Всегда отвечай) [^\n]{3,160}$/iu.test(text.trim())) continue;
-    const value = text.trim();
-    counts.set(value,(counts.get(value) ?? 0)+1);
+    WHERE s.session=1 AND kind='request' AND s.state IN ('reported','succeeded') AND turn_id IS NOT NULL
+      AND json_extract(e.json,'$.queueId')=s.id AND json_extract(e.json,'$.summaryPilot') IS NOT 1
+    ORDER BY s.id DESC LIMIT 100`).all();
+}
+
+export function dismissPreference(db:Database,value:string) {
+  db.transaction(()=>{
+    for(const {text,cursor} of preferenceSources(db)) {
+      if(typeof text==='string' && preference(text)?.value===value)
+        db.run('INSERT OR IGNORE INTO dismissed_preferences(cursor) VALUES (?)',[cursor]);
+    }
+  })();
+}
+
+export function preferences(db: Database) {
+  const counts = new Map<string,{value:string;count:number}>();
+  const ignored=db.query('SELECT 1 FROM dismissed_preferences WHERE cursor=?');
+  for (const {text,cursor} of preferenceSources(db)) {
+    if (ignored.get(cursor)) continue;
+    const candidate=typeof text==='string' && preference(text);
+    if (!candidate) continue;
+    const entry=counts.get(candidate.value) ?? {value:text.trim(), count:0};
+    entry.count++;
+    counts.set(candidate.value,entry);
   }
-  return [...counts].filter(([,n])=>n>=2).map(([value])=>({value})).slice(0,5);
+  return [...counts.values()].filter(item=>item.count>=2).map(({value})=>({value})).slice(0,5);
 }
 
 type Step = {
