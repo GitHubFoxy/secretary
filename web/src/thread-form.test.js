@@ -56,3 +56,12 @@ test('Windows: только абсолютная локальная папка �
     '\\\\?\\C:\\work', '\\\\.\\pipe\\name', 'C:/NUL.txt', 'D:\\aux\\a', 'C:/COM1', 'C:/demo.', 'C:/demo ', 'C:/demo /work', 'C:/a:b', 'C:/a\0b'])
     expect(valid(folder)).toBe(false);
 });
+
+test('отключение VM блокирует создание треда из открытой формы только для гостя', () => {
+  const parent = {...nodes[0], vmState:'stopping'};
+  const guest = {...parent, id:'a/vm', parentNodeId:'a', home:'/workspace'};
+  const draft = selectDraft([], session, [parent, guest], guest.id);
+  expect(canCreate(draft, [{...guest, vmState:'stopped'}])).toBe(true);
+  expect(canCreate(draft, [parent, guest])).toBe(false);
+  expect(canCreate({...draft, nodeId:parent.id}, [parent, guest])).toBe(true);
+});

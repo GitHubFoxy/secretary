@@ -1,4 +1,5 @@
 import { validNodeFolder } from '../../server/node-folder.js';
+import { isVMDisabling } from './nodes.js';
 import { harnesses } from './agents.js';
 
 export function allowedHarnesses(nodes, id) {
@@ -26,6 +27,7 @@ export function validFolder({ folder, nodeId }, nodes) {
 }
 
 export function canCreate(draft, nodes) {
+  if (isVMDisabling(nodes.find(n => n.id === draft.nodeId))) return false;
   const allowed = allowedHarnesses(nodes, draft.nodeId);
   return validFolder(draft, nodes)
     && (allowed === null || allowed.includes(draft.harness));

@@ -131,3 +131,24 @@ test('новый тред в VM сразу получает папку гост�
   button(body, 'Создать тред').click();
   expect(created).toMatchObject({nodeId:guest.id, folder:guest.home, harness:'codex'});
 });
+
+test('до подтверждения отключения VM не обещает автозапуск, при ошибке можно повторить отключение', () => {
+  let command;
+  const render = (online, vmError) => page({
+    nodes: [{...computer, online}, {...guest, online:false}].map(n => ({...n, vmState:'stopping', vmError})),
+    request: async payload => command = payload,
+  });
+  const offline = render(false);
+  expect(offline.textContent).toContain('Повторим отключение, когда компьютер подключится');
+  const pending = render(true);
+  expect(pending.textContent).toContain('Lab VM · Ждём подтверждения отключения');
+  expect(pending.textContent).not.toContain('Запустится автоматически');
+  expect(button(pending, 'Создать тред на Lab VM').disabled).toBe(true);
+  expect(button(pending, 'Создать тред на Lab').disabled).toBe(false);
+  const failed = render(true, 'stop failed');
+  expect(failed.textContent).toContain('Lab VM · Ошибка отключения');
+  expect(failed.querySelector('[role=alert]').textContent).toContain('stop failed');
+  expect(button(failed, 'Повторить запуск')).toBeUndefined();
+  button(failed, 'Повторить отключение').click();
+  expect(command).toEqual({type:'disableVM', nodeId:node.id});
+});
