@@ -43,10 +43,14 @@ export async function saveFile(request: Request, root = secretaryFolder): Promis
 
 // A file the agent shows the owner is copied, so later edits to the original do not change the chat.
 export async function storeFile(path: string, root = secretaryFolder): Promise<FileAttachment> {
+  const name = safeName(basename(path));
+  if ([basename(path), name].some(value => /\.csv$/i.test(value))) {
+    throw new Error('Владельцу нельзя отправлять CSV. Покажи таблицу в сообщении.');
+  }
   let stat;
   try { stat = statSync(path); } catch { throw new Error(`Файл не найден: ${path}`); }
   if (!stat.isFile()) throw new Error(`Это не файл: ${path}`);
-  const file: FileAttachment = { file:true, id:randomUUID(), name:safeName(basename(path)), size:stat.size, type:Bun.file(path).type };
+  const file: FileAttachment = { file:true, id:randomUUID(), name, size:stat.size, type:Bun.file(path).type };
   await mkdir(join(root, 'files', file.id), { recursive:true });
   await copyFile(path, filePath(file, root));
   return file;

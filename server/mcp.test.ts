@@ -210,6 +210,10 @@ test('send_file показывает копию файла в чате того,
     expect((await env.callTool(1, 'send_file', { path: join(root, 'нет.png') })).isError).toBe(true);
 
     const { id } = (await env.callTool(1, 'send', { name: 'S', folder: root, message: 'go' })).data;
+    await writeFile(join(root, 'таблица.CsV'), 'a,b');
+    for (const caller of [1, id]) {
+      expect((await env.callTool(caller, 'send_file', { path: join(root, 'таблица.CsV') })).isError).toBe(true);
+    }
     expect((await env.callTool(id, 'send_file', { path: 'кот.png' })).isError).toBe(false);
     expect((env.sessions.chatHistory(id, 1) as any[])[0]).toMatchObject({ kind: 'agent', files: [{ name: 'кот.png' }] });
     expect(env.sessions.chatHistory(1, 5).filter((m: any) => m.files)).toHaveLength(1);
