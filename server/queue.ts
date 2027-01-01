@@ -345,10 +345,12 @@ export class MessageQueue {
   }
 
   // Explicit follow-ups wait for a new turn. They do not occupy the live channel.
-  peekWaiting(waiting: ReadonlySet<Message>) {
+  peekWaiting(waiting: ReadonlySet<Message>, route: ReportRoute) {
     for (const item of this.available) {
       if (item.urgent && !canLaunch(item, this.launchState(item).failures, 'next')) continue;
       if (waiting.has(item) && !item.urgent) return item;
+      // A private input keeps its position for the next turn, outside this live channel.
+      if (!item.urgent && item.route === ReportRoute.Owner && route !== ReportRoute.Owner) continue;
       if (item.urgent || fromOwner(item) || (item.plainMessage && item.mode === 'steer')) return;
     }
   }

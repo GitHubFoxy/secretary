@@ -2871,6 +2871,50 @@ test('очередь и отмена различают старый отчёт 
   expect(chatMessage({type:'cancelled', text:'[report #7 codex] текст'})).not.toHaveProperty('report');
 });
 
+for (const personal of [false,true]) test('steer: совместимые события до финала поручения, личный ввод='+personal,async()=>{
+  const {sessions,create,calls}=setup();
+  const s=await create();
+  const task=(text:string,mode:'follow_up'|'steer',clientMessageId=crypto.randomUUID())=>
+    sessions.sendToSpecialist(s.id,text,{mode,clientMessageId,delegated:true});
+  task('LONG','follow_up');
+  calls[0].start();
+  const seen:string[]=[];
+  calls[0].options.onSteer!(async(text,dispatch)=>{dispatch();seen.push(text);return 'accepted';});
+  const ownerId=crypto.randomUUID();
+  const owner=()=>s.send('PRIVATE',[],false,false,undefined,[],ownerId,undefined,false,{steer:true});
+  if (personal) owner();
+  const next=task('NEXT','follow_up');
+  const reports=Array.from({length:12},(_,i)=>s.enqueueReport('R'+i));
+  const key=crypto.randomUUID();
+  const note=task('S','steer',key);
+  await tick();
+  expect(seen).toEqual(['S',reports.map(m=>m.text).join('\n\n')]);
+  expect(task('S','steer',key)).toMatchObject({queueId:note.queueId,delivery:'accepted'});
+  expect(reports.every(m=>s.deliveryStatus(m.id)==='accepted')).toBe(true);
+  expect(s.deliveryStatus(next.queueId!)).toBe('queued');
+  if (personal) {
+    owner();
+    expect(s.clientReceipt(ownerId).delivery).toBe('queued');
+  }
+  expect(calls).toHaveLength(1);
+  expect(calls[0].options.interrupt.aborted).toBe(false);
+  calls[0].answer('NO_REPLY'); await tick();
+  const starts=()=>calls.filter(c=>['PRIVATE','NEXT'].includes(c.text));
+  if (personal) {
+    const [direct]=starts();
+    expect(direct.text).toBe('PRIVATE');
+    expect(direct.options.resumeId).toBeNull();
+    direct.start(); direct.answer('NO_REPLY'); await tick();
+    expect(s.clientReceipt(ownerId).delivery).toBe('accepted');
+  }
+  expect(starts().map(c=>c.text)).toEqual(personal?['PRIVATE','NEXT']:['NEXT']);
+  const last=starts().at(-1)!;
+  last.start();last.answer('NO_REPLY');await tick();
+  expect(s.queue.length).toBe(0);
+  expect(seen).toHaveLength(2);
+  expect(s.events().filter(e=>e.type==='user' && e.clientMessageId===ownerId)).toHaveLength(personal?1:0);
+});
+
 test('steer: канал возвращается в том же ходе, 13 квитанций до финала без повтора', async () => {
   const {sessions,calls,db}=setup();
   const s=sessions.get(1);

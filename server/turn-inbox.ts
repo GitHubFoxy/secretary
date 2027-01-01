@@ -59,13 +59,13 @@ export class TurnInbox {
 
   pump() {
     if (this.closed || !this.channel || this.sending) return;
-    const item = this.queue.peekWaiting(this.waiting);
+    const item = this.queue.peekWaiting(this.waiting, this.route);
     if (!item || (item.images.length && !this.supportsImages)) return;
     const channel = this.channel;
     let batch: Message[] = [];
     this.sending = Promise.resolve().then(async () => {
       // A higher priority waiting item may have arrived since pump was scheduled.
-      if (this.closed || this.channel !== channel || this.queue.peekWaiting(this.waiting) !== item) return;
+      if (this.closed || this.channel !== channel || this.queue.peekWaiting(this.waiting, this.route) !== item) return;
       batch = this.queue.steerBatch(item, this.waiting);
       for (const message of batch) this.waiting.delete(message);
       this.queue.begin(batch);
