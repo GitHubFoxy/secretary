@@ -1,4 +1,5 @@
 <script>
+  import { fileUrl, isHtml, isMarkdown } from '../attachment.js';
   import { getContext } from 'svelte';
   import DownloadCard from './DownloadCard.svelte';
   const openArtifact = getContext('openArtifact');
@@ -7,6 +8,7 @@
   import { deliveryCaption } from '../pending-message.js';
   import StepJournal from './StepJournal.svelte';
   import AppCard from './AppCard.svelte';
+  import MarkdownViewer from './MarkdownViewer.svelte';
   import Markdown from './Markdown.svelte';
   import ApprovalCard from './ApprovalCard.svelte';
   import MediaPlayer from './MediaPlayer.svelte';
@@ -34,9 +36,11 @@
   const isVideo = type => type.startsWith('video/');
   let viewed = $state(null);
   let htmlFile = $state(null);
-  const isHtml = file => /\.html$/i.test(file.name);
-  function openHtml(file) { htmlFile = file; }
-  const fileUrl = file => `/files/${file.id}/${encodeURIComponent(file.name)}`;
+  let documentFile = $state(null);
+  function openFile(file) {
+    if (isMarkdown(file)) documentFile = file;
+    else htmlFile = file;
+  }
 
   function shown(images) {
     const photos = images.filter(image => image.file && isImage(image.type));
@@ -53,10 +57,12 @@
   <span class="my-2 flex items-center gap-2 rounded bg-neutral-700 px-3 py-2">
     <Icon name="file" class="size-6 shrink-0" />
     <span>
-      <span class="block break-all">{file.name}</span>
+      {#if file.id && isMarkdown(file)}
+        <button type="button" class="min-h-11 break-all text-left underline" onclick={() => openFile(file)}>{file.name}</button>
+      {:else}<span class="block break-all">{file.name}</span>{/if}
       <span class="text-xs text-neutral-400">{fileSize(file.size)}</span>
       {#if file.id}
-        {#if isHtml(file)}<button type="button" class="block underline" onclick={() => openHtml(file)}>Открыть</button>{/if}
+        {#if isHtml(file)}<button type="button" class="block underline" onclick={() => openFile(file)}>Открыть</button>{/if}
         <a class="block underline" href={fileUrl(file) + '?download'} download={file.name}>Скачать</a>
       {/if}
     </span>
@@ -158,13 +164,13 @@
                 {@const src = image.original ? fileUrl(image.original) : videoFile ? fileUrl(videoFile) : image.url}
                 <span class="relative my-2 block w-fit">
                   {#if src}
-                    <MediaPlayer {src} video />
+                    <MediaPlayer {src} video file={image.original || videoFile} />
                   {:else}
                     <img class="max-h-80 max-w-full rounded-lg" src={'data:' + image.type + ';base64,' + image.data} alt="Кадр видео" />
+                    <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
+                      <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
+                    </span>
                   {/if}
-                  <span class="absolute bottom-2 left-2 flex items-center gap-1 rounded-md bg-black/60 px-1.5 py-0.5 text-xs text-white">
-                    <Icon name="video" class="size-3.5" />{image.video.seconds ? duration(image.video.seconds) : 'Видео'}
-                  </span>
                 </span>
               {:else}
                 {@const thumbnail = image.url || 'data:' + image.type + ';base64,' + image.data}
@@ -245,14 +251,23 @@
                 <DownloadCard {file} />
               {/snippet}
               {#if isImage(file.type)}
-                <ChatImage {src} original={src} name={file.name} fallback={download} />
+                <div class="relative max-w-full">
+                  <ChatImage {src} original={src} name={file.name} fallback={download}>
+                    {#snippet overlay()}<DownloadCard {file} compact />{/snippet}
+                  </ChatImage>
+                </div>
+              {:else if isVideo(file.type) || file.type.startsWith('audio/')}
+                <MediaPlayer {src} {file} video={isVideo(file.type)} title={file.name} />
+              {:else if isMarkdown(file)}
+                <div class="flex max-w-full items-center gap-2 rounded-xl bg-neutral-800 p-2">
+                  <button type="button" class="min-h-11 min-w-0 cursor-pointer px-2 text-left" onclick={() => openFile(file)}>
+                    <span class="block break-all text-sm text-neutral-100">{file.name}</span>
+                    <span class="text-xs text-neutral-400">Открыть Markdown · {fileSize(file.size)}</span>
+                  </button>
+                  <DownloadCard {file} compact />
+                </div>
               {:else}
-                {#if isVideo(file.type)}
-                  <MediaPlayer {src} video />
-                {:else if file.type.startsWith('audio/')}
-                  <MediaPlayer {src} title={file.name} />
-                {/if}
-                {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openHtml(file)}>Открыть</button>{/if}
+                {#if isHtml(file)}<button type="button" class="rounded-lg bg-neutral-700 px-3 py-2 text-sm text-white" onclick={() => openFile(file)}>Открыть</button>{/if}
                 {@render download()}
               {/if}
             </div>
@@ -264,6 +279,10 @@
     </div>
   {/if}
 </div>
+
+{#if documentFile}
+  <MarkdownViewer file={documentFile} onclose={() => documentFile = null} />
+{/if}
 
 {#if viewed}
   <ImageViewer {...viewed} onclose={() => viewed = null} />

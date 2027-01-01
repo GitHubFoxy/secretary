@@ -22,7 +22,7 @@ import type { Database } from 'bun:sqlite';
 import { chatHistory, reportText, usageLimitText } from './chat';
 import { hostPath, mcpUrl as defaultMcpUrl } from './config';
 import type { Turn } from './harness';
-import { GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
+import { FILE_OUTPUT, GROUP_PROMPT, secretaryPrompt, VOICE_PROMPT, SPECIALIST_PROMPT, specialistPrompt } from './persona';
 import { isInternal, isSpecialist, SECRETARY_ID, Session, type SessionRow } from './session';
 import { hostDenial, allowedModels } from './model-policy';
 
@@ -574,9 +574,9 @@ export class Sessions {
       }
       if (this.recallWorker(r) && restrictTools !== undefined) {
         this.renewToken(r.id);
-        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id) };
+        return { mcpRoot: this.folder, mcpRole: 'worker', mcpUrl: `${baseMcp}/${r.id}`, mcpToken: this.tokens.get(r.id), systemPrompt: FILE_OUTPUT };
       }
-      return { mcpRoot: this.folder, mcpRole: 'worker' };
+      return { mcpRoot: this.folder, mcpRole: 'worker', systemPrompt: FILE_OUTPUT };
     }, () => this.options.nodes?.list().some(node => node.id === row.node_id) ?? false, () => this.schedules.cancelled(row.id), this.switches,
     () => this.harnesses.includes('codex'), () => !!row.node_id && !!this.options.nodes?.canSendImages?.(row.node_id));
     this.all.set(session.id, session);

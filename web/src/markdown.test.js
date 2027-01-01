@@ -69,3 +69,12 @@ test('чекбоксы списка задач остаются неактивн
   const input = parse('- [x] готово\n- [ ] нет').querySelector('input[type=checkbox]');
   expect(input.hasAttribute('disabled')).toBe(true);
 });
+
+test('документ показывает HTML буквально, не создаёт ссылок и внешних ресурсов', async () => {
+  const { renderDocument } = await import('./markdown.js');
+  const root = JSDOM.fragment(renderDocument('# План\n\n<img src="https://example.org/a">\n\n![Фото](https://example.org/b) [Адрес](https://example.org)\n\n<script>alert(1)</script>'));
+  expect(root.querySelector('h1').textContent).toBe('План');
+  expect(root.querySelector('img, script, a, [src], [href]')).toBeNull();
+  expect(root.textContent).toContain('<script>alert(1)</script>');
+  expect(root.textContent).toContain('Фото');
+});
