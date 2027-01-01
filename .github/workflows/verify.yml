@@ -17,6 +17,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ripgrep
       - run: bun test ./scripts/verify.test.ts
       - run: bun run test:server
+      - name: Connect social (synthetic fixtures)
+        run: bun test ./connect/social/social.test.js
       - run: bun test tests/android-control/agent.test.ts
       - run: bun tests/machines/report-ping.ts
   web:
