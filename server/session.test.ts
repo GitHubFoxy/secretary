@@ -5788,3 +5788,41 @@ test('Сверка поручения при передаче через steer �
   expect(steered).toEqual([]);
   expect(calls).toHaveLength(4);
 });
+
+for (const cancel of [true,false]) test('Сверка поручения А приходит во время запроса Б отдельным ходом, отмена '+cancel, async()=>{
+  const {db,sessions,calls,worker,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  calls[1].start();
+  const secretary=sessions.get(1);
+  secretary.send('Запрос Б',[],false,false,undefined,[],crypto.randomUUID(),undefined,false,{});
+  await tick();
+  calls[2].start();
+  const sourceB=secretary.requestSource;
+  const steered:string[]=[];
+  calls[2].options.onSteer!(async(text,dispatch)=>{dispatch();steered.push(text);return 'accepted'});
+  calls[1].answer('Проверка А');
+  await tick();
+  expect(steered).toEqual([]);
+  expect(secretary.requestSource).toBe(sourceB);
+  if (cancel) assignmentDecision(db,'Отменить поручение №'+step);
+  calls[2].answer('NO_REPLY');
+  await tick();
+  if (!cancel) {
+    expect(calls[3].text).toContain('Проверка А');
+    calls[3].start();
+    expect(calls[3].options.onSteer).toBeUndefined();
+    const parent=secretary.requestSource;
+    expect(db.query('SELECT p.parent=w.step FROM request_steps p JOIN assignment_watch w ON w.task=? WHERE p.id=? AND p.kind=\'report\'').values(step,parent!)).toEqual([[1]]);
+    sessions.sendToSpecialist(worker.id,'Продолжи А',{delegated:true,parent});
+    await tick();
+    calls[4].start();
+    expect(db.query('SELECT task,step FROM assignment_watch').values()).toEqual([[step,worker.acceptedItem!.id]]);
+    calls[4].answer('NO_REPLY');
+    calls[3].answer('NO_REPLY');
+    await tick();
+  }
+  expect(calls).toHaveLength(cancel ? 3 : 5);
+});
