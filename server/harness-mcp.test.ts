@@ -39,6 +39,8 @@ for (const harness of ['claude', 'codex', 'opencode', 'agy'] as const) {
           let names: string[], config: string, env: NodeJS.ProcessEnv;
           if (harness === 'claude') {
             const launch = await claudeLaunch(options);
+            const denied = launch.args.indexOf('--disallowedTools');
+            expect(launch.args.slice(denied + 1, launch.args.indexOf('--model'))).toEqual(expect.arrayContaining(['Agent', 'Task', 'WebSearch']));
             env = launch.env;
             config = launch.args[launch.args.indexOf('--mcp-config') + 1] ?? '{}';
             names = Object.keys(JSON.parse(config).mcpServers ?? {});
