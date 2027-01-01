@@ -1442,6 +1442,7 @@
   let composerHeight = 0, keyboard = 0, chatViewport;
   $: if (chatViewport) keyboard = keyboardInset({ viewport: window.visualViewport, container: chatViewport, activeElement: document.activeElement });
   onMount(() => {
+    if (location.hash === "#machines") openProfile(true);
     if (resumed?.position) messageList?.restorePosition(resumed.position);
     const interaction = () => { lastInteraction = performance.now(); };
     const events = ['pointerdown', 'pointerup', 'keydown', 'input', 'scroll', 'wheel'];

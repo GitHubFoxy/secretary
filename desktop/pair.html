@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'">
+<title>Подключить компьютер</title>
+<style>
+body{font:15px system-ui;margin:28px;color:#192838}h1{font-size:23px}
+label,input,button{display:block;width:100%;box-sizing:border-box}
+input,button{padding:10px;font:inherit;border:1px solid #aebac6;border-radius:8px;margin:6px 0 16px}
+button{color:white;background:#087791;border:0;cursor:pointer}button:disabled{opacity:.6}
+output{color:#af2525}p{line-height:1.45}
+</style>
+<h1>Секретарь</h1>
+<p>Откройте «Машины» в Секретаре и получите код подключения. Используйте только свой сервер. Он сможет выполнять команды на этом компьютере.</p>
+<form autocomplete="off">
+<label>Адрес сервера<input name="host" type="url" required placeholder="https://…" autofocus></label>
+<label>Код подключения<input name="code" type="password" required></label>
+<button>Подключить компьютер</button><output role="alert"></output>
+</form>
+<script src="pair.js"></script></html>

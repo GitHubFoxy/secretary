@@ -78,7 +78,7 @@ async function pair(host: string, replace: boolean) {
   console.log(`Сопряжение завершено. Настройки сохранены в ${config}`);
 }
 
-export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, vm?: BackgroundVM) {
+export async function connect(executors: Partial<typeof adapters>, url: string, token: string, instance: string, claim: (id: string) => boolean, signal: AbortSignal, vm?: BackgroundVM, status?: (state: string) => void) {
   const harnesses = Object.keys(executors);
   const ws = new WebSocket(url, { headers: { Authorization: `Bearer ${token}` } });
   const disconnected = Promise.withResolvers<void>();
@@ -87,6 +87,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
   function close() {
     if (closed) return;
     closed = true;
+    if (ready) status?.('offline');
     clearTimeout(timer);
     disconnected.resolve();
     ws.terminate();
@@ -115,6 +116,7 @@ export async function connect(executors: Partial<typeof adapters>, url: string, 
           vm.publish = send;
           if (enabled) send(vm.snapshot());
         }
+        if (!ready) status?.('online');
         ready = true;
         deadline = Date.now() + timeout;
         clearTimeout(timer);
@@ -148,7 +150,7 @@ async function denied(host: string, token: string, signal: AbortSignal) {
   return response?.status === 401 || response?.status === 403;
 }
 
-async function run(db: Database) {
+async function run(db: Database, desktop: boolean) {
   const data = await Bun.file(config).json().catch(() => null);
   const { id, token } = credentials(data);
   const host = origin(data.host);
@@ -162,6 +164,11 @@ async function run(db: Database) {
   // A killed agent can leave its private hypervisor running without an idle timer.
   if (vm) await vm.stop().catch(()=>{});
   const stop = () => controller.abort();
+  if (desktop) {
+    // The parent closes stdin on quit or crash, including on Windows.
+    process.stdin.once('end', stop);
+    process.stdin.resume();
+  }
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
 
@@ -172,7 +179,7 @@ async function run(db: Database) {
     let backoff = 1000;
     while (!signal.aborted) {
       const executors = Object.fromEntries(selectHarnesses().filter(name => Bun.which(name, {PATH:process.env.PATH})).map(name => [name, adapters[name]]));
-      if (await connect(executors, url, token, instance, claim, signal, vm)) backoff = 1000;
+      if (await connect(executors, url, token, instance, claim, signal, vm, desktop ? console.log : undefined)) backoff = 1000;
       else if (!signal.aborted && await denied(host, token, signal))
         throw new Error(`Host отказал в доступе. ${repair}`);
       if (signal.aborted) break;
@@ -183,6 +190,7 @@ async function run(db: Database) {
     }
   } finally {
     if (vm && vm.snapshot().state!=='stopped') await vm.stop().catch(()=>{});
+    if (desktop) process.stdin.pause();
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
   }
@@ -191,7 +199,7 @@ async function run(db: Database) {
 async function main() {
   const [command, ...args] = Bun.argv.slice(2);
   const pairing = command === 'pair' && (args.length === 1 || (args.length === 2 && args[1] === '--replace'));
-  if (!pairing && !(command === 'run' && !args.length))
+  if (!pairing && !(['run','desktop'].includes(command) && !args.length))
     throw new Error('bun server/node-agent.ts pair <url> [--replace] | run');
   const host = pairing ? origin(args[0]) : null;
   mkdirSync(secretaryFolder, { recursive: true, mode: 0o700 });
@@ -200,7 +208,7 @@ async function main() {
   try {
     db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS started (node TEXT, turn TEXT, PRIMARY KEY(node,turn)); COMMIT');
     if (host) await pair(host, args.length === 2);
-    else await run(db);
+    else await run(db, command === 'desktop');
   } finally {
     db.close();
   }

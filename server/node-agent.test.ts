@@ -249,3 +249,35 @@ test('Node заменяет конфиг только явно, после ус�
     rmSync(home, { recursive: true, force: true });
   }
 }, 10000);
+
+test('Трей получает статус подключения, закрытие канала останавливает Node', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'node-desktop-'));
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return Response.json({ id:'desktop', token:'test' });
+    },
+    websocket: { message(socket) { socket.send(JSON.stringify({type:'ready'})); } },
+  });
+  const cli = (...args:string[]) => Bun.spawn([process.execPath, join(import.meta.dir,'node-agent.ts'), ...args], {
+    env:{HOME:home,USERPROFILE:home,PATH:home,SECRETARY_HARNESSES:'claude'},
+    stdin:'pipe',stdout:'pipe',stderr:'pipe',
+  });
+  let agent;
+  try {
+    const pair = cli('pair',server.url.origin);
+    pair.stdin.write('test'); pair.stdin.end();
+    expect(await pair.exited).toBe(0);
+    agent = cli('desktop');
+    const reader = agent.stdout.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value).trim()).toBe('online');
+    agent.stdin.end();
+    await until(()=>agent.exitCode !== null);
+    expect(agent.exitCode).toBe(0);
+  } finally {
+    agent?.kill();
+    server.stop(true);
+    rmSync(home,{recursive:true,force:true});
+  }
+});
