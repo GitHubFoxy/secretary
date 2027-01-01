@@ -27,6 +27,7 @@ export function prepareWatch(db:Database) {
         AND NEW.session!=${SECRETARY_ID}; END`);
     db.run(`CREATE TRIGGER watch_resume AFTER UPDATE OF state ON request_steps
       WHEN NEW.kind='resume' AND NEW.state='accepted' BEGIN
+        UPDATE schedules SET continuation=NEW.id WHERE continuation=NEW.parent AND session_id=NEW.session;
         UPDATE assignment_watch SET step=NEW.id,phase='open',due=unixepoch()*1000+${delays[0]}
         WHERE step=NEW.parent AND owner=NEW.session AND phase IN ('open','retry','review');
       END`);
@@ -86,6 +87,13 @@ export function updateAssignment(sessions:Sessions,owner:number,args:Record<stri
 
 type Watch={task:number;step:number;owner:number;phase:string;checkpoint:string|null;attempts:number;failures:number;due:number;notified:number;state:string;status:string;harness:string;result:number|null};
 
+export function canDispatch(db:Database,owner:number,task:number) {
+  return !!db.query(`SELECT 1 FROM assignment_watch w
+    JOIN request_steps original ON original.id=w.task JOIN request_steps p ON p.id=original.parent
+    WHERE w.task=? AND w.owner=? AND w.phase IN ('open','retry','review')
+    AND p.replaced IS NULL AND p.verified IS NULL AND p.state!='cancelled'`).get(task,owner);
+}
+
 // Resolve evidence at dispatch, after the forgetting boundary. Never persist a copy in the queue.
 export function checkEvidence(db:Database,owner:number,step:number,after:number) {
   const row=db.query<{json:string|null;file:string|null},[number,number,number]>(`
@@ -93,7 +101,7 @@ export function checkEvidence(db:Database,owner:number,step:number,after:number)
     JOIN request_steps original ON original.id=w.task
     LEFT JOIN events e ON e.rowid=original.result AND e.session_id=w.owner AND e.rowid>?
     LEFT JOIN job_tests t ON t.id=w.checkpoint AND t.code=0
-    WHERE w.owner=? AND w.step=? AND w.attempts>0`).get(after,owner,step);
+    WHERE w.owner=? AND w.task=?`).get(after,owner,step);
   if (!row) return;
   const report=row.json && agentAnswer(JSON.parse(row.json));
   return JSON.stringify({test:row.file,report:report?.slice(-2500)});
@@ -138,9 +146,9 @@ export function reconcileAssignments(sessions:Sessions,now=Date.now()) {
       }
       const text=`Проверка поручения №${w.task}. Последняя контрольная точка: ${w.checkpoint ?? 'нет'}. Последний итог в своей сессии: событие ${w.result ?? 'отсутствует'}. Сначала сверь фактический результат и журнал. Не повторяй команды, отправки, списания и выпуск. Разрешена только проверка локальных свидетельств. Передай Secretary проверенные факты и следующий безопасный шаг. Если данных нет, укажи, что мешает проверке.`;
       dispatching=true;
-      session.enqueueCheck(text,w.step,id=>{
-        const claim=db.query(`UPDATE assignment_watch SET step=?,failures=0,attempts=attempts+1,phase='open',due=?
-          WHERE task=? AND step=? AND due<=? AND phase IN ('open','retry','review')`).run(id,now+delays[w.attempts],w.task,w.step,now);
+      session.enqueueCheck(text,w.step,()=>{
+        const claim=db.query(`UPDATE assignment_watch SET failures=0,attempts=attempts+1,phase='open',due=?
+          WHERE task=? AND step=? AND due<=? AND phase IN ('open','retry','review')`).run(now+delays[w.attempts],w.task,w.step,now);
         if(!claim.changes) throw Error('Проверка уже назначена');
       });
     } catch (error) {

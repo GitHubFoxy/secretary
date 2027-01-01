@@ -4985,3 +4985,44 @@ test('Сверка поручения не снимает паузу Owner и н
   reconcileAssignments(sessions,Date.now()+180000);
   expect(calls).toHaveLength(1);
 });
+
+test('Сверка поручения при паузе после постановки не запускает обычный ход и не переживает откат как команда',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  calls[0].answer('NO_REPLY');
+  await tick();
+  reconcileAssignments(sessions,Date.now()+65000);
+  await tick();
+  expect(calls[1].options.assignmentCheck).toBe(true);
+  expect(db.query("SELECT json_extract(images,'$.isolated') FROM pending_messages WHERE session_id=?").values(worker.id)).toEqual([[1]]);
+  assignmentDecision(db,'Приостановить поручение №'+step);
+  expect(()=>calls[1].start()).toThrow('Продолжение приостановлено');
+  calls[1].end(false);
+  await tick();
+  const restored=setup(db);
+  restored.sessions.resumePending();
+  await tick();
+  expect(restored.calls).toHaveLength(0);
+});
+
+test('Сверка поручения переносит оставшиеся расписания за новым шагом и уважает отмену',async()=>{
+  const {db,sessions,worker,calls,step}=await delegatedWatch();
+  const api=dispatcherFor(sessions,worker.id,{},{reauthorize() {}});
+  const due=Date.now()+120000;
+  for (const n of [1,2]) await api.execute('schedule_add',{at:new Date(due).toISOString(),message:'Сверка '+n});
+  sessions.schedules.tick(due);
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[2]]);
+  calls[0].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due);
+  await tick();
+  expect(calls).toHaveLength(2);
+  calls[1].start();
+  assignmentDecision(db,'Отменить поручение №'+step);
+  expect(db.query('SELECT count(*) FROM schedules').values()).toEqual([[0]]);
+  calls[1].answer('NO_REPLY');
+  await tick();
+  sessions.schedules.tick(due+1);
+  reconcileAssignments(sessions,due+600000);
+  await tick();
+  expect(calls).toHaveLength(2);
+});

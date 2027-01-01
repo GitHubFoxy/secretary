@@ -96,6 +96,7 @@ export class Schedules {
       if (row.continuation && this.db.query(`SELECT 1 FROM assignment_watch WHERE step=?
         AND phase IN ('paused','waiting','cancelled','blocked')`).get(row.continuation)) continue;
       const session = this.sessions.get(row.session_id);
+      if (row.continuation && (session.busy || session.queue.length)) continue;
       if (session.revoked) {
         this.disable(row.session_id);
         continue;
