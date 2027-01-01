@@ -148,11 +148,14 @@ export async function publishUnread(db: Database, event: {type: 'secretary_reply
 // A final event alone is not proof that the harness accepted and completed the turn.
 export function restoreReplies(db: Database) {
   db.exec(`CREATE TABLE IF NOT EXISTS owner_reply_outbox (
-    id TEXT PRIMARY KEY, running INTEGER, text TEXT, cursor INTEGER UNIQUE, CHECK ((text IS NULL) != (cursor IS NULL))
+    id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, running INTEGER, text TEXT, cursor INTEGER UNIQUE, CHECK ((text IS NULL) != (cursor IS NULL))
   );
   CREATE INDEX IF NOT EXISTS owner_reply_running ON owner_reply_outbox(running);
   CREATE TABLE IF NOT EXISTS owner_reply_intents (
-    id TEXT PRIMARY KEY, running INTEGER, text TEXT NOT NULL
+    id TEXT PRIMARY KEY, seq INTEGER NOT NULL UNIQUE, running INTEGER, text TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS owner_reply_retry (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), deadline INTEGER NOT NULL, delay INTEGER NOT NULL
   );
   CREATE TRIGGER IF NOT EXISTS forget_owner_reply AFTER DELETE ON events BEGIN
     DELETE FROM owner_reply_outbox WHERE cursor=OLD.rowid;

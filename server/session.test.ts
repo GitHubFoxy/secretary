@@ -4766,7 +4766,9 @@ for (const restart of [false,true]) test('Явный ответ восстана
       db.close();
       ({db,sessions,calls}=setup(openDatabase(file)));
       sessions.resumePending();
-      await tick();
+      const retry=db.query('SELECT deadline FROM owner_reply_retry').get() as {deadline:number}|null;
+      if(retry && Date.now()<retry.deadline) expect(replies(db,0).items).toHaveLength(0);
+      await Bun.sleep(650);
       expect(calls).toHaveLength(0);
     } else {
       await Bun.sleep(650);
@@ -4798,7 +4800,9 @@ test('Сбой первой записи, второй ответ и поздн�
   db.exec("CREATE TRIGGER broken BEFORE INSERT ON owner_reply_outbox BEGIN SELECT RAISE(FAIL,'disk'); END");
   expect(main.replyToUser('Готово').delivered).toBeFalse();
   db.exec('DROP TRIGGER broken');
+  db.exec("CREATE TRIGGER broken BEFORE INSERT ON owner_reply_intents BEGIN SELECT RAISE(FAIL,'disk'); END");
   expect(main.replyToUser('Подробности').delivered).toBeFalse();
+  db.exec('DROP TRIGGER broken');
   expect(replies(db,0).items).toHaveLength(0);
   await Bun.sleep(650);
   expect(replies(db,0).items.map(m=>m.text)).toEqual(['Готово','Подробности']);
