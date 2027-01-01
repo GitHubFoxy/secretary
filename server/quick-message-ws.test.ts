@@ -192,9 +192,14 @@ test('WS androidTrustScope привязан к авторизации и клю�
     const scope = hello.androidTrustScope;
     expect(hello.androidTurnRevocation).toBe(true);
     expect(scope).toMatch(/^[0-9a-f]{64}$/);
-    const pcScope = (await pc.next(e=>e.type==='hello')).androidTrustScope;
+    expect(hello.failureProfile).toMatch(/^[0-9a-f]{64}$/);
+    expect(hello.failureProfile).not.toBe(scope);
+    const {androidTrustScope:pcScope, failureProfile:pcProfile} = await pc.next(e=>e.type==='hello');
+    expect(pcProfile).not.toBe(hello.failureProfile);
     expect(pcScope).not.toBe(scope);
-    expect((await (await app.connect()).next(e=>e.type==='hello')).androidTrustScope).toBe(scope);
+    expect(await (await app.connect()).next(e=>e.type==='hello')).toMatchObject({
+      androidTrustScope:scope, failureProfile:hello.failureProfile,
+    });
     const status = async (remote:boolean) => {
       pc.send({type:'androidTrustedStatus',requestId:'status'});
       expect(await pc.next(e=>e.requestId==='status')).toEqual({type:'reply',requestId:'status',remote,...(remote && {registration:expect.any(String)})});
