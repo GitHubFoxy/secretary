@@ -40,7 +40,7 @@ window.fetch = async (url, options) => {
   if (url === '/settings/memory?name=' + file) return { ok: true, json: async () => ({ text, version: 'v3' }) };
   return { ok: true, json: async () => ({}) };
 };
-mount(ProfileScreen, { context: new Map([['hostFetch', window.fetch]]), target: document.body, props: { request } });
+mount(ProfileScreen, { context: new Map([['hostFetch', window.fetch]]), target: document.body, props: { request, connected:true } });
 
 function check(ok, message) {
   if (!ok) throw Error(message);

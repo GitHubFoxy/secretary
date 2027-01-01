@@ -91,7 +91,7 @@
 </script>
 
 {#if markdown}
-  <MemoryEditor bind:dirty={fileDirty} onback={() => markdown = false} oncopy={edit} destination={data && destination} />
+  <MemoryEditor {connected} bind:dirty={fileDirty} onback={() => markdown = false} oncopy={edit} destination={data && destination} />
 {:else}
   <div class="flex h-dvh flex-col bg-neutral-950 text-sm text-neutral-200">
     <header class="flex items-center gap-2 border-b border-neutral-900 px-2 py-2">
