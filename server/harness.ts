@@ -103,6 +103,7 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
   const decoder = new TextDecoder();
   const stderr = (async () => { for await (const chunk of child.stderr) { if (ephemeralFrames) continue; process.stderr.write(chunk); stderrTail = (stderrTail + decoder.decode(chunk, { stream: true })).slice(-2000); } })();
   let closed = false;
+  let closing: Promise<void> | undefined;
   let deadline: Timer | undefined;
   // After the harness exits its process group lives on while any tool it started does, and Linux does not reuse
   // a pid that is still a process group id, so the group kill below still reaches leftovers and nothing else.
@@ -114,6 +115,20 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
     }
     child.kill('SIGKILL');
   };
+  async function shutdown(graceful: boolean) {
+    clearTimeout(deadline);
+    if (graceful && child.exitCode === null && child.signalCode === null) {
+      // On Windows a forced stop can also terminate GUI processes launched by the CLI.
+      const timeout = setTimeout(kill, 1500);
+      try {
+        try { await child.stdin.end(); }
+        catch { kill(); }
+        await child.exited;
+      } finally { clearTimeout(timeout); }
+    } else kill();
+    closed = true;
+    if (await cleanup) throw new WorkerPressure('OOM');
+  }
   onAbort(stop, kill);
   onAbort(interrupt, () => { deadline = setTimeout(kill, harnessTiming.interruptDeadlineMs); });
   return {
@@ -124,11 +139,9 @@ export function spawnHarness(args: string[], cwd: string, { interrupt, stop, tod
       await child.exited; await Promise.race([stderr, Bun.sleep(200)]);
       return new Error(`${name} завершился с кодом ${child.exitCode}${stderrTail.trim() ? `: ${stderrTail.trim()}` : ''}`);
     },
-    async close() {
-      clearTimeout(deadline);
-      kill();
-      closed = true;
-      if (await cleanup) throw new WorkerPressure('OOM');
+    close(graceful = false) {
+      // EOF may itself trigger onEof -> close. Share one shutdown and keep stop immediate.
+      return closing ??= shutdown(graceful);
     },
   };
 }

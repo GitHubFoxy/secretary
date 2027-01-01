@@ -160,6 +160,8 @@ async function roundtrip(home: string) {
         assert.deepEqual(events, ['dispatch', 'codex-thread', 'accepted', 'ANSWER ' + text]);
       }
       await deliver('first');
+      assert.equal(readFileSync(join(folder,'eof.log'),'utf8'), 'closed\n', 'Expected EOF after completed turn');
+      console.log({ completedTurnClosedStdin: true });
       console.log({ delivered: true, duplicateAgentRejected: true });
 
       const previous = hello;
@@ -202,6 +204,16 @@ async function roundtrip(home: string) {
 }
 
 async function checkStop(home: string) {
+  const stubborn = spawnHarness([process.execPath, '-e', 'setInterval(()=>{},1000)'], home, {
+    stop: new AbortController().signal, interrupt: new AbortController().signal,
+  });
+  const fallback = setTimeout(() => stubborn.child.kill(), 6000);
+  try {
+    const started = Date.now();
+    await stubborn.close(true);
+    assert(Date.now() - started < 5500, 'CLI ignored EOF and was not stopped');
+    assert(stubborn.child.exitCode !== null || stubborn.child.signalCode !== null);
+  } finally { clearTimeout(fallback); }
   // Independent of the Host handshake. The grandchild expires even if stop misses it.
   const stop = new AbortController();
   await Bun.write(join(home, 'tool.js'), `
