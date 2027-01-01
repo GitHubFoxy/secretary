@@ -430,7 +430,9 @@ test('VM привязана к родителю, спит без потери м
   expect(await turn).toBe(true);
   nodes.configureVM(id,false);
   send({type:'vmStatus',state:'error',error:'stop failed'});
-  expect(nodes.list()[1]).toMatchObject({vmState:'error',vmError:'stop failed'});
+  send({type:'vmStatus',state:'running'});
+  expect(nodes.list()[1]).toMatchObject({online:false,vmState:'stopping',vmError:'stop failed'});
+  expect(()=>nodes.configureVM(id,true)).toThrow('отключения');
   nodes.configureVM(id,false);
   send({type:'vmStatus',state:'stopped'});
   expect(nodes.list()[1].vmState).toBe('stopping');
@@ -441,4 +443,55 @@ test('VM привязана к родителю, спит без потери м
   nodes.revoke(id);
   expect(nodes.list()).toHaveLength(0);
   db.close();
+});
+
+test('разрыв до disabled: после переподключения и перезапуска Host повторяет отключение и блокирует VM', async()=>{
+  const {db,add,nodes}=fixture();
+  const {id}=await add('Mac');
+  const guest=id+'/vm';
+  const connect=(host:Nodes)=>{
+    const frames:any[]=[];
+    const socket={send(data:string){frames.push(JSON.parse(data));return data.length},close(){}};
+    const send=(state:string)=>host.receive(id,socket,JSON.stringify({type:'vmStatus',state}));
+    host.connect(id,socket);
+    host.receive(id,socket,JSON.stringify({type:'hello',platform:'darwin',home:'/Users/me',harnesses:['codex'],backgroundVM:true}));
+    return {frames,send,close:()=>host.disconnect(id,socket)};
+  };
+  const initial=connect(nodes);
+  nodes.configureVM(id,true);
+  initial.send('running');
+  nodes.configureVM(id,false);
+  initial.send('stopped');
+  initial.close();
+
+  for (const restart of [false,true]) {
+    const host=restart ? new Nodes(db,()=>{}) : nodes;
+    expect(host.list()[1]).toMatchObject({id:guest,vmState:'stopping',online:false});
+    const link=connect(host);
+    try {
+      expect(link.frames).toEqual([{type:'ready',backgroundVM:false},{type:'configureVM',enabled:false}]);
+      initial.send('disabled');
+      for (const state of ['running','stopped']) {
+        link.send(state);
+        expect(host.list()[1]).toMatchObject({vmState:'stopping',online:false});
+      }
+      expect(host.list()[0]).toMatchObject({online:true,vmState:'stopping'});
+      expect(()=>host.configureVM(id,true)).toThrow('отключения');
+      await expect(host.prepareFolder(guest,'/workspace')).rejects.toThrow();
+      await expect(host.turn(guest,9,'codex')({
+        folder:'/workspace',model:'test',reasoning:null,resumeId:null,
+        interrupt:new AbortController().signal,stop:new AbortController().signal,
+        onAccepted(){},onDispatching(){},onSessionId(){},onEvent(){}
+      },'ps',[])).rejects.toThrow('недоступны');
+      expect(link.frames.some(frame=>frame.type==='start')).toBe(false);
+      if (restart) link.send('disabled');
+    } finally { link.close(); }
+  }
+  const restored=new Nodes(db,()=>{});
+  const final=connect(restored);
+  try {
+    expect(final.frames).toEqual([{type:'ready',backgroundVM:false}]);
+    expect(restored.list()).toHaveLength(1);
+    expect(restored.list()[0].vmState).toBe('available');
+  } finally { final.close(); db.close(); }
 });

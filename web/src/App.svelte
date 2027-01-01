@@ -24,7 +24,7 @@
   import QueuePanel from './components/QueuePanel.svelte';
   import { splitQueue, shouldShowActivity, shouldShowSendNow } from './pending-message.js';
   import { keyboardInset } from './viewport.js';
-  import { machineLabel } from './nodes.js';
+  import { isVMDisabling, machineLabel } from './nodes.js';
   import WorkingSheet from './components/WorkingSheet.svelte';
   import { workingAgents } from './top-bar-status.js';
   import TopBar from './components/TopBar.svelte';
@@ -1415,7 +1415,8 @@
   $: canAttach = !remote || (current.harness === 'codex' && !node?.parentNodeId);
   $: node = nodes.find(n => n.id === current?.node_id);
   $: machine = remote ? machineLabel(current.node_id, nodes, connected && nodesReady, revoked) : '';
-  $: readOnly = remote && (!nodesReady || !node);
+  $: disablingVM = isVMDisabling(node);
+  $: readOnly = remote && (!nodesReady || !node || disablingVM);
   $: lostAccess = remote && revoked.some(n => n.id === current.node_id);
   $: ready = connected && nodesReady && node?.online && node.harnesses.includes(current.harness);
   $: callSession = sessions.find(s => s.secretary);
@@ -1606,6 +1607,8 @@
           <p class="mt-1 text-amber-300">Этот тред доступен только для чтения. Задания из очереди не будут запущены.</p>
         {:else if remote && connected && nodesReady && !node}
           <p class="mt-1 text-amber-300">Машина недоступна. Отправка отключена.</p>
+        {:else if remote && connected && nodesReady && disablingVM}
+          <p class="mt-1 text-amber-300">Новые задания не запускаются. {node.vmError ? 'Повторите отключение в разделе «Машины».' : 'Ждём подтверждения отключения фоновой машины.'}</p>
         {:else if remote && connected && nodesReady && node.parentNodeId && node.vmState === 'error'}
           <p class="mt-1 text-amber-300">Повторите запуск фоновой машины в разделе «Машины».</p>
         {:else if remote && connected && nodesReady && !node.online}
@@ -1714,7 +1717,7 @@
           {/each}
           {#if !clean && !waitingForMode && pending.waiting.length}
             {#key selected}
-              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && !readOnly} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
+              <QueuePanel offer={current?.switchOffer} {queueErrors} items={pending.waiting} canCancel={remote && nodesReady && !!node} offline={remote && !ready} oncancelQueued={id => command({type:'cancelQueued', id:selected, messageId:id})} {connected} {keyboard} onsendQueued={sendQueued} />
             {/key}
           {/if}
           {#if memoryDraft}

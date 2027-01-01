@@ -73,6 +73,8 @@ export class Nodes {
     if (!db.query("SELECT 1 FROM pragma_table_info('nodes') WHERE name='revoked_name'").get())
       db.exec('ALTER TABLE nodes ADD COLUMN revoked_name TEXT');
     db.exec("CREATE TABLE IF NOT EXISTS background_vms(parent TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL)");
+    if (!db.query("SELECT 1 FROM pragma_table_info('background_vms') WHERE name='disabling'").get())
+      db.exec('ALTER TABLE background_vms ADD COLUMN disabling INTEGER NOT NULL DEFAULT 0');
   }
 
   revoked() {
@@ -81,11 +83,11 @@ export class Nodes {
 
   list() {
     const rows = this.db.query('SELECT id,name,platform,home,harnesses FROM nodes WHERE token_hash IS NOT NULL ORDER BY name').all() as Machine[];
-    const vms = this.db.query('SELECT * FROM background_vms').all() as {parent:string,name:string}[];
+    const vms = this.db.query('SELECT * FROM background_vms').all() as {parent:string,name:string,disabling:number}[];
     return rows.flatMap(row => {
       const link = this.links.get(row.id);
       const vm = vms.find(v=>v.parent===row.id);
-      const vmState = link?.vmState;
+      const vmState = vm?.disabling ? 'stopping' : link?.vmState;
       const status = vmState ? {vmState, ...(link?.vmError ? {vmError:link.vmError} : {})} : {};
       const parent = {...row, ...status, harnesses:JSON.parse(row.harnesses) as string[], online:!!link?.ready};
       if (!vm) return [parent];
@@ -98,15 +100,19 @@ export class Nodes {
     const link=this.links.get(id);
     const parent=this.list().find(n=>n.id===id);
     if (!link?.ready || !link.vmState || !parent) throw Error('Подключите совместимую Node с Codex');
-    if (['starting','checking','stopping'].includes(link.vmState) || [...link.active.values()].some(t=>t.vm)) throw Error('Дождитесь завершения задач фоновой машины');
+    if (link.vmState==='stopping' && (enabled || !link.vmError)) throw Error('Ждём подтверждения отключения фоновой машины');
+    if (['starting','checking'].includes(link.vmState) || [...link.active.values()].some(t=>t.vm)) throw Error('Дождитесь завершения задач фоновой машины');
     const name=parent.name+' VM';
     if (enabled && (this.list().some(n=>n.id!==id+'/vm' && n.name.toLowerCase()===name.toLowerCase()) ||
       [...this.codes.values()].some(c=>c.expiresAt>Date.now() && c.name.toLowerCase()===name.toLowerCase())))
       throw Error('Имя фоновой машины занято');
     if (enabled) {
       if (!['available','error'].includes(link.vmState)) throw Error('Фоновая работа уже включена');
-      this.db.query('INSERT INTO background_vms VALUES(?,?) ON CONFLICT(parent) DO NOTHING').run(id,name);
-    } else if (link.vmState==='available') return;
+      this.db.query('INSERT INTO background_vms(parent,name) VALUES(?,?) ON CONFLICT(parent) DO NOTHING').run(id,name);
+    } else {
+      if (link.vmState==='available') return;
+      this.db.query('UPDATE background_vms SET disabling=1 WHERE parent=?').run(id);
+    }
     link.vmState=enabled?'starting':'stopping';
     link.vmError=undefined;
     this.write(link,{type:'configureVM',enabled});
@@ -231,20 +237,27 @@ export class Nodes {
         link.codexImages=msg.codexImages===true;
         link.ready=true;
         const vm=msg.backgroundVM===true && msg.harnesses.includes('codex');
-        const enabled=vm && !!this.db.query('SELECT 1 FROM background_vms WHERE parent=?').get(id);
-        if (vm) link.vmState=enabled?'checking':'available';
-        this.write(link,{type:'ready',...(vm?{backgroundVM:enabled}:{})});
+        if (vm) {
+          const guest=this.db.query('SELECT disabling FROM background_vms WHERE parent=?').get(id) as {disabling:number}|null;
+          link.vmState=guest?.disabling?'stopping':guest?'checking':'available';
+        }
+        this.write(link,{type:'ready',...(vm?{backgroundVM:link.vmState==='checking'}:{})});
+        // ready запрещает запуски, но только configureVM запрашивает остановку и disabled.
+        if (link.vmState==='stopping') this.write(link,{type:'configureVM',enabled:false});
         this.changed(id);
         return;
       }
       if (msg.type==='vmStatus' && link.vmState) {
         if (link.vmState==='available') return;
-        if (link.vmState==='stopping' && msg.state!=='error') {
+        if (link.vmState==='stopping') {
           if (msg.state==='disabled') {
             this.db.query('DELETE FROM background_vms WHERE parent=?').run(id);
             link.vmState='available';
-            this.changed();
-          }
+            link.vmError=undefined;
+          } else if (msg.state==='error') {
+            link.vmError=typeof msg.error==='string' && msg.error ? msg.error.slice(0,400) : 'Не удалось отключить фоновую машину';
+          } else return;
+          this.changed();
           return;
         }
         if (!['starting','running','stopped','error'].includes(msg.state)) return this.close(link);
