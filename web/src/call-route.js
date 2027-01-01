@@ -1,3 +1,4 @@
+import { chatProvider, isChat } from '../../server/call-model.js';
 import { storageKey } from './host-storage.js';
 import { ordered } from './components/call-order.js';
 
@@ -73,10 +74,6 @@ export function supportsRoute({direct, cascade}, id, voice) {
 export const providers = {livekit:'LiveKit Inference', groq:'Groq', openai:'OpenAI API', host:'Host', vercel:'Vercel', pag:'PAG'};
 const accountPrefix = /^voice-(livekit|groq|openai)\/[a-f0-9-]{36}\//i;
 
-export function isChat(id) {
-  return typeof id === 'string' && (id === 'secretary-local' || id.startsWith('secretary-chat/'));
-}
-
 export function selectRoute(route, id, voice) {
   const previous = route.id && {id:route.id,voice:route.voice};
   const direct = typeof route.id === 'string' ? previous : route.other;
@@ -87,7 +84,7 @@ export function selectRoute(route, id, voice) {
 }
 
 export function billingSource(id) {
-  if (isChat(id)) id = id.replace(/^secretary-chat\//, '');
+  id = chatProvider(id) ?? id;
   if (id?.startsWith?.('voice-pag/')) return 'pag';
   if (vercelNames.has(id)) return 'vercel';
   return accountPrefix.exec(id)?.[1].toLowerCase() ?? 'host';

@@ -1,6 +1,6 @@
 import type {Decision} from './live-bridge';
 import type {Submit} from './call-conversation';
-import {sensitive} from './voice-context';
+import {sensitive} from './sensitive-text';
 
 type Offer = {turn:string;token:string;action:'handoff'|'speak';text:string;accept:()=>void;reject:()=>void};
 

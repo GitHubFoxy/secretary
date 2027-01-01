@@ -2,7 +2,7 @@ import { preference, sameFact } from './preference';
 import type { FactAccess } from './fact-access';
 import type { Memory } from './memory';
 import { salutation } from './voice-command';
-import { sensitive } from './voice-context';
+import { sensitive } from './sensitive-text';
 
 export type Peer = (message:object)=>void;
 type Previous = {text:string; callId?:string; until:number; epoch:number};

@@ -1,4 +1,4 @@
-import { cancelledPhotoRetry } from './message-receipt';
+import { cancelledPhotoRetry } from './message-receipts';
 import { SECRETARY_ID } from './session-id';
 import { publicHeading } from './public-progress.js';
 import { reportPattern } from './report';

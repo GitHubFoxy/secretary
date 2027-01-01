@@ -1,3 +1,4 @@
+import { isCallFolder } from './call-tasks';
 import { jobTools } from './jobs';
 import { proposalTool } from './summary-proposal';
 import { AndroidActions, androidSchema } from './android';
@@ -9,8 +10,10 @@ import { createApp, deleteApp, getApp, listApps, publishHtml, setAppPinned, upda
 import { storeFile } from './files';
 import { modelDetails } from './models';
 import { deliveryGuide, specialistModel } from './persona';
-import { type DeliveryMode, isInternal, isSpecialist, SECRETARY_ID } from './session';
-import { SessionCreationRejected, type Sessions } from './sessions';
+import { isInternal, isSpecialist, SECRETARY_ID } from './session-id';
+import type { DeliveryMode } from './queue';
+import { SessionCreationRejected } from './session-creation';
+import type { Sessions } from './sessions';
 import { checkChild, checkCreator } from './mcp-creation';
 import { createWorktree } from './worktree';
 import type { Sudo } from './sudo';
@@ -565,8 +568,9 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
   function definitions(discovery=false) {
     if (pilot()) return [];
     const caller = sessions.get(callerId).info;
-    const lead = sessions.isGroupLead(caller);
-    if (!isSecretary && !isSpecialist(caller) && !lead && !sessions.recallWorker(caller)) throw new Error('Нет доступа к MCP');
+    const role = sessions.mcpRole(caller);
+    if (!role) throw new Error('Нет доступа к MCP');
+    const lead = role === 'lead';
     const nodeId = caller.node_id;
     const nodes = sessions.nodes;
     const harnesses = nodeId !== null ? nodes.find(n => n.id === nodeId)?.harnesses ?? [caller.harness]
@@ -575,8 +579,8 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     const tools = toolDefinitions(isSecretary, harnesses, !!secretary.replyToken, !!cameraFrame, nodeId, transport === 'internal', lead, textControl ? android.textSchema : undefined);
     if (transport !== 'internal' && isSecretary && secretary.frameToken)
       return textControl ? tools.filter(tool => tool.name === 'android_action') : [];
-    if (transport !== 'internal' && nodeId === null && !lead && !sessions.recallWorker(caller) &&
-        (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !caller.folder.startsWith(secretary.info.folder + '/call-'))) {
+    if (transport !== 'internal' && nodeId === null && !lead && role !== 'recall' &&
+        (isSecretary ? !sessions.voiceMcp : !isInternal(caller) && !isCallFolder(caller.folder, secretary.info.folder))) {
       for (const tool of jobTools) tools.push({ ...tool, call: async ({resolveTarget}: ToolContext, args: Record<string,unknown>) => {
         transport.reauthorize();
         return sessions.jobs.request(sessions.get(callerId), tool.name, args, resolveTarget);
@@ -601,7 +605,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
       inputSchema: { type: 'object', properties: {}, required: [] },
       call: async () => ({ active: true }),
     });
-    if (sessions.recallWorker(caller)) return tools.filter(tool => tool.name === 'recall');
+    if (role === 'recall') return tools.filter(tool => tool.name === 'recall');
     if (lead) return tools.filter(tool => remoteTools.has(String(tool.name)) || tool.name === 'recall' || tool.name === 'change_model');
 
     if(transport!=='internal' && isSecretary && (secretary.callSource?.speechTarget?.localReply || (discovery && secretary.localCallDiscovery)))
@@ -623,7 +627,7 @@ export function dispatcherFor(sessions: Sessions, callerId: number, {
     // CallTasks creates private sessions under the Secretary folder, also on custom Hosts.
     const voiceSchedule = name.startsWith('schedule_') && (transport === 'internal' || !!secretary.callSource);
     const allowed = isSecretary ? sessions.list()
-      .filter(s => s.id === SECRETARY_ID || ((!voiceSchedule || !s.hidden) && isSpecialist(s) && !s.internal && !s.folder.startsWith(folder + '/call-')))
+      .filter(s => s.id === SECRETARY_ID || ((!voiceSchedule || !s.hidden) && isSpecialist(s) && !s.internal && !isCallFolder(s.folder, folder)))
       .map(s => s.id) : [callerId, SECRETARY_ID];
 
     function resolveTarget(id: unknown, allowSelf = false) {

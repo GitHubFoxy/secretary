@@ -1,7 +1,7 @@
 import type {CallHandoff} from './call-handoff';
 import {handoffPrompt,incomplete,VoiceRequest,assignment, declined, salutation, ordinaryAssignment} from './voice-command';
 import { asksDelivery } from './voice-tools';
-import { sensitive } from './voice-context';
+import { sensitive } from './sensitive-text';
 import type { LiveChat } from './live-chat';
 import { SECRETARY_ID } from './session-id';
 import { DIALOGUE_PROMPT } from './persona';

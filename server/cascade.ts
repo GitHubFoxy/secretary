@@ -1,7 +1,8 @@
 import type {CallHandoff} from './call-handoff';
 import {ownerShortcut} from './owner-shortcuts';
 import {memoryRequest} from './owner-memory';
-import {localModel,type Submit} from './call-conversation';
+import {localModel} from './call-model.js';
+import type {Submit} from './call-conversation';
 import { VoiceRequest, assignment, salutation, handoffPrompt, ordinaryAssignment } from './voice-command';
 import { asrLimitBytes, asrLimitMs } from './cloud-pcm';
 import type { VoiceTools } from './voice-tools';
@@ -9,7 +10,7 @@ import { LiveBridge, spokenReport, taskLabel, type Decision } from './live-bridg
 import type { LiveTasks } from './live-tasks';
 import type { LiveChat } from './live-chat';
 import { DIALOGUE_PROMPT, SPOKEN_STYLE } from './persona';
-import { sensitive } from './voice-context';
+import { sensitive } from './sensitive-text';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 

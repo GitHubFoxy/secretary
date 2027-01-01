@@ -2,10 +2,18 @@ import { taskOutcome, type TaskOutcome } from './task-outcome';
 import { mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import { specialistModel } from './persona';
-import { SECRETARY_ID, type Session } from './session';
-import type { NewSession, Sessions } from './sessions';
+import { SECRETARY_ID } from './session-id';
+import type { Session } from './session';
+import type { NewSession } from './session-creation';
+import type { Sessions } from './sessions';
 import type { Message } from './queue';
 import { reportText, visibleAnswer } from './chat';
+
+const taskPrefix = 'call-';
+
+export function isCallFolder(folder: string, root: string) {
+  return folder.startsWith(root + '/' + taskPrefix);
+}
 
 type Task = {
   session: Session;
@@ -81,7 +89,7 @@ export class CallTasks {
       if (parent.callSource !== source) throw new Error('Голосовой ход завершён');
       const concurrent = replay();
       if (concurrent) return concurrent;
-      const session = this.insert({harness, model, reasoning, folder:mkdtempSync(join(root, 'call-')), name:'Поручение из звонка', parentId:SECRETARY_ID});
+      const session = this.insert({harness, model, reasoning, folder:mkdtempSync(join(root, taskPrefix)), name:'Поручение из звонка', parentId:SECRETARY_ID});
       task = {session, signal, revision:crypto.randomUUID(), cancelled:false};
       this.tasks.set(session, task);
       signal.addEventListener('abort', () => this.tasks.delete(session), {once:true});

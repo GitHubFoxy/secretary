@@ -19,11 +19,10 @@ import type { ReportOutbox } from './report-outbox';
 import { VoiceContext } from './voice-context';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
-import { SECRETARY_ID } from './session-id';
+import { SECRETARY_ID, isInternal, isSpecialist, type SessionRow } from './session-id';
 import type { FactAccess } from './fact-access';
 import type { Database } from 'bun:sqlite';
-import { type Creation, prepareReceipt, forgetReceipts, receivedQueueId } from './message-receipts';
-import { messageDigest } from './message-receipt';
+import { type Creation, messageDigest, prepareReceipt, forgetReceipts, receivedQueueId } from './message-receipts';
 import { visiblePreview, visibleAnswer, ownerReplyText, classifyAnswer, chatTranscript, friendlyErrorMessage, usageLimit } from './chat';
 import { outsideSummaryPilot } from './search';
 import { editArtifact } from './artifacts';
@@ -33,25 +32,11 @@ import { nodeImages, validateImages } from './images';
 import { filePath, validateFiles, type FileAttachment } from './files';
 import type { Image } from './images';
 import { TurnInbox } from './turn-inbox';
-export type { DeliveryMode } from './queue';
 import { MessageQueue, ReportRoute, reportRoute, type DeliveryMode, type Message, type Selection } from './queue';
 
-export type SessionRow = { id: number; node_id: string | null; parent_id: number | null; harness: string; model: string; folder: string; branch: string | null; harness_session_id: string | null; status: string; name: string | null; reasoning: string | null; hidden: number; group_lead?: number; orphaned_worker?: number };
 type Pilot = SummaryPilot & { procedure?: ProcedureTurn };
 export type Status = 'idle' | 'running' | 'interrupted' | 'stopped';
 export type TurnContext = Pick<TurnOptions, 'mcpUrl' | 'mcpToken' | 'systemPrompt' | 'mcpRoot' | 'mcpRole' | 'experimentalMode'>;
-
-export { SECRETARY_ID };
-
-// The main Secretary Agent session and sessions inside its folder belong to Secretary itself, not to the owner's list.
-export function isInternal(row: Pick<SessionRow, 'id' | 'folder'>) {
-  return row.id === SECRETARY_ID || row.folder.split('/').includes('.secretary');
-}
-
-// Level-1 Specialist: direct child of Secretary Agent or a top-level session created by the Owner.
-export function isSpecialist(row: Pick<SessionRow, 'id' | 'parent_id' | 'orphaned_worker'>) {
-  return row.id !== SECRETARY_ID && !row.orphaned_worker && (row.parent_id === null || row.parent_id === SECRETARY_ID);
-}
 
 function repeatedIntro(turn: ActiveTurn, text: string) {
   return turn.delegationIntro && (turn.delegationIntro === text.trim() || /^(?:уже )?передал[.!]?$/iu.test(text.trim()));
@@ -519,7 +504,7 @@ export class Session {
 
   get nextModel() {
     const row = this.db.query('SELECT settings FROM model_changes WHERE session_id=? AND pending=1').get(this.id) as {settings:string} | null;
-    return row && JSON.parse(row.settings) as import('./sessions').SessionSettings;
+    return row && JSON.parse(row.settings) as import('./session-creation').SessionSettings;
   }
 
   applyNextModel() {

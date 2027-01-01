@@ -1,7 +1,7 @@
 import { creationReserved, messageIdUsed, receivedQueueId } from './message-receipts';
 import { createHash } from 'node:crypto';
 import type { Database } from 'bun:sqlite';
-import { isInternal, isSpecialist, SECRETARY_ID } from './session';
+import { isInternal, isSpecialist, SECRETARY_ID } from './session-id';
 import { hostDenial } from './model-policy';
 import type { Sessions } from './sessions';
 
@@ -11,7 +11,8 @@ export function checkCreator(sessions: Sessions, callerId: number, nodeId: strin
   const caller = sessions.get(callerId);
   caller.requireAccess();
   const row = caller.info;
-  if (row.hidden || row.node_id !== nodeId || (callerId !== SECRETARY_ID && !isSpecialist(row) && !sessions.isGroupLead(row))) {
+  const role = sessions.mcpRole(row);
+  if (row.hidden || row.node_id !== nodeId || !role || role === 'recall') {
     throw new Error('Создание недоступно');
   }
 }

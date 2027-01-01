@@ -1,4 +1,4 @@
-import { sensitive } from './voice-context';
+import { sensitive } from './sensitive-text';
 
 // Treat only a single first-person statement or an unambiguous formatting correction
 // as evidence. Never copy free-form instructions or assistant output into a rule.

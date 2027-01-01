@@ -13,7 +13,7 @@ import { Facts } from './facts';
 import type { Memory } from './memory';
 import { TextVault } from './text-vault';
 import { named, prepareText, type Example } from './text-learning';
-import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session';
+import { isInternal, isSpecialist, SECRETARY_ID, type SessionRow } from './session-id';
 import type { Sessions } from './sessions';
 
 // A Host database belongs to one Owner. Paths and human-readable names are never capabilities.
