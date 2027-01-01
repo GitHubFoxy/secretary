@@ -1,7 +1,7 @@
 <script>
   import MachineSetupHint from './MachineSetupHint.svelte';
   import Icon from './Icon.svelte';
-  import { machineLabel, pairingOrigin } from '../nodes.js';
+  import { changeNode, machineLabel, pairingOrigin } from '../nodes.js';
 
   let { nodes, revoked = [], phone, openPhone, request, onback, connected, onthread } = $props();
   const origin = pairingOrigin(location.origin);
@@ -25,8 +25,8 @@
     busy = true;
     error = '';
     try {
-      if (node) await request({type:'revokeNode', nodeId:node.id});
-      else pairing = await request({type:'pairNode', name:name.trim()});
+      const result = await changeNode(request, node, name);
+      if (!node && connected) pairing = result;
     } catch (e) { error = e.message; }
     finally { busy = false; }
   }
