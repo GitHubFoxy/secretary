@@ -196,3 +196,11 @@ test('возврат в чат не закрепляет серию перед �
     expect(render(true)).toEqual(order);
   }
 });
+
+test('виджет Host остаётся рядом с ответом один раз после загрузки истории', () => {
+  const visual = {kind:'visual',cursor:2,cleanVisible:true,title:'Сравнение',html:'<button>Выбрать</button>'};
+  for (const fields of [{cleanVisible:false},{service:true},{report:true},{system:true},{html:''}])
+    expect(feed([{...visual,...fields}])).toEqual([]);
+  expect(feed([visual,visual,row('agent',{cursor:3})]).map(m=>m.kind)).toEqual(['visual','agent']);
+  expect(feed([visual])[0]).toMatchObject({...visual,key:'1:2'});
+});

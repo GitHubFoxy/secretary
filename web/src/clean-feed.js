@@ -7,6 +7,8 @@ const ownerKinds = new Set(['user', 'uncertain', 'cancelled']);
 export function isCleanMessage(m) {
   if (m.cleanVisible !== true || m.report || m.reportId || m.reportText != null ||
       m.system || m.service || m.progress) return false;
+  if (m.kind === 'visual') return typeof m.title === 'string' && !!m.title.trim() &&
+    typeof m.html === 'string' && !!m.html.trim();
   if (approvals.has(m.kind)) return true;
   if (m.kind === 'error') return Array.isArray(m.clientMessageIds) && m.clientMessageIds.length > 0;
   return (ownerKinds.has(m.kind) || m.kind === 'agent') && !!(m.text || m.files?.length || m.images?.length);
@@ -91,7 +93,9 @@ export function cleanMessages(history, active, local, sessionId, rejected = new 
     const owner = ownerKinds.has(m.kind);
     const key = owner && m.clientMessageId || `${sessionId}:${m.cursor}`;
     if (seen.has(key)) continue;
-    if (approvals.has(m.kind)) {
+    if (m.kind === 'visual') {
+      rows.push({kind:m.kind, key, cursor:m.cursor, title:m.title, html:m.html, cleanVisible:true});
+    } else if (approvals.has(m.kind)) {
       if (m.status || rejected.has(`${m.kind}:${m.id}`)) continue;
       rows.push({...m, key});
     } else if (owner || m.kind === 'agent') {
