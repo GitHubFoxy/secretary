@@ -1,6 +1,8 @@
 <script>
   import Icon from './Icon.svelte';
-  let { unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, ontodo, onnotes, notesCount = 0 } = $props();
+  import { messengerLabels, topBarStatus } from '../top-bar-status.js';
+  let { experimentalMode = false, sessionsReceived = false, unread = 0, title, secretary = false, working = 0, onworking, machine = '', ready = false, status = '', reconnecting = false, connected = false, onmachine, onmenu, onsettings, oncall, calling = false, ontodo, onnotes, notesCount = 0 } = $props();
+  const indicator = $derived(topBarStatus({ secretary, status, connected, experimentalMode, sessionsReceived }));
   const plural = new Intl.PluralRules('ru');
   const agents = {one:'агент', few:'агента', many:'агентов'};
   const showWorking = $derived(secretary && working > 0 && onworking);
@@ -17,13 +19,18 @@
     <div class="flex items-center gap-1 min-[350px]:gap-2">
       <h1 class="truncate text-xs min-[350px]:text-sm font-medium text-neutral-100">{title}</h1>
       {#if !machine}
-        <span role="status" aria-label={connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
+        <span role="status" aria-label={indicator.pulse ? indicator.label : connected ? 'Связь с Host установлена' : 'Нет связи с Host'}
           title={reconnecting ? 'Переподключение…' : undefined}
           class="flex shrink-0 items-center gap-1 whitespace-nowrap {connected ? 'text-neutral-400' : 'text-amber-400'}">
           <span aria-hidden="true" class="signal size-1.5 rounded-full {connected ? 'bg-green-500' : 'bg-amber-400'}"></span>
-          {#if !connected}Нет связи
-          {:else if secretary}На связи
-          {:else}{({idle:'На связи', running:'Работаю…', stopped:'Остановлено', interrupted:'Прервано'})[status] ?? status}{/if}
+          <span class="grid">
+            {#if secretary && experimentalMode}
+              {#each messengerLabels as label}
+                <span aria-hidden="true" class="invisible col-start-1 row-start-1">{label}</span>
+              {/each}
+            {/if}
+            <span class="col-start-1 row-start-1" class:pulse={indicator.pulse}>{indicator.label}</span>
+          </span>
         </span>
       {:else if ready && status === 'running'}
         <span class="shrink-0">Работает</span>
@@ -60,3 +67,13 @@
     <Icon name="more" />
   </button>
 </header>
+
+<style>
+  @media (prefers-reduced-motion: no-preference) {
+    .pulse { animation: working 1.8s ease-in-out infinite; }
+  }
+  @keyframes working {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .45; }
+  }
+</style>
