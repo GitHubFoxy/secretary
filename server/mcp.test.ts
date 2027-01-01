@@ -3577,21 +3577,26 @@ test('Specialist с Host создаёт Worker в VM и продолжает п�
   expect((await callTool(parent.id,'send',{id:result.data.id,message:'ps'})).isError).not.toBe(true);
 });
 
-test('HTTP MCP: пять защищённых отчётов приходят ровно один раз до финала Secretary', async () => {
+for (const busy of [false, true]) test(busy
+  ? 'HTTP MCP: четыре отчёта исходного запроса после ACK нового ввода владельца в том же ходе'
+  : 'HTTP MCP: пять защищённых отчётов приходят ровно один раз до финала Secretary', async () => {
   const {server, sessions, calls, db, callTool} = setup();
   servers.push(server);
   const secretary = sessions.get(1);
   secretary.send('MAIN', [], false, false, undefined, [], crypto.randomUUID(), undefined, false, {});
   calls[0].start();
   const root = secretary.requestSource!;
+  const count = busy ? 4 : 5;
+  const ownerAck = Promise.withResolvers<'accepted'>();
   const live: string[] = [];
   calls[0].options.onSteer!(async (text, dispatch) => {
     dispatch();
     live.push(text);
+    if (busy && text === 'OWNER-PRIVATE') return ownerAck.promise;
     return 'accepted';
   });
   const steps: number[] = [];
-  for (let i = 1; i <= 5; i++) {
+  for (let i = 1; i <= count; i++) {
     const task = {...creationRequest(), name:'S'+i};
     const result = await callTool(1, 'send', task);
     expect(result.isError).toBe(false);
@@ -3601,24 +3606,48 @@ test('HTTP MCP: пять защищённых отчётов приходят р
     expect(db.query('SELECT root,owner FROM assignment_watch WHERE step=?').values(queueId)).toEqual([[root,id]]);
     steps.push(queueId);
   }
-  for (let i = 1; i <= 5; i++) {
+  const leaked: string[] = [];
+  for (const specialist of calls.slice(1)) {
+    specialist.options.onSteer!(async (text, dispatch) => {
+      dispatch();
+      leaked.push(text);
+      return 'accepted';
+    });
+  }
+  const owner = busy ? secretary.send('OWNER-PRIVATE', [], false, false, undefined, [],
+    crypto.randomUUID(), undefined, false, {steer:true}) : root;
+  if (busy) await Bun.sleep(0);
+  for (let i = 1; i <= count; i++) {
     calls[i].answer('RESULT-'+i);
     await Bun.sleep(0);
   }
   const receipts = db.query(`SELECT parent,turn_id,state FROM request_steps
     WHERE session=1 AND kind='report' ORDER BY parent`);
   expect(receipts.values().map(row => row[0])).toEqual(steps);
-  expect(live).toHaveLength(5);
-  live.forEach((text,i) => expect(text).toContain('RESULT-'+(i+1)));
+  if (busy) {
+    ownerAck.resolve('accepted');
+    expect(live).toEqual(['OWNER-PRIVATE']);
+    expect(receipts.values()).toEqual(steps.map(step => [step,null,'queued']));
+    await Bun.sleep(0);
+    expect(db.query("SELECT id,turn_id FROM request_steps WHERE kind='request' AND state='accepted' ORDER BY id").values())
+      .toEqual([[root,root],[owner,root]]);
+  }
+  const reports = live.slice(busy ? 1 : 0);
+  expect(reports).toHaveLength(count);
+  expect(reports.join('')).not.toContain('OWNER-PRIVATE');
+  expect(leaked).toEqual([]);
+  reports.forEach((text,i) => expect(text.match(/RESULT-\d+/g)).toEqual(['RESULT-'+(i+1)]));
   expect(receipts.values()).toEqual(steps.map(step => [step,root,'accepted']));
   expect(db.query(`SELECT w.step FROM assignment_watch w
     JOIN request_steps s ON s.id=w.step AND s.session=w.owner
     WHERE w.root=? AND w.phase='review' AND s.state='reported' ORDER BY w.step`).values(root))
     .toEqual(steps.map(step => [step]));
-  expect(secretary.requestSource).toBe(root);
+  expect(secretary.requestSource).toBe(owner);
   expect(calls[0].options.interrupt.aborted).toBe(false);
   calls[0].answer('DONE');
   await Bun.sleep(0);
-  expect(calls).toHaveLength(6);
+  expect(calls).toHaveLength(count+1);
+  expect(live).toHaveLength(count + Number(busy));
+  expect(secretary.queue.list()).toHaveLength(0);
   expect(receipts.values()).toEqual(steps.map(step => [step,root,'reported']));
 });
