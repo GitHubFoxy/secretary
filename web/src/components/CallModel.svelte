@@ -43,8 +43,14 @@
     onchoose(selectRoute(route,id,nextVoice));
   }
 
+  const savedDirect = useChat => [other, route.alternate].find(item =>
+    typeof item?.id === 'string' && isChat(item.id) === useChat);
+  const savedNative = $derived(savedDirect(false));
+  const replaceNative = $derived(cascade && !compact && direct.length && savedNative &&
+    !supportsRoute(catalog, savedNative.id, savedNative.voice));
+
   function enableDirect(useChat) {
-    const saved = [other,route.alternate].find(item => typeof item?.id === 'string' && isChat(item.id) === useChat);
+    const saved = savedDirect(useChat);
     if (saved && supportsRoute(catalog,saved.id,saved.voice)) return choose(saved.id,saved.voice);
     const item = (useChat ? inputs : direct)[0];
     if (saved && !compact && !confirm('Сохранённый маршрут недоступен. Выбрать ' + callLabel(item) + '? Аудио получит этот сервис. Возможна оплата.')) return;
@@ -100,7 +106,7 @@
 <div class="grid min-w-0 grid-cols-1 gap-1 rounded-2xl bg-neutral-900 p-3 text-left text-sm text-neutral-200 [color-scheme:dark]" class:compact>
   {#if !nativeOnly}
     <div class="grid grid-cols-2 gap-1 rounded-xl bg-black/50 p-1">
-      <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || (!cascade && !chat && !!model)}
+      <button aria-pressed={!!model && !cascade && !chat && available} disabled={disabled || !direct.length || replaceNative || (!cascade && !chat && !!model)}
         onclick={() => enableDirect(false)}>Native</button>
       <button aria-pressed={cascade && available} disabled={disabled || !canCascade || (cascade && available) }
         onclick={() => enableCascade()}>Cascade</button>
@@ -110,7 +116,7 @@
     {#if missing}
       <p>Один из сохранённых маршрутов недоступен. Для замены потребуется подтверждение.</p>
     {/if}
-    {#if cascade && missing && !compact && direct.length}
+    {#if replaceNative}
       {@render selector('Модель Native', 'direct', direct, '')}
     {/if}
     {#if !connected}<p>Нет подключения</p>

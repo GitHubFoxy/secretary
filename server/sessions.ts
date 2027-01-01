@@ -1,4 +1,5 @@
 import { SessionCreationRejected, type NewSession, type SessionSettings } from './session-creation';
+import {prepareWatch} from './assignment-watch';
 import {recordNotice} from './notification-log';
 import { newFolderLimit } from './new-folder';
 import { Jobs } from './jobs';
@@ -174,6 +175,7 @@ export class Sessions {
   }
 
   constructor(readonly db: Database, private options: Options) {
+    prepareWatch(db);
     this.jobs = new Jobs(db, this.all);
     this.switches = new SwitchPolicy(db,options.subscriptions ?? subscriptions([], ''),options.onChange);
     this.creations = new CreationReceipts(db);

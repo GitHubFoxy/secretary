@@ -1,3 +1,4 @@
+import {reconcileAssignments} from './assignment-watch';
 import { prepareFolder } from './new-folder';
 import {memoryRequest} from './owner-memory';
 import { geoResponse } from './geo';
@@ -371,7 +372,11 @@ serveMcp(sessions, { todo, android, onAppsChanged: appsChanged, cameraFrame: cam
 servePreview();
 sessions.resumePending();
 sessions.schedules.tick();
-setInterval(() => sessions.schedules.tick(), 30_000);
+reconcileAssignments(sessions);
+setInterval(() => {
+  sessions.schedules.tick();
+  reconcileAssignments(sessions);
+}, 30_000);
 
 console.log(`Secretary: ${server.url}`);
 

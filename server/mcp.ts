@@ -52,7 +52,7 @@ export function serveMcp(sessions: Sessions, options: Omit<McpOptions,'cameraFra
       const reauthorize = () => {
         if (msg.params?.name === 'android_action' && sessions.get(callerId).jobItem !== turnItem)
           throw Error('Ход изменился');
-        if (['job_start','job_read'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
+        if (['job_start','job_read','assignment_status'].includes(msg.params?.name) && (!turnItem || sessions.get(callerId).jobItem !== turnItem))
           throw Error('Ход изменился');
         if (!authorized() || sessions.get(callerId).info.node_id !== nodeId) throw new Error('Нет доступа к MCP');
         if (isSecretary && secretary.inPilot && (!accepted || accepted !== secretary.acceptedItem))
