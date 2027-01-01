@@ -60,6 +60,20 @@ test('Host после штатного завершения и потери си
       expect(fresh.exitCode).toBe(0);
     }
     await boot(1);
+    if (existsSync(legacy)) {
+      const queued=()=>db.query(`SELECT q.id FROM pending_messages q JOIN request_steps r ON r.id=q.id
+        WHERE r.kind='resume' AND r.state='queued' AND q.in_flight=0`).values();
+      const original=queued();
+      expect(original).toHaveLength(1);
+      await boot(1,legacy);
+      expect(queued()).toEqual(original);
+      await boot(1);
+      expect(queued()).toEqual(original);
+      expect(db.query('SELECT verified FROM release_wait').values()).toEqual([[0]]);
+      const fresh=Bun.spawnSync([process.execPath,join(import.meta.dir,'update-receipt.ts'),ticket,revision],{cwd:home,env});
+      expect(fresh.exitCode).toBe(0);
+      console.log('101ac6c8 rollback after enqueue: same pending ID, fresh receipt required');
+    }
     await boot(1);
   } finally { db.close(); rmSync(home,{recursive:true,force:true}); }
 },30000);
