@@ -32,7 +32,7 @@ export class VoiceContext {
     }
     for (const row of eventRows(this.db, SECRETARY_ID, { order: 'desc' })) {
       const event = parseEventRow(row);
-      if (event.liveTranscript === true || event.summaryPilot) continue;
+      if (event.liveTranscript === true || event.summaryPilot || event.knowledge) continue;
       if (event.type === 'context_reset') return;
       if (event.hidden || event.system || event.type === 'system' || event.message?.role === 'system') continue;
       yield {event, message:chatMessage(event)};

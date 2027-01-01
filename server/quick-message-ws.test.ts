@@ -217,6 +217,26 @@ test('WS androidTrustScope привязан к авторизации и клю�
   } finally { await app.stop(); }
 });
 
+test('Отозванный WS исключён из рассылки до первой входящей команды',async()=>{
+  const app=await startApp();
+  try {
+    const owner=await app.connect();
+    await owner.next(e=>e.type==='hello');
+    const token=app.desktop;
+    const hash=createHash('sha256').update(token).digest('hex');
+    const auth=new Database(join(app.root,'auth.sqlite'));
+    const client=await app.connect(token);
+    await client.next(e=>e.type==='approvals');
+    const closed=Promise.withResolvers<number>();
+    client.socket.onclose=e=>closed.resolve(e.code);
+    client.socket.onmessage=()=>closed.resolve(-1);
+    auth.run('DELETE FROM devices WHERE token=?',[hash]);
+    auth.close();
+    owner.send({type:'setFastMode',enabled:true,requestId:'enable'});
+    await owner.next(e=>e.type==='reply' && e.requestId==='enable');
+    expect(await closed.promise).toBe(1008);
+  } finally {await app.stop();}
+});
 test('ownerMemoryPreview · явный выбор текста, сверка сокета, подтверждение и отмена',async()=>{
   const app=await startApp();
   try {

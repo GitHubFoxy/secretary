@@ -68,6 +68,7 @@ export function indexMissingCandidateEvents(db: Database, sessionId?: number) {
 }
 
 export function indexEvent(db: Database, id: number, sessionId: number, event: unknown, time: string) {
+  if ((event as {knowledge?:unknown})?.knowledge) return;
   const message = chatMessage(event);
   if (message && ['user', 'agent', 'report'].includes(message.kind) && 'text' in message && message.text)
     db.query('INSERT INTO message_search(rowid, text, session_id, time, event_id) VALUES (?, ?, ?, ?, ?)').run(id, message.text, sessionId, time, id);
@@ -89,7 +90,7 @@ export function recall(db: Database, sessionId: number, query: string, after = 0
     if (!event || event.session_id !== sessionId) throw new Error('Поиск ссылается на чужое или отсутствующее событие');
     const parsed = parseEventRow(event);
     if (personal !== undefined && parsed?.personalChat !== personal) continue;
-    if (parsed && (parsed.summaryPilot === 1 || parsed.summaryPilot === true)) continue;
+    if (parsed && (parsed.knowledge != null || parsed.summaryPilot === 1 || parsed.summaryPilot === true)) continue;
     result.push({ session_id: candidate.session_id, time: candidate.time, event_id: candidate.event_id, text: candidate.text });
     if (result.length >= 10) break;
   }

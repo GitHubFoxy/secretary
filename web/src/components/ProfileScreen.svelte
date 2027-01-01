@@ -7,6 +7,7 @@
   import { notificationsEnabled, setNotificationsEnabled } from '../browser-notifications.js';
   import { Capacitor } from '@capacitor/core';
   import CallSettings from './CallSettings.svelte';
+  import KnowledgeAccess from './KnowledgeAccess.svelte';
   import Icon from './Icon.svelte';
   import SchedulesScreen from './SchedulesScreen.svelte';
   import AgentView from './AgentView.svelte';
@@ -36,6 +37,9 @@
     onownerchange,
     intermediateReports,
     onreportschange,
+    knowledgeHost,
+    fastMode,
+    onfastchange,
     experimentalMode,
     onexperimentalchange,
     request,
@@ -64,6 +68,9 @@
   }
   let phoneFromNodes = $state(false);
   let screen = $state(untrack(() => initialPhone ? 'phone' : initialMachines ? 'nodes' : initialScreen));
+  $effect(() => {
+    if (screen === 'knowledge' && connected && !knowledgeHost) screen = 'main';
+  });
   const currentAgent = $derived(sessions.find(s => s.id === initialAgent));
   let detail, list = $state();
   let profileTop = 0;
@@ -176,6 +183,10 @@
     {#key JSON.stringify([currentAgent?.harness, currentAgent?.model])}
       <SwitchSettings pair={currentAgent} {request} {connected} onback={back} />
     {/key}
+  {:else if screen === 'knowledge' && (knowledgeHost || !connected)}
+    {#key knowledgeHost}
+      <KnowledgeAccess replyHost={knowledgeHost} {request} onback={back} />
+    {/key}
   {:else if screen === 'phone'}
     <PhoneControl {phone} {connected} {onphone} onback={initialPhone ? () => onphone('chat') : back} />
   {:else if screen === 'apk'}
@@ -276,6 +287,18 @@
                 onreportschange(!intermediateReports);
               }} />
             </label>
+            <label class="row">
+              <span><span id="fast-title">Быстрый режим</span>
+                <small id="fast-description">В чате и звонках Secretary отвечает по данным специалистов и указывает источник. Личные ответы озвучивает только локально.</small>
+              </span>
+              <input type="checkbox" role="switch" aria-labelledby="fast-title" aria-describedby="fast-description" checked={fastMode} disabled={!connected} onclick={event => {
+                event.preventDefault();
+                onfastchange(!fastMode);
+              }} />
+            </label>
+            {#if knowledgeHost}
+              {@render row('knowledge', 'Разрешения специалистов', 'Данные для быстрых ответов в чате и звонках')}
+            {/if}
             <label class="row">
               <span>Мессенджер
                 <small>Скрывает рассуждения Secretary на всех устройствах. Со следующего хода меняет доставку ответов и уведомлений.</small>

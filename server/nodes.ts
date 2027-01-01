@@ -1,5 +1,6 @@
 import { permissionAction, type Access } from './node-permissions';
 import { legacyNodePhotos, maxPhotos, nodeImageError } from './attachment-limits.js';
+import { videoLink, type NodeVideo } from './node-video';
 import { nodeImages } from './images';
 import { validNodeFolder } from './node-folder.js';
 import type { Database } from 'bun:sqlite';
@@ -14,6 +15,7 @@ type Active = {
   finish(ok:boolean, error?:string):void;
 };
 type Link = {
+  video?:ReturnType<typeof videoLink>;
   id:string; socket:Socket; active:Map<string, Active>; timer:ReturnType<typeof setInterval>;
   macSession?:string;
   permission?:{id:string; owner:object; clientId:string; cancel:()=>void; finish:(access?:Access)=>void};
@@ -21,6 +23,8 @@ type Link = {
   desktop?:DesktopLink;
 };
 type Machine = {id:string; name:string; home:string; platform:string; harnesses:string};
+const heartbeatLimit = 13000;
+const videoEnabled = (id:string) => id===process.env.SECRETARY_FAST_MAC && process.env.SECRETARY_FAST_VIRTUAL!=='1';
 const digest = (token:string) => new Bun.CryptoHasher('sha256').update(token).digest('hex');
 const clean = (value:unknown, max:number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
@@ -164,7 +168,7 @@ export class Nodes {
     // A second process may still be running a harness. Do not evict a healthy link.
     if (this.links.has(id) || !this.list().some(n=>n.id===id)) return socket.close(1008);
     const link:Link = {id,socket,ready:false,last:Date.now(),active:new Map(),timer:setInterval(()=>{
-      if (Date.now()-link.last>13000) this.close(link);
+      if (Date.now()-link.last>heartbeatLimit) this.close(link);
       else if (link.ready) this.write(link,{type:'ping'});
     },4000)};
     this.links.set(id,link);
@@ -201,6 +205,15 @@ export class Nodes {
     });
   }
 
+  async readVideo(nodeId:string,signal:AbortSignal):Promise<NodeVideo|undefined> {
+    const link=this.links.get(nodeId);
+    if (!link?.ready || !link.video || !videoEnabled(nodeId) || Date.now()-link.last>heartbeatLimit) return;
+    const result=await link.video.read(signal);
+    if (!result || signal.aborted || result.connection.aborted || !videoEnabled(nodeId) ||
+        this.links.get(nodeId)!==link || Date.now()-link.last>heartbeatLimit) return;
+    return result;
+  }
+
   async prepareFolder(id:string,folder:string,maxNew=4096) {
     const link=this.links.get(id);
     if (!link?.ready) throw Error('Для создания Specialist подключите Node');
@@ -230,6 +243,7 @@ export class Nodes {
     this.links.delete(link.id);
     clearInterval(link.timer);
     link.permission?.finish();
+    link.video?.close();
     for (const finish of link.folders?.values() ?? []) finish(false);
     for (const turn of link.active.values()) turn.finish(false,'Связь с машиной потеряна. Ход прерван.');
     link.socket.close();
@@ -269,6 +283,8 @@ export class Nodes {
         const limit = Number.isSafeInteger(msg.maxImages) ? Math.max(0, Math.min(maxPhotos, msg.maxImages)) : legacyNodePhotos;
         link.maxImages = msg.codexImages === true && msg.harnesses.includes('codex') ? limit : 0;
         if (msg.platform==='darwin' && msg.macPermissions===true) link.macSession=crypto.randomUUID();
+        if (msg.platform==='darwin' && msg.readVideo===true && videoEnabled(id))
+          link.video=videoLink(frame=>this.write(link,frame));
         link.ready=true;
         this.write(link,{type:'ready'});
         this.changed(id);
@@ -280,6 +296,7 @@ export class Nodes {
       }
       if (msg.type==='pong') { link.last=Date.now(); return; }
       if (link.desktop) return link.desktop.receive(msg);
+      if (msg.type==='videoSample') return link.video?.receive(msg.requestId,msg.sample);
       if (msg.type==='folderReady') return link.folders?.get(msg.requestId)?.(msg.ok===true);
       const turn=link.active.get(msg.turnId);
       if (!turn) return;
